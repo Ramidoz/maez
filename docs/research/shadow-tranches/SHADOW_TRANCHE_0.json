@@ -1,0 +1,98 @@
+{
+ "tranche": "SHADOW_TRANCHE_0",
+ "classifier": "semantic_v1 PRE parser repair (U+2019 quote/negation defects live)",
+ "termination": "INVALIDATED BY QUOTE-DETECTION DEFECT",
+ "receipts": 9,
+ "window": [
+  "2026-08-29 09:28:12",
+  "2026-08-29 14:03:02"
+ ],
+ "would_run_jarvis_values": [
+  "False"
+ ],
+ "route1_status": "RESEARCH FALSIFIED \u2014 DO NOT ACTIVATE",
+ "note": "Tranches must not be mixed.",
+ "rows": [
+  {
+   "ts": "2026-08-29 09:28:12",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": -0.374,
+   "combined": "none",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 09:29:17",
+   "syntactic": "none",
+   "semantic": "ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": 0.114,
+   "combined": "explicit_request",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 09:30:09",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": -0.01,
+   "combined": "none",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 09:31:11",
+   "syntactic": "none",
+   "semantic": "ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": 0.23,
+   "combined": "explicit_request",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 13:58:26",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "ACTION_CANCELLED",
+   "margin": -0.001,
+   "combined": "none",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 13:59:33",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "ACTION_QUOTED",
+   "margin": 0.002,
+   "combined": "none",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 14:01:01",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "ACTION_QUOTED",
+   "margin": 0.128,
+   "combined": "none",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 14:02:09",
+   "syntactic": "none",
+   "semantic": "ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": 0.078,
+   "combined": "explicit_request",
+   "would_run": "False"
+  },
+  {
+   "ts": "2026-08-29 14:03:02",
+   "syntactic": "none",
+   "semantic": "NO_ACTION_OPPORTUNITY",
+   "veto": "NONE",
+   "margin": -0.115,
+   "combined": "none",
+   "would_run": "False"
+  }
+ ]
+}
