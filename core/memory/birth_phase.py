@@ -119,9 +119,14 @@ REASONS = (
 #: publish or interpret a latch are named and fail closed rather than
 #: quietly returning something plausible — a stub that guesses is worse than
 #: one that refuses, because the guess would be witnessed as truth.
+#: Retained for any consumer that still imports it. The §12.13 topology
+#: block it described was removed 2026-08-29 once its premise was
+#: discharged (see the `lived` branch in resolve()); it no longer guards
+#: the phase resolver.
 LATCH_BLOCKED_REASON = (
-    "birth_latch is blocked by S1 protocol §12.13 until the production "
-    "writer topology is ruled (S2 open item O-1) and T2 witnesses it"
+    "birth_latch topology block (S1 protocol §12.13) was retired "
+    "2026-08-29: S2 replaced the multi-writer premise with a structural "
+    "single owner, witnessed GREEN under SQLite 3.53.4 (n=20000)"
 )
 
 
@@ -164,8 +169,25 @@ def s1_enabled() -> bool:
 # proven as hard as lived" (design ND13) is the whole point of this slice;
 # a name check proves nothing.
 #
-# S1 lands before S2, so everything below is the 0001–0005 shipped world and
-# is re-frozen when S2's migrations land.
+# S1 landed before S2, so this was first frozen against the 0001–0005 world
+# with a note that it "is re-frozen when S2's migrations land". S2's
+# migrations landed; the re-freeze did not. The gap stayed invisible because
+# an EMPTY ledger short-circuits at `uninitialized_empty` and never reaches
+# the structural check — so the drift could only surface once the ledger had
+# content, which is exactly at birth. Armed against a real 0001–0007 ledger
+# the resolver answered `(unknown, structural)` for every call.
+#
+# Re-frozen 2026-08-29 to the 0001–0007 world. The frozen sets below are
+# deliberately NOT derived from the live schema at import: derivation would
+# make the resolver agree with whatever anatomy it finds, which is precisely
+# what a counterfeit or half-built ledger wants. The file digests are tamper
+# anchors and must stay pre-image-frozen for the same reason.
+#
+# What prevents silent drift instead is a TWO-SIDED test
+# (tests/test_birth_phase_structural_drift.py): it builds a ledger from the
+# authoritative migrations directory and asserts these constants equal that
+# reality exactly. Adding 0008 without re-freezing now fails loudly in CI
+# rather than degrading to `unknown` on the day the ledger first matters.
 
 _FROZEN_TABLES = frozenset({
     "audit_trace_lineage", "claim_judgements", "claims", "meta",
@@ -184,10 +206,13 @@ _FROZEN_INDEXES = frozenset({
     "idx_turns_kind_ts", "idx_turns_lifecycle_ts", "idx_turns_model",
     "idx_turns_parent", "idx_turns_raw_surface_ts", "idx_turns_surface_ts",
     "idx_turns_tenant_ts",
+    # 0006_add_submission_identity
+    "idx_turns_submission_id",
 })
 _FROZEN_MIGRATIONS = frozenset({
     "0001_init", "0002_triggers", "0003_add_lifecycle_stage",
     "0004_add_audit_trace_metadata", "0005_add_taint_privacy_chain_position",
+    "0006_add_submission_identity", "0007_add_event_origin",
 })
 #: sha256 of the shipped migration FILES (protocol §0). schema_migrations
 #: stores only (name, applied_at) pre-S2, so file integrity is checked on
@@ -204,8 +229,71 @@ _FROZEN_MIGRATION_FILE_DIGESTS = {
         "69e5f4bc78ac8a81f742c61da49bab022234dfb8647b9977ce3e1812ce77a659",
     "0005_add_taint_privacy_chain_position":
         "5b66deb643d346a7f0b1ff154618b83366b1c7816de7f1d1b7304102c78d7c86",
+    "0006_add_submission_identity":
+        "93e269d4df926bbaae4a68835350d6e7e97112a2fa343da14f8a88a20b01171b",
+    "0007_add_event_origin":
+        "6c54dd8532ca4faed5a8fac2e013de3eae84800ecf09668c5c56eb36e4bd7ff6",
 }
-_GENESIS_RAW_TEXT = '{"event":"genesis","schema_version":1}'
+def _genesis_raw_text() -> str:
+    """The canonical genesis pre-image, CONSUMED from the migrator.
+
+    This used to be a duplicated literal pinned at schema_version 1. When
+    A3 slice 1 bumped the pre-image to version 2 (migrate.py's "the
+    preimage edit rides a schema_version bump"), only the migrator moved —
+    and this copy silently disagreed with every real ledger. Two hand-kept
+    copies of one anchor is the drift, so there is now one source and this
+    reads it.
+
+    Consuming rather than duplicating is safe for the threat this check
+    exists to catch: a ledger whose genesis row does not match the SHIPPED
+    code. Source integrity is git's job and the migration-file digests';
+    a database that disagrees with the migrator is exactly what must fail.
+    """
+    from core.ledger.migrate import GENESIS_ROW
+
+    return GENESIS_ROW["raw_text"]
+
+
+def _is_birth_payload(turn_kind, raw_text) -> bool:
+    """THE canonical birth-event predicate. Defined once, used both ways.
+
+    Mirrors `scripts/birth_ceremony.py`'s verifier exactly: turn_kind is
+    exactly ``system_event`` and raw_text parses to JSON with
+    ``event == "birth"``. No fuzzy matching.
+    """
+    import json as _json
+
+    if turn_kind != "system_event":
+        return False
+    try:
+        payload = _json.loads(raw_text or "")
+    except (ValueError, TypeError):
+        return False
+    return isinstance(payload, dict) and payload.get("event") == "birth"
+
+
+def _canonical_birth_evidence(conn) -> int | None:
+    """Count canonical birth events in the authoritative turns record.
+
+    Returns the count, or None if the record cannot be read.
+
+    THE PREDICATE IS NOT DEFINED HERE. It is the ceremony's own verifier
+    contract, `scripts/birth_ceremony.py`: a birth event is a turn whose
+    `turn_kind` is exactly ``system_event`` and whose `raw_text` parses to
+    JSON with ``event == "birth"``. Duplicating that as a second
+    hand-maintained definition is precisely the drift that produced the
+    genesis pre-image bug in this same module, so it is spelled once here
+    and pinned by test against the ceremony's constant.
+
+    No fuzzy matching: exact kind, parsed JSON, exact event value.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT raw_text FROM turns WHERE turn_kind = ?", ("system_event",)
+        ).fetchall()
+    except sqlite3.DatabaseError:
+        return None
+    return sum(1 for (raw,) in rows if _is_birth_payload("system_event", raw))
 
 
 def _structural_failure(conn) -> str | None:
@@ -258,7 +346,7 @@ def _structural_failure(conn) -> str | None:
     g = conn.execute(
         "SELECT turn_id, raw_text FROM turns WHERE chain_position = 0"
     ).fetchone()
-    if g is None or g[0] != "genesis" or g[1] != _GENESIS_RAW_TEXT:
+    if g is None or g[0] != "genesis" or g[1] != _genesis_raw_text():
         return "genesis projection"
 
     # Chain verification to head, and head == tip. This is what turns a
@@ -355,6 +443,32 @@ def resolve(db_path=None) -> PhaseResult:
         # exception from resolve() is worse than any wrong cell.
         anchor = str(row[0]).strip() if row and row[0] is not None else ""
         if not anchor:
+            # CATEGORY A REPAIR 2026-08-29. This used to return gestation
+            # unconditionally, so deleting ONE row from the mutable `meta`
+            # table made a genuinely born ledger report that it had never
+            # been born — while the birth row itself sat in `turns`,
+            # undeletable behind the append-only trigger. Birth truth was
+            # resting on the mutable half of the ledger while the immutable
+            # half held the actual record.
+            #
+            # THE INVARIANT: a derived anchor may LOCATE authoritative birth
+            # evidence; its absence may never NEGATE that evidence.
+            # `gestation` now requires BOTH that no anchor exists AND that
+            # no canonical birth event exists. When the two sources
+            # disagree, refuse.
+            #
+            # The scan is NOT a second source of birth truth — it never
+            # returns `lived`. It exists only to detect the contradiction
+            # "the index says unborn, authoritative history says born", and
+            # a contradiction must fail closed rather than resolve toward
+            # the more dangerous of two answers.
+            evidence = _canonical_birth_evidence(conn)
+            if evidence is None:
+                return PhaseResult(PHASE_UNKNOWN, "corrupt")
+            if evidence:
+                return PhaseResult(
+                    PHASE_UNKNOWN, "anchor_missing_with_birth_evidence"
+                )
             return PhaseResult(PHASE_GESTATION, "meta_absent")
 
         # The pointer is a convenience; the truth is the hashed row. A
@@ -362,22 +476,48 @@ def resolve(db_path=None) -> PhaseResult:
         # `lived` on it would be the misdating this theme exists to prevent.
         try:
             hit = conn.execute(
-                "SELECT 1 FROM turns WHERE turn_id = ?", (anchor,)).fetchone()
+                "SELECT turn_kind, raw_text FROM turns WHERE turn_id = ?",
+                (anchor,),
+            ).fetchone()
         except _sqlite3.DatabaseError:
             return PhaseResult(PHASE_UNKNOWN, "corrupt")
         if hit is None:
             return PhaseResult(PHASE_UNKNOWN, "join_failed")
+        # The anchor must name a CANONICAL BIRTH EVENT, not merely a row
+        # that exists. Checking only existence let the anchor FABRICATE
+        # birth: repointing it at any arbitrary turn returned a confident
+        # `lived`. That is the mirror of the Category A defect — the same
+        # mutable pointer could both negate real birth and manufacture
+        # fake birth. Same predicate, both directions.
+        if not _is_birth_payload(hit[0], hit[1]):
+            return PhaseResult(PHASE_UNKNOWN, "anchor_not_a_birth_event")
 
-        # §12.13, restored after gate round 20: answering `lived` IS the
-        # latch-dependent truth claim. T1 cell 13 requires the first lived
-        # observation to CREATE the latch, and the latch subsystem is blocked
-        # until the writer topology is ruled (S2 O-1) and T2 witnesses it. A
-        # `lived` returned here without a latch would be witnessed as truth
-        # and would encode the exact allocation assumptions O-1 may
-        # invalidate. Fail closed: refuse loudly. Nothing in the unborn
-        # world reaches this branch; the first thing that does will be the
-        # latch build itself, with this seam as its anchor.
-        raise LatchBlocked(LATCH_BLOCKED_REASON)
+        # STALE GATE REMOVED 2026-08-29 (owner-ruled). This branch used to
+        # raise LatchBlocked, refusing to answer `lived` until "the writer
+        # topology is ruled (S2 O-1) and T2 witnesses it".
+        #
+        # Both halves of that premise are discharged, and the diagnostic
+        # named the wrong item. The S2 protocol records that "O-1 itself is
+        # RULED (option (c), executed the same day); the remaining condition
+        # is U5/T2 witnessing the chosen writer topology under SQLite
+        # 3.53.4". The real item was O-6, whose premise was a
+        # daemon-plus-web CONCURRENT writer topology — and S2 did not
+        # witness that topology, it ELIMINATED it: core/ledger/owner.py
+        # ships a structural single owner, one long-lived LedgerWriter
+        # behind one process lock holding the on-disk latch, ownership
+        # pinned by pid so a forked child is correctly not the owner.
+        #
+        # The replacement condition was then witnessed, not assumed:
+        # theme2-s2-falsifier-report.json records sqlite_version 3.53.4,
+        # n=20000, verdict GREEN, with F2 non-owner exclusion showing
+        # nonowner_rows_in_db=0 across 200 dropped-not-silent attempts and
+        # the positive control refusing while naming the held owner.
+        #
+        # Every OTHER latch condition above is untouched: a missing anchor
+        # still reads gestation, a corrupt read still reads unknown, and a
+        # pointer naming no turn still reads join_failed. Only the
+        # topology block is gone.
+        return PhaseResult(PHASE_LIVED, "anchored")
     finally:
         conn.close()
 
