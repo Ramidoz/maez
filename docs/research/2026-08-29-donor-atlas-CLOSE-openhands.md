@@ -135,8 +135,25 @@ cognition and authority all die with the container, provided the wrapper:
 6. treats the returned trajectory as *evidence*, never as memory;
 7. keeps S7/owner authority strictly host-side — the sandbox proposes, never applies.
 
-Remaining unknown, honestly: observation-stream fidelity (§3), and an owner
-ruling on granting the Maez daemon Docker access (§6).
+Remaining unknown, honestly: observation-stream fidelity (§3).
+
+### PERMANENT ARCHITECTURAL BOUNDARIES (owner ruling, 2026-08-29)
+
+**1. maez.service must NOT receive direct Docker-daemon authority as the
+implementation shortcut.** §6 named daemon Docker access as the irreducible host
+privilege; the ruling is that it is not to be granted as a convenience. If the
+coding limb is ever prototyped, container creation sits behind a **separately
+governed execution boundary** — a rootless/container broker where practical —
+and Maez receives only the narrow ability to *request an isolated job and
+recover its evidence*. S7 remains host-side. Docker-daemon access is
+equivalent to root; handing it to the daemon would dissolve every other boundary
+in this document.
+
+**2. Donor cognition may have disposable task state; it may NOT grow a parallel
+autobiographical memory.** The `~/.openhands/memory/MEMORY.md` finding is not a
+configuration footnote — it is a permanent transplant constraint that applies to
+every future donor, not only this one. A donor may remember *within a task*. It
+may never accumulate a second account of who Maez is.
 
 ---
 
@@ -154,6 +171,11 @@ ruling on granting the Maez daemon Docker access (§6).
 | **OpenClaw packaging** | **DESIGN LESSON** | Borrow `SKILL.md` shape only; never the assistant or the marketplace. |
 
 **Nothing here is authorized for implementation.**
+
+`pyudev`'s USE NOW means *sufficiently understood to use when we deliberately
+open that body slice* — it does **not** outrank the live D1/action-lane work and
+is not a queue-jumping authorization. MicroDuck and Graphiti remain design
+knowledge; neither opens a new implementation arc.
 
 ---
 
