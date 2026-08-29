@@ -75,8 +75,29 @@ class VetoReason(str, Enum):
 # re-invented. Deliberately NOT reused: its trailing-"?" rule, which
 # suppresses every question — correct for a starving-conservative floor,
 # fatal for a faculty whose whole job is to hear polite requests.
-_NEGATION_RE = re.compile(r"\b(?:don'?t|do not|never|without|instead of)\b", re.I)
-_QUOTED_RE = re.compile(r"[\"“”‘’`]")
+#: NOTE the apostrophe class: the same U+2019 defect lived here too, so
+#: "don't" registered as negation while a phone-typed "don't" did not.
+#: Found only by testing straight/curly minimal pairs.
+_NEGATION_RE = re.compile(
+    r"\b(?:don['\u2019]?t|do not|never|without|instead of)\b", re.I
+)
+
+#: An apostrophe BETWEEN letters is punctuation inside a token, not a
+#: quotation delimiter. Live traffic proved this: Telegram renders every
+#: contraction with U+2019, so a naive delimiter class made "What's new?"
+#: and "What's new?" reach opposite verdicts on the same sentence.
+_WORD_INTERNAL_APOSTROPHE = re.compile(r"(?<=\w)['\u2019](?=\w)")
+
+#: Quotation is a PAIRED SPAN, not a character. Straight and curly, double
+#: and single. Single quotes are only delimiters once word-internal
+#: apostrophes have been removed.
+_PAIRED_QUOTE_RE = re.compile(
+    r'"[^"]+"'
+    r'|\u201c[^\u201d]+\u201d'
+    r"|\u2018[^\u2019]+\u2019"
+    r"|'[^']+'"
+    r"|`[^`]+`"
+)
 _HYPOTHETICAL_RE = re.compile(
     r"\bwhat (?:if|would|happens)\b"
     r"|\bhow (?:do|would|can|should) i\b"
@@ -109,7 +130,20 @@ class ActionOpportunityVerdict:
 def split_clauses(text: str) -> list[str]:
     """Structural split only. A marker must not reach past its clause."""
     parts = [p.strip() for p in _CLAUSE_SPLIT_RE.split(text or "")]
-    return [p for p in parts if p]
+    out: list = []
+    for part in parts:
+        if part:
+            out.extend(_split_cancellation_span(part))
+    return [p for p in out if p]
+
+
+def has_quoted_span(clause: str) -> bool:
+    """True when the clause contains a PAIRED quotation span.
+
+    Word-internal apostrophes are stripped first, so a contraction can
+    never open or close a quotation.
+    """
+    return bool(_PAIRED_QUOTE_RE.search(_WORD_INTERNAL_APOSTROPHE.sub("", clause)))
 
 
 def veto_for_clause(clause: str) -> VetoReason:
@@ -118,11 +152,34 @@ def veto_for_clause(clause: str) -> VetoReason:
         return VetoReason.ACTION_CANCELLED
     if _HYPOTHETICAL_RE.search(clause):
         return VetoReason.ACTION_HYPOTHETICAL
-    if _QUOTED_RE.search(clause):
+    if has_quoted_span(clause):
         return VetoReason.ACTION_QUOTED
     if _NEGATION_RE.search(clause):
         return VetoReason.ACTION_NEGATED
     return VetoReason.NONE
+
+
+def _split_cancellation_span(clause: str) -> list:
+    """Bound a cancellation to the span it actually governs.
+
+    A cancellation silences the thing being cancelled, not the rest of the
+    sentence. "Nah, can you check the disk?" cancels nothing and asks for
+    something; whole-clause suppression scored that +0.224 and threw it
+    away. The governed span runs from the marker to the next comma, and
+    whatever follows is evaluated on its own terms.
+
+    This reuses the EXISTING cancellation vocabulary rather than adding a
+    discourse-marker list: the span comes from the detector we already
+    have.
+    """
+    match = _CANCELLED_RE.search(clause)
+    if match is None:
+        return [clause]
+    comma = clause.find(",", match.end())
+    if comma == -1:
+        return [clause]
+    head, tail = clause[: comma + 1].strip(), clause[comma + 1 :].strip()
+    return [part for part in (head, tail) if part]
 
 
 #: Meaning, not vocabulary. Each side is a family of intents; the corpus
