@@ -113,3 +113,58 @@ surprising for a lister. Real mutation or a same-named method on a
 different object is UNRESOLVED. Neither is in the birth-enabled set, so
 it does not gate this ruling — but it must be resolved before either is
 retired or migrated.
+
+---
+
+## AMENDMENT 2026-08-29 (owner-ruled)
+
+**Terminology corrected.** A2 and A3 are **CLOSED BIRTH INVARIANTS**, not
+unresolved blockers. They remain structurally guarded but leave the blocker
+count.
+
+**A6 reclassified twice in one day.** It entered as "MAY WAIT — conditional",
+was proven OPEN (two defects), and repair found two more:
+
+| # | defect | direction |
+|---|---|---|
+| 1 | structural horizon stale at 0005 while the ledger is at 0007 | armed resolver answered `unknown` for every call |
+| 2 | genesis pre-image duplicated and pinned at `schema_version:1` | second hand-kept copy of one anchor |
+| 3 | **Category A** — deleting `meta.birth_event_turn_id` | absence NEGATED real birth -> false `gestation` |
+| 4 | anchor checked for existence, never for being a birth event | presence FABRICATED birth -> false `lived` |
+
+All four closed at `c543bce`. Status: **A6 REPAIRED AND FULLY WITNESSED —
+AWAITING LIVE ACTIVATION.** Not CLOSED until a production process runs with
+`MAEZ_S1_PHASE_TRUTH=1` and runtime evidence proves it armed.
+
+**§12.13 latch — RETIRED as a stale gate.** Its diagnostic named S2 open item
+O-1, which the S2 protocol records as *ruled* on 2026-08-23. The real item was
+O-6, whose premise was a daemon-plus-web concurrent writer topology; S2 did not
+witness that topology, it eliminated it. The replacement condition was witnessed:
+`theme2-s2-falsifier-report.json`, sqlite 3.53.4, n=20000, GREEN, non-owner rows
+in db = 0.
+
+### PARKED — post-birth hardening, NOT a birth requirement
+
+`meta.birth_event_turn_id` should eventually become **write-once and
+non-retargetable**, with recovery semantics explicitly designed rather than
+improvised. Migration 0008 is **not** to be added before birth.
+
+This is defense-in-depth now, not a gate, because the resolver no longer trusts
+the anchor in either direction: absence with birth evidence and presence without
+it both fail closed to `unknown`.
+
+**Do NOT auto-reconstruct a missing anchor merely because a birth row exists.**
+The contradiction failing closed is the correct behaviour; silently healing it
+would restore exactly the false confidence this repair removed.
+
+### Hard technical birth state
+
+| item | state |
+|---|---|
+| **O1 creation manifest** | **OPEN — owner-only** |
+| **A6 phase truth** | repaired + witnessed, needs live arming |
+| A2 activation half | CLOSED invariant |
+| A3 mouths | CLOSED invariant |
+| §12.13 latch | retired stale gate |
+
+D1 remains a chosen developmental-viability gate, not an irreversibility blocker.
