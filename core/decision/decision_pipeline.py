@@ -936,7 +936,39 @@ class DecisionPipeline:
         # Previous version always won for PENDING_DIALOG regardless of
         # age, which caused the cap_reached silent-pause episode:
         # a stale dialog ate every "Yes" meant for newer cards.
-        if (text or reaction_emoji) and open_cards and explicit_target_card is None:
+        # 2026-08-30. Classification moved AHEAD of the implicit Lane-3
+        # routing below.
+        #
+        # UNRELATED OWNER SPEECH IS NOT A CARD DECISION.
+        #
+        # Card 125 proved the old order wrong: an open Lane-3 card was
+        # sitting when the owner asked "What are you thinking about right
+        # now?". `classify_reply` scores that UNRELATED — but the dialog
+        # routing ran FIRST, found no linked dialog, and terminally
+        # blocked the card. `handle_reply` then returned a result, so
+        # `run_inbound_turn` returned early and ordinary cognition never
+        # ran: no brain loop, no reply, no trace row. An ordinary
+        # question both destroyed a card and lost its own answer.
+        #
+        # The explicit reply-to branch above is untouched: threading a
+        # reply to a card message IS interacting with that card.
+        classification = classify_reply(
+            text=text,
+            reaction_emoji=reaction_emoji,
+            open_cards=open_cards,
+            explicit_target_request_id=explicit_target,
+            use_llm_fallback=True,
+        )
+
+        if (
+            (text or reaction_emoji)
+            and open_cards
+            and explicit_target_card is None
+            # An unrelated sentence may not reach the dialog machinery,
+            # which can mutate or fail-close the card. A card the owner
+            # IS addressing still fails closed exactly as before.
+            and classification.intent != ReplyIntent.UNRELATED
+        ):
             sorted_cards = sorted(
                 open_cards,
                 key=lambda c: getattr(c, "created_at", 0.0),
@@ -955,15 +987,14 @@ class DecisionPipeline:
                 # If 'unrelated' (dialog terminal or no linked dialog),
                 # fall through to the normal card reply classifier.
 
-        classification = classify_reply(
-            text=text,
-            reaction_emoji=reaction_emoji,
-            open_cards=open_cards,
-            explicit_target_request_id=explicit_target,
-            use_llm_fallback=True,
-        )
-
         if classification.intent == ReplyIntent.UNRELATED:
+            # Not handled. The caller continues the ordinary cognition
+            # turn, and every open card is left byte-for-byte unchanged.
+            logger.info(
+                "card_reply unrelated: leaving %d open card(s) untouched, "
+                "returning to ordinary cognition",
+                len(open_cards),
+            )
             return None
 
         if classification.target_request_id is None:
