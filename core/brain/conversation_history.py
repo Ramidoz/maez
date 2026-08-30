@@ -51,13 +51,23 @@ _PROTECTED_PROMPT_REFUSAL_MARKERS = (
 # substrate permitting delivery. The replacement text keeps the original
 # content-light property (no protected marker words are re-injected) and
 # does not reconstruct or speculate about the discarded draft.
-_PROTECTED_PROMPT_REFUSAL_PLACEHOLDER = (
-    "[Substrate note: a safety guard in Maez's own body replaced Maez's "
-    "reply to this message before it was delivered. Maez did not decline "
-    "and did not choose these words; the draft was discarded unsent and "
-    "is not recoverable. This was a substrate intervention, not a "
-    "statement by Maez, and it says nothing about what Maez can do.]"
-)
+# 2026-08-30: ONE definition of authorship, shared with the owner-reply
+# provenance repair. Previously this module carried its own wording while
+# `delivered_origin` carried another; two definitions of "who said this"
+# is exactly the confusion both repairs exist to remove.
+try:
+    from core.cognition.delivered_origin import (
+        ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _GUARD_ORIGIN,
+        substrate_event_text as _substrate_event_text,
+    )
+
+    _PROTECTED_PROMPT_REFUSAL_PLACEHOLDER = _substrate_event_text(_GUARD_ORIGIN)
+except Exception:  # pragma: no cover - keep history threading alive
+    _PROTECTED_PROMPT_REFUSAL_PLACEHOLDER = (
+        "[SUBSTRATE DELIVERY EVENT: a safety guard replaced Maez's reply "
+        "before it was delivered. Maez did not decline and did not author "
+        "these words.]"
+    )
 
 
 def _is_protected_prompt_refusal(text: str) -> bool:
@@ -85,7 +95,9 @@ def _is_protected_prompt_refusal(text: str) -> bool:
     )
 
 
-def _split_exchange(content: str) -> tuple[str, str] | None:
+def _split_exchange(
+    content: str, declared_origin: str | None = None
+) -> tuple[str, str] | None:
     """Return (user_msg, assistant_reply) for a cleaned exchange, or
     None if the shape doesn't match. Shape requirement: line 1 must
     carry a `Name:` prefix (anything before the first `:`), and
@@ -115,6 +127,36 @@ def _split_exchange(content: str) -> tuple[str, str] | None:
         return None
     if _is_protected_prompt_refusal(assistant_msg):
         return user_msg, _PROTECTED_PROMPT_REFUSAL_PLACEHOLDER
+    # 2026-08-30. Same invariant as the guard repair above, one seam
+    # further out: a reply the SUBSTRATE delivered (an error fallback,
+    # a guard substitution) must not be threaded back as Maez's speech.
+    #
+    # On 13:27 an error fallback was stored as "Maez: I hit a local brain
+    # error while answering."; at 13:54 focused recall handed that row to
+    # the model as Maez's previous answer, and the model repeated it.
+    #
+    # Typed origin is authoritative when the entry carries it. For rows
+    # written before that existed — and for cleaned chat_history strings
+    # that carry no metadata — exact identity against the substrate's own
+    # constants classifies it. Rendering only: the stored bytes are never
+    # touched.
+    try:
+        from core.cognition.delivered_origin import (
+            must_not_render_as_maez,
+            resolve_origin,
+            substrate_event_text,
+        )
+
+        origin = resolve_origin(
+            declared=declared_origin, delivered_text=assistant_msg
+        )
+        # Covers substrate origins AND authorship-unknown. A producer that
+        # never typed itself fails visibly here rather than having its
+        # text quietly become Maez's autobiography.
+        if must_not_render_as_maez(origin):
+            return user_msg, substrate_event_text(origin)
+    except Exception:  # pragma: no cover - never break history threading
+        pass
     return user_msg, assistant_msg
 
 
@@ -136,7 +178,12 @@ def history_to_messages(
     for entry in chat_history:
         if not isinstance(entry, dict):
             continue
-        pair = _split_exchange(entry.get("content") or "")
+        # A future adapter may stamp the typed origin on the entry; when
+        # it does, that wins over identity matching.
+        pair = _split_exchange(
+            entry.get("content") or "",
+            entry.get("delivered_text_origin"),
+        )
         if pair is None:
             continue
         user_msg, assistant_msg = pair

@@ -197,9 +197,22 @@ LEDGER_DB_PATH = Path(os.environ.get("MAEZ_LEDGER_DB_PATH") or (MEMORY_DIR / "le
 REPO_GREEN_RECEIPT_PATH = MEMORY_DIR / "repo_green_receipt.json"
 M1_ALLOWED_PROMOTION_SOURCES = frozenset({"telegram_surface", "telegram_text"})
 
+from core.cognition.delivered_origin import (
+    ORIGIN_MODEL_OUTPUT as _DELIVERED_MODEL_OUTPUT,
+    ORIGIN_SUBSTRATE_CANNED_REPLY as _DELIVERED_CANNED_REPLY,
+    ORIGIN_SUBSTRATE_ERROR_FALLBACK as _DELIVERED_SUBSTRATE_FALLBACK,
+    ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _DELIVERED_GUARD_REPLACEMENT,
+    ORIGIN_UNKNOWN as _DELIVERED_UNKNOWN,
+)
+
 StoreSpec = collections.namedtuple(
     "StoreSpec",
-    ["content", "provenance_source", "trust_tier", "turn_link_id", "is_owner_record"],
+    ["content", "provenance_source", "trust_tier", "turn_link_id",
+     "is_owner_record", "delivered_text_origin"],
+    # `delivered_text_origin` defaults to model_output so every existing
+    # construction keeps its meaning: unless a producer says otherwise,
+    # the reply is Maez's own words.
+    defaults=("model_output",),
 )
 
 
@@ -253,22 +266,30 @@ def _read_repo_green_receipt() -> tuple[bool, str]:
     )
 
 
-def decide_turn_storage(*, source, text, reply, web_grounded, hygiene_enabled):
+def decide_turn_storage(*, source, text, reply, web_grounded, hygiene_enabled,
+                        delivered_text_origin="model_output"):
     """Decide how to persist a finished Telegram turn.
 
     Web-grounded turns (flag on) split into two linked records so Maez's reply is
     stored untrusted under self_web_claim WITHOUT the owner's words inheriting that
     downgrade — and WITHOUT writing the old combined record (no duplicate). All other
     cases keep the single combined lived record."""
+    # 2026-08-30: the delivered text is stored verbatim either way — what
+    # the owner saw is history and is never rewritten. What travels with
+    # it now is WHO produced it, so dialogue rendering can stop
+    # attributing substrate output to Maez.
     if hygiene_enabled and web_grounded:
         import uuid as _uuid
         link = _uuid.uuid4().hex
         return [
-            StoreSpec(f"the owner ({source}): {text}", "user_utterance", "lived", link, True),
-            StoreSpec(f"Maez: {reply}", "self_web_claim", "untrusted", link, False),
+            StoreSpec(f"the owner ({source}): {text}", "user_utterance", "lived",
+                      link, True, "model_output"),
+            StoreSpec(f"Maez: {reply}", "self_web_claim", "untrusted", link,
+                      False, delivered_text_origin),
         ]
     return [
-        StoreSpec(f"the owner ({source}): {text}\nMaez: {reply}", "user_utterance", "lived", None, True),
+        StoreSpec(f"the owner ({source}): {text}\nMaez: {reply}",
+                  "user_utterance", "lived", None, True, delivered_text_origin),
     ]
 
 
@@ -8687,6 +8708,14 @@ class MaezDaemon:
         # that exists for exactly this — focused cognition, "a small
         # bounded working set ... instead of the full daemon megaprompt".
         # This is a capacity fact, not an intent judgement.
+        # 2026-08-30 authorship provenance, fail-safe. The default is
+        # UNKNOWN, not model_output: absence of provenance is not
+        # evidence that Maez authored something. `model_output` is
+        # stamped only where a successful model-produced reply actually
+        # becomes the delivered text, so an untyped branch renders as an
+        # authorship-unknown delivery event — a visible failure rather
+        # than silent autobiography.
+        _delivered_text_origin = _DELIVERED_UNKNOWN
         _budget_initial = None
         _capacity_overflow = False
         _budget_reason = "not_measured"
@@ -9064,6 +9093,11 @@ class MaezDaemon:
             _reply_path = ReplyPath.SELF_STATUS
         elif _protected_refusal_followup_reply is not None:
             reply = _protected_refusal_followup_reply
+            # Canned substrate text. Its first-person wording does not
+            # make it Maez's: the substrate wrote this sentence, and the
+            # owner-reply seam must record that rather than persisting it
+            # as something Maez said.
+            _delivered_text_origin = _DELIVERED_CANNED_REPLY
             _reply_path = ReplyPath.SELF_STATUS
         elif _casual_presence_status_reply is not None:
             reply = _casual_presence_status_reply
@@ -9091,6 +9125,14 @@ class MaezDaemon:
                 surface=source,
             )
             reply = _hr.reply
+            # `mode` is the producer's own account of which branch ran —
+            # deterministic substrate text vs a model-generated answer.
+            # Do not infer this later from the sentence.
+            _delivered_text_origin = (
+                _DELIVERED_CANNED_REPLY
+                if getattr(_hr, "mode", "") == "deterministic_fallback"
+                else _DELIVERED_MODEL_OUTPUT
+            )
             # Dedicated witness log: empty turns may have neither transcript nor
             # evidence directive, so the normal prompt-shape seam can be silent.
             logger.info(
@@ -9154,6 +9196,7 @@ class MaezDaemon:
                     _photo_reply = ""
                 if _photo_reply:
                     reply = _photo_reply
+                    _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _focused_used = True
                     _reply_path = ReplyPath.FOCUSED
                     logger.info(
@@ -9341,6 +9384,7 @@ class MaezDaemon:
                         )
                         if _focused_reply:
                             reply = _focused_reply
+                            _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                             _focused_used = True
                             _focused_answer_used = True
                             _hn_holder["final_reply_path"] = "focused"
@@ -9424,6 +9468,7 @@ class MaezDaemon:
                             options={"temperature": 0.7, "num_predict": 4096},
                         )
                     reply = (response.message.content or "").strip() or "(no response)"
+                    _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _reply_path = ReplyPath.LEGACY
                     if _focused_candidate and (transcript_context or evidence_directive):
                         _log_daemon_system_part_shape(
@@ -9449,6 +9494,11 @@ class MaezDaemon:
                         _classified_error = _classify_backend_error(e)
                         _emit_backend_error(_classified_error, surface="telegram_chat")
                         reply = owner_visible_message(_classified_error)
+                        # 2026-08-30: the substrate is speaking now, not
+                        # Maez. Declare it here, where it is known, so
+                        # persistence and dialogue rendering never have
+                        # to infer it from the sentence later.
+                        _delivered_text_origin = _DELIVERED_SUBSTRATE_FALLBACK
                         logger.error(
                             "telegram chat synthesis failed (%s): %s",
                             _classified_error.error_class.value,
@@ -9457,6 +9507,7 @@ class MaezDaemon:
                     except Exception:
                         logger.exception("telegram chat synthesis failed")
                         reply = "I hit a local brain error while answering. Try me again in a moment."
+                        _delivered_text_origin = _DELIVERED_SUBSTRATE_FALLBACK
 
         # 2026-04-23 Commit 7b: strip tool-call JSON leaks from the raw
         # model output BEFORE audit and BEFORE store. Models occasionally
@@ -9689,6 +9740,7 @@ class MaezDaemon:
         try:
             from core.safety.audited_output import audit_assistant_text
 
+            _owner_audit_outcome: dict = {}
             reply = audit_assistant_text(
                 reply,
                 surface=source,
@@ -9701,7 +9753,13 @@ class MaezDaemon:
                     if _reply_path is ReplyPath.SELF_STATUS
                     else None
                 ),
+                outcome=_owner_audit_outcome,
             )
+            # A whole-reply guard substitution is also substrate-authored.
+            # Same invariant, same vocabulary — not a competing definition
+            # of authorship.
+            if _owner_audit_outcome.get("mode") == "guard_substitution":
+                _delivered_text_origin = _DELIVERED_GUARD_REPLACEMENT
             _grounding_shadow_post_audit_ready = True
             try:
                 _trace.audit = AuditInfo(
@@ -10157,6 +10215,7 @@ class MaezDaemon:
             reply=reply,
             web_grounded=_web_grounded,
             hygiene_enabled=_self_claim_hygiene,
+            delivered_text_origin=_delivered_text_origin,
         )
         _m1_raw_memory_id = None
         _reply_memory_id = None
@@ -10168,6 +10227,7 @@ class MaezDaemon:
                 turn_link_id=_spec.turn_link_id,
                 origin_surface=source,
                 chat_id=chat_id,
+                delivered_text_origin=_spec.delivered_text_origin,
             )
             if _spec.is_owner_record:
                 _m1_raw_memory_id = _stored_id
@@ -10237,6 +10297,17 @@ class MaezDaemon:
                 _trace.tool_calls = []
             _final_hash = _trace_hash_text(reply)
             _trace.final_text_hash = _final_hash
+            try:
+                logger.info(
+                    "delivered_text_origin surface=%s origin=%s "
+                    "model_draft_available=%s delivered_chars=%d",
+                    source,
+                    _delivered_text_origin,
+                    _delivered_text_origin == _DELIVERED_MODEL_OUTPUT,
+                    len(reply or ""),
+                )
+            except Exception:
+                logger.debug("delivered origin receipt skipped", exc_info=True)
             _trace.final_text_excerpt = (reply or "")[:500]
             # Owner-bridge /message: the reply is sent (returned to
             # caller for surface delivery) and stored (via

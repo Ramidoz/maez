@@ -1613,7 +1613,8 @@ class MemoryManager:
     def store_telegram(self, content: str, *,
                        provenance_source=None, trust_tier=None,
                        egress_origin_class=None, turn_link_id=None,
-                       origin_surface=None, chat_id=None) -> str:
+                       origin_surface=None, chat_id=None,
+                       delivered_text_origin=None) -> str:
         """Store a Telegram exchange in the raw archive.
 
         ``provenance_source`` / ``trust_tier`` are the Step 5x.A
@@ -1629,6 +1630,14 @@ class MemoryManager:
         provenance_extra = _provenance_metadata(
             provenance_source, trust_tier
         )
+        # 2026-08-30: WHO produced the delivered text. Additive and
+        # optional — rows without it are legacy and read as Maez's own
+        # words, which is the safe default. The delivered text itself is
+        # stored verbatim; only the attribution travels alongside it.
+        # See core.cognition.delivered_origin.
+        if delivered_text_origin:
+            provenance_extra = dict(provenance_extra or {})
+            provenance_extra["delivered_text_origin"] = str(delivered_text_origin)
         egress_origin_extra = _egress_origin_metadata(egress_origin_class)
         if not content:
             return ""
