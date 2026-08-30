@@ -85,6 +85,7 @@ def audit_assistant_text(
     in_tool_continuation: Optional[bool] = None,
     evidence_envelope: Optional[dict] = None,
     semantic_self_claim_skip_reason: Optional[str] = None,
+    outcome: Optional[dict] = None,
 ) -> str:
     """Return the audited form of an assistant reply.
 
@@ -105,6 +106,12 @@ def audit_assistant_text(
         in_tool_continuation: override. If None (default), derived from
             `bool(transcript.strip())`. Set explicitly only if a caller
             has a non-transcript reason to skip the audit (rare).
+        outcome: optional dict, populated in place with content-light
+            audit metadata (`mode`, `rewritten`, `flag_count`) for callers
+            that must react to HOW the audit ran, not just to its text.
+            Added 2026-08-30 for the proactive mouth. Purely additive:
+            the return value, the audit itself, and every existing caller
+            are unaffected, and passing None (the default) is a no-op.
         semantic_self_claim_skip_reason: content-free reason to skip only
             the semantic self-claim judge after canary/output-command guards.
             Use for deterministic substrate status replies that report runtime
@@ -180,6 +187,9 @@ def audit_assistant_text(
             # claims. Sending them through the semantic self-claim judge can
             # erase the refusal wording and make the safety boundary less
             # legible while adding no grounding value.
+            if outcome is not None:
+                outcome.update({"mode": "guard_substitution",
+                                "rewritten": True, "flag_count": 0})
             return _strip_backstage_labels(text)
         logger.info(
             "final_text_origin surface=%s origin=model_output "
@@ -254,11 +264,22 @@ def audit_assistant_text(
             "text; fix-forward only): %s",
             surface, exc,
         )
+        if outcome is not None:
+            outcome.update({"mode": "audit_error", "rewritten": False,
+                            "flag_count": 0})
         return _strip_backstage_labels(text)
 
     # AuditResult.text is the rewritten form when rewritten=True, else
     # the original text. Either way, returning result.text honors the
     # invariant — stored output == final audited output.
+    if outcome is not None:
+        outcome.update(
+            {
+                "mode": str(getattr(result, "mode", "noop") or "noop"),
+                "rewritten": bool(getattr(result, "rewritten", False)),
+                "flag_count": len(getattr(result, "flags", ()) or ()),
+            }
+        )
     _buffer_audit_flags(getattr(result, "flags", ()) or ())
     # Grounding-shadow entailment now runs at the focused-cognition seam where
     # the cited [E#] working-set labels exist; this audit helper only sees the

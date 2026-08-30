@@ -270,7 +270,7 @@ class PostAuditOutboundTests(unittest.TestCase):
 
 
 def _run_opinion(*, draft="a genuinely novel observation", audited=None,
-                 window_refused=False):
+                 window_refused=False, audit_mode="noop"):
     """Drive the real `_check_proactive_opinion` with stubbed dependencies.
 
     Stubs only the collaborators (memory, LLM, audit, telegram); the
@@ -317,10 +317,19 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
     import core.llm_client as llm_client
     import core.safety.audited_output as audited_output
 
+    def _fake_audit(text, **kw):
+        # Mirror the real out-parameter contract so the producer sees the
+        # same shape production gives it.
+        sink = kw.get("outcome")
+        if sink is not None:
+            sink.update({"mode": audit_mode, "rewritten": audited != text,
+                         "flag_count": 0})
+        return audited
+
     real_chat = llm_client.chat
     real_audit = audited_output.audit_assistant_text
     llm_client.chat = lambda **kw: _Resp()
-    audited_output.audit_assistant_text = lambda text, **kw: audited
+    audited_output.audit_assistant_text = _fake_audit
     try:
         daemon._check_proactive_opinion()
     finally:
@@ -329,6 +338,114 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
         logger.removeHandler(handler)
         logger.setLevel(prior_level)
     return sent, stream.getvalue()
+
+
+class JudgeUnavailableProactiveContractTests(unittest.TestCase):
+    """Owner ruling, 2026-08-30. The proactive mouth is unsolicited, so a
+    degraded audit fails CLOSED at the speech boundary — while cognition,
+    the candidate, and the degraded-audit record all continue."""
+
+    def test_judge_unavailable_produces_no_proactive_send(self):
+        sent, log = _run_opinion(
+            draft="The replication unit has been down since 00:12.",
+            audited="The replication unit has been down since 00:12.",
+            audit_mode="judge_unavailable",
+        )
+        self.assertEqual(sent, [], "proactive envelope sent with audit disabled")
+        self.assertIn("reason=judge_unavailable", log)
+        self.assertIn("sent=false", log)
+
+    def test_candidate_and_audit_events_remain_observable(self):
+        """Silence must stay causally legible: the candidate was formed,
+        the audit ran degraded, and the send was suppressed — all visible
+        under one correlation id."""
+        _sent, log = _run_opinion(
+            draft="Something genuinely worth saying.",
+            audited="Something genuinely worth saying.",
+            audit_mode="judge_unavailable",
+        )
+        self.assertIn("stage=candidate", log)
+        self.assertIn("decision=speak", log)
+        self.assertIn("stage=audit", log)
+        self.assertIn("mode=judge_unavailable", log)
+        self.assertIn("stage=send", log)
+        ids = {
+            line.split("id=")[1].split()[0]
+            for line in log.splitlines()
+            if "proactive_opinion id=" in line
+        }
+        self.assertEqual(len(ids), 1)
+
+    def test_healthy_judge_still_sends(self):
+        """The gate is scoped to the degraded mode, not to speech itself."""
+        sent, _log = _run_opinion(
+            draft="A real and novel observation.",
+            audited="A real and novel observation.",
+            audit_mode="noop",
+        )
+        self.assertEqual(len(sent), 1)
+
+    def test_general_fail_open_contract_is_unchanged(self):
+        """An ordinary owner-facing turn under the SAME degradation must
+        behave exactly as before: text returned, nothing suppressed."""
+        import core.safety.audited_output as audited_output
+        import core.safety.self_claim_audit as sca
+
+        original = "The disk has been flat at 65.6% for a week."
+
+        class _Result:
+            text = original
+            rewritten = False
+            mode = "judge_unavailable"
+            flags = ()
+
+        real = sca.audit
+        sca.audit = lambda text, **kw: _Result()
+        try:
+            # No outcome dict — the historical call shape.
+            plain = audited_output.audit_assistant_text(
+                original, surface="telegram_surface"
+            )
+            # With one — additive only, same return value.
+            sink = {}
+            withsink = audited_output.audit_assistant_text(
+                original, surface="telegram_surface", outcome=sink
+            )
+        finally:
+            sca.audit = real
+
+        self.assertEqual(plain, original, "owner reply path altered")
+        self.assertEqual(withsink, original)
+        self.assertEqual(sink["mode"], "judge_unavailable")
+
+    def test_gate_is_scoped_to_the_proactive_producer_only(self):
+        """Structural: the suppression lives inside
+        `_check_proactive_opinion` and nowhere else, so owner replies,
+        cards/receipts, other Telegram surfaces and private thoughts are
+        untouched."""
+        import inspect
+
+        from daemon import maez_daemon
+
+        source = inspect.getsource(maez_daemon)
+        self.assertEqual(source.count("reason=judge_unavailable"), 1)
+        producer = inspect.getsource(
+            maez_daemon.MaezDaemon._check_proactive_opinion
+        )
+        self.assertIn("reason=judge_unavailable", producer)
+        notice = inspect.getsource(maez_daemon.MaezDaemon._send_telegram_notice)
+        self.assertNotIn("judge_unavailable", notice)
+
+    def test_no_retry_queue_added(self):
+        import inspect
+
+        from daemon import maez_daemon
+
+        producer = inspect.getsource(
+            maez_daemon.MaezDaemon._check_proactive_opinion
+        )
+        for forbidden in ("retry_queue", "requeue", "_pending_opinion", "deferred_send"):
+            self.assertNotIn(forbidden, producer)
 
 
 class UntouchedSurfacesTests(unittest.TestCase):

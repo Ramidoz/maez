@@ -5684,6 +5684,7 @@ class MaezDaemon:
             result = self._strip_temporal_phrases(result)
             _pre_audit = result
 
+            _audit_outcome: dict = {}
             try:
                 from core.safety.audited_output import audit_assistant_text
 
@@ -5693,9 +5694,11 @@ class MaezDaemon:
                     signals_present=proactive_signals_present,
                     signals_absent=proactive_signals_absent,
                     evidence_envelope=_evidence_envelope,
+                    outcome=_audit_outcome,
                 )
             except Exception as _aud_exc:
                 logger.warning("proactive audit fail-open: %s", _aud_exc)
+
 
             # 2026-08-30. The decision to speak was made about the
             # candidate above. If the audit deleted every sentence and
@@ -5719,11 +5722,34 @@ class MaezDaemon:
             _rewritten = (result or "").strip() != (_pre_audit or "").strip()
             _survives = bool((result or "").strip()) and not _fully_substituted
             logger.info(
-                "proactive_opinion id=%s cycle=%s stage=audit rewritten=%s "
-                "full_substitution=%s final_chars=%d survives=%s",
-                opinion_id, self.cycle_count, _rewritten,
+                "proactive_opinion id=%s cycle=%s stage=audit mode=%s "
+                "rewritten=%s full_substitution=%s final_chars=%d survives=%s",
+                opinion_id, self.cycle_count,
+                _audit_outcome.get("mode", "unknown"), _rewritten,
                 _fully_substituted, len(result or ""), _survives,
             )
+            # 2026-08-30 owner ruling — daemon_proactive judge-unavailable
+            # contract. `self_claim_audit` is fail-open by design and stays
+            # that way: an unavailable judge yields zero flags, and every
+            # other surface is unchanged. That general contract was written
+            # for text the owner asked for. This producer is different — it
+            # is an UNSOLICITED owner-facing opinion mouth, and on 2026-08-30
+            # five of its eight sends went out with the audit disabled.
+            #
+            # For this producer only, fail closed at the SPEECH boundary,
+            # not at cognition: the candidate may exist internally, the
+            # degraded-audit consequence row and tracing are still written,
+            # and nothing crosses the mouth. No retry queue — a later
+            # proactive cycle decides independently whether there is still
+            # something worth saying.
+            if _audit_outcome.get("mode") == "judge_unavailable":
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=send "
+                    "outcome=suppressed reason=judge_unavailable "
+                    "candidate_chars=%d sent=false",
+                    opinion_id, self.cycle_count, len(result or ""),
+                )
+                return
             if not _survives:
                 # Record the internal event; say nothing outward.
                 logger.info(
