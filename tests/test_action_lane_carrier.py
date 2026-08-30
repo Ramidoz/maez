@@ -19,14 +19,32 @@ _OFF = {"MAEZ_ACTION_LANE_ENABLED": "", "MAEZ_ACTION_LANE_SHADOW": ""}
 
 class CarrierTests(unittest.TestCase):
     def test_derivation_truth_table(self):
-        # RED 1: explicit intent + flag snapshot -> True; all else False.
+        """AMENDED 2026-08-29: routing no longer consults action_intent.
+
+        The original table was `intent == "explicit_request" AND snapshot`,
+        i.e. a classifier verdict gated whether cognition could see its own
+        limbs. Both classifiers built for that job were falsified on real
+        owner language — syntactic_v1 scored 0/8 true positives across every
+        real owner turn ever measured, and semantic_v1 fired on 22-25% of
+        conversational language against a 17% true rate.
+
+        Replayed through the real planner with the real manifest, the
+        resident brain chose a tool on 1.2% of clear conversational turns
+        while hearing 100% of capability requests. So the verdict term is
+        gone and `action_intent` is telemetry only.
+
+        The flag remains the sole routing term, so flag-off is still
+        byte-identical to the pre-Phase-2 path.
+        """
         for intent in _ACTION_INTENTS:
             for snap in (True, False):
                 r = _DispatcherPathResult(
                     action_intent=intent, action_lane_enabled_snapshot=snap
                 )
-                expected = intent == "explicit_request" and snap
-                self.assertEqual(r.should_run_jarvis, expected)
+                self.assertEqual(
+                    r.should_run_jarvis, snap,
+                    f"intent {intent!r} changed routing; only the flag may",
+                )
 
     def test_disagreement_is_structurally_impossible(self):
         # No constructor path can set should_run_jarvis independently.

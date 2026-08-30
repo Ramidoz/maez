@@ -196,10 +196,33 @@ class _DispatcherPathResult:
 
     @property
     def should_run_jarvis(self) -> bool:
-        return (
-            self.action_intent == "explicit_request"
-            and self.action_lane_enabled_snapshot
-        )
+        """Whether this turn continues into tool-visible cognition.
+
+        TOOL-VISIBLE COGNITION (2026-08-29). This used to AND the flag with
+        a classifier verdict — `action_intent == "explicit_request"` — so a
+        pre-gate decided whether cognition was even allowed to see its own
+        limbs. Both classifiers built for that job were falsified against
+        real owner language:
+
+          syntactic_v1  0/8 true positives on every real owner turn ever
+                        measured; 14.7% recall on the labelled corpus.
+          semantic_v1   fired on 22-25% of conversational language where
+                        the true rate is 17% — roughly one false positive
+                        per true positive. RESEARCH FALSIFIED.
+
+        Replayed through the real planner with the real manifest, the
+        resident brain chose a tool on 1.2% of clear conversational turns
+        and heard 100% of capability requests (Qwen3.8). It discriminates
+        an order of magnitude better than either gate built to protect it.
+
+        So the verdict term is gone. `action_intent` survives as TELEMETRY
+        only and no longer routes anything. The brain decides whether a
+        limb is relevant; the substrate still decides whether it may move —
+        ActionEngine, cards and S7 are untouched downstream.
+
+        Flag-off remains byte-identical to the pre-Phase-2 path.
+        """
+        return self.action_lane_enabled_snapshot
 
 
 def make_dispatcher_result(
