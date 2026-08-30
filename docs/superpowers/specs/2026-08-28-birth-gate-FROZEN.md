@@ -168,3 +168,52 @@ would restore exactly the false confidence this repair removed.
 | §12.13 latch | retired stale gate |
 
 D1 remains a chosen developmental-viability gate, not an irreversibility blocker.
+
+---
+
+## AMENDMENT 2026-08-29 (second) — A6 CLOSED, brain promoted
+
+**A6 — CLOSED BIRTH INVARIANT.** All four defects repaired (`c543bce`) and the
+organ armed in production. Live witness, read from `/proc/<pid>/environ` rather
+than a shell:
+
+```
+maez.service              active, MainPID 2083445
+MAEZ_S1_PHASE_TRUTH=1     present in the live process
+MAEZ_ACTION_LANE_ENABLED  ABSENT
+resolve(memory/ledger.db) (gestation, uninitialized_empty)
+ledger.db                 0 bytes before and after
+```
+
+**Resident brain — Qwen3.8-27B UD-Q4_K_XL + native MTP n=3.** Promoted after a
+matched four-arm bakeoff on one binary (b9596/18ef86ec) with identical config
+and unique prompts: capability recall 100% vs 3.6's 75%, correct-tool 85% vs
+70%. The GGUF carries a real MTP head (`qwen35.nextn_predict_layers=1`,
+`blk.64.nextn.*`), so `draft-mtp` is native rather than a second draft model.
+sha256 `bee238bb…1372`.
+
+**Promotion lives in `llama-server.service.d/zz-b9596-cuda.conf`, not the base
+unit.** Two drop-ins each reset `ExecStart=`; the `zz-` one sorts last and wins.
+Editing the base unit changes nothing — the first promotion attempt silently ran
+Qwen3.6 and was only caught by checking the *resident model* rather than trusting
+`is-active`.
+
+**The 42/80 "empty completions" soak is INVALID — harness fault, not model.**
+Qwen3.8 is a reasoning model; the soak used raw HTTP without
+`enable_thinking:false`, so the budget filled with `reasoning_content` and never
+reached visible text. Production's client already sets `think=False`, which is
+why the cognition bakeoff was unaffected (0% malformed). Not grounds to reopen
+the promotion.
+
+### Hard technical birth state
+
+| item | state |
+|---|---|
+| **O1 creation manifest** | **OPEN — owner-only** |
+| A6 phase truth | **CLOSED INVARIANT** |
+| A2 activation half | CLOSED invariant |
+| A3 mouths | CLOSED invariant |
+| §12.13 latch | retired stale gate |
+
+**O1 is now the only open hard birth blocker**, and it is owner-only by
+construction.
