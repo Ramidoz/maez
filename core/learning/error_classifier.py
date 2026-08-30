@@ -136,6 +136,22 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "input is too long",
     "maximum number of tokens",
     "token limit",
+    # llama.cpp's own phrasing, observed live 2026-08-30 13:27:49:
+    #   "request (45208 tokens) exceeds the available context size
+    #    (40960 tokens), try increasing it"
+    # The bank had every vLLM/OpenAI variant and none of llama.cpp's, so
+    # a real overflow classified as `unknown`.
+    "exceeds the available context size",
+    "available context size",
+)
+
+# A deterministic 4xx from the local backend. Resending the identical
+# request cannot change the outcome, so it must never be marked
+# retryable — whatever the underlying reason turns out to be.
+_DETERMINISTIC_CLIENT_ERROR_PATTERNS = (
+    "non-200: 400",
+    "non-200: 413",
+    "non-200: 422",
 )
 
 _BACKEND_DOWN_PATTERNS = (
@@ -231,11 +247,21 @@ def classify(error: Exception) -> ClassifiedError:
             likely_structural=True,
         )
     if _any_in(msg, _CONTEXT_OVERFLOW_PATTERNS):
+        # 2026-08-30: NOT retryable. A context overflow is deterministic
+        # for an unchanged prompt — the identical request will be
+        # rejected identically. `should_compress_prompt` stays true: the
+        # answer is a smaller prompt, never a repeat of the same one.
         return ClassifiedError(
             error_class=ErrorClass.context_overflow,
             message=_short_message(error),
-            retryable=True,
+            retryable=False,
             should_compress_prompt=True,
+        )
+    if _any_in(msg, _DETERMINISTIC_CLIENT_ERROR_PATTERNS):
+        return ClassifiedError(
+            error_class=ErrorClass.unknown,
+            message=_short_message(error),
+            retryable=False,
         )
     if _any_in(msg, _MODEL_MISSING_PATTERNS):
         return ClassifiedError(

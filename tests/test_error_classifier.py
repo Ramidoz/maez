@@ -68,7 +68,11 @@ class ClassifyContext(unittest.TestCase):
     def test_max_model_len(self):
         r = classify(Exception("prompt exceeds the max_model_len of 32768"))
         self.assertEqual(r.error_class, ErrorClass.context_overflow)
-        self.assertTrue(r.retryable)
+        # 2026-08-30 contract change: a context overflow is DETERMINISTIC
+        # for an unchanged prompt, so it is no longer retryable. Resending
+        # the identical request is rejected identically; the answer is a
+        # smaller prompt, which `should_compress_prompt` still signals.
+        self.assertFalse(r.retryable)
         self.assertTrue(r.should_compress_prompt)
 
     def test_llama_cpp_slot_context(self):

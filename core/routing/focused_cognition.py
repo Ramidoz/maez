@@ -1905,6 +1905,29 @@ def focused_synthesize(
             0,
             len(system or ""),
         )
+    # 2026-08-30. The bounded path is the fallback for an oversized
+    # legacy composite, so it must verify its own fit rather than assume
+    # it. If even this does not fit, fail explicitly — arbitrary chopping
+    # would silently drop owner text, recent dialogue or body evidence,
+    # and none of those are safe to lose without saying so.
+    try:
+        from core.routing import prompt_budget as _prompt_budget
+
+        _verdict = _prompt_budget.evaluate(messages)
+        logger.info(
+            "focused_prompt_budget surface=%s prompt_tokens=%d available=%d "
+            "context_limit=%d exceeded=%s measured_by=%s",
+            surface,
+            _verdict.prompt_tokens,
+            _verdict.available,
+            _verdict.context_limit,
+            _verdict.exceeded,
+            _verdict.measured_by,
+        )
+        if _verdict.exceeded:
+            raise _prompt_budget.PromptTooLargeError(_verdict, path="focused")
+    except ImportError:
+        logger.debug("focused prompt budget unavailable", exc_info=True)
     _t1 = _time.monotonic()
     response = chat_fn(
         model=model,

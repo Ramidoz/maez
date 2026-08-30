@@ -35,6 +35,11 @@ class ReplyDecisionSignals:
     honest_empty_candidate: bool = False
     focused_candidate: bool = False
     date_addressed: bool = False
+    # 2026-08-30. True when the composed legacy prompt does not fit the
+    # model's context window. This is a CAPACITY fact measured against
+    # the running server — not an intent signal, and never derived from
+    # the falsified semantic action classifier.
+    capacity_overflow: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,6 +85,16 @@ def resolve_reply_mode(signals: ReplyDecisionSignals) -> ReplyDecision:
         return ReplyDecision(ReplyMode.TOOL, _CALL_PURPOSE[ReplyMode.TOOL])
     if signals.echo_reply:
         return ReplyDecision(ReplyMode.ECHO, _CALL_PURPOSE[ReplyMode.ECHO])
+    # Capacity outranks the ordinary FOCUSED/LEGACY choice: a legacy
+    # composite that cannot fit the window is not a viable reply at all.
+    # It sits BELOW the deterministic short-reply modes above, which
+    # never approach the limit and must keep their exact behaviour.
+    if signals.capacity_overflow:
+        return ReplyDecision(
+            ReplyMode.FOCUSED,
+            _CALL_PURPOSE[ReplyMode.FOCUSED],
+            skip_reason="capacity_overflow",
+        )
     if signals.focused_candidate:
         return ReplyDecision(ReplyMode.FOCUSED, _CALL_PURPOSE[ReplyMode.FOCUSED])
     if signals.honest_empty_candidate and not signals.date_addressed:

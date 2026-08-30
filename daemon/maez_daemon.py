@@ -8676,6 +8676,58 @@ class MaezDaemon:
             _hn_holder["fail_safe_legacy"] = bool(_hn_state.fail_safe_legacy)
         except Exception:
             pass
+        # 2026-08-30 capacity boundary. The legacy composite is measured
+        # against the RUNNING server's context window before it is
+        # submitted. On 13:27:46 a 45,208-token composite met a
+        # 40,960-token slot and llama-server answered HTTP 400; the owner
+        # got "I hit a local brain error while answering."
+        #
+        # Nothing is trimmed here and n_ctx is never raised. If the
+        # composite does not fit, the reply routes to the bounded path
+        # that exists for exactly this — focused cognition, "a small
+        # bounded working set ... instead of the full daemon megaprompt".
+        # This is a capacity fact, not an intent judgement.
+        _budget_initial = None
+        _capacity_overflow = False
+        _budget_reason = "not_measured"
+        try:
+            from core.routing import prompt_budget as _prompt_budget
+
+            _budget_initial, _capacity_overflow, _budget_reason = (
+                _prompt_budget.evaluate_fail_safe(messages)
+            )
+            if _capacity_overflow and _budget_initial is None:
+                logger.warning(
+                    "owner_reply_budget surface=%s measurement=failed "
+                    "-> bounded path forced (unknown capacity is never "
+                    "'fits')",
+                    source,
+                )
+            elif _capacity_overflow:
+                logger.warning(
+                    "owner_reply_budget_exceeded surface=%s prompt_tokens=%d "
+                    "available=%d context_limit=%d overflow=%d measured_by=%s "
+                    "-> routing to bounded focused path",
+                    source,
+                    _budget_initial.prompt_tokens,
+                    _budget_initial.available,
+                    _budget_initial.context_limit,
+                    _budget_initial.overflow_tokens,
+                    _budget_initial.measured_by,
+                )
+        except Exception:
+            # Even a failure to REACH the guard must fail safe. Falling
+            # through with _capacity_overflow=False would submit the
+            # unchecked legacy composite — the exact behaviour that
+            # produced the 45,208-token HTTP 400.
+            logger.warning(
+                "owner_reply_budget surface=%s measurement=unavailable "
+                "-> bounded path forced", source, exc_info=True,
+            )
+            _budget_initial = None
+            _capacity_overflow = True
+            _budget_reason = "measurement_unavailable"
+
         _reply_decision = resolve_reply_mode(
             ReplyDecisionSignals(
                 authoritative_tool_reply=bool(authoritative_tool_reply),
@@ -8683,8 +8735,22 @@ class MaezDaemon:
                 honest_empty_candidate=bool(_honest_empty_candidate),
                 focused_candidate=bool(_focused_candidate),
                 date_addressed=bool(_date_addressed_turn),
+                capacity_overflow=_capacity_overflow,
             )
         )
+        if _budget_initial is not None:
+            try:
+                _prompt_budget.log_composition(
+                    surface=source,
+                    initial_path="legacy",
+                    initial=_budget_initial,
+                    final_path=getattr(
+                        _reply_decision.mode, "value", str(_reply_decision.mode)
+                    ),
+                    final=None,
+                )
+            except Exception:
+                logger.debug("budget composition receipt skipped", exc_info=True)
         _hn_holder["mode_hint"] = getattr(_reply_decision.mode, "value", str(_reply_decision.mode))
         _legacy_call_purpose = _reply_decision.call_purpose
         if (
