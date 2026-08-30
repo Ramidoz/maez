@@ -1,0 +1,362 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE for full text.
+"""Regressions for the two proactive-opinion defects of 2026-08-30.
+
+DEFECT 1 — `raw.get(limit=20)` has no ordering and returned the twenty
+OLDEST rows of a 44,174-row archive: April disk snapshots already tagged
+`historical_artifact`, every one quoting 65.6%.
+
+DEFECT 2 — the decision to speak was made about a model candidate, but
+the text actually sent could be the audit's whole-reply substitution.
+Twice that day the owner received "I'm not sure about that right now."
+with no one having decided to say it.
+"""
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from core.cognition.recent_observations import (
+    REFUSED_NONMONOTONIC,
+    recent_observation_window,
+    render_observation_window,
+    window_receipt,
+)
+from core.safety.self_claim_audit import is_all_flagged_fallback
+
+NOW = datetime(2026, 8, 30, 12, 0, 0, tzinfo=timezone.utc)
+APRIL = datetime(2026, 4, 6, 22, 58, 0, tzinfo=timezone.utc)
+
+APRIL_TEXT = (
+    "It is Monday evening, and Rohit appears to be engaged in active "
+    "development. The `/` partition is at 65.6% capacity, which is "
+    "approaching a level that may require cleanup soon."
+)
+
+
+class FakeCollection:
+    """Chroma-shaped collection whose get() honours limit/offset over an
+    explicit row order — so a test can put new rows anywhere in internal
+    id order and prove selection does not depend on it."""
+
+    def __init__(self, rows):
+        self._rows = list(rows)  # [(id, text, ts, integrity)]
+
+    def count(self):
+        return len(self._rows)
+
+    def get(self, limit=None, offset=0, include=None, **kwargs):
+        window = self._rows[offset : offset + limit] if limit else self._rows[offset:]
+        return {
+            "ids": [r[0] for r in window],
+            "documents": [r[1] for r in window],
+            "metadatas": [
+                {"timestamp": r[2].isoformat(), "integrity": r[3]} for r in window
+            ],
+        }
+
+
+def _april_cluster(n=20):
+    """The real cluster: 20 identical 65.6% rows, tagged historical."""
+    return [
+        (f"apr-{i}", APRIL_TEXT, APRIL + timedelta(minutes=i), "historical_artifact")
+        for i in range(n)
+    ]
+
+
+def _filler(n, start):
+    return [
+        (f"fill-{i}", f"routine observation {i}", start + timedelta(minutes=i), "")
+        for i in range(n)
+    ]
+
+
+class TemporalWindowTests(unittest.TestCase):
+    def test_44k_history_plus_three_new_rows_surfaces_the_three_newest(self):
+        """The witness case. New rows sit at the END of internal id order
+        (append-only, as production writes them); selection must come from
+        recorded time, and the three newest must be at the recent end."""
+        rows = _april_cluster() + _filler(44_000, APRIL + timedelta(days=1))
+        fresh = [
+            ("new-1", "fresh one", NOW - timedelta(minutes=3), ""),
+            ("new-2", "fresh two", NOW - timedelta(minutes=2), ""),
+            ("new-3", "fresh three", NOW - timedelta(minutes=1), ""),
+        ]
+        window, reason = recent_observation_window(
+            FakeCollection(rows + fresh), window_size=20
+        )
+
+        self.assertEqual(reason, "ok")
+        # Newest last, in true time order.
+        self.assertEqual(
+            [i.row_id for i in window.items[-3:]], ["new-1", "new-2", "new-3"]
+        )
+        self.assertEqual(window.newest.row_id, "new-3")
+
+    def test_new_rows_found_regardless_of_internal_id_position(self):
+        """Same three rows, now shuffled into arbitrary positions inside
+        the scanned pool. Internal order must not decide the outcome."""
+        fresh = [
+            ("new-1", "fresh one", NOW - timedelta(minutes=3), ""),
+            ("new-2", "fresh two", NOW - timedelta(minutes=2), ""),
+            ("new-3", "fresh three", NOW - timedelta(minutes=1), ""),
+        ]
+        tail = _filler(150, APRIL + timedelta(days=1))
+        # New rows interleaved BACKWARDS and mid-pool: newest first,
+        # oldest last, nowhere near the end of internal order.
+        scrambled = [fresh[2]] + tail[:60] + [fresh[0]] + tail[60:] + [fresh[1]]
+        rows = _april_cluster() + _filler(44_000, APRIL + timedelta(days=1)) + scrambled
+
+        window, reason = recent_observation_window(
+            FakeCollection(rows), window_size=20
+        )
+        self.assertEqual(reason, "ok")
+        self.assertEqual(
+            [i.row_id for i in window.items[-3:]], ["new-1", "new-2", "new-3"]
+        )
+
+    def test_april_65_6_cluster_cannot_become_the_current_window(self):
+        """The exact defect: the April cluster is first in internal order.
+        It must never again be selected as the recent window."""
+        rows = _april_cluster() + _filler(44_000, APRIL + timedelta(days=1))
+        window, reason = recent_observation_window(
+            FakeCollection(rows), window_size=20
+        )
+
+        self.assertEqual(reason, "ok")
+        self.assertNotIn("apr-0", window.row_ids)
+        for item in window.items:
+            self.assertNotEqual(item.timestamp.month, 4, "April row selected")
+            self.assertNotIn("65.6%", item.text)
+        self.assertEqual(
+            sum(1 for i in window.items if i.integrity == "historical_artifact"), 0
+        )
+
+    def test_history_is_retained_not_deleted(self):
+        """`historical_artifact` rows stay in the archive and may still be
+        selected when they genuinely are the newest — they are just
+        labelled, never dropped for being old."""
+        # The tagged rows here ARE the newest, so they are selected —
+        # proving age alone never disqualifies a row.
+        rows = _filler(300, APRIL) + [
+            (f"hist-{i}", APRIL_TEXT, NOW - timedelta(minutes=5 - i),
+             "historical_artifact")
+            for i in range(5)
+        ]
+        window, reason = recent_observation_window(
+            FakeCollection(rows), window_size=5
+        )
+        self.assertEqual(reason, "ok")
+        self.assertTrue(all(i.integrity == "historical_artifact" for i in window.items))
+        rendered = render_observation_window(window, now=NOW)
+        self.assertIn("[historical_artifact]", rendered)
+
+    def test_refuses_when_insertion_order_is_not_time_correlated(self):
+        """If the oldest-by-id rows are newer than the whole tail pool,
+        the offset assumption is broken. Refuse rather than mislabel."""
+        newest_at_head = [("head-new", "newest", NOW, "")]
+        rows = newest_at_head + _filler(44_000, APRIL)
+        window, reason = recent_observation_window(
+            FakeCollection(rows), window_size=20
+        )
+        self.assertIsNone(window)
+        self.assertEqual(reason, REFUSED_NONMONOTONIC)
+        self.assertEqual(window_receipt(window, reason)["window"], "refused")
+
+    def test_pool_boundary_is_a_known_limit_not_a_silent_one(self):
+        """Honest limit. Chroma cannot range-filter an ISO string
+        (`$gte` raises) and a full fetch of this archive fails outright
+        ("too many SQL variables"), so only a bounded tail pool is
+        scanned. A newer row buried in the UNSCANNED MIDDLE is therefore
+        not selected.
+
+        This test exists so that limit is recorded rather than assumed
+        away. The head probe covers the case where the archive's oldest
+        rows are newer than the tail; the middle is not covered, and the
+        cost of that is a stale-but-plausible window, never a mislabelled
+        historical one.
+        """
+        buried = ("buried-new", "newest but mid-archive", NOW, "")
+        rows = (
+            _filler(20_000, APRIL)
+            + [buried]
+            + _filler(20_000, APRIL + timedelta(days=40))
+        )
+        window, reason = recent_observation_window(
+            FakeCollection(rows), window_size=20
+        )
+        self.assertEqual(reason, "ok")
+        self.assertNotIn("buried-new", window.row_ids)
+        # What it must NOT do is present April as current.
+        for item in window.items:
+            self.assertNotEqual(item.timestamp.month, 4)
+
+    def test_rendered_window_carries_time_and_age(self):
+        rows = _filler(300, NOW - timedelta(hours=5))
+        window, _ = recent_observation_window(FakeCollection(rows), window_size=3)
+        rendered = render_observation_window(window, now=NOW)
+        self.assertIn("2026-08-30T", rendered)
+        self.assertRegex(rendered, r"\d+[smhd] ago")
+
+
+class PostAuditOutboundTests(unittest.TestCase):
+    """DEFECT 2: generating a candidate is not choosing a message."""
+
+    FALLBACK = "I'm not sure about that right now."
+
+    def test_full_substitution_is_detected_typed(self):
+        self.assertTrue(is_all_flagged_fallback(self.FALLBACK))
+        self.assertTrue(is_all_flagged_fallback(f"  {self.FALLBACK}  "))
+        self.assertFalse(is_all_flagged_fallback("The disk sat at 65.6% all week."))
+        self.assertFalse(is_all_flagged_fallback(""))
+
+    def test_full_audit_omission_produces_no_send(self):
+        sent, log = _run_opinion(audited=self.FALLBACK)
+        self.assertEqual(sent, [], "fallback was sent through the proactive mouth")
+        self.assertIn("outcome=suppressed", log)
+        self.assertIn("reason=full_audit_omission", log)
+        self.assertIn("sent=false", log)
+
+    def test_partial_rewrite_with_surviving_content_still_sends(self):
+        sent, log = _run_opinion(
+            draft="Two claims here. One is ungrounded.",
+            audited="Two claims here.",
+        )
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "Two claims here.")
+        self.assertIn("rewritten=True", log)
+        self.assertIn("outcome=sent", log)
+
+    def test_empty_after_audit_produces_no_send(self):
+        sent, log = _run_opinion(audited="   ")
+        self.assertEqual(sent, [])
+        self.assertIn("reason=empty_after_audit", log)
+
+    def test_model_returns_nothing_no_send_unchanged(self):
+        sent, log = _run_opinion(draft="NOTHING")
+        self.assertEqual(sent, [])
+        self.assertIn("decision=nothing", log)
+
+    def test_normal_novel_opinion_still_sends_owner_envelope(self):
+        sent, log = _run_opinion(
+            draft="Your replication unit has been failing since 00:12.",
+            audited="Your replication unit has been failing since 00:12.",
+        )
+        self.assertEqual(len(sent), 1)
+        text, source_ref = sent[0]
+        self.assertEqual(source_ref, "daemon:proactive_opinion")
+        self.assertIn("replication", text)
+        self.assertIn("outcome=sent", log)
+
+    def test_refused_window_aborts_before_any_llm_call(self):
+        sent, log = _run_opinion(window_refused=True)
+        self.assertEqual(sent, [])
+        self.assertIn("stage=abort", log)
+        self.assertIn(REFUSED_NONMONOTONIC, log)
+
+    def test_every_stage_shares_one_correlation_id(self):
+        _sent, log = _run_opinion(
+            draft="something worth saying here", audited="something worth saying here"
+        )
+        ids = {
+            line.split("id=")[1].split()[0]
+            for line in log.splitlines()
+            if "proactive_opinion id=" in line
+        }
+        self.assertEqual(len(ids), 1, f"expected one correlation id, got {ids}")
+        for stage in ("stage=window", "stage=candidate", "stage=audit", "stage=send"):
+            self.assertIn(stage, log)
+
+
+def _run_opinion(*, draft="a genuinely novel observation", audited=None,
+                 window_refused=False):
+    """Drive the real `_check_proactive_opinion` with stubbed dependencies.
+
+    Stubs only the collaborators (memory, LLM, audit, telegram); the
+    method under test is the production one.
+    """
+    import io
+    import logging
+    import types
+
+    from daemon import maez_daemon
+
+    audited = draft if audited is None else audited
+    sent: list[tuple[str, str]] = []
+
+    daemon = maez_daemon.MaezDaemon.__new__(maez_daemon.MaezDaemon)
+    daemon.cycle_count = 500
+    daemon._send_telegram_notice = lambda text, *, source_ref: sent.append(
+        (str(text), source_ref)
+    )
+    daemon._strip_temporal_phrases = lambda t: t
+    daemon._build_audit_evidence_envelope = lambda **kw: None
+    daemon.memory = types.SimpleNamespace(raw=None, store=lambda *a, **k: None)
+
+    if window_refused:
+        rows = [("head-new", "newest", NOW, "")] + _filler(500, APRIL)
+    else:
+        rows = _filler(500, NOW - timedelta(hours=3))
+    daemon.memory.raw = FakeCollection(rows)
+
+    class _Msg:
+        content = draft
+
+    class _Resp:
+        message = _Msg()
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("maez")
+    logger.addHandler(handler)
+    prior_level = logger.level
+    logger.setLevel(logging.INFO)
+
+    import core.llm_client as llm_client
+    import core.safety.audited_output as audited_output
+
+    real_chat = llm_client.chat
+    real_audit = audited_output.audit_assistant_text
+    llm_client.chat = lambda **kw: _Resp()
+    audited_output.audit_assistant_text = lambda text, **kw: audited
+    try:
+        daemon._check_proactive_opinion()
+    finally:
+        llm_client.chat = real_chat
+        audited_output.audit_assistant_text = real_audit
+        logger.removeHandler(handler)
+        logger.setLevel(prior_level)
+    return sent, stream.getvalue()
+
+
+class UntouchedSurfacesTests(unittest.TestCase):
+    def test_owner_reply_path_untouched(self):
+        """`_send_telegram_notice` and the v2 owner-reply flush are not
+        modified by this repair; only the proactive producer changed."""
+        import inspect
+
+        from daemon import maez_daemon
+
+        notice = inspect.getsource(maez_daemon.MaezDaemon._send_telegram_notice)
+        self.assertIn("owner_multispan_envelope", notice)
+        self.assertNotIn("is_all_flagged_fallback", notice)
+        self.assertNotIn("recent_observation_window", notice)
+
+    def test_no_authority_ledger_or_manifest_touched(self):
+        with open("core/cognition/recent_observations.py") as handle:
+            source = handle.read()
+        for forbidden in ("ledger", "creation_manifest", "s7", "S7", "pending_card"):
+            self.assertNotIn(forbidden, source)
+
+    def test_no_quiet_hours_dedup_or_topic_ban_added(self):
+        """Explicitly out of scope for this repair."""
+        with open("core/cognition/recent_observations.py") as handle:
+            source = handle.read().lower()
+        for forbidden in ("quiet_hour", "cooldown", "dedup", "topic_ban", "blocklist"):
+            self.assertNotIn(forbidden, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

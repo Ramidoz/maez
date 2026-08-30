@@ -5556,13 +5556,58 @@ class MaezDaemon:
         """
         try:
             window_size = 20
-            results = self.memory.raw.get(limit=window_size, include=["documents"])
-            thoughts = results.get("documents", [])
-            if len(thoughts) < 10:
+            # Correlation id for this proactive cycle. Everything below
+            # logs under it so a send (or a silence) can be reconstructed
+            # from local logs alone — the eight unsolicited messages of
+            # 2026-08-30 had no correlation handle at all.
+            import json as _json
+            import uuid as _uuid
+
+            opinion_id = _uuid.uuid4().hex[:16]
+            # Temporal window (2026-08-30). `raw.get(limit=N)` has no
+            # ordering and returned the twenty OLDEST rows of a 44k
+            # archive — April disk snapshots already tagged
+            # `historical_artifact`, all quoting 65.6%. Order by the
+            # authoritative recorded time instead, and refuse rather than
+            # mislabel when that ordering cannot be trusted.
+            from core.cognition.recent_observations import (
+                describe_window_span as _describe_span,
+                recent_observation_window as _recent_window,
+                render_observation_window as _render_window,
+                window_receipt as _window_receipt,
+            )
+
+            _window, _window_reason = _recent_window(
+                self.memory.raw, window_size=window_size
+            )
+            logger.info(
+                "proactive_opinion id=%s cycle=%s stage=window %s",
+                opinion_id,
+                self.cycle_count,
+                _json.dumps(_window_receipt(_window, _window_reason), sort_keys=True),
+            )
+            if _window is None:
+                # No trustworthy recency. Do not call any sample "recent".
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=abort "
+                    "reason=%s sent=false",
+                    opinion_id, self.cycle_count, _window_reason,
+                )
                 return
-            thoughts_text = "\n".join(thoughts[-window_size:])
+            if len(_window.items) < 10:
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=abort "
+                    "reason=window_too_small sent=false",
+                    opinion_id, self.cycle_count,
+                )
+                return
+            thoughts_text = _render_window(_window)
             prompt = (
-                f"You are reviewing your last 20 observations about the owner and his system.\n\n"
+                f"Below are {_describe_span(_window)}.\n"
+                f"Each entry is stamped with when it was recorded and how long "
+                f"ago that was. Some may be tagged as historical artifacts; "
+                f"those are history, not what is happening now. Do not "
+                f"describe an old entry as a current observation.\n\n"
                 f"{thoughts_text}\n\n"
                 f"Is there something genuinely worth telling the owner right now unprompted? "
                 f"Not a system alert. Not a calendar reminder. An actual insight or concern "
@@ -5615,17 +5660,29 @@ class MaezDaemon:
                     options={"temperature": 0.8, "num_predict": 100},
                 )
             result = (response.message.content or "").strip()
+            _candidate_chars = len(result)
             if not (
                 result
                 and result != "NOTHING"
                 and len(result) > 10
                 and "NOTHING" not in result.upper()
             ):
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=candidate "
+                    "origin=model draft_chars=%d decision=nothing sent=false",
+                    opinion_id, self.cycle_count, _candidate_chars,
+                )
                 return
+            logger.info(
+                "proactive_opinion id=%s cycle=%s stage=candidate "
+                "origin=model draft_chars=%d decision=speak",
+                opinion_id, self.cycle_count, _candidate_chars,
+            )
 
             # Temporal grounding: strip stale weekday phrases from
             # model output before sending to the owner.
             result = self._strip_temporal_phrases(result)
+            _pre_audit = result
 
             try:
                 from core.safety.audited_output import audit_assistant_text
@@ -5640,10 +5697,54 @@ class MaezDaemon:
             except Exception as _aud_exc:
                 logger.warning("proactive audit fail-open: %s", _aud_exc)
 
+            # 2026-08-30. The decision to speak was made about the
+            # candidate above. If the audit deleted every sentence and
+            # substituted its own, that candidate no longer exists — and
+            # the substitute is the audit's sentence, not something Maez
+            # chose to tell the owner. Sending it would put a first-person
+            # "I'm not sure about that right now." on the owner's phone at
+            # 06:14 with no one having decided to say it.
+            #
+            # Generating a candidate is not choosing a message. The final
+            # surviving text must itself satisfy the outbound contract.
+            try:
+                from core.safety.self_claim_audit import (
+                    is_all_flagged_fallback as _is_all_flagged,
+                )
+
+                _fully_substituted = _is_all_flagged(result)
+            except Exception:
+                logger.debug("proactive fallback probe failed", exc_info=True)
+                _fully_substituted = False
+            _rewritten = (result or "").strip() != (_pre_audit or "").strip()
+            _survives = bool((result or "").strip()) and not _fully_substituted
+            logger.info(
+                "proactive_opinion id=%s cycle=%s stage=audit rewritten=%s "
+                "full_substitution=%s final_chars=%d survives=%s",
+                opinion_id, self.cycle_count, _rewritten,
+                _fully_substituted, len(result or ""), _survives,
+            )
+            if not _survives:
+                # Record the internal event; say nothing outward.
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=send "
+                    "outcome=suppressed reason=%s sent=false",
+                    opinion_id, self.cycle_count,
+                    "full_audit_omission" if _fully_substituted else "empty_after_audit",
+                )
+                return
+
             # Send the audited text, not the raw generation.
             self._send_telegram_notice(
                 result,
                 source_ref="daemon:proactive_opinion",
+            )
+            logger.info(
+                "proactive_opinion id=%s cycle=%s stage=send outcome=sent "
+                "origin=%s final_chars=%d sent=true",
+                opinion_id, self.cycle_count,
+                "model_rewritten" if _rewritten else "model",
+                len(result),
             )
             logger.info("[OPINION] Unprompted: %s", result[:80])
 

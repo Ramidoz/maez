@@ -144,6 +144,23 @@ def accepts_provenance(value: str) -> bool:
 _REWRITE_SENTENCE = "I don't have a grounded answer for that part."
 _REWRITE_WHOLE = "I don't have a grounded answer for this right now."
 _ARS_ALL_FLAGGED_FALLBACK = "I'm not sure about that right now."
+def is_all_flagged_fallback(text: str | None) -> bool:
+    """True iff `text` IS the whole-reply fallback this module substitutes
+    when every sentence was flagged and deletion left nothing.
+
+    Exposed 2026-08-30 for the proactive mouth. When this returns True the
+    model's candidate no longer exists: what remains is the audit's own
+    sentence, not something Maez chose to say. A producer that decided to
+    speak based on the candidate must re-decide, because the thing it
+    decided about is gone.
+
+    Exact identity against a string this module writes — not a content
+    sniff, and not a policy change: the audit's own behaviour is
+    untouched.
+    """
+    return bool(text) and text.strip() == _ARS_ALL_FLAGGED_FALLBACK
+
+
 _OLD_REWRITE_SENTINEL_PATTERNS = (
     re.compile(
         r"\bi\s+(?:don'?t|do\s+not)\s+have\s+a\s+grounded\s+answer\s+for\s+that\s+part\s*[.!?]?",
