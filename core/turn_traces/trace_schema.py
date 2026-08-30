@@ -28,7 +28,7 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Any
 
@@ -64,9 +64,34 @@ class ToolCall:
     elapsed_ms: int = 0
     output_summary: str = ""
     error_summary: str = ""
+    # 2026-08-30. The producing organ's typed authority/execution state
+    # (`authority_decision`, `execution_started`, `execution_completed`,
+    # `result_status`, `failure_phase`, `failure_reason`). Optional: a
+    # producer that does not report it leaves this None, and legacy
+    # rows read back unchanged.
+    exec_state: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ToolCall":
+        """Build from a producer dict, ignoring keys this schema does not
+        model.
+
+        This exists because of a real incident: on 2026-08-30 a new
+        `exec_state` key was added to the producer dict, `ToolCall(**tc)`
+        raised `TypeError`, and the surrounding try/except discarded the
+        ENTIRE turn trace — every owner turn carrying a typed tool call
+        vanished from `logs/traces/` while looking healthy from outside.
+
+        A trace must never be lost because one field it did not expect
+        appeared. Unknown keys are dropped, not fatal.
+        """
+        if not isinstance(data, dict):
+            raise TypeError(f"ToolCall.from_dict expects a dict, got {type(data)!r}")
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
 
 
 @dataclass

@@ -10151,9 +10151,24 @@ class MaezDaemon:
         # equal hashes confirm; unequal hashes are a real signal for
         # the future deterministic harness. Never raises.
         try:
-            _trace.tool_calls = [
-                ToolCall(**tc) if isinstance(tc, dict) else tc for tc in (tool_calls or [])
-            ]
+            # 2026-08-30. Tool-call construction is isolated from trace
+            # emission. It used to sit in the same try as the write, so
+            # one unexpected producer key (`exec_state`) raised TypeError
+            # and the WHOLE row was skipped — owner turns silently stopped
+            # appearing in logs/traces/ while everything looked healthy.
+            # A malformed tool call may now cost its own detail; it may
+            # not cost the turn's trace.
+            try:
+                _trace.tool_calls = [
+                    ToolCall.from_dict(tc) if isinstance(tc, dict) else tc
+                    for tc in (tool_calls or [])
+                ]
+            except Exception as _tc_exc:
+                logger.warning(
+                    "trace tool_calls unusable (emitting trace without "
+                    "them): %s", _tc_exc,
+                )
+                _trace.tool_calls = []
             _final_hash = _trace_hash_text(reply)
             _trace.final_text_hash = _final_hash
             _trace.final_text_excerpt = (reply or "")[:500]
