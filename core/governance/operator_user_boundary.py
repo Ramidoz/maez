@@ -144,6 +144,14 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "convert_currency",
     "quote_stock",
     "read_file",
+    # 2026-08-30. The typed read-only runtime sense. Its safety is
+    # STRUCTURAL, not a property of being named here: a closed operation
+    # vocabulary, fixed-argv subprocesses with no shell, no lifecycle
+    # verb accepted or emitted, closed target vocabularies, and no write
+    # path of any kind. It is listed beside `read_file` because it is the
+    # same kind of thing — a bounded observation with no mutation
+    # reachable from it.
+    "runtime_observe",
     "search_files",
     "web_search",
     "fetch_url",

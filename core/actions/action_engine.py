@@ -327,6 +327,7 @@ ACTION_TIERS = {
     # Pure read-only tools — Lane 0 always.
     'web_search': 0, 'fetch_url': 0, 'convert_currency': 0, 'quote_stock': 0,
     'read_file': 0, 'search_files': 0, 'query_system': 0,
+    'runtime_observe': 0,
     'lookup_proposal': 0,
     # Self-development evidence gathering (D1 seam 2). Lane 0 because the
     # action MUTATES NOTHING — it reads repository material and may open an
@@ -655,6 +656,7 @@ class ActionEngine:
     # Writes and destructive actions still go through the full gate.
     _READ_ONLY_ACTIONS = frozenset({
         "read_file", "search_files", "web_search", "quote_stock",
+        "runtime_observe",
         "promote_to_core_memory",
         "update_baseline",
     })
@@ -1666,6 +1668,29 @@ class ActionEngine:
                 f"no readable content was returned."
             ) from e
         return content[:5000] + (f"\n... ({len(content)} chars total)" if len(content) > 5000 else "")
+
+    def runtime_observe(self, operation: str, target: str, reasoning: str,
+                        **options) -> ActionResult:
+        """Tier 0: read-only observation of this body's running state."""
+        params = {"operation": operation, "target": target}
+        params.update(options or {})
+        return self._execute_action("runtime_observe", params, reasoning, tier=0)
+
+    def _do_runtime_observe(self, operation: str = "", target: str = "",
+                            **options) -> str:
+        """Delegate to the typed organ.
+
+        Observation only: the organ runs fixed-argv subprocesses with no
+        shell, accepts no lifecycle verb, and validates every target
+        against a closed vocabulary before use. A sensor failure raises,
+        so it is reported as an observation about the sensor rather than
+        as "nothing happened".
+        """
+        from core.actions.runtime_observe import runtime_observe as _observe
+
+        options.pop("reason", None)
+        options.pop("reasoning", None)
+        return _observe(operation, target, **options)
 
     def search_files(self, pattern: str, directory: str, reasoning: str) -> ActionResult:
         """Tier 0: Find files matching pattern under /home/rohit."""

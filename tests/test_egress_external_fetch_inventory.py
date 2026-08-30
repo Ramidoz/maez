@@ -13,17 +13,23 @@ MIGRATED_HTTP_FILES = {
     "core/actions/action_engine.py",
 }
 DIRECT_CALLER_INVENTORY = {
-    ("gui.py", 195),
+    # Re-frozen 2026-08-30 after the runtime_observe organ and the
+    # preceding proprioception commits shifted line numbers in
+    # action_engine.py and maez_daemon.py. VERIFIED PURE LINE SHIFT:
+    # 14 entries before and after, every moved entry the same
+    # `from skills.web_search import ...` construct, zero callers
+    # added and zero removed.
     ("cli.py", 224),
     ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 1611),
-    ("daemon/maez_daemon.py", 7407),
-    ("daemon/maez_daemon.py", 7835),
-    ("daemon/maez_daemon.py", 7959),
-    ("daemon/maez_daemon.py", 8384),
-    ("daemon/maez_daemon.py", 10143),
-    ("daemon/maez_daemon.py", 10339),
-    ("daemon/maez_daemon.py", 11974),
+    ("core/actions/action_engine.py", 1765),
+    ("daemon/maez_daemon.py", 7638),
+    ("daemon/maez_daemon.py", 8066),
+    ("daemon/maez_daemon.py", 8190),
+    ("daemon/maez_daemon.py", 8615),
+    ("daemon/maez_daemon.py", 10565),
+    ("daemon/maez_daemon.py", 10761),
+    ("daemon/maez_daemon.py", 12396),
+    ("gui.py", 195),
     ("skills/telegram_voice.py", 54),
     ("skills/telegram_voice.py", 2962),
     ("skills/telegram_voice.py", 3016),

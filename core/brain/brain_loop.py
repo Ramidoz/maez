@@ -1800,6 +1800,28 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
    boundary for a bounded external consultation, which opens an owner
    approval card. It never spends anything on its own.
    Example: {"reason":"the owner asked whether one of my modules needs another test"}
+11. runtime_observe {"operation":"<one of below>","target":"<name or pid>","reason":"<why>"}
+   Look at your own running body. Read-only: it starts, stops and changes
+   nothing. Operations:
+     service_status        target: a service name. Returns unit state in
+                           BOTH systemd scopes, each labelled with the
+                           scope queried, plus MainPID, cgroup, start
+                           time, last exit status and restart count. A
+                           unit can read inactive in one scope while its
+                           process runs under the other.
+     process_status        target: a numeric pid (MainPID from
+                           service_status). Reads /proc directly for
+                           cmdline, executable, ppid, cgroup, start time
+                           and whether the pid is alive.
+     recent_service_events target: a service name. Bounded recent journal
+                           records, both scopes, newest last. Optional
+                           "limit".
+     local_health          target: a component name. One probe of a
+                           localhost endpoint this body owns; reports
+                           whether it answered at that instant.
+   It knows only services and components that are part of you; an unknown
+   target is refused and tells you what it does know.
+   Example: {"operation":"service_status","target":"maez","reason":"the owner asked what state I am in"}
 
 COVENANT (these refuse themselves — don't try):
 - No killing/stopping llama-server or maez.service (your own brain and heart).
@@ -2405,6 +2427,7 @@ def run_brain_loop(
         'lookup_proposal',
         # Self-development (D1 seam 2) — non-mutating evidence gathering.
         'self_dev.propose_tests',
+        'runtime_observe',
         # Legacy aliases — delegate to run_shell / write_any_file internally
         'run_readonly_command', 'run_safe_command',
         'write_file', 'append_to_file', 'git_commit',
