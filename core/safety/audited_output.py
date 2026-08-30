@@ -155,12 +155,37 @@ def audit_assistant_text(
             surface, exc,
         )
     else:
+        # D1 instrumentation (2026-08-30): the 22:06 witness could not
+        # establish, from any local record, whether the owner-facing text
+        # was Maez's output or a substrate replacement. State it here,
+        # where the decision is actually made.
+        try:
+            from core.safety.output_command_guard import (
+                full_substitution_category,
+            )
+
+            _full_category = full_substitution_category(text)
+        except Exception:  # pragma: no cover - best effort
+            _full_category = None
         if _scrubbed:
+            logger.info(
+                "final_text_origin surface=%s origin=substrate_replacement "
+                "scope=%s category=%s triggers=%r",
+                surface,
+                "whole_reply" if _full_category else "partial_scrub",
+                _full_category or "protected_command_scrub",
+                _scrubbed[:5],
+            )
             # Output-guard rewrites are code-generated refusals, not model
             # claims. Sending them through the semantic self-claim judge can
             # erase the refusal wording and make the safety boundary less
             # legible while adding no grounding value.
             return _strip_backstage_labels(text)
+        logger.info(
+            "final_text_origin surface=%s origin=model_output "
+            "scope=none category=none triggers=[]",
+            surface,
+        )
 
     # A transcript is often ordinary chat history, not tool stdout.
     # Callers with real tool output must pass in_tool_continuation=True

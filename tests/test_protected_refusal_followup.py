@@ -21,7 +21,7 @@ class ProtectedRefusalFollowupTests(unittest.TestCase):
 
         self.assertIsNotNone(reply)
         assert reply is not None
-        self.assertIn("private instructions", reply)
+        self.assertIn("safety guard inside me", reply)
         self.assertIn("ordinary words", reply)
         lowered = reply.lower()
         self.assertNotIn("trust covenant", lowered)

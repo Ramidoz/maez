@@ -1760,6 +1760,7 @@ def focused_synthesize(
     turn_kind: str | None = None,
     inner_continuity_block: str | None = None,
     screen_perception_block: str | None = None,
+    body_evidence: str | None = None,
 ) -> FocusedResult:
     import time as _time
 
@@ -1875,10 +1876,35 @@ def focused_synthesize(
             surface=surface,
             voice_card_text=voice_card_text,
         )
+    # D1 defect A (2026-08-30). The working set is assembled from
+    # dispatcher markers only, so the JARVIS transcript — the record of
+    # what this body actually attempted this turn — never became an
+    # evidence item and never reached this call. The substrate's own
+    # body packet is appended to the TAIL of the user message: last
+    # position, immediately before generation, and template-safe (a
+    # trailing system message is not reliably honoured, which is why
+    # `_consolidate_system_messages` exists on the legacy path).
+    #
+    # `working_set.owner_question` is not mutated — storage and the
+    # groundedness check keep reading the owner's real words.
+    _user_content = working_set.owner_question or ""
+    _body_evidence = (body_evidence or "").strip()
+    if _body_evidence:
+        _user_content = f"{_user_content}\n\n{_body_evidence}"
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": working_set.owner_question},
+        {"role": "user", "content": _user_content},
     ]
+    if _body_evidence:
+        logger.info(
+            "body_evidence_in_prompt path=focused surface=%s block_chars=%d "
+            "position=user_message_tail chars_after_block=%d "
+            "system_chars=%d",
+            surface,
+            len(_body_evidence),
+            0,
+            len(system or ""),
+        )
     _t1 = _time.monotonic()
     response = chat_fn(
         model=model,

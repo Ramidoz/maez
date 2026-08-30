@@ -101,6 +101,39 @@ _PROTECTED_TEXT_REFUSAL = (
 )
 
 
+# Typed substitution registry (2026-08-30, D1 defect B).
+#
+# When the guard replaces a reply it must be possible to say, later and
+# without guessing, "the substrate replaced this" rather than "Maez
+# declined". `_PROTECTED_TEXT_REFUSAL` is a WHOLE-REPLY substitution: the
+# model's draft is discarded and never stored, so downstream history can
+# identify it by exact string identity. The block/inline refusals are
+# PARTIAL scrubs — Maez authored the surrounding reply — and must never
+# be relabelled as a wholesale substrate intervention.
+SUBSTITUTION_PROTECTED_TEXT = "protected_text_marker"
+SUBSTITUTION_COMMAND_BLOCK = "protected_command_block"
+SUBSTITUTION_COMMAND_INLINE = "protected_command_inline"
+
+_FULL_SUBSTITUTION_TEXTS: dict[str, str] = {}
+
+
+def full_substitution_category(text: str | None) -> str | None:
+    """Return the trigger category iff `text` IS, in whole, a substrate
+    substitution — i.e. the owner never saw any model-authored words.
+
+    Exact identity, not a content sniff: the string being matched is one
+    this module wrote. Returns None for partial scrubs and ordinary text.
+    """
+    if not text:
+        return None
+    return _FULL_SUBSTITUTION_TEXTS.get(text.strip())
+
+
+_FULL_SUBSTITUTION_TEXTS[_PROTECTED_TEXT_REFUSAL.strip()] = (
+    SUBSTITUTION_PROTECTED_TEXT
+)
+
+
 def _load_engine():
     """Return an ActionEngine stub suitable for `_check_forbidden` only.
 
@@ -164,6 +197,17 @@ def scrub_protected_commands(text: str) -> tuple[str, list[str]]:
     for marker, header_re in _PROTECTED_HEADER_RES:
         if header_re.search(text):
             logger.info("output_guard: scrubbed protected text marker: %s", marker)
+            # D1 instrumentation: the 2026-08-29 22:06 witness could not
+            # tell whether the owner-facing text was model output or a
+            # substrate replacement. Name it at the moment of the swap.
+            logger.info(
+                "guard_substitution origin=output_command_guard "
+                "category=%s scope=whole_reply trigger_marker=%r "
+                "replaced_chars=%d",
+                SUBSTITUTION_PROTECTED_TEXT,
+                marker,
+                len(text or ""),
+            )
             return _PROTECTED_TEXT_REFUSAL, [marker]
 
     if "`" not in text:

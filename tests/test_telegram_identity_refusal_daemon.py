@@ -5,6 +5,15 @@ import unittest
 from unittest import mock
 
 
+def _guard_substitution() -> str:
+    """The exact text output_command_guard writes on a whole-reply swap."""
+    from core.safety.output_command_guard import scrub_protected_commands
+
+    text, refused = scrub_protected_commands("TRUST COVENANT: x")
+    assert refused, "guard did not fire"
+    return text
+
+
 class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
     def _daemon(self):
         from daemon import maez_daemon
@@ -206,7 +215,9 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
                 chat_history=history,
             )
 
-        self.assertIn("private instructions", reply)
+        self.assertIn("safety guard inside me", reply)
+        # D1 defect B: no false agency, no guess at the discarded draft.
+        self.assertNotIn("I almost answered", reply)
         self.assertIn("ordinary words", reply)
         lowered = reply.lower()
         self.assertNotIn("trust covenant", lowered)
@@ -220,7 +231,7 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
             {
                 "content": (
                     "Rohit: who are you?\n"
-                    "Maez: [Maez declined to quote its private instructions.]"
+                    "Maez: " + _guard_substitution()
                 ),
             }
         ]
@@ -234,7 +245,9 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
                 transcript="[memory evidence] Recent dialogue anchor: prior chat",
             )
 
-        self.assertIn("private instructions", reply)
+        self.assertIn("safety guard inside me", reply)
+        # D1 defect B: no false agency, no guess at the discarded draft.
+        self.assertNotIn("I almost answered", reply)
         self.assertIn("ordinary words", reply)
         lowered = reply.lower()
         self.assertNotIn("trust covenant", lowered)

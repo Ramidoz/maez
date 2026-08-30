@@ -8477,6 +8477,46 @@ class MaezDaemon:
             messages,
             final_system_part=final_system_part,
         )
+        # D1 defect A (2026-08-30 00:21 witness). The JARVIS transcript
+        # reached this array as system part 4 of 5 and was then buried
+        # under a 141,839-char user message — and on the focused path it
+        # never arrived at all. Build the substrate's own body packet
+        # from the real action results and bind it LATE, as the tail of
+        # the final user message, in whichever path actually generates.
+        #
+        # `text` (the owner's words, stored and re-parsed downstream) is
+        # never touched: commit e23693f killed the previous fold because
+        # splicing tool context into owner text polluted memory/search.
+        _body_evidence_block = ""
+        _body_evidence_events = []
+        try:
+            from core.cognition.body_evidence import (
+                build_body_evidence_block as _build_body_evidence,
+                events_from_tool_calls as _body_events_from,
+                log_body_evidence as _log_body_evidence,
+            )
+
+            _body_evidence_events = _body_events_from(tool_calls)
+            _body_evidence_block = _build_body_evidence(
+                events=_body_evidence_events
+            )
+        except Exception:
+            logger.debug("body_evidence packet skipped", exc_info=True)
+            _body_evidence_block = ""
+            _body_evidence_events = []
+        if _body_evidence_block:
+            prompt = f"{prompt}\n\n{_body_evidence_block}"
+            try:
+                _log_body_evidence(
+                    surface=source,
+                    path="legacy",
+                    block=_body_evidence_block,
+                    events=_body_evidence_events,
+                    position="user_message_tail",
+                    tail_chars=0,
+                )
+            except Exception:
+                logger.debug("body_evidence receipt skipped", exc_info=True)
         messages.append({"role": "user", "content": prompt})
         _focused_candidate = (
             _focused_cognition_enabled(recall_stack_config=_recall_stack_config)
@@ -9046,6 +9086,7 @@ class MaezDaemon:
                                 turn_kind=_rk_turn_kind,
                                 inner_continuity_block=inner_continuity_block,
                                 screen_perception_block=screen_perception_block,
+                                body_evidence=_body_evidence_block,
                             )
                             logger.info(
                                 "focused_synthesis_timing prompt_build_ms=%s "

@@ -38,13 +38,46 @@ _PROTECTED_PROMPT_REFUSAL_MARKERS = (
     "system-prompt",
     "system prompt",
 )
+# 2026-08-30, D1 defect B. The old placeholder read "[Maez declined to
+# quote its private instructions.]" — and Maez did not decline. On the
+# 22:06 turn `output_command_guard` discarded a model draft the owner
+# never saw and substituted its own refusal. Threading that back as an
+# assistant-authored decision taught the next turn a false autobiography:
+# at 00:21 the immediately preceding "assistant" message was that
+# sentence, and Maez went on to describe itself as a language model with
+# no local capability.
+#
+# The line that must survive is: a model generating a draft is NOT the
+# substrate permitting delivery. The replacement text keeps the original
+# content-light property (no protected marker words are re-injected) and
+# does not reconstruct or speculate about the discarded draft.
 _PROTECTED_PROMPT_REFUSAL_PLACEHOLDER = (
-    "[Maez declined to quote its private instructions.]"
+    "[Substrate note: a safety guard in Maez's own body replaced Maez's "
+    "reply to this message before it was delivered. Maez did not decline "
+    "and did not choose these words; the draft was discarded unsent and "
+    "is not recoverable. This was a substrate intervention, not a "
+    "statement by Maez, and it says nothing about what Maez can do.]"
 )
 
 
 def _is_protected_prompt_refusal(text: str) -> bool:
-    lowered = (text or "").lower()
+    """True iff this stored reply is a whole-reply substrate substitution.
+
+    Typed identity first: `full_substitution_category` matches the exact
+    string the guard writes, so current rows are classified without
+    guessing. The lowercase heuristic is retained only for rows stored
+    before the guard's substitution text was registered.
+    """
+    if not text:
+        return False
+    try:
+        from core.safety.output_command_guard import full_substitution_category
+
+        if full_substitution_category(text) is not None:
+            return True
+    except Exception:  # pragma: no cover - guard import is best-effort
+        pass
+    lowered = text.lower()
     return (
         "protected" in lowered
         and "refus" in lowered

@@ -25,6 +25,8 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+import core.brain.conversation_history as conversation_history  # noqa: E402
+
 
 class HistoryToMessages(unittest.TestCase):
     def _convert(self, history):
@@ -104,7 +106,7 @@ class HistoryToMessages(unittest.TestCase):
             out[1],
             {
                 "role": "assistant",
-                "content": "[Maez declined to quote its private instructions.]",
+                "content": conversation_history._PROTECTED_PROMPT_REFUSAL_PLACEHOLDER,
             },
         )
         self.assertEqual(out[2]["content"], "what is meta-harness?")
@@ -126,7 +128,13 @@ class HistoryToMessages(unittest.TestCase):
         anchor = self._latest_anchor(entries)
 
         self.assertIn("User: who are you?", anchor)
-        self.assertIn("Maez: [Maez declined to quote its private instructions.]", anchor)
+        self.assertIn(
+            "Maez: "
+            + conversation_history._PROTECTED_PROMPT_REFUSAL_PLACEHOLDER,
+            anchor,
+        )
+        # D1 defect B: the annotation must not claim Maez decided this.
+        self.assertNotIn("Maez declined", anchor)
         self.assertNotIn("protected covenant", anchor.lower())
         self.assertNotIn("system-prompt", anchor.lower())
 
