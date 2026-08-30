@@ -490,6 +490,29 @@ def _s7_route_pipeline_for_daemon(daemon):
     return telegram._get_pipeline() if telegram else None
 
 
+def between_turn_card_store(daemon):
+    """THE single production path to the authoritative PendingCardStore
+    for between-turn proprioception.
+
+    2026-08-30: the first wiring read `daemon.pipeline.card_store` /
+    `daemon.card_store`. MaezDaemon has neither — the pipeline is reached
+    through `telegram._get_pipeline()`, as `_s7_route_pipeline_for_daemon`
+    already does. The result was `None`, the caller skipped on a quiet
+    `if`, and card resolutions silently never reached cognition on any
+    live turn. The module's own tests passed because they injected a fake
+    store and never exercised the daemon handle.
+
+    There must be exactly ONE resolution path so that cannot be
+    "fixed" back into a second, silently-disconnected one. Returns None
+    when the pipeline or its store cannot be resolved; the caller logs
+    that explicitly rather than omitting proprioception in silence.
+    """
+    pipe = _s7_route_pipeline_for_daemon(daemon)
+    if pipe is None:
+        return None
+    return getattr(pipe, "card_store", None)
+
+
 def _s7_route_voice_consultation(pipe, card, envelope):
     producer = getattr(pipe, "_s7_voice_consultation_for_card", None)
     if not callable(producer):
@@ -7423,6 +7446,66 @@ class MaezDaemon:
             source,
         )
 
+    def build_between_turn_block(self, *, chat_id, surface="unknown"):
+        """Assemble the between-turn body block for this turn.
+
+        THE production assembly. Returns (block_text, events) and never
+        raises: proprioception must not cost a reply. When the card store
+        cannot be resolved it says so in the log rather than omitting the
+        block silently — the failure mode that hid this organ from every
+        live turn on 2026-08-30.
+        """
+        from core.cognition.between_turn_events import (
+            collect_events as _collect,
+            events_receipt as _receipt,
+            render_events_block as _render,
+        )
+
+        if not chat_id:
+            logger.info(
+                "between_turn_events unavailable: no_chat_id surface=%s", surface
+            )
+            return "", []
+        store = between_turn_card_store(self)
+        if store is None:
+            logger.warning(
+                "between_turn_events unavailable: card_store_unresolved "
+                "surface=%s", surface,
+            )
+            return "", []
+        try:
+            since = max(
+                60.0,
+                time.time()
+                - float(getattr(self, "_last_between_turn_ts", 0.0) or 0.0),
+            )
+            events = _collect(
+                store,
+                channel="telegram_text",
+                chat_id=str(chat_id),
+                since_seconds=min(since, 86400.0),
+            )
+            block = _render(events)
+            self._last_between_turn_ts = time.time()
+            if block:
+                logger.info(
+                    "between_turn_events surface=%s %s",
+                    surface,
+                    json.dumps(_receipt(events), sort_keys=True),
+                )
+            else:
+                logger.info(
+                    "between_turn_events none surface=%s window_s=%d",
+                    surface, int(min(since, 86400.0)),
+                )
+            return block, events
+        except Exception:
+            logger.warning(
+                "between_turn_events unavailable: assembly_failed surface=%s",
+                surface, exc_info=True,
+            )
+            return "", []
+
     @_held_now_whole_turn
     def handle_message(
         self,
@@ -8660,39 +8743,9 @@ class MaezDaemon:
         _between_turn_block = ""
         _between_turn_events = []
         try:
-            from core.cognition.between_turn_events import (
-                collect_events as _collect_between_turn,
-                events_receipt as _between_turn_receipt,
-                render_events_block as _render_between_turn,
+            _between_turn_block, _between_turn_events = (
+                self.build_between_turn_block(chat_id=chat_id, surface=source)
             )
-
-            _bt_store = getattr(
-                getattr(self, "pipeline", None), "card_store", None
-            ) or getattr(self, "card_store", None)
-            if _bt_store is not None and chat_id:
-                _bt_since = max(
-                    60.0,
-                    time.time() - float(
-                        getattr(self, "_last_between_turn_ts", 0.0) or 0.0
-                    ),
-                )
-                _between_turn_events = _collect_between_turn(
-                    _bt_store,
-                    channel="telegram_text",
-                    chat_id=str(chat_id),
-                    since_seconds=min(_bt_since, 86400.0),
-                )
-                _between_turn_block = _render_between_turn(_between_turn_events)
-                self._last_between_turn_ts = time.time()
-                if _between_turn_block:
-                    logger.info(
-                        "between_turn_events surface=%s %s",
-                        source,
-                        json.dumps(
-                            _between_turn_receipt(_between_turn_events),
-                            sort_keys=True,
-                        ),
-                    )
         except Exception:
             logger.debug("between-turn card events skipped", exc_info=True)
         if _between_turn_block:
