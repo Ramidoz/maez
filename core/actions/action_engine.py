@@ -507,15 +507,70 @@ class ActionTrustTracker:
 _trust_tracker = ActionTrustTracker()
 
 
+# Typed authority/execution vocabulary (2026-08-30).
+#
+# Before this, "S7 refused it before it ran" and "authority allowed it,
+# it ran, and it raised" both produced ActionResult(success=False,
+# error=<string>) and were indistinguishable downstream. A read_file of
+# a SQLite database entered `_do_read_file`, opened the file, read it,
+# and failed on UTF-8 decode — and Maez was told, faithfully, that
+# nothing had executed and no observation was returned.
+#
+# The producing organ knows which of those happened. It says so here
+# rather than leaving a consumer to reverse-engineer it from an
+# exception string.
+AUTHORITY_PERMITTED = "permitted"
+AUTHORITY_REFUSED = "refused"
+AUTHORITY_PENDING = "pending"
+AUTHORITY_UNKNOWN = "unknown"
+
+RESULT_SUCCESS = "success"
+RESULT_RUNTIME_ERROR = "runtime_error"
+RESULT_INPUT_ERROR = "input_error"
+RESULT_AUTHORITY_REFUSED = "authority_refused"
+RESULT_PENDING = "pending"
+RESULT_UNKNOWN = "unknown"
+
+PHASE_AUTHORITY = "authority"
+PHASE_DISPATCH = "dispatch"
+PHASE_RUNTIME = "runtime"
+
+
 class ActionResult:
     def __init__(self, action: str, tier: int, success: bool,
-                 output: str = "", error: str = "", duration: float = 0):
+                 output: str = "", error: str = "", duration: float = 0,
+                 *,
+                 authority_decision: str = AUTHORITY_UNKNOWN,
+                 execution_started: bool = False,
+                 execution_completed: bool = False,
+                 result_status: str = RESULT_UNKNOWN,
+                 failure_phase: str = "",
+                 failure_reason: str = ""):
         self.action = action
         self.tier = tier
         self.success = success
         self.output = output
         self.error = error
         self.duration = duration
+        # Typed state. Defaults keep every legacy constructor working;
+        # `_execute_action` always sets them explicitly.
+        self.authority_decision = authority_decision
+        self.execution_started = execution_started
+        self.execution_completed = execution_completed
+        self.result_status = result_status
+        self.failure_phase = failure_phase
+        self.failure_reason = failure_reason
+
+    def exec_state(self) -> dict:
+        """Typed state as a plain dict, for transcript/packet carriage."""
+        return {
+            "authority_decision": self.authority_decision,
+            "execution_started": bool(self.execution_started),
+            "execution_completed": bool(self.execution_completed),
+            "result_status": self.result_status,
+            "failure_phase": self.failure_phase,
+            "failure_reason": self.failure_reason,
+        }
 
     def __repr__(self):
         status = "OK" if self.success else "FAILED"
@@ -909,7 +964,15 @@ class ActionEngine:
         except ForbiddenActionError as e:
             self._log_action(tier, action, reasoning, params, f"COVENANT_REFUSED: {e}")
             _covenant_log(action, params, reasoning, str(e))
-            return ActionResult(action, tier, False, error=str(e))
+            return ActionResult(
+                action, tier, False, error=str(e),
+                authority_decision=AUTHORITY_REFUSED,
+                execution_started=False,
+                execution_completed=False,
+                result_status=RESULT_AUTHORITY_REFUSED,
+                failure_phase=PHASE_AUTHORITY,
+                failure_reason=str(e),
+            )
 
         # Pre-flight snapshot for destructive shell commands. Fails
         # open — a snapshot error must not block the command. See
@@ -971,6 +1034,7 @@ class ActionEngine:
                     _snap_err,
                 )
 
+        execution_started = False
         try:
             # Special-case dotted action names (e.g. "capability.acquire")
             # that don't map to valid Python identifiers via the
@@ -985,12 +1049,23 @@ class ActionEngine:
                 method = getattr(self, f"_do_{action}", None)
             if not method:
                 raise ValueError(f"Unknown action: {action}")
+            # Past the gates and past dispatch resolution: from the next
+            # line on, the capability is RUNNING. This flag is the single
+            # source of truth for "did execution start" — never elapsed
+            # time, never the shape of an exception string.
+            execution_started = True
             output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]}", duration)
             _quality_tracker.record_outcome(action_id, 'executed')
             _trust_tracker.record_outcome(action, 'executed')
-            return ActionResult(action, tier, True, output=str(output), duration=duration)
+            return ActionResult(
+                action, tier, True, output=str(output), duration=duration,
+                authority_decision=AUTHORITY_PERMITTED,
+                execution_started=True,
+                execution_completed=True,
+                result_status=RESULT_SUCCESS,
+            )
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
             # diagnostic (exit code + stderr + stdout) through both
@@ -1013,11 +1088,48 @@ class ActionEngine:
                 output=e.stdout,  # LLM can still see the stdout context
                 error=diag,       # card + memory see the full diag
                 duration=duration,
+                authority_decision=AUTHORITY_PERMITTED,
+                execution_started=True,
+                execution_completed=False,
+                result_status=RESULT_RUNTIME_ERROR,
+                failure_phase=PHASE_RUNTIME,
+                failure_reason=diag,
+            )
+        except ForbiddenActionError as e:
+            # A path/covenant guard inside the handler itself. Authority
+            # refused; the handler was entered but produced nothing.
+            duration = time.time() - start
+            self._log_action(tier, action, reasoning, params, f"ERROR: {e}", duration)
+            return ActionResult(
+                action, tier, False, error=str(e), duration=duration,
+                authority_decision=AUTHORITY_REFUSED,
+                execution_started=execution_started,
+                execution_completed=False,
+                result_status=RESULT_AUTHORITY_REFUSED,
+                failure_phase=PHASE_AUTHORITY,
+                failure_reason=str(e),
             )
         except Exception as e:
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"ERROR: {e}", duration)
-            return ActionResult(action, tier, False, error=str(e), duration=duration)
+            # `execution_started` separates "no such action / bad params,
+            # nothing ran" from "it ran and raised". The 2026-08-30
+            # read_file case is the latter: authority permitted it, the
+            # handler opened the file, and decoding failed afterwards.
+            return ActionResult(
+                action, tier, False, error=str(e), duration=duration,
+                authority_decision=AUTHORITY_PERMITTED,
+                execution_started=execution_started,
+                execution_completed=False,
+                result_status=(
+                    RESULT_RUNTIME_ERROR if execution_started
+                    else RESULT_INPUT_ERROR
+                ),
+                failure_phase=(
+                    PHASE_RUNTIME if execution_started else PHASE_DISPATCH
+                ),
+                failure_reason=str(e),
+            )
 
     # ------------------------------------------------------------------ #
     #  Session 11z primitives — run_shell and write_any_file                #
@@ -1535,7 +1647,24 @@ class ActionEngine:
             raise ForbiddenActionError(f"Path outside /home/rohit/: {path}")
         if not p.exists():
             return f"File not found: {p}"
-        content = p.read_text()
+        try:
+            content = p.read_text()
+        except UnicodeDecodeError as e:
+            # 2026-08-30. This handler had already resolved the path,
+            # passed the /home/rohit/ boundary, confirmed the file
+            # exists, opened it and read its bytes — and then failed to
+            # decode them. Reporting a bare codec message upward made
+            # that look like "nothing happened".
+            #
+            # Report exactly what THIS handler observed and nothing
+            # more: no size, no format sniffing, no second inspection.
+            # The read really did occur; the content is simply not text.
+            raise RuntimeError(
+                f"read began and the file was opened, but its bytes are "
+                f"not UTF-8 text: decoding failed at byte {e.start} "
+                f"({e.reason}). The path resolved and the file exists; "
+                f"no readable content was returned."
+            ) from e
         return content[:5000] + (f"\n... ({len(content)} chars total)" if len(content) > 5000 else "")
 
     def search_files(self, pattern: str, directory: str, reasoning: str) -> ActionResult:

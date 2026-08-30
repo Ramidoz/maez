@@ -68,7 +68,11 @@ class BodyEvidencePacketTests(unittest.TestCase):
         # The trace schema calls this `error`; the authority layer is the
         # real reason it did not run.
         self.assertEqual(events[0].status, STATUS_REFUSED)
-        self.assertFalse(events[0].observation_returned)
+        # 2026-08-30: `observation_returned` is three-valued
+        # ("yes" | "limited" | "no"). An S7 refusal never ran, so it is
+        # "no" — distinct from a capability that ran and returned nothing
+        # usable, which is "limited".
+        self.assertEqual(events[0].observation_returned, "no")
 
         block = build_body_evidence_block(events=events)
         self.assertIn("status: refused", block)

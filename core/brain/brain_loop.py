@@ -339,8 +339,15 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
     compatible with ``core.turn_traces.ToolCall``. Always returns a
     dict; on malformed input returns a best-effort placeholder so a
     single bad tuple cannot break the whole surface."""
+    exec_state = None
     try:
-        action, params, out, ok = item
+        # 2026-08-30: tuples may carry a 5th slot with the producer's
+        # typed authority/execution state. Older 4-tuples still parse;
+        # their consumers fall back to legacy string recognition.
+        if len(item) == 5:
+            action, params, out, ok, exec_state = item
+        else:
+            action, params, out, ok = item
     except Exception:
         return {
             "name": "?",
@@ -352,6 +359,16 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
         }
     status = _classify_transcript_status(out, ok)
     out_str = "" if out is None else str(out)
+    if isinstance(exec_state, dict) and exec_state:
+        return {
+            "name": str(action or "?"),
+            "args_summary": _summarize(params, limit=200),
+            "elapsed_ms": 0,
+            "status": status,
+            "output_summary": out_str[:500] if status == "ok" else "",
+            "error_summary": out_str[:500] if status != "ok" else "",
+            "exec_state": dict(exec_state),
+        }
     return {
         "name": str(action or "?"),
         "args_summary": _summarize(params, limit=200),
@@ -2691,18 +2708,28 @@ def run_brain_loop(
         def append(self, item):
             super().append(item)
             try:
-                if isinstance(item, tuple) and len(item) == 4:
-                    _action, _params, _output, _ok = item
+                # 2026-08-30: tuples may now carry a 5th slot with the
+                # producer's typed exec state. Gating on len == 4 made
+                # every typed append invisible to the turn trace — the
+                # exact kind of blind spot that made the read_file
+                # episode hard to diagnose. Accept both widths and pass
+                # the typed state through as metadata.
+                if isinstance(item, tuple) and len(item) in (4, 5):
+                    _action, _params, _output, _ok = item[:4]
+                    _exec = item[4] if len(item) == 5 else None
+                    _meta = {
+                        "step": self._current_step[0]
+                        if self._current_step else -1,
+                        "status": str(_ok),
+                    }
+                    if isinstance(_exec, dict) and _exec:
+                        _meta["exec_state"] = dict(_exec)
                     turn.tool_call(
                         name=str(_action or "?"),
                         params=_params,
                         output=_output,
                         ok=(_ok is True),
-                        metadata={
-                            "step": self._current_step[0]
-                            if self._current_step else -1,
-                            "status": str(_ok),
-                        },
+                        metadata=_meta,
                     )
             except Exception:
                 pass
@@ -2925,7 +2952,20 @@ def run_brain_loop(
             if presult.status == _PS.EXECUTED:
                 out = (presult.execution_output or "").strip()[:1500] or "(no output)"
                 ok = bool(presult.execution_success)
-                transcript.append((action, params, out if ok else (presult.execution_error or "?"), ok))
+                transcript.append((
+                    action, params,
+                    out if ok else (presult.execution_error or "?"), ok,
+                    {
+                        "authority_decision": "permitted",
+                        "execution_started": True,
+                        "execution_completed": bool(ok),
+                        "result_status": "success" if ok else "runtime_error",
+                        "failure_phase": "" if ok else "runtime",
+                        "failure_reason": (
+                            "" if ok else str(presult.execution_error or "")
+                        ),
+                    },
+                ))
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
             elif presult.status in (_PS.PENDING_APPROVAL, _PS.PENDING_DIALOG):
                 # A-core #4b: if this is a PENDING_DIALOG (Lane 3
@@ -2957,7 +2997,14 @@ def run_brain_loop(
                 # pending is a third state: not-ran-not-rejected. Use a
                 # dedicated marker string (rendered by _format_transcript)
                 # as "⏳" so rule #4 in the final prompt can reason off it.
-                transcript.append((action, params, msg, "pending"))
+                transcript.append((action, params, msg, "pending", {
+                    "authority_decision": "pending",
+                    "execution_started": False,
+                    "execution_completed": False,
+                    "result_status": "pending",
+                    "failure_phase": "",
+                    "failure_reason": "",
+                }))
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
                 # Single-card-per-pass discipline. When the loop
                 # produces a Lane 2 or Lane 3 card, that IS the
@@ -2982,7 +3029,14 @@ def run_brain_loop(
                 break
             else:  # REFUSED_COVENANT / REFUSED_AUDIT / ERROR
                 msg = f"REFUSED: {presult.message}"
-                transcript.append((action, params, msg, False))
+                transcript.append((action, params, msg, False, {
+                    "authority_decision": "refused",
+                    "execution_started": False,
+                    "execution_completed": False,
+                    "result_status": "authority_refused",
+                    "failure_phase": "authority",
+                    "failure_reason": str(presult.message or ""),
+                }))
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
             continue
 
@@ -3015,13 +3069,16 @@ def run_brain_loop(
             _record_tool_failure(action, params, str(e), surface="brain_loop/dispatch")
             continue
 
+        _exec_state = (
+            result.exec_state() if hasattr(result, "exec_state") else None
+        )
         if result.success:
             out = (result.output or "").strip()[:1500] or "(no output)"
-            transcript.append((action, params, out, True))
+            transcript.append((action, params, out, True, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
         else:
             msg = f"ERROR: {result.error}"
-            transcript.append((action, params, msg, False))
+            transcript.append((action, params, msg, False, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
             # Record failures from the action engine layer too —
             # these are the "ran but returned non-zero" class.
@@ -3079,7 +3136,8 @@ def run_brain_loop(
         "    on a ⏳ line — only on ✓ lines.",
         "]"
     ]
-    for action, params, out, ok in transcript:
+    for _item in transcript:
+        action, params, out, ok = _item[0], _item[1], _item[2], _item[3]
         if ok == "pending":
             mark = "⏳"
         elif ok:

@@ -69,6 +69,11 @@ STATUS_PENDING = "pending"
 STATUS_DENIED = "denied"
 STATUS_REFUSED = "refused"
 STATUS_ERROR = "error"
+# 2026-08-30. `error` used to mean both "authority stopped it" and "it
+# ran and broke". Those are different body states and now have
+# different names.
+STATUS_RUNTIME_ERROR = "runtime_error"
+STATUS_INPUT_ERROR = "input_error"
 
 _VALID_STATUSES = (
     STATUS_EXECUTED,
@@ -76,6 +81,8 @@ _VALID_STATUSES = (
     STATUS_DENIED,
     STATUS_REFUSED,
     STATUS_ERROR,
+    STATUS_RUNTIME_ERROR,
+    STATUS_INPUT_ERROR,
 )
 
 # Substrate-authored constants emitted by the action/authority layers.
@@ -105,10 +112,28 @@ class BodyEvent:
     args_summary: str = ""
     authority_reason: str = ""
     observation: str = ""
+    # Typed state from the producing organ. `authority_permitted` is
+    # None when the producer did not say (legacy 4-tuple results).
+    authority_permitted: bool | None = None
+    execution_started: bool = False
+    execution_completed: bool = False
+    failure_phase: str = ""
+    failure_reason: str = ""
 
     @property
-    def observation_returned(self) -> bool:
-        return bool(self.observation.strip())
+    def observation_returned(self) -> str:
+        """"yes" | "limited" | "no".
+
+        `limited` is the state the 2026-08-30 read_file case had no name
+        for: the capability ran and produced no usable content, but the
+        attempt itself established something. An unsuccessful action can
+        still be evidence.
+        """
+        if self.observation.strip():
+            return "yes"
+        if self.execution_started and self.failure_reason:
+            return "limited"
+        return "no"
 
 
 def _truncate(value: str, limit: int) -> str:
@@ -161,26 +186,102 @@ def events_from_tool_calls(tool_calls: Iterable[Any] | None) -> list[BodyEvent]:
             error_summary = str(call.get("error_summary") or "")
             output_summary = str(call.get("output_summary") or "")
             detail = error_summary or output_summary
-            status, reason = _classify(raw_status, detail)
-            observation = (
-                _truncate(output_summary, _MAX_OBSERVATION_CHARS)
-                if status == STATUS_EXECUTED
-                else ""
-            )
-            events.append(
-                BodyEvent(
+            typed = call.get("exec_state")
+            if isinstance(typed, dict) and typed:
+                event = _event_from_typed_state(
+                    name, typed, call, output_summary, detail
+                )
+            else:
+                # Legacy 4-tuple result: no typed state was produced, so
+                # fall back to deterministic recognition of the strings
+                # this codebase writes. Retained deliberately for older
+                # producers; new results carry `exec_state`.
+                status, reason = _classify(raw_status, detail)
+                event = BodyEvent(
                     capability=name,
                     status=status,
                     args_summary=_truncate(
                         str(call.get("args_summary") or ""), _MAX_ARGS_CHARS
                     ),
                     authority_reason=reason,
-                    observation=observation,
+                    observation=(
+                        _truncate(output_summary, _MAX_OBSERVATION_CHARS)
+                        if status == STATUS_EXECUTED
+                        else ""
+                    ),
+                    authority_permitted=(
+                        False if status in (STATUS_REFUSED, STATUS_DENIED)
+                        else True if status == STATUS_EXECUTED
+                        else None
+                    ),
+                    execution_started=(status == STATUS_EXECUTED),
+                    execution_completed=(status == STATUS_EXECUTED),
                 )
-            )
+            events.append(event)
         except Exception:
             logger.debug("body_evidence: skipped malformed tool call", exc_info=True)
     return events[:_MAX_ACTIONS]
+
+
+_TYPED_STATUS = {
+    "success": STATUS_EXECUTED,
+    "runtime_error": STATUS_RUNTIME_ERROR,
+    "input_error": STATUS_INPUT_ERROR,
+    "authority_refused": STATUS_REFUSED,
+    "pending": STATUS_PENDING,
+}
+
+
+def _event_from_typed_state(
+    name: str, typed: dict, call: dict, output_summary: str, detail: str
+) -> BodyEvent:
+    """Build an event from the producing organ's own account.
+
+    Nothing is inferred here: authority, execution and failure phase are
+    read from what ActionEngine recorded at the moment each boundary was
+    crossed. No exception-string parsing, and never elapsed time.
+    """
+    decision = str(typed.get("authority_decision") or "")
+    result_status = str(typed.get("result_status") or "")
+    started = bool(typed.get("execution_started"))
+    completed = bool(typed.get("execution_completed"))
+    failure_reason = _truncate(
+        str(typed.get("failure_reason") or detail or ""), _MAX_REASON_CHARS
+    )
+    status = _TYPED_STATUS.get(result_status, STATUS_ERROR)
+    permitted: bool | None
+    if decision == "permitted":
+        permitted = True
+    elif decision == "refused":
+        permitted = False
+    else:
+        permitted = None
+    return BodyEvent(
+        capability=name,
+        status=status,
+        args_summary=_truncate(
+            str(call.get("args_summary") or ""), _MAX_ARGS_CHARS
+        ),
+        authority_reason=(
+            failure_reason
+            if str(typed.get("failure_phase") or "") == "authority"
+            else (
+                "approval card created; awaiting the owner's decision"
+                if status == STATUS_PENDING
+                else ""
+            )
+        ),
+        observation=(
+            _truncate(output_summary, _MAX_OBSERVATION_CHARS)
+            if completed and output_summary
+            else ""
+        ),
+        authority_permitted=permitted,
+        execution_started=started,
+        execution_completed=completed,
+        failure_phase=str(typed.get("failure_phase") or ""),
+        failure_reason=failure_reason,
+    )
 
 
 def _render_event(index: int, event: BodyEvent) -> list[str]:
@@ -188,22 +289,36 @@ def _render_event(index: int, event: BodyEvent) -> list[str]:
     if event.args_summary:
         lines.append(f"   arguments: {event.args_summary}")
     lines.append("   capability_exists_in_this_body: yes")
-    lines.append(f"   status: {event.status}")
-    if event.status == STATUS_EXECUTED:
+    if event.authority_permitted is True:
         lines.append("   authority_permitted_execution: yes")
+    elif event.authority_permitted is False:
+        lines.append("   authority_permitted_execution: no")
     elif event.status == STATUS_PENDING:
         lines.append("   authority_permitted_execution: not yet decided")
-    elif event.status in (STATUS_REFUSED, STATUS_DENIED):
-        lines.append("   authority_permitted_execution: no")
     else:
-        lines.append("   authority_permitted_execution: n/a (the attempt failed)")
+        lines.append("   authority_permitted_execution: unknown")
+    lines.append(
+        f"   execution_started: {'yes' if event.execution_started else 'no'}"
+    )
+    lines.append(
+        "   execution_completed_successfully: "
+        f"{'yes' if event.execution_completed else 'no'}"
+    )
+    lines.append(f"   status: {event.status}")
     if event.authority_reason:
         lines.append(f"   authority_reason: {event.authority_reason}")
-    if event.observation_returned:
-        lines.append("   observation_returned: yes")
+    if event.failure_reason and event.failure_phase != "authority":
+        lines.append(f"   failure: {event.failure_reason}")
+    returned = event.observation_returned
+    lines.append(f"   observation_returned: {returned}")
+    if returned == "yes":
         lines.append(f"   observation: {event.observation}")
-    else:
-        lines.append("   observation_returned: no")
+    elif returned == "limited":
+        lines.append(
+            "   evidence: the attempt itself is the evidence — see "
+            "`failure` above for what the capability established before "
+            "it stopped."
+        )
     return lines
 
 
@@ -231,7 +346,12 @@ def build_body_evidence_block(
     if not resolved:
         return ""
 
-    any_observation = any(event.observation_returned for event in resolved)
+    any_observation = any(
+        event.observation_returned == "yes" for event in resolved
+    )
+    any_limited = any(
+        event.observation_returned == "limited" for event in resolved
+    )
 
     lines = [
         _HEADER,
@@ -254,9 +374,18 @@ def build_body_evidence_block(
 
     if any_observation:
         lines.append(
-            "At least one action executed. Anything you report as observed "
-            "must come from an `observation:` line above; everything else "
-            "you say is inference, and must be worded as inference."
+            "At least one action executed and returned content. Anything "
+            "you report as observed must come from an `observation:` line "
+            "above; everything else you say is inference, and must be "
+            "worded as inference."
+        )
+    elif any_limited:
+        lines.append(
+            "No action returned usable content, but at least one action "
+            "DID run — see `execution_started: yes`. An unsuccessful "
+            "action is still evidence: what it established before it "
+            "stopped is on its `failure:` line, and you may report that "
+            "as something you observed. Do not say nothing happened."
         )
     else:
         lines.append(
@@ -283,7 +412,14 @@ def body_evidence_receipt(block: str, events: Sequence[BodyEvent]) -> dict:
         "event_count": len(events or ()),
         "statuses": ",".join(event.status for event in events or ()) or "none",
         "observations": sum(
-            1 for event in events or () if event.observation_returned
+            1 for event in events or () if event.observation_returned == "yes"
+        ),
+        "limited_evidence": sum(
+            1 for event in events or ()
+            if event.observation_returned == "limited"
+        ),
+        "executions_started": sum(
+            1 for event in events or () if event.execution_started
         ),
     }
 
