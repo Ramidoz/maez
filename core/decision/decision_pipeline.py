@@ -1760,6 +1760,21 @@ class DecisionPipeline:
                 e,
             )
             blocked = self.card_store.get(card.request_id) or card
+        # 2026-08-30: an S7 block is a terminal outcome the owner is
+        # waiting on. Every other terminal transition notifies; this one
+        # silently did not, so a "Yes" could be answered with nothing.
+        # Never gates the result — a transport failure must not turn a
+        # block into an exception.
+        if self.renderer:
+            try:
+                self.renderer.send_resolution(blocked)
+            except Exception:
+                logger.warning(
+                    "S7 block resolution notice failed for card %s "
+                    "(the block itself stands)",
+                    getattr(blocked, "request_id", "?"),
+                    exc_info=True,
+                )
         return PipelineResult(
             status=PipelineStatus.BLOCKED,
             message=reason,

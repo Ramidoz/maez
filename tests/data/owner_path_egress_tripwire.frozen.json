@@ -48,7 +48,7 @@
     "skills/approval_card.py::_infer_what::canned_return::": 5,
     "skills/approval_card.py::_truncate::canned_return::": 1,
     "skills/approval_card.py::format_reminder_text::canned_return::": 1,
-    "skills/approval_card.py::format_resolution_text::canned_return::": 12,
+    "skills/approval_card.py::format_resolution_text::canned_return::": 13,
     "skills/surface/maez_adapter.py::MaezMessageHandler.__call__._send_intermediate::send::adapter.send": 1,
     "skills/surface/maez_adapter.py::MaezMessageHandler.__call__._send_progress_receipt._send::send::adapter.send": 1,
     "skills/surface/maez_adapter.py::MaezMessageHandler.__call__._send_progress_receipt._send::send::should_send": 1,

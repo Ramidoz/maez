@@ -227,6 +227,24 @@ def format_resolution_text(card: CardRecord) -> str:
             f"⏹️ Card expired — {note}.\n"
             f"If you still want this, ask again and I'll re-run the audit against the current state."
         )
+    if card.status == CardStatus.BLOCKED.value:
+        # 2026-08-30. BLOCKED had no branch and fell through to the debug
+        # string "(status: blocked)" — and `_block_s7_card` never sent a
+        # notice at all, so on card 124 the owner said "Yes", S7 declined,
+        # and nothing explained why.
+        #
+        # This is SUBSTRATE STATUS, not Maez speaking and not Maez
+        # refusing. The owner consented; a separate execution authority
+        # did not. Those are different things and the text says so.
+        note = (card.resolution_notes or "").strip()
+        detail = f" ({note})" if note else ""
+        return (
+            "🔒 Not run — this action needs additional S7/WebAuthn "
+            f"execution authorization{detail}.\n"
+            "Your approval was received; execution authority is separate "
+            "and did not authorize it, so nothing ran and nothing was "
+            "observed."
+        )
     if card.status == CardStatus.APPROVED.value:
         return "✅ Approved. Running now."
     if card.status == CardStatus.RUNNING.value:

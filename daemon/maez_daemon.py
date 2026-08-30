@@ -8652,6 +8652,51 @@ class MaezDaemon:
             logger.debug("body_evidence packet skipped", exc_info=True)
             _body_evidence_block = ""
             _body_evidence_events = []
+        # 2026-08-30: card resolutions that landed AFTER the previous
+        # reply. The current-turn packet covers what happened inside this
+        # turn; a card blocked, denied or executed between turns reached
+        # no cognition at all until now. Read-only, from the authoritative
+        # card store — no new store, and no write of any kind.
+        _between_turn_block = ""
+        _between_turn_events = []
+        try:
+            from core.cognition.between_turn_events import (
+                collect_events as _collect_between_turn,
+                events_receipt as _between_turn_receipt,
+                render_events_block as _render_between_turn,
+            )
+
+            _bt_store = getattr(
+                getattr(self, "pipeline", None), "card_store", None
+            ) or getattr(self, "card_store", None)
+            if _bt_store is not None and chat_id:
+                _bt_since = max(
+                    60.0,
+                    time.time() - float(
+                        getattr(self, "_last_between_turn_ts", 0.0) or 0.0
+                    ),
+                )
+                _between_turn_events = _collect_between_turn(
+                    _bt_store,
+                    channel="telegram_text",
+                    chat_id=str(chat_id),
+                    since_seconds=min(_bt_since, 86400.0),
+                )
+                _between_turn_block = _render_between_turn(_between_turn_events)
+                self._last_between_turn_ts = time.time()
+                if _between_turn_block:
+                    logger.info(
+                        "between_turn_events surface=%s %s",
+                        source,
+                        json.dumps(
+                            _between_turn_receipt(_between_turn_events),
+                            sort_keys=True,
+                        ),
+                    )
+        except Exception:
+            logger.debug("between-turn card events skipped", exc_info=True)
+        if _between_turn_block:
+            prompt = f"{prompt}\n\n{_between_turn_block}"
         if _body_evidence_block:
             prompt = f"{prompt}\n\n{_body_evidence_block}"
             try:
@@ -9322,7 +9367,11 @@ class MaezDaemon:
                                 turn_kind=_rk_turn_kind,
                                 inner_continuity_block=inner_continuity_block,
                                 screen_perception_block=screen_perception_block,
-                                body_evidence=_body_evidence_block,
+                                body_evidence=(
+                                    f"{_between_turn_block}\n\n{_body_evidence_block}".strip()
+                                    if _between_turn_block
+                                    else _body_evidence_block
+                                ),
                             )
                             logger.info(
                                 "focused_synthesis_timing prompt_build_ms=%s "
