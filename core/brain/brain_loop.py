@@ -1759,16 +1759,18 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
      {"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install"}
 2. write_any_file  {"path":"__USER_HOME__/notes.txt","content":"...","reason":"..."}
    Write or replace any file under __USER_HOME__. Auto-backs up existing files.
-3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":1200}
+3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":1000}
    Read one window of any file under __USER_HOME__. The FIRST line is
    always a coverage report: total_chars, returned_chars, offset,
    truncated, next_offset, effective_limit. returned_chars is what you
    actually receive, so following next_offset repeatedly reads the whole
    file with no gap and nothing read twice. truncated=true means more of
-   the file follows this window; preceding_unseen (when present) says how
-   much comes before it. A limit larger than the window that fits is
-   clamped, and the coverage line says so. Never conclude a file does not
-   contain something from one window.
+   the file follows this window. chars_before_offset (when present) is
+   simply how many characters sit before this window — a position, NOT a
+   statement that you have not read them; the tool cannot know what you
+   have already read, only you can. A limit larger than the window that
+   fits is clamped, and the coverage line says so. Never conclude a file
+   does not contain something from one window.
 4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__","offset":0,"limit":20}
    find -name pattern, max depth 5, lexicographic order. The FIRST line
    is always a coverage report: total_matches, returned, offset,

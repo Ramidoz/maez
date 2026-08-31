@@ -417,10 +417,23 @@ def _coverage_header(*, total: int, returned: int, start: int,
 
     `truncated` is FORWARD-LOOKING here: it answers "is there more of
     this file after this window", so a paging run terminates cleanly on
-    truncated=false / next_offset=none. What lies BEHIND the window is
-    never left to inference either — `preceding_unseen` states it
-    outright whenever the window does not start at 0, so a tail-only
-    view can never be misread as a whole-file view.
+    truncated=false / next_offset=none.
+
+    `chars_before_offset` states how much of the file lies BEHIND the
+    window. It is a position, and nothing more.
+
+    It was originally named `preceding_unseen`, which was a lie the
+    sensor had no standing to tell. A file handle knows where the window
+    sits; it does not know what its reader has already read. On
+    2026-08-30 a caller that had walked 0 -> 1244 -> 2488 contiguously
+    was told `preceding_unseen=2488` and reasonably proposed re-reading
+    [0, 2488) "to fill the gap" — a false self-report manufactured
+    entirely by the field's name. Coverage may describe the view; only
+    the reader knows the reading.
+
+    Deliberately NOT repaired by giving the sensor a memory: a
+    per-reader history store would make an observation depend on who is
+    asking, which is a much larger change than this defect warrants.
 
     NOTE: search_files' `truncated` is the other sense (true whenever
     the view is a proper subset, including offset>0). The two sensors
@@ -430,7 +443,10 @@ def _coverage_header(*, total: int, returned: int, start: int,
     if requested != effective:
         limits += f" requested_limit={requested}"
     if start > 0:
-        limits += f" preceding_unseen={start}"
+        limits += (
+            f" chars_before_offset={start}"
+            " (position only — not a claim about what you have read)"
+        )
     return (
         f"{FILE_COVERAGE_PREFIX} total_chars={total} "
         f"returned_chars={returned} offset={start} "

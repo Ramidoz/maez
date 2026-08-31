@@ -117,9 +117,15 @@ falsifier for no immediate benefit).
 
 Both are internally honest; the field name is overloaded across the two
 senses. The eventual convergence should replace the one boolean with
-explicit fields — `has_more_after`, `preceding_unseen`, and possibly
+explicit fields — `has_more_after`, `chars_before_offset`, and possibly
 `coverage_complete` — rather than asking a single flag to carry
 direction, subset-ness and completeness at once.
+
+AMENDED 2026-08-31: `read_file.preceding_unseen` was renamed to
+`chars_before_offset` after it caused a live false self-report. Any
+converged vocabulary must keep position fields strictly positional — a
+sensor may describe the view, but only the reader knows the reading, and
+a field name that asserts otherwise will be believed.
 
 ---
 

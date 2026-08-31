@@ -31,9 +31,12 @@ DIRECT_CALLER_INVENTORY = {
     # Re-frozen a third time 2026-08-30 (read_file continuation repair):
     # 1944 -> 2028. Same verification — one import site before and after,
     # 14 entries total, no caller added or removed.
+    #
+    # Re-frozen a fourth time 2026-08-31 (chars_before_offset rename):
+    # 2028 -> 2044. Same verification.
     ("cli.py", 224),
     ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 2028),
+    ("core/actions/action_engine.py", 2044),
     ("daemon/maez_daemon.py", 7638),
     ("daemon/maez_daemon.py", 8066),
     ("daemon/maez_daemon.py", 8190),

@@ -178,20 +178,18 @@ class WindowNavigationTests(unittest.TestCase):
             offset = int(cov["next_offset"])
         self.assertEqual("".join(rebuilt), content)
 
-    def test_final_window_terminates_cleanly_but_states_what_precedes_it(self):
-        """truncated is forward-looking, so a paging run ends cleanly —
-        and `preceding_unseen` keeps a tail-only view from reading as a
-        whole-file view."""
+    def test_final_window_terminates_cleanly_and_states_its_position(self):
+        """truncated is forward-looking, so a paging run ends cleanly."""
         content = "z" * (READ_FILE_WINDOW + 10)
         cov = _coverage(file_window_view(content, offset=READ_FILE_WINDOW))
         self.assertEqual(cov["returned_chars"], "10")
         self.assertEqual(cov["next_offset"], "none")
         self.assertEqual(cov["truncated"], "false")
-        self.assertEqual(cov["preceding_unseen"], str(READ_FILE_WINDOW))
+        self.assertEqual(cov["chars_before_offset"], str(READ_FILE_WINDOW))
 
-    def test_first_window_of_a_long_file_has_no_preceding_unseen_field(self):
+    def test_first_window_of_a_long_file_has_no_position_field(self):
         cov = _coverage(file_window_view("q" * (READ_FILE_WINDOW * 2)))
-        self.assertNotIn("preceding_unseen", cov)
+        self.assertNotIn("chars_before_offset", cov)
         self.assertEqual(cov["truncated"], "true")
 
     def test_limit_narrows_the_window_and_next_offset_follows(self):
@@ -431,6 +429,88 @@ class ContinuationHonestyTests(unittest.TestCase):
         entry = re.search(r'3\. read_file\s+\{[^}]*"limit":\s*(\d+)', source)
         self.assertIsNotNone(entry, "read_file manifest entry not found")
         self.assertLessEqual(int(entry.group(1)), READ_FILE_WINDOW)
+
+
+class PositionIsNotHistoryTests(unittest.TestCase):
+    """The sensor knows position. It does not know the reader.
+
+    2026-08-31, live false self-report: a caller that had walked
+    0 -> 1244 -> 2488 contiguously under the current sense was told
+    `preceding_unseen=2488` and reasonably proposed re-reading
+    [0, 2488) "to fill the gap". The characters were not unseen; the
+    field simply had no standing to say so. A file handle knows where a
+    window sits, never what its reader has already read.
+    """
+
+    def test_no_coverage_field_asserts_anything_about_being_unseen(self):
+        for offset in (0, 500, 5000):
+            view = file_window_view("v" * 20000, offset=offset)
+            header = view.split("\n", 1)[0]
+            self.assertNotIn("unseen", header, header)
+
+    def test_sequential_paging_never_calls_traversed_text_unseen(self):
+        """Walk contiguously and read every header as cognition would."""
+        content = "".join(f"line {i}\n" for i in range(3000))
+        offset, traversed, guard = 0, 0, 0
+        while True:
+            guard += 1
+            self.assertLess(guard, 500)
+            view = file_window_view(content, offset=offset)
+            header = view.split("\n", 1)[0]
+            cov = _coverage(view)
+
+            # Everything before this window has, in fact, been read.
+            self.assertEqual(int(cov["offset"]), traversed)
+            if traversed:
+                self.assertEqual(cov["chars_before_offset"], str(traversed))
+                self.assertNotIn("unseen", header)
+                self.assertIn("position only", header)
+
+            traversed += int(cov["returned_chars"])
+            if cov["next_offset"] == "none":
+                break
+            offset = int(cov["next_offset"])
+        self.assertEqual(traversed, len(content))
+
+    def test_the_position_field_is_history_neutral_by_name(self):
+        cov = _coverage(file_window_view("w" * 9000, offset=3000))
+        self.assertEqual(cov["chars_before_offset"], "3000")
+        self.assertNotIn("preceding_unseen", cov)
+
+    def test_the_field_disclaims_the_inference_in_band(self):
+        """The false report reached cognition in-band, so the correction
+        travels with the evidence rather than only in the manifest."""
+        view = file_window_view("w" * 9000, offset=3000)
+        header = view.split("\n", 1)[0]
+        self.assertIn("not a claim about what you have read", header)
+
+    def test_no_persistent_coverage_store_was_introduced(self):
+        """The repair must not give the sensor a memory of its readers.
+
+        Structural rather than textual: a per-reader history would make
+        an observation depend on who is asking, which is a far larger
+        change than this defect warrants.
+        """
+        import ast
+        import inspect
+        import textwrap
+
+        from core.actions import action_engine
+
+        forbidden_calls = {"open", "connect", "load", "dump", "read_text",
+                           "write_text", "get", "set", "append"}
+        for fn in (action_engine.file_window_view,
+                   action_engine._coverage_header):
+            tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+            for node in ast.walk(tree):
+                self.assertNotIsInstance(node, ast.Global)
+                self.assertNotIsInstance(node, ast.Nonlocal)
+                self.assertNotIsInstance(node, (ast.Import, ast.ImportFrom))
+                if isinstance(node, ast.Call):
+                    name = getattr(node.func, "id",
+                                   getattr(node.func, "attr", ""))
+                    self.assertNotIn(name, forbidden_calls,
+                                     f"{fn.__name__} calls {name}")
 
 
 class RealFileTilingTests(_LiveStoreIsolatedTestCase):
