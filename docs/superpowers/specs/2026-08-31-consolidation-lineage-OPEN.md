@@ -126,3 +126,87 @@ This lineage asks: **can something that happens to Maez become part of
 what Maez knows how to do later — without us writing the lesson for
 it?** That is the beginning of actual development rather than merely
 persistence.
+
+---
+
+# Phase 2A — outcome↔evidence ancestry seam
+
+Ruled 2026-08-31. Built as `f3ad92d`, activated on daemon pid 3178657.
+**Ancestry without learning policy.** It records that certain evidence
+was actually available before a certain outcome, and refuses to decide
+whether any of it was useful, harmful, important, or worth promoting.
+
+## Claim boundary — say this, not more
+
+> **Recall-evidence ancestry:** which selected Chroma / lived-recall
+> items were actually DELIVERED before the recorded turn outcome.
+
+It is NOT "all evidence that caused the turn." Consequence-memory
+snippets reach the planner; current-turn body evidence, between-turn
+authority events, conversation anchors and ambient state all reach
+cognition by other paths and can influence outcomes. The surface
+vocabulary is closed with an explicit `unknown_surface` member so a
+future surface is added honestly rather than absorbed silently. Do not
+widen phase 2A to make the word "ancestry" universal.
+
+## Live witness — interpretation rule
+
+A turn that uses no Chroma/lived recall produces empty ancestry. **That
+is not a failed witness.** Wait for a turn where recall actually
+contributes evidence; do not manufacture one to make telemetry fire.
+
+Five checks on the first qualifying turn, and nothing more:
+
+1. ancestry `trace_id` matches the canonical turn;
+2. the existing `RecallOutcome` and the ancestry outcome agree;
+3. every `delivered=true` id is literally recoverable from the artifact
+   cognition received;
+4. anything selected and subsequently trimmed is still present, as
+   `delivered=false`;
+5. reply, ranking and retrieval behaviour are unchanged — **zero
+   actuation.**
+
+On success record: *Recall-evidence outcome ancestry — LIVE CLOSED. No
+credit assignment demonstrated or enabled.* Then STOP. Do not consume
+the ancestry for ranking, reflection, consolidation or durability. Its
+initial scientific value is exactly that it lets the next experiment be
+**measurable before it becomes self-modifying.**
+
+## The census taxonomy — the guard against optimizing away restraint
+
+The census tells a more mature story than "lots of broken loops". Three
+categories, and conflating them is dangerous:
+
+| category | examples | disposition |
+|---|---|---|
+| **Missing joins** — outcome exists, evidence identity exists, connection absent | `recall_outcome` carrying no memory_id | phase 2A legitimately repairs one |
+| **Broken anatomy** — genuine defects | `cycle_scores` has no writer; daily digest queries the wrong DB; dead constants (`V1_ALLOWED_TARGET=""`, stubbed evidence counter); uninstalled self-dev hook/timer; `lived_graph` frozen at May yet read into prompts | candidate engineering repairs |
+| **Deliberate protections** — silence that is a mechanism declining to fire | M1 eligibility gates (0/102 owner turns match the affect/commitment register); ADR 0030's `telegram_exchange` exclusion; the 2026-06-29 self-shaping severance | **NOT defects merely because nothing happens** |
+
+The failure mode this guards against: a starvation diagnosis licensing
+"make Maez learn more", which becomes "remove every restraint until
+everything rewrites everything" — dismantling the provenance discipline
+this project exists to build. The census itself nearly demonstrated it,
+filing two protections as severances.
+
+Standing: **leave M1 exactly as-is; do not remove the reflection
+exclusion; the nightly soul-note path stays blocked.** A lesson derived
+by the substrate is not Maez's identity. The eventual repair there makes
+the impossible invocation legible or routes it to a non-self-inscribing
+output — never standing authority to write self-description.
+
+## Governing rule
+
+> **Ancestry first. Attribution later. Credit only after consequence.**
+
+## Progression
+
+    Phase 2A  evidence delivered -> outcome; record ancestry only   [live]
+    Phase 2B  fresh lived episode -> Maez-derived learning -> durable representation
+    Phase 2C  subtle analogous cue -> recovered learning -> changed behaviour
+              (ancestry shows what was actually present)
+    Phase 2D  matched control / effect size
+    Later     brain swap
+
+The next lineage begins from a **new developmental episode**, not by
+making this telemetry influence Maez.
