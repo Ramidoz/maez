@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from core.actions.runtime_observe import (
@@ -321,6 +322,124 @@ class ObservationShapeTests(unittest.TestCase):
         )
         self.assertIn("judge", KNOWN_HEALTH_TARGETS)
         self.assertIn("brain", KNOWN_HEALTH_TARGETS)
+
+
+class SensorEnvironmentTests(unittest.TestCase):
+    """The optic-nerve defect (2026-08-30).
+
+    The organ's first live use failed to see the user systemd scope from
+    a process sitting INSIDE that scope, because `_run()` built a bespoke
+    {PATH, LC_ALL} environment that stripped XDG_RUNTIME_DIR and
+    DBUS_SESSION_BUS_ADDRESS — coordinates the daemon actually holds.
+    The repair routes through the canonical `sanitize_env()`: secrets
+    stripped by name, bus coordinates passed through.
+
+    None of these tests encode the host's current service state; they
+    test reachability and labelling, never today's answer.
+    """
+
+    DAEMON_SHAPED = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/rohit",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        "OPENAI_API_KEY": "sk-not-a-real-secret-fixture",
+    }
+
+    def test_bus_coordinates_survive_the_sensor_sanitizer(self):
+        from core.actions.runtime_observe import _sensor_env
+
+        with mock.patch.dict("os.environ", self.DAEMON_SHAPED, clear=True):
+            env = _sensor_env()
+        self.assertEqual(env.get("XDG_RUNTIME_DIR"), "/run/user/1000")
+        self.assertEqual(
+            env.get("DBUS_SESSION_BUS_ADDRESS"),
+            "unix:path=/run/user/1000/bus",
+        )
+        self.assertEqual(env.get("LC_ALL"), "C")
+
+    def test_secrets_are_still_stripped(self):
+        from core.actions.runtime_observe import _sensor_env
+        from core.infra.secrets import is_secret_name
+
+        self.assertTrue(
+            is_secret_name("OPENAI_API_KEY"),
+            "fixture is not a recognised secret name; pick one that is",
+        )
+        with mock.patch.dict("os.environ", self.DAEMON_SHAPED, clear=True):
+            env = _sensor_env()
+        self.assertNotIn("OPENAI_API_KEY", env)
+
+    def test_run_passes_the_sanitized_env_to_the_subprocess(self):
+        captured = {}
+
+        def _fake(argv, **kwargs):
+            captured["env"] = kwargs.get("env")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        from core.actions import runtime_observe as ro
+
+        with mock.patch.dict("os.environ", self.DAEMON_SHAPED, clear=True),              mock.patch.object(ro.subprocess, "run", side_effect=_fake):
+            ro._run(["systemctl", "--user", "show", "maez.service"])
+        env = captured["env"]
+        self.assertIn("XDG_RUNTIME_DIR", env)
+        self.assertIn("DBUS_SESSION_BUS_ADDRESS", env)
+        self.assertNotIn("OPENAI_API_KEY", env)
+
+    def test_user_scope_is_queryable_through_a_daemon_shaped_env(self):
+        """Against the real host: with the bus coordinates present, the
+        user scope answers WITHOUT a labelled sensor error. Deliberately
+        does not assert what state the unit is in."""
+        import shutil as _shutil
+
+        if _shutil.which("systemctl") is None:
+            self.skipTest("no systemctl on this host")
+        if not Path("/run/user/1000/bus").exists():
+            self.skipTest("no user bus on this host")
+        obs = observe_service_status("llama-server")
+        user_scope = obs.facts["scopes"]["user"]
+        self.assertTrue(user_scope["queried"])
+        self.assertNotIn(
+            "error", user_scope,
+            f"user scope unreachable through repaired env: {user_scope}",
+        )
+        self.assertIn("active_state", user_scope)
+
+    def test_scopes_stay_separately_labelled_never_merged(self):
+        """A healthy user scope must never overwrite or stand in for the
+        system scope, and vice versa."""
+        def _fake_run(argv):
+            if "--user" in argv:
+                return 0, "ActiveState=active\nSubState=running\nMainPID=4242\n", ""
+            return 0, "ActiveState=inactive\nSubState=dead\nMainPID=0\n", ""
+
+        with mock.patch(f"{MODULE}._run", side_effect=_fake_run):
+            obs = observe_service_status("maez")
+        scopes = obs.facts["scopes"]
+        self.assertEqual(set(scopes), {"user", "system"})
+        self.assertEqual(scopes["user"]["active_state"], "active")
+        self.assertEqual(scopes["system"]["active_state"], "inactive")
+        self.assertNotEqual(scopes["user"], scopes["system"])
+
+    def test_missing_bus_reproduces_the_labelled_failure_not_false_inactive(self):
+        """Strip the coordinates: the user scope must report a labelled
+        sensor error — never a fabricated 'inactive'."""
+        import shutil as _shutil
+
+        if _shutil.which("systemctl") is None:
+            self.skipTest("no systemctl on this host")
+        bare = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        from core.actions import runtime_observe as ro
+
+        with mock.patch.object(ro, "_sensor_env", return_value=bare):
+            obs = observe_service_status("llama-server")
+        user_scope = obs.facts["scopes"]["user"]
+        self.assertTrue(user_scope["queried"])
+        self.assertIn("error", user_scope)
+        self.assertNotIn(
+            "active_state", user_scope,
+            "a scope that could not be queried fabricated a state",
+        )
 
 
 class ActionEngineIntegrationTests(unittest.TestCase):

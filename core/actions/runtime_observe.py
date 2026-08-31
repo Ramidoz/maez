@@ -125,6 +125,32 @@ class Observation:
         return json.dumps(self.to_dict(), indent=2, sort_keys=True, default=str)
 
 
+def _sensor_env() -> dict[str, str]:
+    """Child environment for the sensor's fixed-argv subprocesses.
+
+    2026-08-30, the optic-nerve defect. The first version of this organ
+    built a bespoke two-variable environment ({PATH, LC_ALL}) — and on
+    its very first live use that stripped XDG_RUNTIME_DIR and
+    DBUS_SESSION_BUS_ADDRESS, which the daemon actually holds, so the
+    user systemd scope was unreachable from a process sitting INSIDE
+    that scope. The eye was mounted where it could see; its own wiring
+    filtered the signal out.
+
+    The repair is the repo's canonical `sanitize_env()`: secrets are
+    stripped by name, everything else — including the user-bus
+    coordinates — passes through. This is the same sanitizer the action
+    engine already uses for run_shell subprocesses, so the read-only
+    sensor now sees no more of the environment than the guarded shell
+    path always has.
+    """
+    from core.infra.secrets import sanitize_env
+
+    env = sanitize_env()
+    # Deterministic tool output for the parsers regardless of host locale.
+    env["LC_ALL"] = "C"
+    return env
+
+
 def _run(argv: list[str]) -> tuple[int, str, str]:
     """Fixed-argv subprocess. Never a shell, never a caller-supplied verb."""
     proc = subprocess.run(
@@ -132,8 +158,7 @@ def _run(argv: list[str]) -> tuple[int, str, str]:
         capture_output=True,
         text=True,
         timeout=_SUBPROCESS_TIMEOUT_S,
-        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-             "LC_ALL": "C"},
+        env=_sensor_env(),
     )
     return proc.returncode, proc.stdout, proc.stderr
 
