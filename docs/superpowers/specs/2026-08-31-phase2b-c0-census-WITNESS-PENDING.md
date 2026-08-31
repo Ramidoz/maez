@@ -53,6 +53,13 @@ logs/interpretation_candidates.jsonl
 | 9 | no Chroma, dream, reflection, M1, soul, self-model or standing connection |
 | 10 | offline proof that C0 changes only telemetry/store ancestry and not one byte of ordinary cognition |
 
+**Which part of the anchor is load-bearing.** The file-level sha256 is a
+*corroborating* frozen-store witness — useful for showing the store did not move
+during the wait. The **load-bearing proof is candidate identity + content digest
+reconciliation**. A harmless storage-format or file-level difference must not
+invalidate a causally correct witness, and conversely a matching file hash must
+never be accepted in place of identity reconciliation.
+
 **Hard boundary A — identity reconciliation, not count equality.**
 With one candidate, "exhaustive" must not become trivially true by arithmetic.
 The witness must prove
