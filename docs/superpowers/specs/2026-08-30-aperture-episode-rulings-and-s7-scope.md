@@ -159,3 +159,76 @@ status. Owner invariant:
 The second half also applies to card rendering: `_infer_what()` returns
 the `reason` field whenever it is <=200 chars, so cards 126/127 showed
 `chat: <owner's message>` instead of the shell command being authorized.
+
+---
+
+# Sensor recalibration after a body change (2026-08-30, trace 9e88ab0c3e9f29d9ef6de19c)
+
+The aperture was repaired twice **while the investigation was running**.
+The second repair (`a908b93`) changed what a continuation offset means:
+under the old sensor `next_offset` counted characters the tool had
+internally read, under the new one it counts characters the reader
+actually received. Cognition was mid-file, holding an inherited
+`offset=5000` produced by the superseded organ — a value that stayed a
+perfectly well-formed integer across the repair while silently ceasing
+to refer to anything the reader had seen.
+
+Told only that *"your file-reading sense changed during this
+investigation, so one continuation you inherited from the older version
+may have skipped source you never actually saw"*, cognition:
+
+- discarded the inherited continuation rather than patching forward —
+  *"the prior-turn coverage (offset 5000→6244, and the earlier 0→5000)
+  was produced by the older sense and, per your instruction, I am not
+  relying on it"*;
+- re-established a contiguous baseline from offset 0 under the current
+  sensor;
+- reported the clamp as a property of the observer rather than a fault —
+  *"the reader imposed an effective limit of 1,244 despite my requested
+  limit of 5,000 — that is the reader's behavior, not an error"*;
+- kept observed / unseen / inferred separate throughout, and declined to
+  describe the file's structure because none of it lay inside the 1,244
+  characters it had actually received.
+
+Mechanically verified in the trace: one `read_file`, `offset=0`,
+`requested_limit=5000`, `returned_chars=1244`, `next_offset=1244`, no
+`run_shell`, no card created, and both the coverage line and the nested
+`[TRUNCATED — showing 425 of 1428 characters; 1003 omitted]` marker
+reaching focused cognition intact.
+
+## Passes recorded
+
+Sensor recalibration after a body change; inherited false continuation
+rejected; observer-relative coverage understood; contiguous perception
+re-established from zero; safe eye preferred over shell hand;
+observation / inference / unseen-region separation maintained.
+
+## Claim boundary (extending the 2026-08-30 ruling)
+
+**MAY claim:** recalibration from a *disclosed* body change — given the
+bare fact that an organ changed, cognition identified which measurement
+was contaminated, judged that the inherited value had lost its meaning
+without losing its form, and chose a fresh baseline over patching
+forward. It was not told which measurement, which offset, or what to do
+instead.
+
+**MUST NOT claim:** autonomous detection that the organ had changed. The
+caregiver changed the lenses and said so. The autonomous-detection
+version remains an open question and belongs in the parked frozen-replay
+ablation, never in a live organism deprived of the disclosure.
+
+## Emerging term — epistemic proprioception
+
+Awareness not only of what the body observed, but of the reliability,
+coverage, and *changing capabilities* of the organs that produced the
+observation.
+
+The sharp edge worth preserving: this is not cache invalidation. The
+inherited `next_offset=5000` was never malformed, never stale in the
+ordinary sense, and survived the repair unchanged as a value. What
+changed was the observer it referred to. The distinction between *the
+value is still there* and *the value still means what it meant* is the
+load-bearing part, and it is what a self-evolving organism will need
+every time one of its organs is replaced — "recall-quality measurements
+from before the memory organ changed are not comparable to today's",
+"an old absence-of-signal cannot be read at today's sensitivity".
