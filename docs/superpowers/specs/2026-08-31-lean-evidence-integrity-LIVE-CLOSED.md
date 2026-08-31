@@ -1,9 +1,17 @@
-# Lean evidence-integrity — awaiting witness ATTEMPT 2
+# Lean evidence-integrity — LIVE CLOSED
 
 **Repair:** `3d82840`. **Activated:** daemon restart 2026-08-31 16:18:32 CDT.
-**Status:** Attempt 1 closed as *organ behaviour consistent with the invariant;
-live closure invalidated by incomplete instrumentation.* Telemetry repaired in
-`487c7b4` and activated. **Awaiting Attempt 2. Formation stays OFF.**
+**Status: LIVE CLOSED 2026-08-31 16:50:35 CDT** on Attempt 2, trace
+`7cc2c42805859cfa9f7ac981`. All ten pre-registered checks pass. No checks were
+added, though the richer telemetry made new claims possible.
+
+> **Lean evidence-integrity — LIVE CLOSED.**
+> A selected working set may cause lean rendering to decline, but selected
+> evidence is not silently removed to preserve lean eligibility. Producer
+> receipts establish complete model-visible coverage.
+
+**Stop touching this repair.** Attempt 1 remains frozen as an instrument-invalid
+witness and is not pooled with Attempt 2.
 
 Attempt 1 is frozen and **never regraded**. Its telemetry is not pooled with
 Attempt 2. The pre-registered checks were doing their job.
@@ -154,9 +162,54 @@ Landed as instrumentation only. The general rule earned here:
 
 ---
 
-# Attempt 2 — PENDING
+# Attempt 2 — 2026-08-31 16:50:35 CDT — ALL TEN PASS
 
-Same ten pre-registered checks, now all observable:
+Natural qualifying turn, trace `7cc2c42805859cfa9f7ac981`, `telegram_surface`,
+`turn_kind=ordinary`, replied in 15,518 ms. Not manufactured. Evidence frozen at
+`docs/superpowers/witness/evidence/lean-evidence-integrity-attempt2-2026-08-31/`
+(telemetry + structural trace fields + both receipts; the owner's message text
+and Maez's reply are deliberately not copied into the repo — item ids and
+content hashes are not content).
+
+Working set: **17 items** = 3 dialogue anchors + 14 memory (`memory_context` +
+`memory_evidence`), 11,487 chars. Lean was **eligible**, so pre-repair this turn
+would have delivered 2 of 17.
+
+| # | check | verdict | evidence |
+|---|---|---|---|
+| 1 | upstream selection completes normally | **PASS** | `evidence_item_count=17`, three source types, 11,487 chars |
+| 2 | lean producer receipt **names** the selected evidence set | **PASS** | 17 item rows, every one with non-empty `item_id`, full 64-char `content_sha256`, explicit `delivered` flag |
+| 3 | lean reports `complete=False` | **PASS** | `attempted=True disposition=declined_incomplete_delivery complete=False` |
+| 4 | `lean_declined_incomplete_delivery` fires | **PASS** | `reason=15_undelivered:beyond_renderer_anchor_slot_count+renderer_has_no_slot_for_source_type` |
+| 5 | ordinary focused renderer takes over | **PASS** | `lean_conversation_applied` 0 occurrences in the window; `renderer=focused disposition=used` |
+| 6 | focused receipt reports the selected evidence complete | **PASS** | `complete=True selected=17 delivered=17 undelivered=0`; every item row `delivered=true` |
+| 7 | final prompt hash corresponds to the focused artifact | **PASS** | `prompt_sha256=b4846cf3…dc9e`, `evidence_block=f7b796ff…3e04`, distinct from the lean attempt's prompt hash |
+| 8 | no upstream ranking changed to make the fallback fit | **PASS** | four independent reports of 17; **the two receipts' item-id sets are identical (17 ids) and every id carries the identical content hash in both**; `recall_hygiene` precedes assembly; fit at 5,200/36,352 tokens |
+| 9 | no selected item disappears without an explicit disposition | **PASS** | all 17 carry a `delivered` flag; all 15 withheld carry a mechanical reason |
+| 10 | turn completes normally | **PASS** | `terminal_state=replied`, `error=""`, 1,202-char reply delivered, 15,518 ms |
+
+The causal anatomy is now provable from one frozen trace rather than inferred
+from counts:
+
+```text
+selected set S (17 items, by identity)
+    ↓
+lean receipt: S, complete=false, 15 withheld for named mechanical reasons
+    ↓
+lean declined
+    ↓
+focused receipt: same S — same 17 ids, same 17 content hashes — complete, all delivered
+    ↓
+final prompt, hash-bound to the focused artifact
+```
+
+## What Attempt 1 could not prove and Attempt 2 does
+
+Attempt 1 established the counts reconciled. Attempt 2 establishes that the
+**same evidence** crossed, by identity, and that what lean withheld is named
+individually. Coverage without identity was measurement; this is provenance.
+
+## The checks as originally pre-registered, all now observable:
 
 - check 2 — the declined lean receipt names every selected item, with per-item
   disposition and mechanical reason

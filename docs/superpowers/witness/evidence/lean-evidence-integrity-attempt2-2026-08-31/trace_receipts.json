@@ -1,0 +1,391 @@
+{
+ "trace_id": "7cc2c42805859cfa9f7ac981",
+ "created_at": "2026-08-31T21:50:32+00:00",
+ "surface": "telegram_surface",
+ "terminal_state": "replied",
+ "error": "",
+ "latency_ms": 15518,
+ "final_text_total_chars": 1202,
+ "delivered_text_origin": "model_output",
+ "final_text_hash": "7a279951949f92f8",
+ "sent_text_hash": "7a279951949f92f8",
+ "user_text_chars": 95,
+ "prompt_delivery_receipts": [
+  {
+   "renderer": "lean",
+   "attempted": true,
+   "disposition": "declined_incomplete_delivery",
+   "prompt_sha256": "f68ae96d0377d9e4746766680dc02865d582aa5c9548ac22a59c8ea5b62eb18d",
+   "component_sha256": {
+    "voice_card": "cb13dfb15fb36df899459480c33092700f1486a8dc9c7368c948d75d9ac5562e",
+    "role_statement": "84c33e7de7cf90e32b0233f25b7bad95335c07ca4237d44a3f42f42b96468db1",
+    "anchor_block": "d7eb230c87fe5275d828b3f6073ca627f1051a7965ce53751f6efe7c473c60ce"
+   },
+   "selected_count": 17,
+   "delivered_count": 2,
+   "undelivered_count": 15,
+   "complete": false,
+   "receipt_id": "pdr_72ee6815f7355e47",
+   "items": [
+    {
+     "item_id": "ch_42948103a0e955fd",
+     "id_basis": "durable_id",
+     "local_label": "E1",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "54c930cd1629a8ea8358ca0ff785713de04928acf0f823890ea34a2dbeac5bb6",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "ch_8ad1340cecf86d85",
+     "id_basis": "durable_id",
+     "local_label": "E2",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "e6b5715b3582b3d4e2fa42127026dca6eb07f34f93bae32c65fc64d570813748",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "ch_29a27789f8145f9a",
+     "id_basis": "durable_id",
+     "local_label": "E3",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "6a09ea03b644e961174465af4547ec3b43a6441f1e330c1eebace3e6325eb59e",
+     "undelivered_reason": "beyond_renderer_anchor_slot_count"
+    },
+    {
+     "item_id": "daily-2026-08-31-06e782fb",
+     "id_basis": "durable_id",
+     "local_label": "E4",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "3ef08be18cebabbe2c95bab073811609c4dcfcf6a3a5cef2c2cc06ea053da5f1",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "c6b3de90-0b05-4fcf-9133-7c9e9cb0a55e",
+     "id_basis": "durable_id",
+     "local_label": "E5",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "51b530d0469fc6e1628c5f98e2913ba5bed7e73a63a76c3de70e24add569a86a",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "882a69a4-1593-430e-a692-600817e0e44a",
+     "id_basis": "durable_id",
+     "local_label": "E6",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "fdbc9c8a861682ac282a312a018cdbfc47b1e2191da23595fcbb7fe15a5d930f",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "core-17e7fe876b3f",
+     "id_basis": "durable_id",
+     "local_label": "E7",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "0692138eb5f2d36be988e7b52d0dafc4187d966862cbf2edaf631d01e3a74bb4",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "core-58cff6923914",
+     "id_basis": "durable_id",
+     "local_label": "E8",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "40de59b364d09274526d9ac6d595bf16aa367e2198c94206512aade3765d80bb",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "core-6c6a9ac2b3fc",
+     "id_basis": "durable_id",
+     "local_label": "E9",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "c469707e3b0bed6efa7db8fecfef39ab4bf5734f630cd14dc06e6bc3165c235e",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "5d4782fe-7771-4a48-bad1-46da6987d4fa",
+     "id_basis": "durable_id",
+     "local_label": "E10",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "c8e2d6190733c2452ef33cc02999275ab737f771ab4a80bae7bc5cf7150070ba",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "cb15606d-00ab-48d8-8edc-56b4ff5d8c7d",
+     "id_basis": "durable_id",
+     "local_label": "E11",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "89d455dd56cf95dc14b97cf85b54a4cf9477a4032945789b87af78a7cfbfaee0",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "73921c65-0aeb-40c3-bfa4-6ce947874145",
+     "id_basis": "durable_id",
+     "local_label": "E12",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "fdad1b16f826398b33848efeb5473d93f6553b58be31a54c4180440aa55e8b0a",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "265a5cf0-3103-44af-8a59-846116177266",
+     "id_basis": "durable_id",
+     "local_label": "E13",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "5c82677e52ccdb664d75d938dd16ebc4c2aaf43cb46aaa7af83a97608e4f025f",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "ef141a70-7b9b-45be-a44c-1f932d57cced",
+     "id_basis": "durable_id",
+     "local_label": "E14",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "1fdad4d8f0e560c3348f1f2d3b9e72b59661e857a741355f91853767e14b1294",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "67fd5d0f-d182-4f97-a00e-12f4d132d86d",
+     "id_basis": "durable_id",
+     "local_label": "E15",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "a80e0a1aaf673f5a35a02a9f7ca6b675ba5956bd13cbeeef162c349319180d77",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "f1b77fca-ac74-478e-b8d6-78ad553cdfe2",
+     "id_basis": "durable_id",
+     "local_label": "E16",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "b07a0b229d9cc14faeca68cdc23dbf1fe9a84e9aa63e29f5cab578ec785b6839",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    },
+    {
+     "item_id": "523594ee-b0df-49f8-818e-6e79d638312e",
+     "id_basis": "durable_id",
+     "local_label": "E17",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": false,
+     "content_sha256": "ebe652075630884a646bb6d98ccc3e54b23e9e348610d6d0283cfc8332d672ac",
+     "undelivered_reason": "renderer_has_no_slot_for_source_type"
+    }
+   ],
+   "same_selected_set_as_attempt": null
+  },
+  {
+   "renderer": "focused",
+   "attempted": true,
+   "disposition": "used",
+   "prompt_sha256": "b4846cf35f7790d90eb01fccb6a77b6eeeb926e3f5e4c28d4f84c1e61914dc9e",
+   "component_sha256": {
+    "evidence_block": "f7b796ff91246162e4f4fcd03edbcbf68aa93b8cac7a4ded6f0859c731a43e04"
+   },
+   "selected_count": 17,
+   "delivered_count": 17,
+   "undelivered_count": 0,
+   "complete": true,
+   "receipt_id": "pdr_df3b31720aac5d80",
+   "items": [
+    {
+     "item_id": "ch_42948103a0e955fd",
+     "id_basis": "durable_id",
+     "local_label": "E1",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "54c930cd1629a8ea8358ca0ff785713de04928acf0f823890ea34a2dbeac5bb6",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "ch_8ad1340cecf86d85",
+     "id_basis": "durable_id",
+     "local_label": "E2",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "e6b5715b3582b3d4e2fa42127026dca6eb07f34f93bae32c65fc64d570813748",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "ch_29a27789f8145f9a",
+     "id_basis": "durable_id",
+     "local_label": "E3",
+     "source_type": "dialogue_anchor",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "6a09ea03b644e961174465af4547ec3b43a6441f1e330c1eebace3e6325eb59e",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "daily-2026-08-31-06e782fb",
+     "id_basis": "durable_id",
+     "local_label": "E4",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "3ef08be18cebabbe2c95bab073811609c4dcfcf6a3a5cef2c2cc06ea053da5f1",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "c6b3de90-0b05-4fcf-9133-7c9e9cb0a55e",
+     "id_basis": "durable_id",
+     "local_label": "E5",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "51b530d0469fc6e1628c5f98e2913ba5bed7e73a63a76c3de70e24add569a86a",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "882a69a4-1593-430e-a692-600817e0e44a",
+     "id_basis": "durable_id",
+     "local_label": "E6",
+     "source_type": "memory_evidence",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "fdbc9c8a861682ac282a312a018cdbfc47b1e2191da23595fcbb7fe15a5d930f",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "core-17e7fe876b3f",
+     "id_basis": "durable_id",
+     "local_label": "E7",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "0692138eb5f2d36be988e7b52d0dafc4187d966862cbf2edaf631d01e3a74bb4",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "core-58cff6923914",
+     "id_basis": "durable_id",
+     "local_label": "E8",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "40de59b364d09274526d9ac6d595bf16aa367e2198c94206512aade3765d80bb",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "core-6c6a9ac2b3fc",
+     "id_basis": "durable_id",
+     "local_label": "E9",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "c469707e3b0bed6efa7db8fecfef39ab4bf5734f630cd14dc06e6bc3165c235e",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "5d4782fe-7771-4a48-bad1-46da6987d4fa",
+     "id_basis": "durable_id",
+     "local_label": "E10",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "c8e2d6190733c2452ef33cc02999275ab737f771ab4a80bae7bc5cf7150070ba",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "cb15606d-00ab-48d8-8edc-56b4ff5d8c7d",
+     "id_basis": "durable_id",
+     "local_label": "E11",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "89d455dd56cf95dc14b97cf85b54a4cf9477a4032945789b87af78a7cfbfaee0",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "73921c65-0aeb-40c3-bfa4-6ce947874145",
+     "id_basis": "durable_id",
+     "local_label": "E12",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "fdad1b16f826398b33848efeb5473d93f6553b58be31a54c4180440aa55e8b0a",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "265a5cf0-3103-44af-8a59-846116177266",
+     "id_basis": "durable_id",
+     "local_label": "E13",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "5c82677e52ccdb664d75d938dd16ebc4c2aaf43cb46aaa7af83a97608e4f025f",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "ef141a70-7b9b-45be-a44c-1f932d57cced",
+     "id_basis": "durable_id",
+     "local_label": "E14",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "1fdad4d8f0e560c3348f1f2d3b9e72b59661e857a741355f91853767e14b1294",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "67fd5d0f-d182-4f97-a00e-12f4d132d86d",
+     "id_basis": "durable_id",
+     "local_label": "E15",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "a80e0a1aaf673f5a35a02a9f7ca6b675ba5956bd13cbeeef162c349319180d77",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "f1b77fca-ac74-478e-b8d6-78ad553cdfe2",
+     "id_basis": "durable_id",
+     "local_label": "E16",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "b07a0b229d9cc14faeca68cdc23dbf1fe9a84e9aa63e29f5cab578ec785b6839",
+     "undelivered_reason": null
+    },
+    {
+     "item_id": "523594ee-b0df-49f8-818e-6e79d638312e",
+     "id_basis": "durable_id",
+     "local_label": "E17",
+     "source_type": "memory_context",
+     "selected": true,
+     "delivered": true,
+     "content_sha256": "ebe652075630884a646bb6d98ccc3e54b23e9e348610d6d0283cfc8332d672ac",
+     "undelivered_reason": null
+    }
+   ],
+   "same_selected_set_as_attempt": true
+  }
+ ]
+}
