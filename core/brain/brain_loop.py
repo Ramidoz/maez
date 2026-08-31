@@ -329,7 +329,11 @@ def _classify_transcript_status(out: str, ok) -> str:
     # in this same module.
     if text.startswith("REFUSED"):
         return "denied"
-    if text.startswith("ALREADY_RAN") or text.startswith("PARSE_ERROR"):
+    if text.startswith("REPEAT_SUPPRESSED"):
+        # Not an error: nothing failed. The substrate declined to run a
+        # request identical to one already made in this pass.
+        return "suppressed_duplicate"
+    if text.startswith("PARSE_ERROR"):
         return "error"
     return "error"
 
@@ -2293,6 +2297,25 @@ def build_synthesis_user_text(user_text: str, jarvis_transcript: str = "") -> st
     return f"{base}\n\n{_NO_TOOL_INSTRUCTION_BLOCK}"
 
 
+def repeat_suppressed_message(result_recorded: bool) -> str:
+    """What the planner is told when its request was already made.
+
+    Says only what is structurally known. The predecessor may itself
+    have been refused or errored, in which case there is no result above
+    to point at — and the old text claimed one unconditionally, sending
+    cognition to look for evidence that did not exist.
+    """
+    text = (
+        "REPEAT_SUPPRESSED: this exact execution request already ran "
+        "earlier in this planner pass. No new execution occurred. If you "
+        "need another observation, change the execution-relevant "
+        "parameters — for example a different offset."
+    )
+    if result_recorded:
+        text += " Its result appears above in this transcript."
+    return text
+
+
 def run_brain_loop(
     user_text: str,
     *,
@@ -2778,14 +2801,17 @@ def run_brain_loop(
     transcript = _TracingTranscript()
     transcript._current_step = [0]  # mutable holder, updated per iter
     consent_intent = None
-    # Dedup guard — when the model re-proposes the same (action, cmd)
-    # within a single brain-loop pass, don't re-execute. Each identical
-    # re-proposal gets an "ALREADY_RAN" injection into history so the
-    # model either advances or terminates. Without this, the loop can
-    # hit max_iters on the same command repeatedly (observed 2026-04-20
-    # on the "Talked about what?" turn: git log ran 4× in 12 seconds
-    # because the model kept re-proposing it).
-    _seen_keys: set[tuple[str, str]] = set()
+    # Repeat guard — when the planner re-proposes an identical EXECUTION
+    # REQUEST within one pass, don't re-run it. Without this the loop can
+    # burn max_iters on one command (observed 2026-04-20 on the "Talked
+    # about what?" turn: git log ran 4x in 12 seconds). Identity is an
+    # execution fingerprint, not (action, cmd-or-path) — that older key
+    # ignored the aperture, so every window of a file after the first was
+    # suppressed as a repeat it never was (2026-08-31).
+    # fingerprint -> {"result_recorded": bool}. The flag lets the
+    # suppression message point at an earlier result only when one was
+    # actually appended to the transcript.
+    _seen_keys: dict[str, dict] = {}
 
     def _emit_tool_trace(action, params, output, ok, step):
         """Record one tool dispatch into the turn's trace. `ok` may be
@@ -2920,31 +2946,51 @@ def run_brain_loop(
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
             continue
 
-        # Dedup: key on (action, primary-param). For run_shell the key
-        # is the cmd; for write_any_file it's the path. If we've
-        # already executed this exact call in this pass, short-circuit
-        # instead of re-running. Tell the model so it advances or
-        # wraps up.
-        _dedup_key: tuple[str, str] = (action, "")
-        if isinstance(params, dict):
-            _dedup_key = (action, str(params.get("cmd") or params.get("path") or ""))
-        if _dedup_key in _seen_keys and _dedup_key[1]:
-            dup_msg = (
-                f"ALREADY_RAN: you proposed {action!r} with the same "
-                f"parameters earlier in this pass and it already "
-                f"executed. The transcript above has the result. "
-                f"Do NOT re-propose the same call — either advance "
-                f"to a different tool, or emit DONE."
+        # Execution identity, not a stand-in for it. The old key was
+        # (action, cmd-or-path), so every window of one file collapsed
+        # into a single request and the second aperture movement was
+        # suppressed as a repeat it never was.
+        from core.actions.action_identity import (
+            execution_fingerprint as _exec_fp,
+        )
+        from core.actions.action_identity import (
+            fingerprint_summary as _exec_summary,
+        )
+
+        _fingerprint = _exec_fp(action, params)
+        _prior = _seen_keys.get(_fingerprint)
+        if _prior is not None:
+            # Say only what is structurally known. The earlier request
+            # may itself have been refused or errored, in which case
+            # there is no result above to point at, and claiming one
+            # sends cognition looking for evidence that does not exist.
+            dup_msg = repeat_suppressed_message(
+                bool(_prior.get("result_recorded"))
             )
             history.append(
                 f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {dup_msg}"
             )
+            # A suppressed attempt is a real cognitive event: the planner
+            # selected it and the substrate declined to run it. Recording
+            # it keeps "never attempted" and "attempted and blocked"
+            # distinguishable in the trace and the body packet.
+            transcript.append((action, params, dup_msg, False, {
+                "authority_decision": "unknown",
+                "execution_started": False,
+                "execution_completed": False,
+                "result_status": "duplicate_suppressed",
+                "failure_phase": "dedup",
+                "failure_reason": (
+                    "execution fingerprint collision with an earlier "
+                    "request in this planner pass"
+                ),
+            }))
             logger.info(
-                "brain_loop: dedup hit — skipping repeat %s call (key=%s)",
-                action, _dedup_key[1][:60],
+                "brain_loop: repeat suppressed — %s (fingerprint=%s)",
+                _exec_summary(action, params), _fingerprint[:12],
             )
             continue
-        _seen_keys.add(_dedup_key)
+        _seen_keys[_fingerprint] = {"result_recorded": False}
 
         tier = ACTION_TIERS.get(action, 2)
 
@@ -3126,6 +3172,7 @@ def run_brain_loop(
             ) or "(no output)"
             transcript.append((action, params, out, True, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
+            _seen_keys[_fingerprint]["result_recorded"] = True
         else:
             msg = f"ERROR: {result.error}"
             transcript.append((action, params, msg, False, _exec_state))

@@ -34,9 +34,13 @@ DIRECT_CALLER_INVENTORY = {
     #
     # Re-frozen a fourth time 2026-08-31 (chars_before_offset rename):
     # 2028 -> 2044. Same verification.
+    #
+    # Re-frozen a fifth time 2026-08-31 (typed suppression constants):
+    # 2044 -> 2047. Same verification — one import site, 14 entries,
+    # no caller added or removed.
     ("cli.py", 224),
     ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 2044),
+    ("core/actions/action_engine.py", 2047),
     ("daemon/maez_daemon.py", 7638),
     ("daemon/maez_daemon.py", 8066),
     ("daemon/maez_daemon.py", 8190),

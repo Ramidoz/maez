@@ -730,7 +730,10 @@ RESULT_AUTHORITY_REFUSED = "authority_refused"
 RESULT_PENDING = "pending"
 RESULT_UNKNOWN = "unknown"
 
+RESULT_DUPLICATE_SUPPRESSED = "duplicate_suppressed"
+
 PHASE_AUTHORITY = "authority"
+PHASE_DEDUP = "dedup"
 PHASE_DISPATCH = "dispatch"
 PHASE_RUNTIME = "runtime"
 

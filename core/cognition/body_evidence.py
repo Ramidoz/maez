@@ -74,6 +74,7 @@ STATUS_ERROR = "error"
 # different names.
 STATUS_RUNTIME_ERROR = "runtime_error"
 STATUS_INPUT_ERROR = "input_error"
+STATUS_SUPPRESSED = "suppressed_duplicate"
 
 _VALID_STATUSES = (
     STATUS_EXECUTED,
@@ -231,6 +232,11 @@ _TYPED_STATUS = {
     "input_error": STATUS_INPUT_ERROR,
     "authority_refused": STATUS_REFUSED,
     "pending": STATUS_PENDING,
+    # A request the substrate suppressed before dispatch. It never
+    # executed, so it is not evidence of anything having happened — but
+    # it IS evidence that cognition tried, which is why it must not be
+    # silently dropped from the packet.
+    "duplicate_suppressed": STATUS_SUPPRESSED,
 }
 
 
