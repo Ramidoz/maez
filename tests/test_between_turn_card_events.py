@@ -41,6 +41,9 @@ class FakeCard:
         self.action = kw.get("action", "run_shell")
         self.params = kw.get("params", {"cmd": "systemctl status maez.service"})
         self.resolution_notes = kw.get("resolution_notes", "")
+        # Mirrors the real CardRecord: set only when the owner's approval
+        # is what brought the card to the S7 gate.
+        self.resolved_by_user_id = kw.get("resolved_by_user_id", "")
         self.execution_output = kw.get("execution_output", None)
         self.execution_error = kw.get("execution_error", None)
         self.plain_english = kw.get("plain_english", None)
@@ -173,7 +176,10 @@ class ReadOnlyTests(unittest.TestCase):
 
 class OwnerLegibilityTests(unittest.TestCase):
     def test_s7_block_produces_a_meaningful_owner_status(self):
-        text = format_resolution_text(FakeCard("blocked", resolution_notes=BLOCK_NOTE))
+        text = format_resolution_text(
+            FakeCard("blocked", resolution_notes=BLOCK_NOTE,
+                     resolved_by_user_id="owner-1")
+        )
         self.assertNotEqual(text, "(status: blocked)")
         self.assertGreater(len(text), 60, "still a stub receipt")
         self.assertIn("Not run", text)
@@ -214,7 +220,8 @@ class TruthfulReceiptAndIdentityTests(unittest.TestCase):
         writes nothing (recorder.py: the flag gates BEFORE any residue),
         so the owner must not be told the approval was 'recorded'."""
         text = format_resolution_text(
-            FakeCard("blocked", resolution_notes=BLOCK_NOTE)
+            FakeCard("blocked", resolution_notes=BLOCK_NOTE,
+                     resolved_by_user_id="owner-1")
         )
         self.assertIn("approval was received", text)
         self.assertNotIn("recorded", text)

@@ -83,8 +83,22 @@ def _infer_what(card: CardRecord) -> str:
     if plain:
         return str(plain).strip()
 
+    params = card.params or {}
     reason = (card.reason or "").strip()
-    if reason and len(reason) <= 200:
+
+    # 2026-08-30, cards 126/127/128: `reason` won this race whenever it
+    # was short, and for a chat-originated action `reason` is the OWNER'S
+    # OWN MESSAGE ("chat: Proceed with that safe read-only observation").
+    # The card therefore asked the owner to authorise their own sentence
+    # while the command it would actually run was never shown.
+    #
+    # Consent must bind to a visible operation. The operation wins; the
+    # reason is explanation, rendered separately by format_card_text.
+    cmd = str(params.get("cmd", "")).strip()
+    if cmd:
+        return _describe_shell(cmd, reason)
+
+    if reason and not reason.startswith("chat:") and len(reason) <= 200:
         return reason
 
     params = card.params or {}
@@ -93,7 +107,20 @@ def _infer_what(card: CardRecord) -> str:
     path = str(params.get("path", ""))
 
     if action == "run_shell" and cmd:
-        for mgr, label in [
+        return _describe_shell(cmd, reason)
+
+    if action == "write_any_file" and path:
+        return f"Write to file: {path}"
+
+    return reason or action
+
+
+def _describe_shell(cmd: str, reason: str) -> str:
+    """Name the operation in plain English, always ending with the
+    command itself so the owner authorises what will actually run."""
+    label = None
+    if True:
+        for mgr, mgr_label in [
             ("flatpak install", "Install via Flathub app store"),
             ("snap install",    "Install via Snap"),
             ("apt-get install", "Install package"),
@@ -103,17 +130,17 @@ def _infer_what(card: CardRecord) -> str:
         ]:
             if mgr in cmd:
                 pkg = cmd.split()[-1].split("/")[-1]
-                return f"{label}: {pkg}"
-        if "add-apt-repository" in cmd:
-            return "Add a third-party software source"
-        if "systemctl" in cmd:
-            return "Control a system service"
-        return reason or "Run a shell command"
-
-    if action == "write_any_file" and path:
-        return f"Write to file: {path}"
-
-    return reason or action
+                label = f"{mgr_label}: {pkg}"
+                break
+        else:
+            if "add-apt-repository" in cmd:
+                label = "Add a third-party software source"
+            elif "systemctl" in cmd:
+                label = "Control a system service"
+            else:
+                label = "Run a shell command"
+    shown = _truncate(cmd, 300)
+    return f"{label}\n\n`{shown}`"
 
 
 def _infer_impact(card: CardRecord) -> str:
@@ -238,12 +265,24 @@ def format_resolution_text(card: CardRecord) -> str:
         # did not. Those are different things and the text says so.
         note = (card.resolution_notes or "").strip()
         detail = f" ({note})" if note else ""
+        # A receipt must describe the event that actually occurred.
+        # `resolved_by_user_id` is set only when the owner's approval is
+        # what brought the card to this gate. Without it, no approval
+        # arrived — saying otherwise invents owner consent, which is the
+        # one thing a substrate must never do.
+        if str(getattr(card, "resolved_by_user_id", "") or "").strip():
+            return (
+                "🔒 Not run — this action needs additional S7/WebAuthn "
+                f"execution authorization{detail}.\n"
+                "Your approval was received; execution authority is "
+                "separate and did not authorize it, so nothing ran and "
+                "nothing was observed."
+            )
         return (
-            "🔒 Not run — this action needs additional S7/WebAuthn "
+            "🔒 Not run — this action could not be prepared for S7/WebAuthn "
             f"execution authorization{detail}.\n"
-            "Your approval was received; execution authority is separate "
-            "and did not authorize it, so nothing ran and nothing was "
-            "observed."
+            "No approval was requested or received for it, and nothing "
+            "ran and nothing was observed."
         )
     if card.status == CardStatus.APPROVED.value:
         return "✅ Approved. Running now."

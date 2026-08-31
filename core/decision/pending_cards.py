@@ -925,7 +925,31 @@ class PendingCardStore:
             },
         )
 
-    def block(self, request_id: str, reason: str) -> CardRecord:
+    def block(
+        self,
+        request_id: str,
+        reason: str,
+        *,
+        approving_user_id: Optional[str] = None,
+    ) -> CardRecord:
+        """Block a card at the S7 gate.
+
+        `approving_user_id` records that this block was reached BECAUSE
+        the owner said yes. The S7 execution check runs before approve()
+        does, so a card blocked after a real approval never reached the
+        APPROVED state and the store used to lose the approval entirely
+        — leaving no way for a receipt to tell "you approved and S7
+        declined" from "this could never have been approved at all".
+        Both were rendered with the same words. Record the event that
+        actually happened.
+        """
+        extras = {
+            "resolved_at": time.time(),
+            "resolved_via": "s7",
+            "resolution_notes": reason,
+        }
+        if approving_user_id:
+            extras["resolved_by_user_id"] = approving_user_id
         return self._transition(
             request_id,
             CardStatus.BLOCKED.value,
@@ -935,11 +959,7 @@ class PendingCardStore:
                 CardStatus.APPROVED.value,
                 CardStatus.RUNNING.value,
             },
-            extras={
-                "resolved_at": time.time(),
-                "resolved_via": "s7",
-                "resolution_notes": reason,
-            },
+            extras=extras,
         )
 
     def mark_running(self, request_id: str) -> CardRecord:

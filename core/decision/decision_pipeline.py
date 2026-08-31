@@ -618,8 +618,42 @@ class DecisionPipeline:
                 audit_req_id=audit_req_id,
             )
 
-        # Lane 2 or Lane 3: create a card
+        # Lane 2 or Lane 3: create a card — but only if the owner
+        # saying "yes" could actually lead anywhere.
         state_fields = _fingerprint_for_action(action, params)
+
+        # Scoped to ESCALATE, which is the only path that builds an S7
+        # envelope at card-creation time and therefore the only place a
+        # card can be born dead. APPROVE_WITH_CARD cards are decided at
+        # approval time by a different gate; several guarded ones (package
+        # installs) have historically executed, so widening this check
+        # would refuse work that demonstrably completes. That broader
+        # question is recorded, not assumed.
+        constructible, scope_error = (
+            self._s7_scope_is_constructible(
+                action, params, state_fields=state_fields,
+            )
+            if verdict.decision == Decision.ESCALATE
+            else (True, "")
+        )
+        if not constructible:
+            logger.info(
+                "S7 scope not derivable for %s; refusing before the card is "
+                "shown (%s)", action, scope_error,
+            )
+            return PipelineResult(
+                status=PipelineStatus.BLOCKED,
+                message=(
+                    "this request cannot currently be prepared for S7 "
+                    "execution authorization because its protected scope "
+                    "cannot be derived. Nothing executed and nothing was "
+                    "observed."
+                ),
+                verdict=verdict,
+                classification=classification,
+                injection_matches=injection_matches,
+                audit_request_id=audit_req_id,
+            )
         card = self.card_store.create_card(
             action=action,
             params=params,
@@ -1047,6 +1081,7 @@ class DecisionPipeline:
             return self._block_s7_card(
                 card,
                 reason="self-mod dialog requires text S7 authorization",
+                approving_user_id=user_id,
             )
         return self._handle_dialog_reply_for_card(
             card=card,
@@ -1054,6 +1089,48 @@ class DecisionPipeline:
             user_id=user_id,
             s7_execution_authorization=s7_execution_authorization,
         )
+
+    def _s7_scope_is_constructible(
+        self, action: str, params: dict, *, state_fields: dict,
+    ) -> tuple[bool, str]:
+        """Can S7 even be asked about this work?
+
+        Cards 126, 127 and 128 were created, rendered to the owner with
+        "Want me to go ahead?", and blocked roughly one second later —
+        because a guarded envelope requires `derived_aggregation_group`,
+        the group is derived only from `affected_refs`, and an arbitrary
+        shell command yields none. The question was dead before it was
+        asked.
+
+        S7 is RIGHT to refuse a scope it cannot derive: the group is
+        security-significant (it drives D23 drift detection and binds
+        WebAuthn grant consumption), so a text parser must never mint
+        it. The defect is ordering, not policy. Ask the real envelope
+        builder first, using the same code path the card would take.
+
+        A non-ValueError failure is treated as constructible: that is a
+        bug rather than a scope verdict, and the later real attempt
+        still fails closed.
+        """
+        from types import SimpleNamespace
+
+        from core.governance import operator_user_boundary as s7
+
+        probe = SimpleNamespace(
+            action=action,
+            params=dict(params or {}),
+            request_id="s7scopeprobe",
+            state_hash=s7.canonical_hash({"s7_scope_probe": action}),
+            state_fields=dict(state_fields or {}),
+            created_at=time.time(),
+        )
+        try:
+            self._s7_request_envelope_for_card(probe)
+        except ValueError as e:
+            return False, str(e)
+        except Exception:
+            return True, ""
+        return True, ""
 
     def _s7_request_envelope_for_card(self, card: CardRecord) -> Any:
         from core.governance import operator_user_boundary as s7
@@ -1405,6 +1482,7 @@ class DecisionPipeline:
             return self._block_s7_card(
                 card,
                 reason="self-mod dialog store unavailable for guarded work",
+                approving_user_id=user_id,
             )
 
         dialog = dialog_store.get_for_card(card.request_id)
@@ -1412,6 +1490,7 @@ class DecisionPipeline:
             return self._block_s7_card(
                 card,
                 reason="self-mod dialog linkage missing for guarded work",
+                approving_user_id=user_id,
             )
 
         authority_context = getattr(s7_execution_authorization, "authority_context", None)
@@ -1436,6 +1515,7 @@ class DecisionPipeline:
             result = self._block_s7_card(
                 card,
                 reason="self-mod dialog blocked by missing S7 authorization",
+                approving_user_id=user_id,
             )
             if result and turn.reply_text:
                 result.dialog_reply_text = turn.reply_text
@@ -1450,6 +1530,7 @@ class DecisionPipeline:
                 result = self._block_s7_card(
                     card,
                     reason="stale S7 self-mod precondition",
+                    approving_user_id=user_id,
                 )
                 if result and turn.reply_text:
                     result.dialog_reply_text = turn.reply_text
@@ -1781,9 +1862,20 @@ class DecisionPipeline:
             execution_error=err,
         )
 
-    def _block_s7_card(self, card: CardRecord, *, reason: str) -> PipelineResult:
+    def _block_s7_card(
+        self,
+        card: CardRecord,
+        *,
+        reason: str,
+        approving_user_id: Optional[str] = None,
+    ) -> PipelineResult:
+        # `approving_user_id` is passed only where the owner's reply is
+        # what brought us here. It defaults to None so a receipt never
+        # claims an approval that did not arrive.
         try:
-            blocked = self.card_store.block(card.request_id, reason)
+            blocked = self.card_store.block(
+                card.request_id, reason, approving_user_id=approving_user_id
+            )
         except CardStoreError as e:
             logger.warning(
                 "card %s could not enter S7 blocked state (%s)",
@@ -1869,6 +1961,7 @@ class DecisionPipeline:
             return self._block_s7_card(
                 card,
                 reason="missing S7 execution authorization for guarded card",
+                approving_user_id=user_id,
             )
         if s7_required and not s7_artifact_id:
             return self._block_s7_card(
