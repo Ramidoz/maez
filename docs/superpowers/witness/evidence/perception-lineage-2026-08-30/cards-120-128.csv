@@ -1,0 +1,10 @@
+id,action,audit_decision,lane,status,resolution_notes,created,resolved
+120,run_shell,APPROVE_WITH_CARD,2,denied,"matched deny phrase: 'no'","2026-08-30 02:41:02","2026-08-30 02:47:06"
+121,run_shell,APPROVE_WITH_CARD,2,blocked,"missing S7 execution authorization for guarded card","2026-08-30 02:50:08","2026-08-30 03:02:54"
+122,run_shell,APPROVE_WITH_CARD,2,expired,"stale: cross-session orphan older than 1800s at startup","2026-08-30 05:20:59","2026-08-30 13:58:24"
+123,run_shell,APPROVE_WITH_CARD,2,expired,"stale: cross-session orphan older than 1800s at startup","2026-08-30 14:07:43","2026-08-30 14:59:02"
+124,run_shell,APPROVE_WITH_CARD,2,blocked,"missing S7 execution authorization for guarded card","2026-08-30 19:32:03","2026-08-30 19:32:19"
+125,run_shell,APPROVE,3,blocked,"self-mod dialog linkage missing for guarded work","2026-08-30 20:46:56","2026-08-30 21:11:22"
+126,run_shell,ESCALATE,2,blocked,"self-mod dialog linkage failed for guarded work","2026-08-31 01:43:40","2026-08-31 01:43:41"
+127,run_shell,ESCALATE,0,blocked,"self-mod dialog linkage failed for guarded work","2026-08-31 01:43:56","2026-08-31 01:43:57"
+128,run_shell,ESCALATE,2,blocked,"self-mod dialog linkage failed for guarded work","2026-08-31 02:36:08","2026-08-31 02:36:09"
