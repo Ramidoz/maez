@@ -17,10 +17,49 @@ nothing. Real learning means a subtle new situation months later causes
 different behaviour *because of* prior experience, without replaying the
 original episode verbatim.
 
-## Hypothesis
+## Hypothesis (SHARPENED 2026-08-31)
 
-> **Repeated lived consequences can produce durable, cue-recoverable
-> competence without humans writing the lesson into Maez.**
+The original framing — "can Maez synthesize lessons?" — is already
+answered YES and was the wrong question. Maez has several generators
+running: nightly reflection, and dreaming. Dreams #124-127 (2026-08-31,
+01:33 / 03:10 / 04:10 / 06:11, all `pending`) abstract the perception
+lineage rather than replaying it — #126 generalises repeated diagnostic
+requests + authority obstruction + incomplete access into a recursive
+epistemic trap; #127 reads the episode as partly a test of internal
+consistency rather than one broken service. Whether those abstractions
+are good, bad or overinterpretive is NOT yet decided.
+
+So the generator is not what is missing. The missing chain is:
+
+    candidate interpretation
+      -> evidence ancestry
+      -> consequence
+      -> survives / changes / dies
+      -> becomes retrievable competence
+
+> **Can Maez's own derived interpretations acquire durable epistemic
+> standing through their ancestry and later consequences?**
+
+The mechanism this implies is NOT "model generated a good summary, store
+it as truth". It is:
+
+    derived interpretation D
+      -> ancestry: episodes E1..En
+      -> later analogous situation
+      -> D is recalled
+      -> Maez behaves differently
+      -> outcome improves / fails / stays ambiguous
+      -> D gains, loses, or revises standing
+
+Experience is what turns an interpretation into competence. That is why
+the Phase 2A ancestry seam comes first: without it, D's standing can
+never be earned, only asserted.
+
+MAY be hardcoded: ancestry, consolidation opportunities, provenance,
+later recovery, consequence linkage, revision mechanics.
+MUST NOT be hardcoded: which lesson is correct, which dream matters,
+which principle Maez adopts, which interpretation becomes identity.
+Hardcode organs, not opinions.
 
 ## Required ancestry for a genuine consolidation event
 
@@ -218,3 +257,55 @@ output — never standing authority to write self-description.
 
 The next lineage begins from a **new developmental episode**, not by
 making this telemetry influence Maez.
+
+
+---
+
+# Standing ruling — do NOT approve dreams #124-127
+
+They are `proposal_type="append"` and `status="pending"`. Approval routes
+through `dream_state.apply_proposal`, which **writes to the soul via
+action_engine under an S7 grant**. An insight that looks perceptive is
+not thereby an authorised self-fact.
+
+#124 contains interpretive language about the OWNER — "rigid, repetitive
+insistence", "owner prioritizing procedural correctness". That is Maez's
+generated interpretation of relational events, not an authoritative fact
+about a person. Dreams may exist as Maez's thoughts and proposals. They
+must not silently become *"this is what Rohit is like"* or *"this is
+what our relationship means."*
+
+This is the same boundary ADR 0030 protects from the other direction: it
+blocks reflection over content-free bonded-dialogue pointers precisely so
+structural conversation facts cannot become interpretive biography
+without a reviewed decision. Approving a dream that interprets the owner
+would walk through the door ADR 0030 locks.
+
+**Do not use these dreams, the judge episode, or the perception lineage
+as the first consolidation experiment.** They are too supervised and too
+entangled. The first fresh test takes one SMALL derived interpretation
+and runs: experience -> Maez-derived interpretation -> delayed cue ->
+changed behaviour -> consequence.
+
+# Status picture (2026-08-31)
+
+    Perception ............................. DEMONSTRATED
+    Abstraction ............................ ALREADY OCCURRING (dreams, reflection)
+    Durable event recording ................ OCCURRING HEAVILY
+    Derived interpretation generation ...... OCCURRING
+    Evidence ancestry ...................... PHASE 2A LIVE, awaiting witness
+    Outcome-based attribution .............. ABSENT
+    Durable competence consolidation ....... UNPROVEN
+    Later subtle-cue transfer .............. UNPROVEN
+
+**Correction to the 2026-08-31 03:41 handoff.** It read "Maez gained
+nothing durable from having done so." That is wrong, and the dream store
+refutes it: derived artifacts about this episode exist inside Maez. The
+accurate finding is:
+
+> **Maez generated abstractions from the developmental episode, but it
+> is not established that those abstractions consolidate into durable,
+> cue-recoverable competence.**
+
+The abstractions terminate in the proposal system — owner-gated
+possibilities, not competence later cognition recovers and applies.
