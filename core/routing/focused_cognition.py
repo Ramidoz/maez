@@ -762,12 +762,74 @@ _ROLE_STATEMENT = (
 )
 
 
-def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
-    anchors = [
-        item.text.strip()
-        for item in (working_set.items or [])
-        if item.source_type == "dialogue_anchor" and item.text.strip()
+# The lean template has exactly this many anchor slots. It is a property
+# of the RENDERER, not a judgement about how much history is worth
+# keeping — which is why exceeding it makes lean decline (see
+# `lean_delivery_complete`) rather than quietly truncate. Raising this
+# number is not a repair: it would fit one more incident and leave the
+# architecture unchanged.
+_LEAN_ANCHOR_RENDER_CAP = 2
+
+
+def _pdr_module():
+    from core.routing import prompt_delivery_receipt as _pdr
+
+    return _pdr
+
+
+def _lean_anchor_items(working_set: WorkingSet):
+    """Producer-side truth: what the lean renderer emits, and what it drops.
+
+    Returns `(delivered, undelivered)` where `undelivered` pairs each
+    omitted item with a mechanical reason. Both the prompt text and the
+    delivery receipt are built from THIS one function, so the receipt can
+    never disagree with what was actually rendered.
+    """
+    from core.routing import prompt_delivery_receipt as _pdr
+
+    delivered = []
+    undelivered = []
+    for item in (working_set.items or []):
+        text = (getattr(item, "text", "") or "").strip()
+        if not text:
+            undelivered.append((item, _pdr.UNDELIVERED_EMPTY))
+            continue
+        if item.source_type != "dialogue_anchor":
+            # The lean template renders dialogue anchors only. Memory
+            # evidence and memory context have no slot at all.
+            undelivered.append((item, _pdr.UNDELIVERED_NO_SLOT))
+            continue
+        if len(delivered) < _LEAN_ANCHOR_RENDER_CAP:
+            delivered.append(item)
+        else:
+            undelivered.append((item, _pdr.UNDELIVERED_ANCHOR_CAP))
+    return delivered, undelivered
+
+
+def lean_delivery_complete(working_set: WorkingSet) -> tuple[bool, str]:
+    """Does the lean renderer represent every selected model-visible item?
+
+    The preservation gate. Lean is a cheaper REPRESENTATION of the
+    working set; when it cannot represent the whole set it must decline
+    and hand the turn to the ordinary focused renderer, never deliver a
+    silently smaller world.
+    """
+    from core.routing import prompt_delivery_receipt as _pdr
+
+    _delivered, undelivered = _lean_anchor_items(working_set)
+    blocking = [
+        (item, reason) for item, reason in undelivered
+        if reason not in _pdr.NON_BLOCKING_REASONS
     ]
+    if not blocking:
+        return True, "complete"
+    reasons = "+".join(sorted({reason for _item, reason in blocking}))
+    return False, f"{len(blocking)}_undelivered:{reasons}"
+
+
+def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
+    delivered, _undelivered = _lean_anchor_items(working_set)
+    anchors = [item.text.strip() for item in delivered]
     if not anchors:
         return ""
     # 2026-08-31. Anchors are Maez's own prior replies, and those replies
@@ -781,7 +843,7 @@ def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
         "RECENT DIALOGUE (for continuity only). It may describe actions "
         "taken in earlier turns; those are historical evidence of what "
         "already happened, not unfinished work for you to resume now:\n"
-        + "\n\n".join(anchors[:2])
+        + "\n\n".join(anchors)
     )
 
 
@@ -1865,6 +1927,7 @@ def focused_synthesize(
     inner_continuity_text = (inner_continuity_block or "").strip()
     if inner_continuity_text:
         voice_card_text = f"{voice_card_text}\n\n{inner_continuity_text}"
+    renderer_used = None
     if shadow_enabled or lean_enabled:
         lean_system = _lean_system_prompt(
             working_set,
@@ -1888,7 +1951,25 @@ def focused_synthesize(
 
         use_lean = lean_enabled and decision.eligible
         if use_lean:
+            # 2026-08-31 evidence-preservation gate. Eligibility says the
+            # turn SUITS lean; it says nothing about whether lean can
+            # carry this turn's evidence. A working set lean cannot
+            # represent in full is handed to the ordinary focused
+            # renderer instead of being delivered one item class short.
+            lean_complete, lean_coverage_reason = lean_delivery_complete(working_set)
+            if not lean_complete:
+                use_lean = False
+                logger.info(
+                    "lean_declined_incomplete_delivery reason=%s "
+                    "selected_items=%d surface=%s turn_kind=%s",
+                    lean_coverage_reason,
+                    len(working_set.items or []),
+                    surface,
+                    turn_kind,
+                )
+        if use_lean:
             system = lean_system
+            renderer_used = _pdr_module().RENDERER_LEAN
             _emit_lean_conversation_receipt(
                 "lean_conversation_applied",
                 decision,
@@ -1910,6 +1991,44 @@ def focused_synthesize(
             surface=surface,
             voice_card_text=voice_card_text,
         )
+    # 2026-08-31. One receipt for the prompt that was actually built,
+    # emitted after every branch has chosen its renderer. It records what
+    # crossed the seam into the model's context — assembled is not
+    # delivered — and hashes rather than prompt bytes, so the log stays a
+    # log. Never allowed to break a turn.
+    try:
+        _pdr = _pdr_module()
+        if renderer_used is None:
+            renderer_used = _pdr.RENDERER_FOCUSED
+        if renderer_used == _pdr.RENDERER_LEAN:
+            _delivered, _undelivered = _lean_anchor_items(working_set)
+            _components = {
+                "voice_card": voice_card_text or _VOICE_CARD_TEXT,
+                "role_statement": _ROLE_STATEMENT,
+                "anchor_block": _lean_dialogue_anchor_text(working_set),
+            }
+        else:
+            # The focused renderer emits `ordered_evidence_text`, which is
+            # built from every working-set item, so its delivered set IS
+            # the working set.
+            _delivered = list(working_set.items or [])
+            _undelivered = []
+            _components = {
+                "evidence_block": working_set.ordered_evidence_text or "",
+            }
+        _pdr.emit(
+            _pdr.build_receipt(
+                renderer=renderer_used,
+                prompt=system,
+                components=_components,
+                delivered_items=_delivered,
+                undelivered_items=_undelivered,
+            ),
+            surface=surface,
+            turn_kind=turn_kind,
+        )
+    except Exception:  # pragma: no cover - a receipt must never break a turn
+        logger.debug("prompt_delivery_receipt skipped", exc_info=True)
     # D1 defect A (2026-08-30). The working set is assembled from
     # dispatcher markers only, so the JARVIS transcript — the record of
     # what this body actually attempted this turn — never became an
