@@ -194,6 +194,13 @@ A turn that uses no Chroma/lived recall produces empty ancestry. **That
 is not a failed witness.** Wait for a turn where recall actually
 contributes evidence; do not manufacture one to make telemetry fire.
 
+**Ancestry claim boundary (2026-08-31): Chroma recall ancestry is
+receipt-backed. Lived-recall ancestry remains `unresolved` rather than
+guessed.** That is the right kind of incompleteness — Phase 2A does not
+need to become universal before it can establish one trustworthy causal
+join, and the lived-recall producer must not be built merely to make a
+test pass.
+
 **Qualifying condition (precise): at least one
 `evidence_ancestry.exposures[*].delivered == true`.** Nonempty ancestry
 and nonempty selected-id lists are BOTH insufficient — a turn whose
@@ -522,6 +529,26 @@ Reversion witness: on HEAD, `strip_tool_call_leaks` leaves the envelope
 and the offset untouched, no role check exists, and neither the prompt
 role statement nor the anchor framing is present. Nothing modelled this
 class.
+
+## Status
+
+> **Synthesis role separation — STRUCTURALLY CLOSED, awaiting a natural
+> live falsifier if the rare condition recurs.**
+
+Activated as `b7cedb9` on daemon pid 3396859, 2026-08-31 12:08. The
+original defect is frozen and reproducible offline; production simply
+needs the repaired boundary loaded. **Recurrence is not to be
+manufactured** — the repair is legitimate without it, and forcing the
+condition would be staging evidence.
+
+Ruling on the ordering question: the two seams are independent and the
+regression suite proves the role change inert for ordinary synthesis, so
+leaving a known covert-action-shaped speech failure live to keep a
+different witness "clean" buys nothing. If focused synthesis emits
+control syntax during a future ancestry witness, the boundary fails
+closed, the event is preserved as `substrate_role_violation`, nothing
+executes, and that ancestry witness can simply be rejected as
+contaminated by an unrelated synthesis failure.
 
 ## New principle
 
