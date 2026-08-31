@@ -160,6 +160,10 @@ class Trace:
     # and executed=false. Present only on violation, so its absence is
     # not evidence of anything.
     role_violation: dict[str, Any] = field(default_factory=dict)
+    # Phase 2B-B formation receipt. Present on every eligible turn,
+    # including the ordinary case where nothing was nominated — silence
+    # must not masquerade as absence of formation.
+    formation_receipt: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

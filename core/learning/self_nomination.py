@@ -288,6 +288,15 @@ def _default_candidate_id() -> str:
 # and only then discuss learning. Wiring production and retrieval in the
 # same step would make it impossible to witness that Maez can form and
 # nominate a candidate before that candidate can come back.
-HAS_PRODUCTION_WIRING = False
-PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL = True
+# AMENDED when the live wiring landed. `core.learning.formation_runtime`
+# now calls this producer from the daemon, so a claim of "no wiring"
+# became false — the second stale self-report in this lineage, and the
+# reason the rule exists: a substrate claim about its own anatomy is
+# runtime evidence, not documentation.
+#
+# What holds now: wiring exists, is gated off by default, and produces
+# at most one candidate. Recovery still does not exist.
+HAS_PRODUCTION_WIRING = True
+PRODUCTION_WIRING_MODULE = "core.learning.formation_runtime"
+PRODUCTION_WIRING_GATE = "MAEZ_PHASE2B_FORMATION_ENABLED"
 RECOVERY_IS_NOT_BUILT = True

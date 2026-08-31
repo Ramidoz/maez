@@ -263,8 +263,11 @@ class InterpretationCandidate:
 # that NOTHING WIRES EITHER MODULE INTO A SURFACE.
 HAS_PRODUCTION_PRODUCER = True
 PRODUCTION_PRODUCER_MODULE = "core.learning.self_nomination"
-HAS_PRODUCTION_WIRING = False
-PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL = True
+# AMENDED again when the live wiring landed: the producer is now called
+# from the daemon behind MAEZ_PHASE2B_FORMATION_ENABLED (default off).
+HAS_PRODUCTION_WIRING = True
+PRODUCTION_WIRING_GATE = "MAEZ_PHASE2B_FORMATION_ENABLED"
+PRODUCTION_WIRING_DEFAULT_ON = False
 
 
 def intake(

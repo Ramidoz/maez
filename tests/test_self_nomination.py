@@ -256,7 +256,7 @@ class NoDriftAndNoWiringTests(unittest.TestCase):
                        "def expose"):
             self.assertNotIn(banned, source)
 
-    def test_no_production_wiring_exists(self):
+    def test_the_only_importer_is_the_gated_wiring(self):
         import ast
         from pathlib import Path
 
@@ -277,7 +277,20 @@ class NoDriftAndNoWiringTests(unittest.TestCase):
                         mod = " ".join(a.name for a in node.names)
                     if "self_nomination" in mod:
                         importers.append(str(path))
-        self.assertEqual(importers, [], "2B-B is not activated")
+        importers = sorted(set(importers))
+        self.assertEqual(
+            importers, ["/home/rohit/maez/core/learning/formation_runtime.py"],
+            "only the gated formation wiring may import the producer")
+        from core.learning.self_nomination import (
+            PRODUCTION_WIRING_GATE,
+            RECOVERY_IS_NOT_BUILT,
+        )
+        from core.learning.formation_runtime import formation_enabled
+
+        self.assertEqual(PRODUCTION_WIRING_GATE,
+                         "MAEZ_PHASE2B_FORMATION_ENABLED")
+        self.assertFalse(formation_enabled(), "gate must default off")
+        self.assertTrue(RECOVERY_IS_NOT_BUILT)
 
     def test_no_ranking_confidence_or_approval_machinery(self):
         import inspect

@@ -10514,6 +10514,31 @@ class MaezDaemon:
                 logger.debug("evidence ancestry capture skipped: %s", _anc_exc)
             if _role_violation is not None:
                 _trace.role_violation = dict(_role_violation)
+
+            # Phase 2B-B formation pass. Strictly downstream: by this
+            # point the reply is audited, finalised, hashed and on its
+            # way to the owner. The pass cannot delay, replace, retry or
+            # regenerate it — it only looks back at what already exists.
+            # Gated off by default; see core/learning/formation_runtime.
+            try:
+                from core.learning.formation_runtime import run_formation_pass
+
+                _formation = run_formation_pass(
+                    trace_id=str(getattr(_trace, "trace_id", "") or ""),
+                    reply=reply,
+                    surface=str(source or ""),
+                    delivered_origin=str(_delivered_text_origin or ""),
+                    audit_changed_output=bool(
+                        getattr(_trace.audit, "changed_output", False)
+                    ),
+                    role_violation=_role_violation is not None,
+                    turn_kind="ordinary",
+                    model=str(MODEL or ""),
+                )
+                if _formation:
+                    _trace.formation_receipt = dict(_formation)
+            except Exception as _formation_exc:
+                logger.debug("phase2b formation skipped: %s", _formation_exc)
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)

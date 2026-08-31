@@ -31,7 +31,7 @@ from core.learning.interpretation_candidate import (
     HAS_PRODUCTION_WIRING,
     IDENTITY_UNADOPTED,
     PRODUCTION_PRODUCER_MODULE,
-    PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL,
+    PRODUCTION_WIRING_DEFAULT_ON,
     RECOVERY_DELIVERED,
     RECOVERY_ELIGIBLE_NOT_SELECTED,
     RECOVERY_FAILED_UNKNOWN,
@@ -235,8 +235,9 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
         self.assertTrue(HAS_PRODUCTION_PRODUCER)
         self.assertEqual(PRODUCTION_PRODUCER_MODULE,
                          "core.learning.self_nomination")
-        self.assertFalse(HAS_PRODUCTION_WIRING)
-        self.assertTrue(PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL)
+        self.assertTrue(HAS_PRODUCTION_WIRING)
+        self.assertFalse(PRODUCTION_WIRING_DEFAULT_ON,
+                         "the formation gate must default off")
 
     def test_only_the_2bb_producer_imports_this_and_it_is_unwired(self):
         # Structural, not textual. `core/cognition/moment_assembly_diagnostic.py`
@@ -263,6 +264,7 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
                         mod = " ".join(a.name for a in node.names)
                     if "interpretation_candidate" in mod:
                         importers.append(str(path))
+        importers = sorted(set(importers))
         self.assertEqual(
             importers, ["/home/rohit/maez/core/learning/self_nomination.py"],
             "only the 2B-B producer may import this, and it is unwired")
