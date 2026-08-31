@@ -56,7 +56,12 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 
-SCHEMA_VERSION = "interpretation_candidate.v1"
+# v2 (2026-08-31): formation and candidacy are separate events and the
+# schema now says so. v1 recorded only `derived_at`, which held the
+# NOMINATION time under a formation-sounding name — a reader six months
+# later could conclude the interpretation was formed during nomination.
+# v1 rows remain readable; `derived_at` is retained and deprecated.
+SCHEMA_VERSION = "interpretation_candidate.v2"
 
 # --------------------------------------------------------------------- #
 #  Standing — two axes, no movers in this phase                         #
@@ -110,9 +115,19 @@ class DerivationAncestry:
     what was selected, and never parsed back out of rendered prose.
     """
 
+    # The FORMATION event: the turn in which the interpretation came
+    # into being during ordinary cognition. Read `formed_in_trace_id`
+    # for the name that says so.
     derived_in_trace_id: str = ""
-    # mechanism is a free label the PRODUCER supplies. Phase 2B-A does
-    # not decide what mechanisms exist; see the intake seam below.
+    # When that source artifact was finalised — the formation event's
+    # time. Empty when the producer had no timestamp to give; recover it
+    # then by dereferencing `derived_in_trace_id` and reading the
+    # trace's own finalisation, which is what the 2026-08-31 witness did.
+    source_finalized_at: str = ""
+    # mechanism is a free label the PRODUCER supplies, and it describes
+    # CANDIDACY — how the candidate came to be nominated — never how the
+    # interpretation was formed. Phase 2B-A does not decide what
+    # mechanisms exist; see the intake seam below.
     mechanism: str = ""
     evidence_delivered_ids: tuple[str, ...] = field(default_factory=tuple)
     evidence_not_delivered_ids: tuple[str, ...] = field(default_factory=tuple)
@@ -182,7 +197,18 @@ class InterpretationCandidate:
 
     candidate_id: str
     text: str
+    # DEPRECATED (v1). Held the NOMINATION time under a name that reads
+    # like formation. Retained only so v1 rows stay parseable — never
+    # read it as when the interpretation was formed. Use
+    # `ancestry.source_finalized_at` (formation) and `nominated_at` /
+    # `candidate_created_at` (candidacy).
     derived_at: str
+    # The CANDIDACY event: when this pre-existing expression was
+    # nominated, and when the candidate object was built. These may be
+    # the same instant today; they are separate fields because they are
+    # separate facts and a later producer may separate them in time.
+    nominated_at: str = ""
+    candidate_created_at: str = ""
     ancestry: DerivationAncestry = field(default_factory=DerivationAncestry)
     derived_from: str = ""
 
@@ -209,6 +235,21 @@ class InterpretationCandidate:
                 "Phase 2B-A has no identity mover; identity_state must be "
                 f"{IDENTITY_UNADOPTED!r}"
             )
+
+    @property
+    def formed_in_trace_id(self) -> str:
+        """The turn in which the interpretation was FORMED.
+
+        Named so no reader has to infer it from `derived_at`, which is
+        candidacy time. Same underlying value as
+        `ancestry.derived_in_trace_id`; this is the honest name.
+        """
+        return self.ancestry.derived_in_trace_id
+
+    @property
+    def candidacy_mechanism(self) -> str:
+        """How this expression became a CANDIDATE — not how it was formed."""
+        return self.ancestry.mechanism
 
     @property
     def content_digest(self) -> str:
@@ -277,6 +318,9 @@ def intake(
     derived_at: str,
     mechanism: str,
     derived_in_trace_id: str = "",
+    nominated_at: str = "",
+    candidate_created_at: str = "",
+    source_finalized_at: str = "",
     evidence_delivered_ids: tuple[str, ...] = (),
     evidence_not_delivered_ids: tuple[str, ...] = (),
     evidence_surface: str = "",
@@ -295,9 +339,16 @@ def intake(
         candidate_id=str(candidate_id),
         text=str(text),
         derived_at=str(derived_at),
+        # v2: candidacy times get their own names. Fall back to
+        # `derived_at` only so a v1-era producer keeps working — the
+        # fallback preserves the old value, it does not relabel it as
+        # formation.
+        nominated_at=str(nominated_at or derived_at or ""),
+        candidate_created_at=str(candidate_created_at or derived_at or ""),
         derived_from=str(derived_from or ""),
         ancestry=DerivationAncestry(
             derived_in_trace_id=str(derived_in_trace_id or ""),
+            source_finalized_at=str(source_finalized_at or ""),
             mechanism=str(mechanism or ""),
             evidence_delivered_ids=tuple(str(x) for x in evidence_delivered_ids),
             evidence_not_delivered_ids=tuple(

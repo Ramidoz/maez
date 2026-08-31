@@ -254,6 +254,12 @@ def nominate(
         candidate_id=candidate_id,
         text=candidate_text,
         derived_at=str(nominated_at or ""),
+        # v2: say which event each timestamp belongs to. `nominated_at`
+        # and `candidate_created_at` are candidacy; `source_finalized_at`
+        # is formation, and comes from the artifact rather than from now.
+        nominated_at=str(nominated_at or ""),
+        candidate_created_at=str(nominated_at or ""),
+        source_finalized_at=str(artifact.finalized_at or ""),
         mechanism=CANDIDACY_MECHANISM,
         derived_in_trace_id=artifact.artifact_id,
         evidence_surface=artifact.surface,
