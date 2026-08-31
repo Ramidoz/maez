@@ -155,6 +155,14 @@ A turn that uses no Chroma/lived recall produces empty ancestry. **That
 is not a failed witness.** Wait for a turn where recall actually
 contributes evidence; do not manufacture one to make telemetry fire.
 
+**Qualifying condition (precise): at least one
+`evidence_ancestry.exposures[*].delivered == true`.** Nonempty ancestry
+and nonempty selected-id lists are BOTH insufficient — a turn whose
+recall was selected and then entirely trimmed would otherwise pass as
+"recall reached cognition", which is the selected-vs-delivered confusion
+this seam exists to prevent, reproduced in the instrument that grades
+it.
+
 Five checks on the first qualifying turn, and nothing more:
 
 1. ancestry `trace_id` matches the canonical turn;
