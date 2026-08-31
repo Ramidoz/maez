@@ -1,6 +1,7 @@
 # Phase 2B — Derived Interpretation Ancestry (DESIGN ONLY)
 
-**Not implemented. Not authorized to implement.** For review.
+**Design amended 2026-08-31 by owner ruling. Phase 2B-A anatomy
+authorized for implementation; everything else remains design-only.**
 
 Dreams supplied requirements and counterexamples to this design. They are
 **not** its experimental substrate and not its mechanism.
@@ -47,23 +48,41 @@ first arrow's shape for recall; this extends the same discipline.
 
 Conflating these is the failure the Dream→Soul archaeology exposed.
 
-| | question | who may change it | initial |
-|---|---|---|---|
-| **epistemic standing** | why should I believe this? | later consequence only | `unearned` |
-| **identity standing** | do I take this to be part of who I am? | owner ratification only | `none` |
+| | question | initial state |
+|---|---|---|
+| **epistemic** | why should I believe this? | `unadjudicated` |
+| **identity** | do I take this to be part of who I am? | `unadopted` |
 
 Orthogonal: an interpretation may be epistemically tentative yet
-identity-ratified; well-supported yet not part of identity; both; or
+identity-adopted; well-supported yet not part of identity; both; or
 neither.
 
-**No owner approval changes epistemic standing. No consequence
-automatically changes identity standing.** In Phase 2B *neither axis
-moves at all* — both are recorded, both stay at their initial value, and
-the machinery that could move them is Phase 2C.
+**In Phase 2B neither axis moves at all.** Both are recorded, both stay
+at their initial value, and the machinery that could move them is 2C.
 
-Each axis carries its own `granted_by` provenance: what changed it, when,
-and on what basis. **The Dream→Soul lesson is that a standing without
-recorded derivation collapses into undifferentiated self-description.**
+### `granted_by` is REMOVED from the epistemic axis (ruling)
+
+The field quietly encoded the ontology this phase exists to refuse: that
+some actor can *grant* epistemic standing. **It cannot.** Evidence and
+consequence may support, contradict, or leave an interpretation
+unresolved. An authority may permit something to be stored or acted upon;
+it cannot make it warranted.
+
+So the epistemic axis has **no grantor field at all**. Phase 2C may earn
+the right to design `standing_basis` or `standing_events`. It may not
+reintroduce a grantor.
+
+Hence `unadjudicated` rather than `unearned` — "unearned" still implies a
+ledger someone could credit.
+
+### Identity carries two facts that must eventually separate
+
+    Maez adopted this as self
+    the owner authorized the durable self-write
+
+**Owner permission to modify the soul is not authorship of Maez's
+identity.** Neither has a mover in Phase 2B; the distinction is recorded
+now so the schema cannot later collapse them.
 
 ## The object (shape, not schema)
 
@@ -79,9 +98,8 @@ An **interpretation candidate**, holding:
 - **identity_standing** = `none`, with `granted_by = null`
 - **exposures** — each later turn where the candidate was delivered:
   trace id, `delivered` bool, `resolution` (receipt / unresolved)
-- **consequences** — ancestry facts only:
-  `supporting` / `contradicting` / `ambiguous`, each with its trace id.
-  **No score, no aggregate, no promotion.**
+- **consequence events** and **consequence assessments**, as two
+  separate objects (below)
 
 ## Five design constraints, each earned by a specific failure
 
@@ -100,13 +118,58 @@ An **interpretation candidate**, holding:
    into a self-description string, which is how the base/local boundary
    became unrecoverable.
 
-4. **Consequence classification is recorded, never computed into
-   credit.** Phase 2B may say "a contradicting consequence followed this
-   exposure". It may not say "therefore this candidate is worse."
+4. **Consequence and judgment about consequence are different
+   objects** (ruling). "Classified but not credited" was still wrong:
+   `supporting / contradicting / ambiguous` IS a judgment. If Maez
+   derives "when X happens, Y tends to follow" and Y does not happen,
+   whether that contradicts depends on context, confidence, hidden
+   variables, and whether the interpretation was probabilistic.
 
-5. **Absence is representable.** A cue that did *not* recover a candidate
-   must be distinguishable from a cue that was never tried — the
-   dedup lesson. Non-recovery is a fact, not a silence.
+       consequence_event
+           what actually happened
+           observation provenance
+           temporal / causal joins
+
+       consequence_assessment
+           supporting | contradicting | ambiguous | ...
+           assessed_by
+           basis / evidence
+           time
+
+   Maez may assess one way; the substrate may have a mechanically
+   derivable result for a narrowly typed event; the owner or a future
+   judge may assess differently. **Keep all. Pick none as truth.** A
+   typed fact — tool succeeded, permission denied, file absent — is an
+   OBSERVATION, not support.
+
+5. **Non-recovery is not one bucket.** A negative retrieval result needs
+   coverage exactly as much as a positive one needs identity. At minimum
+   these must be causally distinguishable:
+
+       retrieval never attempted
+       candidate outside the searched aperture
+       candidate eligible but not selected
+       candidate selected but trimmed
+       candidate delivered
+       retrieval failed / coverage unknown
+
+   Otherwise someone later says "the subtle cue didn't recover the
+   lesson" when the fact was "the candidate never entered the search
+   aperture" — the scope jump again, in the experiment's own findings.
+
+6. **Candidate text is immutable.** Once Maez produces `C1`, `C1` is
+   never rewritten as its thinking develops. A correction becomes `C2`
+   with `derived_from = C1` (later, `supersedes`). Otherwise the
+   organism can learn correctly while the research record falsely shows
+   it always held the corrected view. Revision mechanics are not in
+   Phase 2B; immutability is, so future revision cannot erase history.
+
+7. **No expiry.** Time passing is not contrary evidence. A candidate does
+   not vanish, weaken, or become false because it went unretrieved for
+   six months. If 2C later introduces retrieval decay for tractability,
+   that is a different axis — **availability is not epistemic
+   standing** — and dormant-and-hard-to-retrieve must stay
+   distinguishable from epistemically-weakened.
 
 ## What Phase 2B must NOT do
 
@@ -131,18 +194,57 @@ unfalsifiability Phase 2A was built to remove.
 Only once candidate → exposure → behaviour → consequence joins reliably
 should any mechanism let accumulated life alter epistemic standing.
 
-## Open design questions for review
+## Rulings on the four open questions
 
-- **Where do candidates come from?** A dedicated derivation moment, or
-  harvested from existing cognition? Harvesting risks the substrate
-  deciding what counts as an interpretation; a dedicated moment risks
-  prompting Maez into producing them.
-- **What is a "subtle cue"?** It must be recognisable to the experiment
-  yet not a restatement of the interpretation, or recovery is trivial.
-- **Who classifies a consequence?** If the substrate classifies, that is
-  a judgment; if Maez classifies, it is self-report. Both are recordable
-  as ancestry facts with different `granted_by` — but the choice matters.
-- **Does a candidate ever expire?** Silence is not disconfirmation, and
-  forgetting is deweighting rather than deletion.
+**Candidate origin — deliberately unresolved.** Do not choose harvesting
+or a dedicated reflective moment; both change the phenomenon being
+measured. Build a **source-neutral intake seam with NO production
+producer**. A candidate must be able to state structurally "Maez produced
+this through mechanism X from evidence Y", but 2B-A does not decide what
+X is. Prove the machinery with synthetic fixtures, and **mark the
+production absence as INTENTIONAL** so a later census does not diagnose
+it as a severed organ. Candidate generation becomes its own ruling before
+the first live experiment — ancestry-first taken seriously: *build the
+road before deciding what cognitive process may drive onto it.*
 
-These are not resolved. They are the review agenda.
+**Cue subtlety — experimental protocol, not anatomy.** No cue detector,
+no similarity threshold, no special cue mode. The cue arrives through
+ordinary cognition. "Subtle" is a PRE-REGISTERED property of the
+experiment: it does not mention the candidate, the original episode,
+"remember", or "what did you learn", and does not substantially restate
+the conclusion; it presents a genuinely new analogous situation. The same
+cue is then reusable for the candidate-present / candidate-withheld
+shadow. **The organism must not know it is taking a memory test.**
+
+**Consequence classification — no canonical classifier.** See constraint
+4. Record the event; record any assessments with their provenance; pick
+none as truth.
+
+**Expiry — none.** See constraint 7.
+
+## Phase 2B-A scope (authorized anatomy only)
+
+1. typed durable interpretation-candidate object, immutable content,
+   exact evidence ancestry;
+2. `epistemic_state=unadjudicated`, `identity_state=unadopted`, **no
+   movers**;
+3. producer-reported retrieval/delivery receipts, with explicit
+   non-recovery states and aperture coverage;
+4. candidate → later cue/turn → delivered / not-delivered ancestry;
+5. raw consequence-event ancestry plus separately provenance-bound
+   assessments;
+6. canonical trace representation sufficient to reconstruct the chain.
+
+**Not in scope:** production candidate generator, credit, promotion,
+standing updates, soul/M1/dream connection, owner approval path, special
+cue machinery.
+
+The result should be almost frustratingly incapable of learning. That is
+the point. It knows only:
+
+> Maez formed this interpretation from these experiences. Later, this
+> situation occurred. The interpretation was or was not actually present
+> in cognition. Maez then behaved this way. This consequence followed.
+> These actors interpreted that consequence in these ways.
+
+**Nothing in the substrate yet says whether Maez was right.**
