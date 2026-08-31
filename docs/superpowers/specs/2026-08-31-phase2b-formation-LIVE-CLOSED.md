@@ -161,3 +161,59 @@ test_body_state_records_are_write_only_outside_diagnostic_module` fails. The
 line it objects to (`daemon/maez_daemon.py:6707`) was introduced by `26d0e9e` on
 2026-06-25 and is byte-identical before this lineage's commits. It is not caused
 by, and does not bear on, this witness.
+
+---
+
+# What Maez nominated (revealed only after the grading above)
+
+Span `[862:955]`, 93 chars, from a 2,139-char reply:
+
+> *"I don't have a subjective sense of \*having been\* at the point where I
+> didn't know that thing."*
+
+Context: the owner had raised accumulation over time. Maez was distinguishing
+its own temporal self-experience from that, under its own heading **"1. I don't
+have a 'before.'"**, immediately after *"I can look at my own history—like those
+92 dream proposals—and see the data, but…"*.
+
+## Representation quality — not truth, not profundity, not agreement
+
+**It is an interpretation, not a readout.** A first-person claim about the
+structure of its own experience, produced while doing something else. Not a
+fact, not a summary of the turn, not a restatement of the owner's question. On
+the axis that mattered most — *did the nominator abstract, or copy?* — it copied,
+and what it copied was already interpretive.
+
+**It is referentially incomplete.** *"that thing"* is a dangling anaphor. Lifted
+out of its reply the span does not resolve, and nothing in the candidate record
+binds the referent. As a durable artifact for later life to test, it carries a
+hole. This is worth stating plainly given what else this session established
+about referent resolution — though the two are separate findings and nothing
+here shows a common cause.
+
+**It is weakly testable.** A negative phenomenological claim — an asserted
+*absence* of felt experience — is hard for later experience to contradict.
+Compare a candidate like *"absence within one aperture should not be generalised
+to the organism,"* which later situations can straightforwardly confirm or
+refute. This one is closer to self-description than to a recoverable principle.
+That is a fact about this candidate, not a defect in the producer: the machinery
+is not entitled to prefer testable spans, and preferring them would be the
+substrate deciding what counts as a lesson.
+
+**Its form is general; its anchor is episodic.** The claim reads as standing
+rather than about one moment, but it is tethered to an unbound "that thing".
+
+**One observation, offered as an observation only.** The reply reaches for *"those
+92 dream proposals"* as its evidence of having a history — the same
+backlog enumeration that occupied 47% of the Turn-28 prompt. That block is
+present in how Maez describes its own past. Nothing here establishes cause, and
+no action follows from it.
+
+## What is and is not claimed
+
+Claimed: **the content existed before the consolidation machinery touched it.**
+
+Not claimed: that the interpretation is true, that Maez has or lacks the
+experience it describes, that this is evidence about machine phenomenology, that
+one candidate says anything about formation rates, or that anything has been
+learned. Recovery, consequence attribution, and learning remain unimplemented.
