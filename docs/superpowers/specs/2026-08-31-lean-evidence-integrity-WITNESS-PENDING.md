@@ -1,9 +1,12 @@
-# Lean evidence-integrity — live witness ATTEMPT 1: NOT CLOSED
+# Lean evidence-integrity — awaiting witness ATTEMPT 2
 
 **Repair:** `3d82840`. **Activated:** daemon restart 2026-08-31 16:18:32 CDT.
-**Status:** attempt 1 graded 2026-08-31 — **8 of 10 pass; checks 2 and 3 FAIL.**
-**NOT closed. Formation stays OFF.** The mechanism behaved correctly; the receipt
-that must prove it under-emits. See *Attempt 1* below.
+**Status:** Attempt 1 closed as *organ behaviour consistent with the invariant;
+live closure invalidated by incomplete instrumentation.* Telemetry repaired in
+`487c7b4` and activated. **Awaiting Attempt 2. Formation stays OFF.**
+
+Attempt 1 is frozen and **never regraded**. Its telemetry is not pooled with
+Attempt 2. The pre-registered checks were doing their job.
 
 ## The gate (owner-set, causal — not a clock)
 
@@ -129,7 +132,7 @@ That is the same defect this repair exists to fix, one level up: **a bounded
 view that does not state its own bounds.** I built a receipt whose silence is
 indistinguishable between "everything was delivered" and "the log elided it".
 
-## Proposed fix (NOT implemented — awaiting authorization)
+## Fix — AUTHORIZED AND LANDED (`487c7b4`)
 
 1. On decline, emit a **lean** receipt with `complete=False` and its per-item
    dispositions, before falling through to focused. Closes check 3 and the lean
@@ -140,8 +143,30 @@ indistinguishable between "everything was delivered" and "the log elided it".
    and the omitted count in-band** — otherwise the fix reintroduces exactly the
    aperture it is repairing.
 
-Optionally persist the full receipt to the trace, which would make coverage
-reconstructable without enlarging the log line at all.
+Owner tightened this: **the canonical receipts live in the turn trace; the log
+stays a summary.** One source of truth, and the daemon log never carries
+arbitrarily large identity lists.
 
-Then re-witness on the next natural qualifying turn. Attempt 1 does not count
-toward attempt 2 and its telemetry must not be pooled with it.
+Landed as instrumentation only. The general rule earned here:
+
+> **A receipt that reports completeness without preserving the identity of what
+> was covered is only a count, not provenance.**
+
+---
+
+# Attempt 2 — PENDING
+
+Same ten pre-registered checks, now all observable:
+
+- check 2 — the declined lean receipt names every selected item, with per-item
+  disposition and mechanical reason
+- check 3 — that receipt states `complete=false`, `attempted=true`,
+  `disposition=declined_incomplete_delivery`
+- check 9 — full item ids and full 64-char content hashes in
+  `trace.prompt_delivery_receipts`, for withheld items as well as delivered
+
+Plus one assertion Attempt 1 could only reconstruct from counts:
+`same_selected_set_as_attempt` compares the declined and used receipts by item
+identity. Equal counts do not prove equal sets.
+
+Attempt 2 gets its own evidence directory and its own grading record.
