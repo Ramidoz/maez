@@ -35,6 +35,9 @@ DIRECT_CALLER_INVENTORY = {
     # Re-frozen a fourth time 2026-08-31 (chars_before_offset rename):
     # 2028 -> 2044. Same verification.
     #
+    # Re-frozen an eighth time 2026-08-31 (ancestry receipt repair):
+    # verified pure shift — 14 entries, one import site, no caller added.
+    #
     # Re-frozen a seventh time 2026-08-31 (evidence ancestry seam):
     # verified pure shift — 14 entries, one import site, no caller added.
     #
@@ -51,9 +54,9 @@ DIRECT_CALLER_INVENTORY = {
     ("daemon/maez_daemon.py", 8066),
     ("daemon/maez_daemon.py", 8190),
     ("daemon/maez_daemon.py", 8615),
-    ("daemon/maez_daemon.py", 10622),
-    ("daemon/maez_daemon.py", 10818),
-    ("daemon/maez_daemon.py", 12453),
+    ("daemon/maez_daemon.py", 10627),
+    ("daemon/maez_daemon.py", 10823),
+    ("daemon/maez_daemon.py", 12458),
     ("gui.py", 195),
     ("skills/telegram_voice.py", 54),
     ("skills/telegram_voice.py", 2962),

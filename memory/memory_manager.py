@@ -9,6 +9,7 @@ Tier 2: Daily Consolidations — 24-hour summaries via gemma4:26b, never deleted
 Tier 3: Core Memories   — Permanent long-term observations, always in context.
 """
 
+import hashlib as _hashlib
 import json
 import logging
 import math
@@ -3264,6 +3265,36 @@ class MemoryManager:
     def format_for_prompt(self, recalled: dict, max_chars: "int | None" = None) -> str:
         """Format multi-tier recalled memories into a structured prompt block.
 
+        Text-only wrapper. `format_for_prompt_with_receipt` is the same
+        render; callers that need to know WHICH memories survived the
+        budget trim should use that instead of parsing ids back out of
+        this string — the ids here are display-shortened and are not
+        identities. See the receipt docstring.
+        """
+        return self.format_for_prompt_with_receipt(recalled, max_chars)[0]
+
+    def format_for_prompt_with_receipt(
+        self, recalled: dict, max_chars: "int | None" = None
+    ) -> "tuple[str, dict]":
+        """Render the recall block AND a machine-side delivery receipt.
+
+        2026-08-31. Every id rendered above is `str(...)[:16]` — a
+        DISPLAY form. An ancestry seam that scraped `id="..."` back out
+        of this text compared a shortened name to a full one, matched
+        nothing, and recorded 179 real memories as 336 exposures: each
+        one both "selected but not delivered" under its true id and
+        "delivered but never selected" under its prefix. The record was
+        false in both directions.
+
+        The renderer knows the full identity before it shortens it, so
+        it says so here rather than letting a consumer reconstruct it:
+
+            PRESENTATION MAY ABBREVIATE IDENTITY. CAUSALITY MAY NOT.
+
+        The returned text is byte-identical to what it always was — the
+        model-visible block is not altered to make instrumentation
+        easier. The receipt is machine-side only.
+
         Every chunk is wrapped in a <RECALLED .../> envelope carrying tier,
         id, age (e.g. "2 hours ago"), timestamp, and distance so the model
         cannot mistake prior material for present observation. See
@@ -3286,7 +3317,14 @@ class MemoryManager:
         temporal_status = recalled.get("temporal_status")
 
         if not (core or daily or raw or temporal_status):
-            return ""
+            return "", {
+                "schema_version": "recall_delivery_receipt.v1",
+                "surface": "chroma_recall",
+                "delivered_ids": [],
+                "trimmed_ids": [],
+                "display_id_chars": 16,
+                "artifact_sha256": _hashlib.sha256(b"").hexdigest(),
+            }
 
         now = datetime.now(timezone.utc)
 
@@ -3329,9 +3367,17 @@ class MemoryManager:
             lines.append("</TEMPORAL_RECALL_STATUS>")
             lines.append("")
 
+        # Full identities, in render order, so the receipt never has to
+        # be reconstructed from the shortened display ids below.
+        core_full_ids: list[str] = []
+        daily_full_ids: list[str] = []
+        raw_full_ids: list[str] = []
+
         # Core — permanent, no timestamp (age="permanent")
         for i, mem in enumerate(core, 1):
-            mem_id = str(mem.get("id", f"core-{i}"))[:16]
+            _full_id = str(mem.get("id", f"core-{i}"))
+            core_full_ids.append(_full_id)
+            mem_id = _full_id[:16]
             content = sanitize_prompt_text(mem.get("content", ""))
             meta = mem.get("metadata")
             prov = self._provenance_attrs(meta)
@@ -3348,7 +3394,9 @@ class MemoryManager:
         for i, mem in enumerate(daily, 1):
             meta = mem.get("metadata") or {}
             date = meta.get("date", "unknown")
-            mem_id = str(mem.get("id", f"daily-{i}"))[:16]
+            _full_id = str(mem.get("id", f"daily-{i}"))
+            daily_full_ids.append(_full_id)
+            mem_id = _full_id[:16]
             dist = mem.get("distance")
             dist_attr = f' distance="{dist:.3f}"' if isinstance(dist, (int, float)) else ""
             content = sanitize_prompt_text(mem.get("content", ""))
@@ -3373,7 +3421,9 @@ class MemoryManager:
             raw_ts = meta.get("timestamp")
             ts_str = (str(raw_ts) if raw_ts else "")[:19] or "unknown"
             age = _humanize_age(raw_ts, now)
-            mem_id = str(mem.get("id", f"raw-{i}"))[:16]
+            _full_id = str(mem.get("id", f"raw-{i}"))
+            raw_full_ids.append(_full_id)
+            mem_id = _full_id[:16]
             dist = mem.get("distance")
             dist_attr = f' distance="{dist:.3f}"' if isinstance(dist, (int, float)) else ""
             content = sanitize_prompt_text(mem.get("content", ""))
@@ -3426,7 +3476,21 @@ class MemoryManager:
             )
 
         lines.extend(tail_lines)
-        return "\n".join(lines)
+        text = "\n".join(lines)
+
+        # Raw blocks are dropped from the TAIL, so the survivors are the
+        # first (n - dropped). Core and daily are never dropped.
+        kept_raw = raw_full_ids[: len(raw_full_ids) - dropped] if dropped else list(raw_full_ids)
+        trimmed_raw = raw_full_ids[len(raw_full_ids) - dropped:] if dropped else []
+        receipt = {
+            "schema_version": "recall_delivery_receipt.v1",
+            "surface": "chroma_recall",
+            "delivered_ids": [*core_full_ids, *daily_full_ids, *kept_raw],
+            "trimmed_ids": list(trimmed_raw),
+            "display_id_chars": 16,
+            "artifact_sha256": _hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+        return text, receipt
 
     def format_for_prompt_provenanced(
         self,

@@ -386,3 +386,76 @@ evidence that consolidation works.
     then   close ancestry live
     then   read-only Dream->Soul archaeology (above)
     only after that: design the fresh consolidation experiment
+
+
+---
+
+# Phase 2A first live witness — INVALID
+
+Trace `cf46885a3dcda2e1cd9c8f96`, 2026-08-31 11:03:24, user text
+"Good morning Maez". Frozen at `/var/tmp/t1103/`.
+
+> **INVALID WITNESS — ancestry identity reconstructed from truncated
+> presentation IDs; 179 real selected items became 336 exposures through
+> duplicate full/prefix identities. No actuation occurred.**
+
+Grading: check 1 (trace id) PASS. Check 2 (outcome agreement) PASS.
+Check 3 (delivered ids recoverable from the artifact) FAIL — hollow: all
+157 "delivered" ids were 16-character display forms matching no real
+memory identity. Check 4 (trimmed preserved as `delivered=false`) FAIL —
+157 memories that WERE delivered were recorded as not delivered, and the
+same memories reappeared as phantom "delivered but unselected" rows.
+Check 5 (zero actuation) PASS — nothing consumes the ancestry, so the
+false record is inert.
+
+**This row is not to be rewritten.** It is the evidence for why the
+receipt seam is needed.
+
+Cause: `memory_manager.format_for_prompt` renders every id as
+`str(...)[:16]` at all three tier sites. The join compared a bounded
+form to an unbounded one. The fixtures missed it because they used ids
+short enough to survive truncation — **the fixture was inside the
+aperture it was meant to test.**
+
+## The repair — render-time delivery receipts
+
+Ruled: identity belongs to the evidence object, not its presentation.
+The model-visible block is NOT altered to make instrumentation easier;
+instead the renderer, which knew the full identity before shortening it,
+emits a machine-side receipt alongside the text:
+
+    selected memories with full ids
+        -> recall renderer
+             |-- text delivered to cognition (byte-identical to before)
+             +-- delivery receipt: full delivered ids, full trimmed ids,
+                 artifact sha256, display_id_chars
+
+`format_for_prompt` becomes a text-only wrapper over
+`format_for_prompt_with_receipt`, so every other caller is unchanged.
+Ancestry consumes the receipt; it never parses `id="..."` out of prose.
+
+Legacy fallback only, never the production path for new turns:
+exactly one authoritative selected id matching a display id resolves as
+`unique_prefix_resolution`; zero matches stays `unresolved`; **more than
+one is `ambiguous_prefix_unjoined` and is never joined.** An ancestry
+record that guesses is worse than one that admits it cannot tell.
+
+Every exposure now carries `resolution`, so a reader can distinguish an
+authoritative receipt link from a legacy prefix resolution from a
+refusal. A surface with no receipt producer (lived_recall today) records
+its items as unresolved rather than assumed either way.
+
+Proof includes a fixture with **deliberately colliding 16-character
+prefixes** — two different full ids sharing their first 16 characters —
+proving display may stay shortened, the receipt still carries both exact
+identities, only the rendered item is `delivered=true`, the trimmed item
+stays `delivered=false`, ancestry never guesses from the shared prefix,
+and opposite outcomes still change no per-item fact.
+
+## New principle
+
+> **Presentation may abbreviate identity. Causality may not.**
+
+Beside the aperture rules. Its general form: never reconstruct causal
+ancestry from display text when the producer already knew the full
+identity before shortening it.

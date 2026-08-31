@@ -7922,7 +7922,7 @@ class MaezDaemon:
             resolve_recall_cap_chars as _resolve_recall_cap,
         )
 
-        memory_block = self.memory.format_for_prompt(
+        memory_block, _recall_receipt = self.memory.format_for_prompt_with_receipt(
             recalled,
             max_chars=_resolve_recall_cap(),
         )
@@ -10440,9 +10440,14 @@ class MaezDaemon:
                             getattr(_trace, "lived_recall_ids", []) or []
                         ),
                     },
-                    delivered_blocks={
-                        SURFACE_CHROMA_RECALL: str(locals().get("memory_block") or ""),
-                        SURFACE_LIVED_RECALL: str(locals().get("_lived_brief") or ""),
+                    # Identity comes from the renderer, which knew the
+                    # full id before it shortened it for display. Lived
+                    # recall has no receipt producer yet, so its items
+                    # are recorded as unresolved rather than assumed.
+                    receipts={
+                        SURFACE_CHROMA_RECALL: dict(
+                            locals().get("_recall_receipt") or {}
+                        ),
                     },
                     outcome_class=(
                         _recall_outcome_rec.outcome_class.value
@@ -10464,7 +10469,7 @@ class MaezDaemon:
                 _trace.evidence_ancestry = _anc.to_dict()
                 logger.info(
                     "evidence_ancestry trace_id=%s exposures=%d delivered=%d "
-                    "selected_not_delivered=%d outcome=%s",
+                    "not_delivered=%d outcome=%s",
                     _anc.trace_id, len(_anc.exposures),
                     len(_anc.delivered_ids),
                     len(_anc.selected_not_delivered_ids),

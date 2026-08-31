@@ -26,31 +26,36 @@ from __future__ import annotations
 import unittest
 
 from core.learning.evidence_ancestry import (
+    RESOLUTION_AMBIGUOUS,
+    RESOLUTION_RECEIPT,
+    RESOLUTION_UNIQUE_PREFIX,
+    RESOLUTION_UNRESOLVED,
     SURFACE_CHROMA_RECALL,
     SURFACE_LIVED_RECALL,
     EvidenceExposure,
     TurnAncestry,
     build_turn_ancestry,
-    delivered_ids_from_block,
+    resolve_display_id,
 )
 
-# A rendered recall block whose tail was trimmed — the renderer's own
-# honest marker is present, and the trimmed entry left no id behind.
-TRIMMED_BLOCK = (
-    '=== PAST OBSERVATIONS — NOT CURRENT STATE ===\n'
-    '<RECALLED tier="core" id="core-aaa" age="2 hours ago">alpha</RECALLED>\n'
-    '<RECALLED tier="daily" id="daily-bbb" age="1 day ago">beta</RECALLED>\n'
-    '<RECALLED tier="raw" id="raw-ccc" age="3 days ago">gamma</RECALLED>\n'
-    '[2 additional raw memory entries truncated to fit prompt budget]'
-)
+# The renderer's own account of what survived the budget trim. Full
+# identities, not the shortened forms it writes into the prompt.
 SELECTED = ["core-aaa", "daily-bbb", "raw-ccc", "raw-ddd", "raw-eee"]
+RECEIPT = {
+    "schema_version": "recall_delivery_receipt.v1",
+    "surface": SURFACE_CHROMA_RECALL,
+    "delivered_ids": ["core-aaa", "daily-bbb", "raw-ccc"],
+    "trimmed_ids": ["raw-ddd", "raw-eee"],
+    "display_id_chars": 16,
+    "artifact_sha256": "0" * 64,
+}
 
 
 def _ancestry(outcome: str = "answered_grounded", **kw) -> TurnAncestry:
     return build_turn_ancestry(
         trace_id="t-1", surface="telegram_surface",
         selected={SURFACE_CHROMA_RECALL: SELECTED},
-        delivered_blocks={SURFACE_CHROMA_RECALL: TRIMMED_BLOCK},
+        receipts={SURFACE_CHROMA_RECALL: RECEIPT},
         outcome_class=outcome, **kw,
     )
 
@@ -73,34 +78,36 @@ class DeliveredIsNotSelectedTests(unittest.TestCase):
         self.assertFalse(by_id["raw-ddd"].delivered)
         self.assertTrue(by_id["core-aaa"].delivered)
 
-    def test_delivery_is_read_from_the_delivered_artifact(self):
-        ids = delivered_ids_from_block(TRIMMED_BLOCK)
-        self.assertEqual(ids, ("core-aaa", "daily-bbb", "raw-ccc"))
-        self.assertNotIn("raw-ddd", ids)
+    def test_delivery_comes_from_the_renderer_not_the_prose(self):
+        anc = _ancestry()
+        for e in anc.exposures:
+            self.assertEqual(e.resolution, RESOLUTION_RECEIPT)
 
-    def test_an_empty_block_delivers_nothing(self):
+    def test_no_receipt_means_unknown_not_assumed(self):
+        """A surface with no receipt producer must not be guessed either
+        way — lived_recall has none yet."""
         anc = build_turn_ancestry(
             trace_id="t", surface="s",
-            selected={SURFACE_CHROMA_RECALL: SELECTED},
-            delivered_blocks={SURFACE_CHROMA_RECALL: ""})
+            selected={SURFACE_LIVED_RECALL: ["ep-1", "ep-2"]}, receipts={})
         self.assertEqual(anc.delivered_ids, ())
-        self.assertEqual(len(anc.selected_not_delivered_ids), 5)
+        for e in anc.exposures:
+            self.assertEqual(e.resolution, RESOLUTION_UNRESOLVED)
 
-    def test_delivered_but_unselected_is_still_recorded(self):
-        """Honest in the direction that would otherwise hide evidence."""
-        anc = build_turn_ancestry(
-            trace_id="t", surface="s",
-            selected={SURFACE_CHROMA_RECALL: []},
-            delivered_blocks={SURFACE_CHROMA_RECALL: TRIMMED_BLOCK})
-        self.assertEqual(len(anc.delivered_ids), 3)
+    def test_no_double_counting_of_the_same_memory(self):
+        """The live failure: 179 real items became 336 exposures, each
+        counted once as its full id and once as its display prefix."""
+        anc = _ancestry()
+        self.assertEqual(len(anc.exposures), len(SELECTED))
+        self.assertEqual(
+            len(anc.delivered_ids) + len(anc.selected_not_delivered_ids),
+            len(SELECTED))
 
     def test_surfaces_stay_separate(self):
         anc = build_turn_ancestry(
             trace_id="t", surface="s",
             selected={SURFACE_CHROMA_RECALL: ["core-aaa"],
                       SURFACE_LIVED_RECALL: ["ep-zzz"]},
-            delivered_blocks={SURFACE_CHROMA_RECALL: TRIMMED_BLOCK,
-                              SURFACE_LIVED_RECALL: ""})
+            receipts={SURFACE_CHROMA_RECALL: RECEIPT})
         by_id = {e.evidence_id: e for e in anc.exposures}
         self.assertTrue(by_id["core-aaa"].delivered)
         self.assertFalse(by_id["ep-zzz"].delivered)
@@ -183,16 +190,55 @@ class NoCreditIsAssignedTests(unittest.TestCase):
 class NothingElseChangedTests(unittest.TestCase):
     """Proofs 4-9 — the seam is observational."""
 
-    def test_4_recall_ranking_code_is_untouched(self):
-        """Ancestry must not reach the ranking path."""
+    def test_4_ranking_behaviour_is_unchanged(self):
+        """memory_manager.py DOES change (it now emits a delivery
+        receipt), so the proof is behavioural: every ranking-critical
+        function is byte-identical to its committed version, and
+        memory_scoring is untouched entirely."""
+        import ast
         import subprocess
 
         changed = subprocess.run(
             ["git", "diff", "--name-only", "HEAD"],
             capture_output=True, text=True, cwd="/home/rohit/maez",
         ).stdout.split()
-        for path in ("memory/memory_manager.py", "core/memory/memory_scoring.py"):
-            self.assertNotIn(path, changed, f"{path} must not change")
+        self.assertNotIn("core/memory/memory_scoring.py", changed)
+
+        head = subprocess.run(
+            ["git", "show", "HEAD:memory/memory_manager.py"],
+            capture_output=True, text=True, cwd="/home/rohit/maez").stdout
+        from pathlib import Path
+
+        now = Path("/home/rohit/maez/memory/memory_manager.py").read_text()
+
+        def _fn_src(source: str, name: str) -> str:
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == name:
+                    return ast.dump(node)
+            return ""
+
+        for fn in ("_promotion_adjusted_distance", "_promotion_rank_key",
+                   "_topic_rerank", "recency_factor", "_query_collection",
+                   "recall_for_telegram_living"):
+            before, after = _fn_src(head, fn), _fn_src(now, fn)
+            if before or after:
+                self.assertEqual(before, after, f"{fn} changed")
+
+    def test_4b_rendered_text_is_byte_identical_to_before(self):
+        """The model-visible block must not be altered to make
+        instrumentation easier."""
+        from memory.memory_manager import MemoryManager
+
+        m = MemoryManager.__new__(MemoryManager)
+        recalled = {"core": [{"id": "core-" + "a" * 20, "content": "x"}],
+                    "daily": [], "raw": [{"id": "raw-" + "b" * 20,
+                                          "content": "y" * 3000}]}
+        text, receipt = m.format_for_prompt_with_receipt(recalled, max_chars=900)
+        self.assertEqual(m.format_for_prompt(recalled, max_chars=900), text)
+        # the prompt still shows the SHORTENED id, not the full identity
+        self.assertIn(("core-" + "a" * 20)[:16], text)
+        self.assertNotIn("core-" + "a" * 20, text)
 
     def test_5_recall_promotion_stays_off(self):
         from pathlib import Path
@@ -258,6 +304,82 @@ class NothingElseChangedTests(unittest.TestCase):
         for banned in ("memory_id", "memory_ids", "evidence_id",
                        "evidence_ids", "exposures"):
             self.assertNotIn(banned, names)
+
+
+class CollidingPrefixTests(unittest.TestCase):
+    """The fixture the first attempt lacked.
+
+    Two DIFFERENT full ids whose first 16 characters are identical. The
+    earlier fixtures used ids short enough to survive truncation, which
+    is why the live failure got through: the fixture was inside the
+    aperture it was meant to test.
+    """
+
+    A = "core-abcdefghijk-ALPHA"
+    B = "core-abcdefghijk-BETA"
+
+    def setUp(self):
+        self.assertEqual(self.A[:16], self.B[:16], "fixture must collide")
+
+    def test_the_renderer_reports_both_full_identities(self):
+        from memory.memory_manager import MemoryManager
+
+        m = MemoryManager.__new__(MemoryManager)
+        recalled = {"core": [{"id": self.A, "content": "alpha"},
+                             {"id": self.B, "content": "beta"}],
+                    "daily": [], "raw": [{"id": "raw-" + "z" * 30,
+                                          "content": "R" * 4000}]}
+        text, receipt = m.format_for_prompt_with_receipt(recalled, max_chars=1200)
+
+        # display may stay shortened
+        self.assertIn(self.A[:16], text)
+        self.assertNotIn(self.A, text)
+        # receipt carries the exact identities anyway
+        self.assertIn(self.A, receipt["delivered_ids"])
+        self.assertIn(self.B, receipt["delivered_ids"])
+        # only what was rendered is delivered; the trimmed tail is not
+        self.assertEqual(receipt["trimmed_ids"], ["raw-" + "z" * 30])
+
+    def test_ancestry_never_guesses_from_a_shared_prefix(self):
+        anc = build_turn_ancestry(
+            trace_id="t", surface="s",
+            selected={SURFACE_CHROMA_RECALL: [self.A, self.B, "raw-zzz"]},
+            receipts={SURFACE_CHROMA_RECALL: {
+                "delivered_ids": [self.A, self.B],
+                "trimmed_ids": ["raw-zzz"]}},
+            outcome_class="answered_grounded")
+        self.assertEqual(set(anc.delivered_ids), {self.A, self.B})
+        self.assertEqual(anc.selected_not_delivered_ids, ("raw-zzz",))
+        self.assertEqual(len(anc.exposures), 3)
+
+    def test_legacy_ambiguous_prefix_is_refused_not_picked(self):
+        resolved, how = resolve_display_id(self.A[:16], [self.A, self.B])
+        self.assertEqual(how, RESOLUTION_AMBIGUOUS)
+        self.assertNotIn(resolved, (self.A, self.B))
+
+    def test_legacy_unique_prefix_resolves_explicitly(self):
+        resolved, how = resolve_display_id("core-abcdefghijk-A",
+                                           [self.A, self.B])
+        self.assertEqual(how, RESOLUTION_UNIQUE_PREFIX)
+        self.assertEqual(resolved, self.A)
+
+    def test_legacy_unknown_prefix_stays_unresolved(self):
+        _, how = resolve_display_id("core-nothing", [self.A, self.B])
+        self.assertEqual(how, RESOLUTION_UNRESOLVED)
+
+    def test_outcome_still_changes_no_per_item_fact(self):
+        def rows(outcome):
+            return build_turn_ancestry(
+                trace_id="t", surface="s",
+                selected={SURFACE_CHROMA_RECALL: [self.A, self.B]},
+                receipts={SURFACE_CHROMA_RECALL: {
+                    "delivered_ids": [self.A], "trimmed_ids": [self.B]}},
+                outcome_class=outcome).to_rows()
+
+        for a, b in zip(rows("answered_grounded"), rows("answered_ungrounded"),
+                        strict=True):
+            self.assertEqual({k for k in a if a[k] != b[k]},
+                             {"turn_outcome_class"})
 
 
 class TraceCarriesTheJoinTests(unittest.TestCase):

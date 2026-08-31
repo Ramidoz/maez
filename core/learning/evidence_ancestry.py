@@ -39,9 +39,25 @@ those would fabricate ancestry — the same slice-mistaken-for-world error
 this substrate has been repairing all week, committed against its own
 causal record.
 
-Delivered identity is therefore read back out of the delivered artifact:
-every surviving entry carries its own `id="..."` in the rendered block.
-What is in the text is what was in front of cognition.
+PRESENTATION MAY ABBREVIATE IDENTITY. CAUSALITY MAY NOT.
+
+The first attempt read delivered identity back out of the rendered
+block. That failed live (trace cf46885a3dcda2e1cd9c8f96): the renderer
+writes `id="..."` as `str(full_id)[:16]`, a DISPLAY form, so a full
+selected id never matched its own rendered name. 179 real memories were
+recorded as 336 exposures — each one simultaneously "selected but not
+delivered" under its true id and "delivered but never selected" under
+its prefix. The record was false in both directions, and the fixtures
+that should have caught it used ids short enough to survive truncation.
+
+Delivery is therefore reported by the RENDERER, which knew the full
+identity before it shortened it, and never reconstructed from the
+presentation. `build_turn_ancestry` takes delivery receipts.
+
+A compatibility path exists for legacy rows where only a display id
+survives, and it refuses to guess: a display id that matches exactly one
+authoritative selected id resolves; zero matches stays unresolved; more
+than one is AMBIGUOUS and is never joined.
 """
 from __future__ import annotations
 
@@ -80,17 +96,46 @@ def delivered_ids_from_block(block: str) -> tuple[str, ...]:
     return tuple(seen)
 
 
+# How this exposure's identity was established.
+RESOLUTION_RECEIPT = "renderer_receipt"          # authoritative
+RESOLUTION_UNIQUE_PREFIX = "unique_prefix_resolution"   # legacy fallback
+RESOLUTION_AMBIGUOUS = "ambiguous_prefix_unjoined"      # refused
+RESOLUTION_UNRESOLVED = "unresolved"
+
+
 @dataclass(frozen=True)
 class EvidenceExposure:
-    """One item of evidence, and whether cognition actually received it."""
+    """One item of evidence, and whether cognition actually received it.
+
+    `resolution` records HOW the identity was established, so a reader
+    can tell an authoritative receipt link from a legacy prefix
+    resolution from a refusal to guess.
+    """
 
     evidence_id: str
     surface: str
     delivered: bool
+    resolution: str = RESOLUTION_RECEIPT
 
     def __post_init__(self) -> None:
         if self.surface not in EVIDENCE_SURFACES:
             object.__setattr__(self, "surface", SURFACE_UNKNOWN)
+
+
+def resolve_display_id(display_id: str, selected: list[str]) -> tuple[str, str]:
+    """Legacy fallback only. Never used when a receipt is present.
+
+    Returns (resolved_id, resolution). More than one candidate is
+    refused rather than picked — an ancestry record that guesses is
+    worse than one that admits it cannot tell.
+    """
+    display_id = str(display_id or "")
+    matches = [s for s in selected if str(s).startswith(display_id)]
+    if len(matches) == 1:
+        return matches[0], RESOLUTION_UNIQUE_PREFIX
+    if len(matches) > 1:
+        return display_id, RESOLUTION_AMBIGUOUS
+    return display_id, RESOLUTION_UNRESOLVED
 
 
 @dataclass(frozen=True)
@@ -129,6 +174,7 @@ class TurnAncestry:
                 "evidence_id": e.evidence_id,
                 "evidence_surface": e.surface,
                 "delivered": e.delivered,
+                "resolution": e.resolution,
                 "turn_outcome_class": self.outcome_class,
                 "turn_reply_path": self.reply_path,
                 "turn_citation_coverage": self.citation_coverage,
@@ -146,56 +192,58 @@ def build_turn_ancestry(
     trace_id: str,
     surface: str,
     selected: dict[str, list[str]] | None,
-    delivered_blocks: dict[str, str] | None,
+    receipts: dict[str, dict] | None = None,
     outcome_class: str = "",
     reply_path: str = "",
     citation_coverage: float | None = None,
     reply_grounding: float | None = None,
 ) -> TurnAncestry:
-    """Join what was selected, what was delivered, and what followed.
+    """Join what was selected, what the renderer says it delivered, and
+    what followed.
 
-    `selected` maps evidence surface -> ids the retrieval produced.
-    `delivered_blocks` maps the same surfaces -> the text that actually
-    reached the prompt. An id is `delivered` only when it appears in its
-    own surface's delivered text; anything else is recorded as selected
-    and NOT delivered, so a later reader can see the difference rather
-    than inherit a false link.
+    `selected` maps evidence surface -> ids retrieval produced.
+    `receipts` maps the same surfaces -> the renderer's delivery receipt
+    (`delivered_ids` / `trimmed_ids`, both FULL identities).
+
+    Identity comes from the receipt, never from the delivered prose. A
+    surface with no receipt contributes its selected ids as
+    `delivered=False, resolution=unresolved` — unknown delivery is
+    recorded as unknown, never assumed either way.
     """
     selected = selected or {}
-    delivered_blocks = delivered_blocks or {}
+    receipts = receipts or {}
     exposures: list[EvidenceExposure] = []
     seen: set[tuple[str, str]] = set()
 
-    for surface_name, ids in selected.items():
-        delivered_here = set(
-            delivered_ids_from_block(delivered_blocks.get(surface_name, ""))
-        )
-        for raw_id in ids or []:
-            evidence_id = str(raw_id)
-            key = (surface_name, evidence_id)
-            if not evidence_id or key in seen:
-                continue
-            seen.add(key)
-            exposures.append(EvidenceExposure(
-                evidence_id=evidence_id,
-                surface=surface_name,
-                delivered=evidence_id in delivered_here,
-            ))
+    def _add(surface_name: str, evidence_id: str, delivered: bool,
+             resolution: str) -> None:
+        evidence_id = str(evidence_id or "")
+        key = (surface_name, evidence_id)
+        if not evidence_id or key in seen:
+            return
+        seen.add(key)
+        exposures.append(EvidenceExposure(
+            evidence_id=evidence_id, surface=surface_name,
+            delivered=delivered, resolution=resolution,
+        ))
 
-    # Delivered-but-unselected: the renderer showed something the
-    # selection list did not name. Recording it keeps the account honest
-    # in the direction that would otherwise hide evidence.
-    for surface_name, block in delivered_blocks.items():
-        for evidence_id in delivered_ids_from_block(block):
-            key = (surface_name, evidence_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            exposures.append(EvidenceExposure(
-                evidence_id=evidence_id,
-                surface=surface_name,
-                delivered=True,
-            ))
+    for surface_name in {*selected, *receipts}:
+        receipt = receipts.get(surface_name) or {}
+        sel = [str(x) for x in (selected.get(surface_name) or [])]
+        if receipt:
+            delivered = [str(x) for x in (receipt.get("delivered_ids") or [])]
+            trimmed = [str(x) for x in (receipt.get("trimmed_ids") or [])]
+            for evidence_id in delivered:
+                _add(surface_name, evidence_id, True, RESOLUTION_RECEIPT)
+            for evidence_id in trimmed:
+                _add(surface_name, evidence_id, False, RESOLUTION_RECEIPT)
+            # Selected but named by neither list: the renderer did not
+            # account for it, so its delivery is genuinely unknown.
+            for evidence_id in sel:
+                _add(surface_name, evidence_id, False, RESOLUTION_UNRESOLVED)
+        else:
+            for evidence_id in sel:
+                _add(surface_name, evidence_id, False, RESOLUTION_UNRESOLVED)
 
     return TurnAncestry(
         trace_id=str(trace_id or ""),
