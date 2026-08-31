@@ -258,16 +258,38 @@ class RecoveryIsNotBuiltTests(unittest.TestCase):
             self.assertNotIn(banned, source)
 
     def test_no_prompt_assembly_reads_the_candidate_log(self):
+        """Who may name the candidate log — writer, plus the C0 reader.
+
+        2026-08-31: Phase 2B-C0 reads it to enumerate the search
+        aperture. That is authorized, and bounded by the next test: it
+        may read IDENTITIES, never text into cognition. Any other reader
+        still fails here.
+        """
         import subprocess
 
         hits = subprocess.run(
             ["grep", "-rln", "--include=*.py", "interpretation_candidates.jsonl",
              "core/", "daemon/", "skills/", "memory/"],
             capture_output=True, text=True, cwd="/home/rohit/maez").stdout.split()
+        allowed = ("core/learning/formation_runtime.py",
+                   "core/learning/recovery_aperture.py")
         self.assertEqual(
-            [h for h in hits
-             if not h.endswith("core/learning/formation_runtime.py")], [],
-            "only the writer may name the candidate log")
+            [h for h in hits if not h.endswith(allowed)], [],
+            "only the writer and the C0 aperture reader may name the candidate log")
+
+    def test_the_c0_reader_cannot_carry_candidate_text_out(self):
+        """The reason the reader above is safe: an absence in the type."""
+        import dataclasses
+
+        from core.learning.recovery_aperture import ApertureMember, ApertureReceipt
+
+        member_fields = {f.name for f in dataclasses.fields(ApertureMember)}
+        self.assertNotIn("text", member_fields)
+        receipt_fields = {f.name for f in dataclasses.fields(ApertureReceipt)}
+        self.assertNotIn("text", receipt_fields)
+        # and the cue arrives hashed, never as the owner's words
+        self.assertIn("cue_text_sha256", receipt_fields)
+        self.assertNotIn("cue_text", receipt_fields)
 
 
 if __name__ == "__main__":

@@ -10539,6 +10539,31 @@ class MaezDaemon:
                     _trace.formation_receipt = dict(_formation)
             except Exception as _formation_exc:
                 logger.debug("phase2b formation skipped: %s", _formation_exc)
+
+            # Phase 2B-C0 recovery APERTURE. Same strictly-downstream
+            # seam as formation, and deliberately almost useless: it
+            # proves which candidate identities were inside a complete
+            # search boundary, while no selector runs and nothing is
+            # delivered. Candidate TEXT never leaves the store — the
+            # receipt type has no field for it. The cue is referenced by
+            # trace id and a hash of the owner's words, never by copying
+            # them. Gated off by default.
+            try:
+                from core.learning.recovery_aperture import run_aperture_pass
+
+                _aperture = run_aperture_pass(
+                    cue_trace_id=str(getattr(_trace, "trace_id", "") or ""),
+                    cue_text_sha256=hashlib.sha256(
+                        str(text or "").encode("utf-8")
+                    ).hexdigest(),
+                    surface=str(source or ""),
+                    turn_kind="ordinary",
+                )
+                if _aperture:
+                    _trace.recovery_aperture_receipt = dict(_aperture)
+            except Exception as _aperture_exc:
+                logger.debug("phase2bc0 aperture skipped: %s", _aperture_exc)
+
             try:
                 # Canonical prompt delivery coverage. The log line is a
                 # bounded summary; this is where full item identities and

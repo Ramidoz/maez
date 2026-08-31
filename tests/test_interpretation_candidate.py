@@ -139,9 +139,60 @@ class ImmutabilityTests(unittest.TestCase):
 
 class NonRecoveryIsNotOneBucketTests(unittest.TestCase):
     """A negative retrieval result needs coverage as much as a positive
-    one needs identity."""
+    one needs identity — and the three events must not be one word.
 
-    def test_six_causally_distinct_states_exist(self):
+    Split 2026-08-31 for Phase 2B-C0: C0 has no selector, so calling a
+    candidate `eligible_not_selected` would assert a selection process
+    considered and declined it. Nothing in C0 could support that.
+    """
+
+    def test_the_three_dimensions_are_independent(self):
+        from core.learning.interpretation_candidate import (
+            APERTURE_STATES, SELECTION_STATES, DELIVERY_STATES,
+            APERTURE_SEARCHED_COMPLETE, SELECTION_NOT_RUN,
+            DELIVERY_NOT_ATTEMPTED,
+        )
+        self.assertEqual(len(APERTURE_STATES), 4)
+        self.assertEqual(len(SELECTION_STATES), 3)
+        self.assertEqual(len(DELIVERY_STATES), 3)
+        # The Phase 2B-C0 shape: provably searched, no selector, nothing
+        # delivered. Unrepresentable in the v1 flat vocabulary.
+        ev = RecoveryEvent(trace_id="t", aperture_state=APERTURE_SEARCHED_COMPLETE,
+                           selection_state=SELECTION_NOT_RUN,
+                           delivery_state=DELIVERY_NOT_ATTEMPTED,
+                           aperture_searched="all_candidates", coverage_known=True)
+        self.assertEqual(ev.aperture_state, APERTURE_SEARCHED_COMPLETE)
+        self.assertEqual(ev.selection_state, SELECTION_NOT_RUN)
+        self.assertFalse(ev.delivered)
+
+    def test_being_in_the_aperture_is_not_remembering(self):
+        from core.learning.interpretation_candidate import (
+            APERTURE_SEARCHED_COMPLETE, SELECTION_NOT_RUN)
+        ev = RecoveryEvent(trace_id="t", aperture_state=APERTURE_SEARCHED_COMPLETE,
+                           selection_state=SELECTION_NOT_RUN, coverage_known=True)
+        self.assertFalse(ev.delivered, "aperture membership must never read as delivery")
+
+    def test_delivery_without_selection_is_rejected(self):
+        from core.learning.interpretation_candidate import (
+            APERTURE_SEARCHED_COMPLETE, SELECTION_NOT_RUN, DELIVERY_DELIVERED)
+        with self.assertRaises(ValueError):
+            RecoveryEvent(trace_id="t", aperture_state=APERTURE_SEARCHED_COMPLETE,
+                          selection_state=SELECTION_NOT_RUN,
+                          delivery_state=DELIVERY_DELIVERED)
+
+    def test_selection_from_an_unknown_population_is_rejected(self):
+        from core.learning.interpretation_candidate import (
+            APERTURE_COVERAGE_UNKNOWN, SELECTION_SELECTED)
+        with self.assertRaises(ValueError):
+            RecoveryEvent(trace_id="t", aperture_state=APERTURE_COVERAGE_UNKNOWN,
+                          selection_state=SELECTION_SELECTED)
+
+    def test_unknown_values_degrade_to_the_honest_unknown(self):
+        from core.learning.interpretation_candidate import APERTURE_COVERAGE_UNKNOWN
+        ev = RecoveryEvent(trace_id="t", aperture_state="wishful")
+        self.assertEqual(ev.aperture_state, APERTURE_COVERAGE_UNKNOWN)
+
+    def test_v1_flat_constants_survive_for_pre_split_rows(self):
         self.assertEqual(len(RECOVERY_STATES), 6)
         for state in (RECOVERY_DELIVERED, RECOVERY_NOT_ATTEMPTED,
                       RECOVERY_OUTSIDE_APERTURE,
@@ -149,42 +200,6 @@ class NonRecoveryIsNotOneBucketTests(unittest.TestCase):
                       RECOVERY_SELECTED_BUT_TRIMMED,
                       RECOVERY_FAILED_UNKNOWN):
             self.assertIn(state, RECOVERY_STATES)
-
-    def test_never_attempted_is_distinct_from_searched_and_missing(self):
-        never = RecoveryEvent(trace_id="t1", state=RECOVERY_NOT_ATTEMPTED)
-        outside = RecoveryEvent(trace_id="t2",
-                                state=RECOVERY_OUTSIDE_APERTURE,
-                                aperture_searched="recent-7d",
-                                coverage_known=True)
-        eligible = RecoveryEvent(trace_id="t3",
-                                 state=RECOVERY_ELIGIBLE_NOT_SELECTED,
-                                 coverage_known=True)
-        self.assertNotEqual(never.state, outside.state)
-        self.assertNotEqual(outside.state, eligible.state)
-        for ev in (never, outside, eligible):
-            self.assertFalse(ev.delivered)
-
-    def test_trimmed_is_distinct_from_not_selected(self):
-        """Phase 2A's lesson: selected-then-trimmed is not the same as
-        never chosen."""
-        self.assertNotEqual(RECOVERY_SELECTED_BUT_TRIMMED,
-                            RECOVERY_ELIGIBLE_NOT_SELECTED)
-
-    def test_unknown_coverage_is_representable(self):
-        ev = RecoveryEvent(trace_id="t", state=RECOVERY_FAILED_UNKNOWN)
-        self.assertFalse(ev.coverage_known)
-
-    def test_an_unknown_state_degrades_to_coverage_unknown(self):
-        ev = RecoveryEvent(trace_id="t", state="invented_state")
-        self.assertEqual(ev.state, RECOVERY_FAILED_UNKNOWN)
-
-    def test_only_delivered_counts_as_present_in_cognition(self):
-        c = dataclasses.replace(_candidate(), recoveries=(
-            RecoveryEvent("t1", RECOVERY_DELIVERED),
-            RecoveryEvent("t2", RECOVERY_SELECTED_BUT_TRIMMED),
-            RecoveryEvent("t3", RECOVERY_NOT_ATTEMPTED),
-        ))
-        self.assertEqual(c.delivered_recovery_trace_ids, ("t1",))
 
 
 class ConsequenceIsNotItsAssessmentTests(unittest.TestCase):
@@ -265,9 +280,35 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
                     if "interpretation_candidate" in mod:
                         importers.append(str(path))
         importers = sorted(set(importers))
+        # 2026-08-31: the authorized boundary widened by exactly one
+        # module. Phase 2B-C0 imports the STATE VOCABULARY to record
+        # aperture/selection/delivery — it does not construct, mutate or
+        # deliver candidates. Tightened rather than relaxed: any third
+        # importer still fails here.
         self.assertEqual(
-            importers, ["/home/rohit/maez/core/learning/self_nomination.py"],
-            "only the 2B-B producer may import this, and it is unwired")
+            importers, [
+                "/home/rohit/maez/core/learning/recovery_aperture.py",
+                "/home/rohit/maez/core/learning/self_nomination.py",
+            ],
+            "only the 2B-B producer and the 2B-C0 aperture organ may import this")
+
+    def test_the_c0_importer_takes_only_state_names_never_the_candidate_type(self):
+        """C0 may name states; it may not build or hold a candidate."""
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(
+            "/home/rohit/maez/core/learning/recovery_aperture.py"
+        ).read_text(encoding="utf-8"))
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and "interpretation_candidate" in (
+                node.module or ""
+            ):
+                imported.update(a.name for a in node.names)
+        for forbidden in ("InterpretationCandidate", "intake", "RecoveryEvent"):
+            self.assertNotIn(forbidden, imported)
+        self.assertTrue(imported, "C0 does import the state vocabulary")
 
     def test_mechanism_is_the_producers_own_label(self):
         """Fixing a closed vocabulary would be the ruling 2B-A defers."""

@@ -173,6 +173,12 @@ class Trace:
     # artifact a later reader reconstructs coverage from. Empty when no
     # focused/lean rendering ran — absence is not evidence of delivery.
     prompt_delivery_receipts: list[dict[str, Any]] = field(default_factory=list)
+    # Phase 2B-C0 recovery aperture. Which interpretation-candidate
+    # identities were inside a provably complete search boundary on this
+    # turn — with no selector run and nothing delivered. Identities and
+    # digests only; candidate text is structurally absent. Empty when the
+    # pass did not run, which is not evidence the aperture was empty.
+    recovery_aperture_receipt: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

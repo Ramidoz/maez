@@ -93,6 +93,52 @@ RECOVERY_STATES = frozenset({
     RECOVERY_FAILED_UNKNOWN,
 })
 
+# ------------------------------------------------------------------ #
+#  Recovery state — THREE ORTHOGONAL DIMENSIONS (2026-08-31)          #
+# ------------------------------------------------------------------ #
+# The flat vocabulary above combines three separate events into one
+# word, and Phase 2B-C0 made the cost concrete: C0 has NO selector, so
+# calling a candidate `eligible_not_selected` would assert that some
+# selection process considered it and declined — a claim nothing in C0
+# could support. Likewise `selected_but_trimmed` names a mechanism
+# (trimming) when the lean incident showed selected evidence can fail to
+# arrive by being declined or slot-less instead.
+#
+#     Being inside the search space is not remembering.
+#     Being selected is not remembering.
+#     Remembering requires evidence that the past actually crossed
+#     into present cognition.
+#
+# Three dimensions, recorded independently, none inferable from another.
+
+# Was the candidate inside a search boundary the substrate can prove?
+APERTURE_NOT_ATTEMPTED = "not_attempted"
+APERTURE_SEARCHED_COMPLETE = "searched_complete"
+APERTURE_OUTSIDE = "outside_aperture"
+APERTURE_COVERAGE_UNKNOWN = "coverage_unknown"
+APERTURE_STATES = frozenset({
+    APERTURE_NOT_ATTEMPTED, APERTURE_SEARCHED_COMPLETE,
+    APERTURE_OUTSIDE, APERTURE_COVERAGE_UNKNOWN,
+})
+
+# Did a selector consider it? `not_run` is the honest default: no
+# selector existing is not the same as a selector declining.
+SELECTION_NOT_RUN = "not_run"
+SELECTION_SELECTED = "selected"
+SELECTION_NOT_SELECTED = "not_selected"
+SELECTION_STATES = frozenset({
+    SELECTION_NOT_RUN, SELECTION_SELECTED, SELECTION_NOT_SELECTED,
+})
+
+# Did it actually cross into cognition? The only dimension that can ever
+# mean "remembered".
+DELIVERY_NOT_ATTEMPTED = "not_attempted"
+DELIVERY_DELIVERED = "delivered"
+DELIVERY_NOT_DELIVERED = "not_delivered"
+DELIVERY_STATES = frozenset({
+    DELIVERY_NOT_ATTEMPTED, DELIVERY_DELIVERED, DELIVERY_NOT_DELIVERED,
+})
+
 # Assessment vocabulary. Open on purpose: no assessor is canonical.
 ASSESSMENT_SUPPORTING = "supporting"
 ASSESSMENT_CONTRADICTING = "contradicting"
@@ -136,22 +182,57 @@ class DerivationAncestry:
 
 @dataclass(frozen=True)
 class RecoveryEvent:
-    """One later turn, and whether the candidate was actually there."""
+    """One later turn, and how far the candidate actually travelled.
+
+    Three dimensions, never collapsed. A candidate can be provably
+    inside a complete search aperture while no selector has ever run and
+    nothing was delivered — which is exactly Phase 2B-C0.
+    """
 
     trace_id: str
-    state: str
-    # Coverage of the retrieval that did or did not find it. Absent
-    # coverage is itself recorded rather than assumed complete.
+    # v1 flat state. DEPRECATED; retained for pre-split rows only.
+    state: str = ""
+    aperture_state: str = APERTURE_NOT_ATTEMPTED
+    selection_state: str = SELECTION_NOT_RUN
+    delivery_state: str = DELIVERY_NOT_ATTEMPTED
+    # Mechanical reason, expected when delivery is `not_delivered`. Never
+    # a judgement about the candidate's worth.
+    delivery_reason: str = ""
+    # Coverage of the search that did or did not find it. Absent coverage
+    # is itself recorded rather than assumed complete.
     aperture_searched: str = ""
     coverage_known: bool = False
 
     def __post_init__(self) -> None:
-        if self.state not in RECOVERY_STATES:
-            object.__setattr__(self, "state", RECOVERY_FAILED_UNKNOWN)
+        # Unrecognised values degrade to the honest unknown rather than
+        # being accepted as claims.
+        if self.aperture_state not in APERTURE_STATES:
+            object.__setattr__(self, "aperture_state", APERTURE_COVERAGE_UNKNOWN)
+        if self.selection_state not in SELECTION_STATES:
+            object.__setattr__(self, "selection_state", SELECTION_NOT_RUN)
+        if self.delivery_state not in DELIVERY_STATES:
+            object.__setattr__(self, "delivery_state", DELIVERY_NOT_ATTEMPTED)
+        # Delivery cannot precede selection, and selection cannot precede
+        # a searched aperture. Not style rules: a row asserting delivery
+        # with no recorded selection claims the past crossed into
+        # cognition by a route nothing recorded.
+        if (self.delivery_state == DELIVERY_DELIVERED
+                and self.selection_state != SELECTION_SELECTED):
+            raise ValueError(
+                "delivered requires selection_state=selected; a delivery with "
+                "no recorded selection is an unattributable crossing"
+            )
+        if (self.selection_state == SELECTION_SELECTED
+                and self.aperture_state != APERTURE_SEARCHED_COMPLETE):
+            raise ValueError(
+                "selected requires a complete searched aperture; selecting "
+                "from an unknown population is not a recorded decision"
+            )
 
     @property
     def delivered(self) -> bool:
-        return self.state == RECOVERY_DELIVERED
+        """The ONLY property that may mean "remembered"."""
+        return self.delivery_state == DELIVERY_DELIVERED
 
 
 @dataclass(frozen=True)
