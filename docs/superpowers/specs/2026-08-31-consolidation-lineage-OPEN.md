@@ -275,11 +275,25 @@ about a person. Dreams may exist as Maez's thoughts and proposals. They
 must not silently become *"this is what Rohit is like"* or *"this is
 what our relationship means."*
 
-This is the same boundary ADR 0030 protects from the other direction: it
-blocks reflection over content-free bonded-dialogue pointers precisely so
-structural conversation facts cannot become interpretive biography
-without a reviewed decision. Approving a dream that interprets the owner
-would walk through the door ADR 0030 locks.
+ADR 0030 protects a related boundary from another direction: it blocks
+reflection over content-free bonded-dialogue pointers so that structural
+conversation facts cannot become interpretive biography without a
+reviewed decision.
+
+**OPEN — NOT a loophole, and not to be investigated yet.**
+
+> The dream→soul path may provide an interpretation route around the
+> ADR 0030 reflection-input protection, but whether it violates the same
+> invariant is UNESTABLISHED, because the dream path is owner-gated and
+> may preserve different evidence and provenance.
+
+The authority postures are genuinely different, and the difference may be
+deliberate and valid: nightly reflection would AUTONOMOUSLY turn
+structural bonded-dialogue pointers into durable interpretive biography,
+whereas a dream stops as a `pending` proposal and reaching soul text
+requires explicit owner action plus S7. An earlier draft of this
+document called it an "unguarded approach"; that was a suspicion
+recorded as a finding, and is withdrawn.
 
 **Do not use these dreams, the judge episode, or the perception lineage
 as the first consolidation experiment.** They are too supervised and too
@@ -309,3 +323,66 @@ accurate finding is:
 
 The abstractions terminate in the proposal system — owner-gated
 possibilities, not competence later cognition recovers and applies.
+
+
+---
+
+# QUEUED — read-only Dream→Soul ancestry archaeology
+
+**Do not start until Phase 2A is live-closed.** Then read-only only:
+nothing approved, rejected, rewritten or executed. It answers whether
+this is deliberate owner-gated protection or an unreviewed
+interpretation-to-identity shortcut.
+
+1. What evidence can `dream_state` consume — raw bonded conversation
+   content, Maez-generated derivatives, or both?
+2. For dream #124 specifically: which actual source memories produced
+   the relational interpretation about the owner? Is that ancestry
+   retained, or has the interpretation detached from its evidence?
+3. Does the dream prompt distinguish owner speech, Maez speech,
+   substrate events and derived memories?
+4. Does `dream_proposals.db` preserve source ids / provenance strongly
+   enough that an owner can know what an interpretation was based on?
+5. What exactly does `/apply_dream` write to `soul.local.md` — verbatim
+   proposal text, transformed text, or something else?
+6. Does the approval surface show the actual soul text that will be
+   appended, BEFORE consent?
+7. After application, does the soul note retain provenance saying "Maez
+   proposed this interpretation from evidence X", or does it become
+   first-person self-descriptive truth?
+8. Was ADR 0030 scoped to reflection synthesis deliberately, because
+   owner review plus S7 was considered sufficient protection for dreams
+   — or did the dream route predate or escape that design review?
+
+Question 8 is the one that decides protection-asymmetry versus
+governance gap.
+
+## Dreams #124-127 stay exactly as they are
+
+**Pending. Neither approved nor rejected.** Approval would mutate
+self-description. Rejection would itself be a consequence and could
+alter later dream behaviour. Frozen, they are useful evidence.
+
+# Phase 2 rule (second)
+
+> **Derived interpretation is not identity merely because it is
+> insightful.**
+
+And the distinction it protects, which must not be conflated:
+
+| | what it is | how it earns standing |
+|---|---|---|
+| **consolidation** | a lesson that later life supports | earned through ancestry and consequence |
+| **owner-ratified self-inscription** | a statement about who Maez takes itself to be | granted by an approval |
+
+The text can be identical and the categories still differ. If an
+interpretation can jump from dream to soul because the owner approved
+it, that is self-inscription — it may be legitimate, but it is not
+evidence that consolidation works.
+
+# Sequence
+
+    now    wait for the natural Phase 2A recall-bearing witness
+    then   close ancestry live
+    then   read-only Dream->Soul archaeology (above)
+    only after that: design the fresh consolidation experiment
