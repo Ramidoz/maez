@@ -57,8 +57,8 @@ OFF — `RECALL_PROMOTION_ENABLED` (+shadow), `WONDERING_PURSUIT`,
 | ancestry column missing | `recall_outcome` classifies every turn grounded/ungrounded — log-only, **no memory_id**, so no verdict can ever attach to the memories that produced it |
 | actuation flag off | `promotion_score` rerank (`RECALL_PROMOTION_ENABLED=0`) — and its inputs are all exposure, none outcome |
 | consumer missing | `salience_ledger` (writers live, zero readers); `narrative.db` (`NARRATIVE_SPINE=1` writes, `narrative_readers` has no importer); dream **insights** (never become episodes/memories); `self_dev.db` concerns |
-| producer idle despite armed flag | **M1 promotion**: flag=1 (runtime layer), `pending_window=0`, last promotion 2026-06-12 — WHY is unestablished (eligibility gates: owner-authored markers + daily rate limit; or a defect). OPEN VERIFICATION |
-| kind-filtered at the next stage | even a working M1 writes `telegram_exchange` episodes, which nightly reflection **excludes by filter** — conversation is unreflectable by construction |
+| ~~producer idle despite armed flag~~ **RESOLVED — NOT A SEVERANCE** | **M1 promotion**: archaeology closed it. The flag reaches the code (proved by `last_flush_checked_at` minutes old, written past the `enabled` guard); windows DO open (92 `skipped_pending`); never rate-limited. It is silent because `_eligibility_reasons` returns empty: the gates match first-person affect/commitment ("i feel", "i promise", "remember this"), and **0 of 102 logged owner turns match** — the register has become operator/engineering. Working as designed against a changed conversational register. One latent defect noted, not currently causal: no Unicode normalization, so U+2019 curly apostrophes mean `i'm feeling` can never match. |
+| ~~kind-filtered at the next stage~~ **RESOLVED — RATIFIED PROTECTION** | The `telegram_exchange` exclusion is **ADR 0030 invariant 23**, born with the feature (`42aafce`, 2026-05-14) and change-controlled: "enabling reflection synthesis over M1 episodes requires a new reviewed decision." Rationale: M1 summaries are deliberately content-free structural pointers, so synthesizing over them "would turn structural conversation facts into interpretive biography" — the LLM would invent interpretation of bonded dialogue from stubs containing no dialogue, and persist it as durable first-person biography. Consent posture `bonded_user_dialogue`. The `reflection` exclusion (`027323d`, 2026-06-02) fixed a measured laundering loop: reflections were 28% of the pool but 60% of citations. Guarded by a red test. **Window arithmetic: the exclusion currently displaces nothing** — the active pool is 25, below the 30-episode window. |
 | authority-refused nightly | `_self_analyze` → `write_soul_note` with **no S7 grant** → `ForbiddenActionError` every night → `soul.local.md` 0 bytes since Jun 29. **Third instance of the born-dead-authority family** (cards 126-128; ESCALATE shell; now the nightly self-note) |
 | severed by RULING | `format_insight_for_soul` / `should_write_soul_note` deliberately unwired 2026-06-29 (self-shaping-feedback removal), regression-tested against rewiring. A constraint on this lineage, not a defect |
 | trigger never installed | self_dev post-commit hook (`.git/hooks` = samples only) and its systemd timer; the 04:00 lived-memory reflection timer |
@@ -118,6 +118,20 @@ ruling (it sits at the intersection of the born-dead family and the
 2026-06-29 severance ruling — the RIGHT fix must honor both). Owner
 rules on which seam, if any, before anything is built.
 
-Open verifications carried forward: why M1 has been idle since June 12
-despite an armed flag; whether the runtime env layer reaches every
-consumer that matters.
+**CORRECTION (2026-08-31, post-archaeology).** Two entries above were
+filed as severed joints and are not. M1's silence is its eligibility
+gates working correctly against a changed conversational register, and
+the conversation exclusion is a ratified, change-controlled protection
+with a red test. Both were misread the same way: an absence of output
+taken as a broken mechanism, when the mechanism was declining to fire.
+That is this project's own recurring error — **absence is evidence of
+absence only when coverage is known** — committed by the census against
+the machinery it was censusing.
+
+Also corrected: `lived_episodes.db` holds **119 episodes** (90
+reflection, 15 core_memory, 5 followup_doc, 5 scar, 4 telegram_exchange),
+not the 532 in the liveness snapshot — that figure summed rows across
+every table in the file.
+
+Open verification carried forward: whether the runtime env layer reaches
+every consumer that matters.

@@ -10417,6 +10417,61 @@ class MaezDaemon:
             # caller for surface delivery) and stored (via
             # store_telegram above) verbatim. Same hash for all three
             # confirms the invariant held this turn.
+            # Outcome<->evidence ancestry (consolidation phase 2A). Built
+            # here because this is the one point where the evidence
+            # actually rendered into the prompt and the already-computed
+            # turn outcome are both in scope. Observational: nothing reads
+            # it back, no ranking or durability derives from it.
+            try:
+                from core.learning.evidence_ancestry import (
+                    SURFACE_CHROMA_RECALL,
+                    SURFACE_LIVED_RECALL,
+                    build_turn_ancestry,
+                )
+
+                _anc = build_turn_ancestry(
+                    trace_id=str(getattr(_trace, "trace_id", "") or ""),
+                    surface=str(source or ""),
+                    selected={
+                        SURFACE_CHROMA_RECALL: list(
+                            getattr(_trace, "memory_ids", []) or []
+                        ),
+                        SURFACE_LIVED_RECALL: list(
+                            getattr(_trace, "lived_recall_ids", []) or []
+                        ),
+                    },
+                    delivered_blocks={
+                        SURFACE_CHROMA_RECALL: str(locals().get("memory_block") or ""),
+                        SURFACE_LIVED_RECALL: str(locals().get("_lived_brief") or ""),
+                    },
+                    outcome_class=(
+                        _recall_outcome_rec.outcome_class.value
+                        if _recall_outcome_rec is not None else ""
+                    ),
+                    reply_path=(
+                        _recall_outcome_rec.reply_path.value
+                        if _recall_outcome_rec is not None else ""
+                    ),
+                    citation_coverage=(
+                        _recall_outcome_rec.citation_coverage
+                        if _recall_outcome_rec is not None else None
+                    ),
+                    reply_grounding=(
+                        _recall_outcome_rec.reply_grounding
+                        if _recall_outcome_rec is not None else None
+                    ),
+                )
+                _trace.evidence_ancestry = _anc.to_dict()
+                logger.info(
+                    "evidence_ancestry trace_id=%s exposures=%d delivered=%d "
+                    "selected_not_delivered=%d outcome=%s",
+                    _anc.trace_id, len(_anc.exposures),
+                    len(_anc.delivered_ids),
+                    len(_anc.selected_not_delivered_ids),
+                    _anc.outcome_class or "na",
+                )
+            except Exception as _anc_exc:
+                logger.debug("evidence ancestry capture skipped: %s", _anc_exc)
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)

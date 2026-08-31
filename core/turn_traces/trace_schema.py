@@ -144,6 +144,17 @@ class Trace:
     user_text: str = ""
     memory_ids: list[str] = field(default_factory=list)
     lived_recall_ids: list[str] = field(default_factory=list)
+    # 2026-08-31 outcome<->evidence ancestry seam (consolidation phase 2A).
+    # `memory_ids` and `lived_recall_ids` above are what retrieval SELECTED;
+    # the recall block is trimmed afterwards, so some of them never reached
+    # cognition. This field records, per item, which surface carried it and
+    # whether it was actually DELIVERED, joined to the outcome that followed.
+    #
+    # Ancestry only. It answers "which lived evidence was available before
+    # this outcome", and deliberately assigns no credit: a grounded turn
+    # does not make its evidence good, an ungrounded turn does not make its
+    # evidence bad. See core/learning/evidence_ancestry.py.
+    evidence_ancestry: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty
