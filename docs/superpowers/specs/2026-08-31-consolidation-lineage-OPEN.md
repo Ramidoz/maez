@@ -559,3 +559,66 @@ Its general form, and the same shape as the others: the content was
 true; the scope jump was from historical action evidence to present
 action affordance. **Continuity therefore needs role provenance, not
 just content provenance.**
+
+
+---
+
+# Phase 2A — LIVE CLOSED (2026-08-31 12:13)
+
+Witness: trace `22677870bc156a3a167c851c`, an ordinary owner turn
+("What else in new?") on the fully repaired substrate — receipt seam
+live since 11:48, role boundary live since 12:08. Frozen at
+`docs/superpowers/witness/evidence/perception-lineage-2026-08-30/traces-phase2a-witness.jsonl`.
+
+    1. ancestry trace_id == turn trace_id ................ PASS
+    2. ancestry outcome == RecallOutcome ................. PASS
+    3. delivered ids recoverable from the artifact ....... PASS
+    4. selected-but-trimmed preserved as delivered=false . PASS
+    5. no actuation / no ranking or reply change ......... PASS
+
+Check 2 verified independently rather than against itself: the log's own
+`recall_outcome` line reads `outcome_class=ordinary_answered`,
+`citation_coverage=0.0`, `reply_grounding=0.0`, matching the ancestry.
+
+Check 3: **157 delivered, all `resolution=renderer_receipt`, zero
+truncated or phantom ids** — every one a full identity present in the
+selected list. Check 4: 10 chroma items trimmed, all authoritative from
+the receipt.
+
+**The double count is gone**: 180 exposures from 167 + 13 = 180 real
+items, one row each. The invalid witness produced 336 from 179.
+
+Independent corroboration of the receipt, not asserted by it: delivered
+= 154 core + 3 daily; trimmed = all 10 raw/UUID items. That is exactly
+the renderer's documented contract (core and daily are the never-dropped
+anchor layer; raw drops from the tail).
+
+`lived_recall`: 13 items, all `unresolved`.
+
+> **Recall-evidence outcome ancestry — LIVE CLOSED.**
+> **Ancestry recorded; attribution and credit remain unimplemented.**
+> **Scope: Chroma-recall ancestry is receipt-backed. Lived-recall
+> ancestry remains unresolved rather than guessed.**
+
+Incidental: the role boundary logged **zero violations** across the turn
+— inert for ordinary synthesis, as its suite predicted. And the turn
+carries a genuine planner `run_shell` sitting `pending` as an approval
+card: the planner chose a movement, authority is governing it, and
+synthesis reported it in prose rather than emitting an envelope. The
+separation the role boundary protects, working.
+
+**Phase 2A is finished. It is not to be improved.** Nothing consumes the
+ancestry; promotion stays off; no reflection or M1 change.
+
+Next: the read-only Dream→Soul archaeology, whose primitive question is
+not governance but:
+
+> **When an interpretation changes epistemic category, does Maez
+> preserve how it acquired that standing?**
+
+If a durable soul line can arise either from earned standing (survived
+consequence) or granted standing (owner ratification), and the organism
+cannot tell which, that is **standing provenance collapse** — a write
+perfectly authorized while its epistemic category is erased. That
+matters to the consolidation lineage independently of whether the
+authority model is legitimate.
