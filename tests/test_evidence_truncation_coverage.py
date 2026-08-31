@@ -169,16 +169,30 @@ class MarkedTruncationTests(unittest.TestCase):
         self.assertNotIn('f"  → {out[:800]}"', source, "silent render cut returned")
         self.assertIn("_bounded_render(out, 800)", source)
 
-    def test_tool_call_dict_marks_the_500_cap(self):
+    def test_tool_call_dict_passes_the_planner_percept_through(self):
+        """AMENDED 2026-08-31. This asserted a 500-char re-bound of the
+        planner's percept — which was itself the defect: the planner read
+        ~1,433 characters of a window while synthesis received ~425. The
+        cap is now the SHARED planner budget, so an already-bounded
+        percept passes through untouched and its marker survives. The
+        truncation discipline is unchanged; the second aperture is gone.
+        """
         from core.brain.brain_loop import _transcript_to_tool_call_dict
+        from core.infra.bounded_text import (
+            PLANNER_EVIDENCE_BUDGET,
+            bounded,
+        )
 
-        item = ("search_files", {"pattern": "*x*"}, "y" * 1200, True,
+        percept = bounded("y" * 4000, PLANNER_EVIDENCE_BUDGET)
+        item = ("search_files", {"pattern": "*x*"}, percept, True,
                 {"authority_decision": "permitted", "execution_started": True,
                  "execution_completed": True, "result_status": "success",
                  "failure_phase": "", "failure_reason": ""})
         call = _transcript_to_tool_call_dict(item)
-        self.assertLessEqual(len(call["output_summary"]), 500)
-        self.assertIn("of 1200 characters;", call["output_summary"])
+        self.assertEqual(call["output_summary"], percept)
+        self.assertLessEqual(len(call["output_summary"]),
+                             PLANNER_EVIDENCE_BUDGET)
+        self.assertIn(TRUNCATION_MARKER_PREFIX, call["output_summary"])
 
     def test_body_evidence_observation_marks_its_cap(self):
         from core.cognition.body_evidence import build_body_evidence_block
@@ -196,12 +210,27 @@ class MarkedTruncationTests(unittest.TestCase):
         self.assertIn("omitted]", block)
 
     def test_caps_were_not_raised_to_hide_the_problem(self):
+        """AMENDED 2026-08-31 — one number changed, deliberately, and it
+        is pinned to a shared constant rather than a larger free number.
+
+        `_MAX_OBSERVATION_CHARS` was an independent 700-char bound applied
+        on top of an already-bounded percept, so the same observation
+        existed at two apertures and the narrower one was never declared.
+        It is now the planner budget itself: nothing unbounded reaches the
+        packet, and nothing the planner saw is withheld from synthesis.
+        Every other cap is unchanged.
+        """
         import core.routing.focused_cognition as fc
 
         self.assertEqual(fc._ANCHOR_MESSAGE_CAP, 900)
         from core.cognition import body_evidence
+        from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
 
-        self.assertEqual(body_evidence._MAX_OBSERVATION_CHARS, 700)
+        self.assertEqual(body_evidence._MAX_OBSERVATION_CHARS,
+                         PLANNER_EVIDENCE_BUDGET)
+        self.assertEqual(body_evidence._MAX_REASON_CHARS, 300)
+        self.assertEqual(body_evidence._MAX_ARGS_CHARS, 220)
+        self.assertEqual(body_evidence._MAX_ACTIONS, 8)
 
 
 class DialogueAnchorApertureTests(unittest.TestCase):

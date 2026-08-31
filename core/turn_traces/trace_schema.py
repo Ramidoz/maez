@@ -70,6 +70,18 @@ class ToolCall:
     # producer that does not report it leaves this None, and legacy
     # rows read back unchanged.
     exec_state: dict[str, Any] | None = None
+    # 2026-08-31 planner/synthesis perceptual parity. One action result
+    # must yield ONE bounded percept shared by the planner that chooses
+    # the next action and the voice that reports it. These fields make
+    # the equivalence provable from the trace instead of assumed:
+    # planner_percept_hash == synthesis_percept_hash for a current-turn
+    # observation, and any future divergence is a visible, counted
+    # boundary rather than a silent second slice.
+    raw_output_chars: int = 0
+    planner_percept_chars: int = 0
+    planner_percept_hash: str = ""
+    synthesis_percept_chars: int = 0
+    synthesis_percept_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

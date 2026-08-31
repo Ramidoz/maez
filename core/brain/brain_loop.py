@@ -338,6 +338,12 @@ def _classify_transcript_status(out: str, ok) -> str:
     return "error"
 
 
+def _percept_hash(text: str) -> str:
+    """Identity of one current-turn percept, so planner/synthesis parity
+    is provable from the trace rather than asserted."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
 def _transcript_to_tool_call_dict(item: tuple) -> dict:
     """Convert one ``transcript.append(...)`` tuple into a dict
     compatible with ``core.turn_traces.ToolCall``. Always returns a
@@ -364,19 +370,44 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
     status = _classify_transcript_status(out, ok)
     out_str = "" if out is None else str(out)
     if isinstance(exec_state, dict) and exec_state:
+        from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET as _PB
         from core.infra.bounded_text import bounded as _bounded_summary
 
+        # 2026-08-31: this re-bounded the PLANNER'S percept to 500 chars,
+        # so the planner read 1,433 characters of a window while the voice
+        # that wrote the reply received 425 of them and said so:
+        # "each fragment was itself internally truncated by the substrate
+        #  (only ~425 of ~1450 chars per call were surfaced to me)."
+        # One action result, two apertures, and only the planner's was
+        # honest. The bound is now the SHARED planner budget, which the
+        # percept already satisfies — so this is a no-op that cannot
+        # silently tighten again.
+        _percept = _bounded_summary(out_str, _PB)
         return {
             "name": str(action or "?"),
             "args_summary": _summarize(params, limit=200),
+            "raw_output_chars": int(
+                (exec_state or {}).get("raw_output_chars") or len(out_str)
+            ),
+            "planner_percept_chars": len(_percept),
+            "planner_percept_hash": _percept_hash(_percept),
+            "synthesis_percept_chars": len(_bounded_summary(_percept, _PB)),
+            "synthesis_percept_hash": _percept_hash(
+                _bounded_summary(_percept, _PB)
+            ),
             "elapsed_ms": 0,
             "status": status,
-            "output_summary": _bounded_summary(out_str, 500) if status == "ok" else "",
-            "error_summary": _bounded_summary(out_str, 500) if status != "ok" else "",
+            "output_summary": _percept if status == "ok" else "",
+            "error_summary": _percept if status != "ok" else "",
             "exec_state": dict(exec_state),
         }
+    from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET as _PB
     from core.infra.bounded_text import bounded as _bounded_summary
 
+    # Legacy 4-tuple path: same single-percept rule as the typed path
+    # above. A producer that reports no exec_state still must not have
+    # its observation sliced a second time.
+    _percept = _bounded_summary(out_str, _PB)
     return {
         "name": str(action or "?"),
         "args_summary": _summarize(params, limit=200),
@@ -384,8 +415,15 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
         # separate small slice (wrap the dispatcher with a stopwatch).
         "elapsed_ms": 0,
         "status": status,
-        "output_summary": _bounded_summary(out_str, 500) if status == "ok" else "",
-        "error_summary": _bounded_summary(out_str, 500) if status != "ok" else "",
+        "raw_output_chars": len(out_str),
+        "planner_percept_chars": len(_percept),
+        "planner_percept_hash": _percept_hash(_percept),
+        "synthesis_percept_chars": len(_bounded_summary(_percept, _PB)),
+        "synthesis_percept_hash": _percept_hash(
+            _bounded_summary(_percept, _PB)
+        ),
+        "output_summary": _percept if status == "ok" else "",
+        "error_summary": _percept if status != "ok" else "",
     }
 
 
@@ -3167,9 +3205,14 @@ def run_brain_loop(
                 PLANNER_EVIDENCE_BUDGET as _EVIDENCE_BUDGET,
             )
             from core.infra.bounded_text import bounded as _bounded_text
-            out = _bounded_text(
-                (result.output or "").strip(), _EVIDENCE_BUDGET
-            ) or "(no output)"
+            _raw_output = (result.output or "").strip()
+            out = _bounded_text(_raw_output, _EVIDENCE_BUDGET) or "(no output)"
+            # The percept the planner is about to read. Recording the raw
+            # size here is the only place it is still known — everything
+            # downstream sees `out`.
+            if isinstance(_exec_state, dict):
+                _exec_state = dict(_exec_state)
+                _exec_state["raw_output_chars"] = len(_raw_output)
             transcript.append((action, params, out, True, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
             _seen_keys[_fingerprint]["result_recorded"] = True

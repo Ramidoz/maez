@@ -95,8 +95,18 @@ _S7_AUTHORITY_MARKER = "S7 authorization required"
 #   core/brain/brain_loop.py:2951 — approval card created, nothing ran
 _CARD_MARKER = "CARD_CREATED"
 
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+
 _MAX_ACTIONS = 8
-_MAX_OBSERVATION_CHARS = 700
+# The observation IS the planner's percept, not a smaller view of it.
+# Until 2026-08-31 this was an independent 700-char bound applied on top
+# of an already-bounded 500-char summary, so the voice that wrote the
+# reply received ~425 characters of a window the planner had read at
+# ~1,433 — one action result perceived at two different apertures, with
+# only the planner's stated honestly. Reusing the shared planner budget
+# keeps a defensive bound (nothing unbounded reaches the packet) while
+# guaranteeing the percept arrives byte-identical.
+_MAX_OBSERVATION_CHARS = PLANNER_EVIDENCE_BUDGET
 _MAX_REASON_CHARS = 300
 _MAX_ARGS_CHARS = 220
 
