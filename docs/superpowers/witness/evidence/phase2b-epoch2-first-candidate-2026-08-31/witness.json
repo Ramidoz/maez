@@ -1,0 +1,42 @@
+{
+ "epoch": 2,
+ "candidate_id": "ic-6f026a7b8581",
+ "content_digest": "479a2be17d21a19388ff4b0458daf893dbb685e24402fb5f0617992d85c39f32",
+ "text_chars": 93,
+ "text_sha256": "1ecafefa1434ee8b7b29aeee107a5dbf6e2dbf210a6f136e8bfef365e42f8f24",
+ "_note": "candidate TEXT deliberately excluded \u2014 not read until the pre-registered checks are restated",
+ "span": {
+  "start": 862,
+  "end": 955,
+  "source_chars": 2139
+ },
+ "mechanism": "posthoc_extractive_self_nomination",
+ "epistemic_state": "unadjudicated",
+ "identity_state": "unadopted",
+ "nominator_identity": "qwen36-27b",
+ "nominated_at": "2026-08-31T21:58:59.924606+00:00",
+ "source": {
+  "trace_id": "cd7bbc63fc38d8adbb0e6be0",
+  "created_at": "2026-08-31T21:58:40+00:00",
+  "surface": "telegram_surface",
+  "terminal_state": "replied",
+  "error": "",
+  "latency_ms": 20112,
+  "delivered_text_origin": "model_output",
+  "final_text_total_chars": 2139,
+  "final_text_truncated": false,
+  "final_text_hash": "6f35e7941f1eb648"
+ },
+ "source_prompt_delivery_receipts": [
+  {
+   "renderer": "lean",
+   "disposition": "used",
+   "complete": true,
+   "selected_count": 2,
+   "delivered_count": 2,
+   "undelivered_count": 0,
+   "same_selected_set_as_attempt": null,
+   "prompt_sha256": "84c40bba09937c4d6ca7b4394ef6051ec3d6c9f1706b7466170ab6f1f8c0c6e8"
+  }
+ ]
+}
