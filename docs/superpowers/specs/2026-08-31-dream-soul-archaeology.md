@@ -167,3 +167,93 @@ untrusted tiers out of the dream pool, showing the exact bytes at
 approval, fixing the audited/unaudited divergence, making the truncation
 symmetric — are each a separate ruling, and several touch the boundary
 between machinery and content that this lineage exists to protect.
+
+---
+
+# CORRECTION (2026-08-31, post-verification)
+
+An earlier reading of this archaeology said the Dream→Soul write was
+unbound. **That was wrong**, and the corrected statement is narrower and
+more precise:
+
+> **The execution authority is correctly bound to the canonical durable
+> payload. The unresolved defect is that owner consent may be obtained
+> against a different rendering than the payload that authority
+> subsequently binds.**
+
+Verified: `s7_apply_action_params` (`dream_state.py:1011`) returns
+exactly `{"note": f"[DREAM] {prop['insight']}"}` — the canonical durable
+payload — and `_consume_s7_execution_authorization_for_envelope`
+(`dream_state.py:1158`) checks `action_params_hash`, envelope hash,
+request id, action and precondition before consuming the grant. The
+cryptographic binding is intact.
+
+## CONSENT–AUTHORITY APERTURE MISMATCH — LATENT
+
+The S7 execution artifact cryptographically binds the exact canonical
+Dream→Soul payload. However, the owner-facing proposal surface may show
+`audited_insight` (`dream_state.py:604-618`), while the bound and written
+payload derives from the stored **unaudited** `insight`. The human
+consent event and the execution authority may therefore refer to
+semantically or byte-distinct representations.
+
+**Currently non-exploitable.** Dream→Soul application fails closed
+without an S7 execution authorization, and neither Telegram application
+path supplies one — `telegram_voice.py:2428` and `:4769` both call
+`dream.apply_proposal(prop_id)` with no authorization argument. Verified
+directly: the no-authorization path returns
+`grant=None, error="S7 execution authorization required before
+/apply_dream soul write"`. Consistent with `soul.local.md` at 0 bytes and
+the newest `applied` row dated 2026-07-07 — dead-gated in practice for
+roughly eight weeks.
+
+## REOPENING GATE — hard prerequisite
+
+> **Dream→Soul must not be re-enabled until owner-visible consent is
+> cryptographically/provenance-bound to the resulting durable state
+> transition.**
+
+This is a GATE, not a design. It exists so today's latent finding cannot
+quietly become live when someone later repairs the missing S7 ceremony
+connection and does not read this archaeology.
+
+The fundamental invariant it protects is not "display bytes must equal
+written bytes" — that may or may not turn out to be the right
+abstraction:
+
+> **The owner must be able to know exactly what semantic transition they
+> are authorizing, and the authorization chain must prove which
+> representation they consented to and what durable state transition
+> resulted.**
+
+Sometimes that requires identical bytes; sometimes an explicitly bound,
+visible transformation. Phase 2B may change what the object is, so the
+choice is deliberately deferred.
+
+## Temporal scope — do not let the current posture sanitize the history
+
+Two separate facts, not to be merged:
+
+> **Historical standing-provenance collapse — OBSERVED.** 11 rows read
+> `status='applied'`; the June 9 backup shows the material rewritten as
+> undifferentiated first-person prose with zero `[DREAM]` markers.
+
+> **Current Dream→Soul exposure — DEAD-GATED.** No path supplies an S7
+> authorization; application returns an error before any write.
+
+The dead gate is a property of TODAY's runtime anatomy. It does not
+explain, excuse, or reverse the historical applications, which happened
+under earlier anatomy.
+
+## Methodological note
+
+The cryptographic layer looked suspicious because the human-visible
+aperture differed from the write path. Following the full authority chain
+showed the hash binding was correct. The finding moved one boundary
+outward:
+
+    not   payload <-> authority
+    but   human-visible consent <-> payload <-> authority
+
+**Cryptographic integrity can be flawless while human authorization is
+semantically misbound.** That is a better model of consent generally.
