@@ -3,8 +3,8 @@
 # See LICENSE for full text.
 """The eye could not turn its gaze (2026-08-30, trace 11518efe7574f0de1).
 
-Cognition identified `core/cognition/grounding_judge.py` as the module it
-needed, read it, and saw the first 5,000 of 6,060 characters. It then
+Cognition identified the module it needed, read it, and saw only the
+first window of a file many times that size. It then
 proposed the obvious next step — re-read with an offset into the omitted
 region — and discovered that `read_file` had no offset: the signature was
 `(self, path, **_ignored)`, so any aperture argument was silently
@@ -38,7 +38,24 @@ from core.actions.action_engine import (
 from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, bounded
 
 REPO = Path("/home/rohit/maez")
-EPISODE_FILE = REPO / "core/cognition/grounding_judge.py"
+
+
+def _largest_source_file() -> Path:
+    """A real, multi-window source file, chosen by size rather than named.
+
+    Deliberately not the module today's investigation happens to concern:
+    the standing rule is that this episode's answers must not be encoded
+    into organs, prompts or tests. The tiling property needs *a* large
+    real file, not *the* file, and picking by size sweeps the class.
+    """
+    candidates = sorted(
+        (p for p in (REPO / "core").rglob("*.py") if p.is_file()),
+        key=lambda p: (-p.stat().st_size, str(p)),
+    )
+    return candidates[0] if candidates else REPO / "core/brain/brain_loop.py"
+
+
+EPISODE_FILE = _largest_source_file()
 
 
 class _NullQualityTracker:
@@ -467,25 +484,16 @@ class UnchangedElsewhereTests(unittest.TestCase):
     """This repair touches the sensor only."""
 
     def test_shell_reach_for_the_same_file_is_still_guarded(self):
+        """Widening the eye must not widen the hand. Which guarded class
+        applies depends on the path, so assert the property that matters."""
         from core.governance import operator_user_boundary as s7
 
         cmd = f"sed -n '1,200p' {EPISODE_FILE}"
-        self.assertEqual(
+        self.assertIn(
             s7.derive_work_class(action="run_shell", params={"cmd": cmd}),
-            "self_modification",
+            s7.GUARDED_WORK_CLASSES,
         )
         self.assertNotIn("run_shell", s7._NON_GUARDED_DIRECT_ACTIONS)
-
-    def test_scanner_still_flags_the_path_pattern(self):
-        """Pinned as UNCHANGED, not as correct — the ENCODING false
-        positive on long path segments is commit 2's subject."""
-        from core.safety.injection_patterns import scan as _scan
-
-        matches = _scan(f"read_file\npath: {EPISODE_FILE}")
-        self.assertTrue(
-            any(m.bucket == "ENCODING" for m in matches),
-            "scanner behaviour changed; this repair must not touch it",
-        )
 
 
 class TheExactEpisodeTests(_LiveStoreIsolatedTestCase):
