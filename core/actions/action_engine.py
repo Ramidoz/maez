@@ -37,6 +37,7 @@ from memory.quality_tracker import QualityTracker
 # action_engine namespace (mock.patch("core.actions.action_engine.
 # audit_assistant_text", ...)).
 from core.safety.audited_output import audit_assistant_text
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
 from core.infra.secrets import sanitize_env
 from core.egress.provenance import ProvenancedText
 from core.egress.telegram_egress import owner_multispan_envelope
@@ -386,8 +387,79 @@ TRUST_DB_PATH = BASE_DIR / "memory" / "action_trust.db"
 # --------------------------------------------------------------------- #
 #  read_file aperture — a window that says which window it is           #
 # --------------------------------------------------------------------- #
-READ_FILE_WINDOW = 5000          # default and maximum characters per read
+#
+# 2026-08-30, second repair (trace 11910b37a2e2e1dfbcd01981). The first
+# aperture made the eye steerable but sized its window to the SENSOR
+# (5,000 chars) rather than to what actually reaches the planner. On the
+# live witness the tool returned 5,000 characters of a 32,076-character
+# module, the planner received 1,283 of them, and the published
+# `next_offset=5000` would have advanced the window past 3,717
+# characters nobody had read. `returned_chars` was true of the tool and
+# false of the reader — the same shape as the defect it was built to fix.
+#
+# THE INVARIANT: for every successful read, `returned_chars` and
+# `next_offset` describe contiguous source characters actually exposed
+# to the planner. A consumer following next_offset repeatedly covers
+# every source character exactly once — no gap, no accidental repeat.
+#
+# Enforced by construction, not by estimate: the window is sized by a
+# fixed point against the REAL rendered header, so the complete view
+# always survives the planner budget untruncated. Shrink the sensor,
+# never widen the nerve.
 FILE_COVERAGE_PREFIX = "[FILE COVERAGE]"
+
+
+def _coverage_header(*, total: int, returned: int, start: int,
+                     next_offset, truncated: bool, effective: int,
+                     requested: int, note: str) -> str:
+    """Render the coverage line. Single writer, so the worst case can be
+    measured rather than guessed.
+
+    `truncated` is FORWARD-LOOKING here: it answers "is there more of
+    this file after this window", so a paging run terminates cleanly on
+    truncated=false / next_offset=none. What lies BEHIND the window is
+    never left to inference either — `preceding_unseen` states it
+    outright whenever the window does not start at 0, so a tail-only
+    view can never be misread as a whole-file view.
+
+    NOTE: search_files' `truncated` is the other sense (true whenever
+    the view is a proper subset, including offset>0). The two sensors
+    disagree on this field's meaning by design decision, not accident.
+    """
+    limits = f" effective_limit={effective}"
+    if requested != effective:
+        limits += f" requested_limit={requested}"
+    if start > 0:
+        limits += f" preceding_unseen={start}"
+    return (
+        f"{FILE_COVERAGE_PREFIX} total_chars={total} "
+        f"returned_chars={returned} offset={start} "
+        f"truncated={'true' if truncated else 'false'} "
+        f"next_offset={next_offset} unit=characters{limits} {note}"
+    )
+
+
+def _worst_case_header_chars() -> int:
+    """Measure — do not guess — the longest header this module emits.
+
+    Rendered at billion-character field values (far past any real file)
+    with the longest note and a clamp disclosure present, so the derived
+    maximum window cannot be invalidated by a wide number.
+    """
+    huge = 10 ** 9
+    return len(_coverage_header(
+        total=huge, returned=huge, start=huge, next_offset=huge,
+        truncated=True, effective=huge, requested=huge + 1,
+        note=f"(pass offset={huge} to continue)",
+    ))
+
+
+MAX_HEADER_CHARS = _worst_case_header_chars()
+
+# The honest maximum: the largest window whose header + content is
+# guaranteed to reach the planner intact. Derived, never hand-set — if
+# the planner budget moves, this moves with it.
+READ_FILE_WINDOW = PLANNER_EVIDENCE_BUDGET - MAX_HEADER_CHARS - 1
 
 
 def _window_arg(value, *, name: str, default: int) -> int:
@@ -429,7 +501,7 @@ def file_window_view(content: str, *, offset=0, limit=READ_FILE_WINDOW) -> str:
     it from the absence of a marker.
     """
     start = _window_arg(offset, name="offset", default=0)
-    want = _window_arg(limit, name="limit", default=READ_FILE_WINDOW)
+    requested = _window_arg(limit, name="limit", default=READ_FILE_WINDOW)
     total = len(content)
 
     if start < 0:
@@ -438,47 +510,59 @@ def file_window_view(content: str, *, offset=0, limit=READ_FILE_WINDOW) -> str:
             f"Nothing was read; the read did not fall back to the start "
             f"of the file."
         )
-    if want <= 0:
+    if requested <= 0:
         raise ValueError(
-            f"read_file limit={want} asks for no characters. Nothing was "
-            f"read. Re-issue with a positive limit."
+            f"read_file limit={requested} asks for no characters. Nothing "
+            f"was read. Re-issue with a positive limit."
         )
-    clamped = min(want, READ_FILE_WINDOW)
 
     if total == 0:
-        return (
-            f"{FILE_COVERAGE_PREFIX} total_chars=0 returned_chars=0 "
-            f"offset={start} truncated=false next_offset=none "
-            f"unit=characters — the file is empty"
+        return _coverage_header(
+            total=0, returned=0, start=start, next_offset="none",
+            truncated=False, effective=0, requested=requested,
+            note="— the file is empty",
         )
     if start >= total:
-        return (
-            f"{FILE_COVERAGE_PREFIX} total_chars={total} returned_chars=0 "
-            f"offset={start} truncated=true next_offset=none "
-            f"unit=characters (offset {start} is past the end of this "
-            f"{total}-character file; nothing was returned and the read "
-            f"did not restart at 0)"
+        return _coverage_header(
+            total=total, returned=0, start=start, next_offset="none",
+            truncated=False, effective=0, requested=requested,
+            note=(f"(offset {start} is past the end of this {total}-"
+                  f"character file; nothing was returned and the read "
+                  f"did not restart at 0)"),
         )
 
-    window = content[start:start + clamped]
-    returned = len(window)
-    end = start + returned
-    truncated = end < total or start > 0
-    next_offset = end if end < total else "none"
-    note = (
-        f"(pass offset={next_offset} to continue)"
-        if next_offset != "none"
-        else "(end of file)" if start > 0 else "(complete file)"
-    )
-    if clamped < want:
-        note += f" [limit {want} clamped to {clamped}]"
-    header = (
-        f"{FILE_COVERAGE_PREFIX} total_chars={total} "
-        f"returned_chars={returned} offset={start} "
-        f"truncated={'true' if truncated else 'false'} "
-        f"next_offset={next_offset} unit=characters {note}"
-    )
-    return header + "\n" + window
+    # Size the window against the header it will actually carry. Two
+    # passes converge because header length grows only with the digit
+    # width of its fields; the loop is bounded and the final view is
+    # re-verified against the budget below.
+    take = min(requested, READ_FILE_WINDOW, total - start)
+    header = ""
+    for _ in range(6):
+        end = start + take
+        header = _coverage_header(
+            total=total, returned=take, start=start,
+            next_offset=(end if end < total else "none"),
+            truncated=(end < total),
+            effective=take, requested=requested,
+            note=(f"(pass offset={end} to continue)" if end < total
+                  else "(end of file)" if start > 0 else "(complete file)"),
+        )
+        overflow = len(header) + 1 + take - PLANNER_EVIDENCE_BUDGET
+        if overflow <= 0:
+            break
+        take = max(1, take - overflow)
+
+    view = header + "\n" + content[start:start + take]
+    # Invariant, asserted rather than assumed: if this view were ever
+    # truncated downstream, `returned_chars` would again overstate what
+    # the planner received and next_offset would reopen the gap.
+    if len(view) > PLANNER_EVIDENCE_BUDGET:
+        raise RuntimeError(
+            f"read_file window did not fit the planner evidence budget "
+            f"({len(view)} > {PLANNER_EVIDENCE_BUDGET}); refusing to "
+            f"return a view whose coverage numbers it cannot honour."
+        )
+    return view
 
 
 class ForbiddenActionError(Exception):

@@ -25,17 +25,47 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from core.actions.action_engine import (
+    MAX_HEADER_CHARS,
     READ_FILE_WINDOW,
     ActionEngine,
     ForbiddenActionError,
     file_window_view,
 )
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, bounded
 
 REPO = Path("/home/rohit/maez")
 EPISODE_FILE = REPO / "core/cognition/grounding_judge.py"
+
+
+class _NullQualityTracker:
+    """`action_engine._quality_tracker` is a module-global bound to the
+    LIVE memory/quality.db at import. Exercising `_execute_action` in a
+    test therefore writes synthetic action rows into Maez's real
+    quality-tracking store. Isolate the seam rather than the env var —
+    the path binds at import, long before any test can redirect it.
+    """
+
+    def record_proposed(self, *a, **k):
+        return None
+
+    def record_outcome(self, *a, **k):
+        return None
+
+
+@contextmanager
+def _isolated_quality_tracker():
+    from core.actions import action_engine as _mod
+
+    original = _mod._quality_tracker
+    _mod._quality_tracker = _NullQualityTracker()
+    try:
+        yield
+    finally:
+        _mod._quality_tracker = original
 
 
 def _engine() -> ActionEngine:
@@ -90,8 +120,6 @@ class CoverageIsAlwaysStatedTests(unittest.TestCase):
         self.assertIn(f"pass offset={READ_FILE_WINDOW}", view)
 
     def test_coverage_line_is_first_so_it_survives_a_prose_cap(self):
-        from core.infra.bounded_text import bounded
-
         content = "y" * 20000
         view = file_window_view(content)
         for cap in (120, 300, 800):
@@ -128,15 +156,25 @@ class WindowNavigationTests(unittest.TestCase):
             rebuilt.append(view.split("\n", 1)[1])
             if cov["next_offset"] == "none":
                 self.assertIn("end of file", view)
+                self.assertEqual(cov["truncated"], "false")
                 break
             offset = int(cov["next_offset"])
         self.assertEqual("".join(rebuilt), content)
 
-    def test_final_window_is_marked_truncated_because_earlier_was_unseen(self):
+    def test_final_window_terminates_cleanly_but_states_what_precedes_it(self):
+        """truncated is forward-looking, so a paging run ends cleanly —
+        and `preceding_unseen` keeps a tail-only view from reading as a
+        whole-file view."""
         content = "z" * (READ_FILE_WINDOW + 10)
         cov = _coverage(file_window_view(content, offset=READ_FILE_WINDOW))
         self.assertEqual(cov["returned_chars"], "10")
         self.assertEqual(cov["next_offset"], "none")
+        self.assertEqual(cov["truncated"], "false")
+        self.assertEqual(cov["preceding_unseen"], str(READ_FILE_WINDOW))
+
+    def test_first_window_of_a_long_file_has_no_preceding_unseen_field(self):
+        cov = _coverage(file_window_view("q" * (READ_FILE_WINDOW * 2)))
+        self.assertNotIn("preceding_unseen", cov)
         self.assertEqual(cov["truncated"], "true")
 
     def test_limit_narrows_the_window_and_next_offset_follows(self):
@@ -147,12 +185,14 @@ class WindowNavigationTests(unittest.TestCase):
         self.assertEqual(cov["next_offset"], "8")
         self.assertEqual(view.split("\n", 1)[1], "defgh")
 
-    def test_oversized_limit_is_clamped_and_says_so(self):
+    def test_oversized_limit_is_clamped_and_the_coverage_says_so(self):
+        """Never accept 5000 and quietly deliver a fraction of it."""
         content = "q" * 40000
-        view = file_window_view(content, limit=39000)
-        cov = _coverage(view)
+        cov = _coverage(file_window_view(content, limit=5000))
         self.assertEqual(cov["returned_chars"], str(READ_FILE_WINDOW))
-        self.assertIn("clamped", view)
+        self.assertEqual(cov["effective_limit"], str(READ_FILE_WINDOW))
+        self.assertEqual(cov["requested_limit"], "5000")
+        self.assertEqual(cov["next_offset"], str(READ_FILE_WINDOW))
 
 
 class NeverSilentlyRestartTests(unittest.TestCase):
@@ -193,7 +233,16 @@ class NeverSilentlyRestartTests(unittest.TestCase):
         self.assertEqual(cov["offset"], "0")
 
 
-class ThroughTheRealEngineTests(unittest.TestCase):
+class _LiveStoreIsolatedTestCase(unittest.TestCase):
+    """Base for tests that drive the real dispatch path."""
+
+    def setUp(self):
+        self._quality_ctx = _isolated_quality_tracker()
+        self._quality_ctx.__enter__()
+        self.addCleanup(lambda: self._quality_ctx.__exit__(None, None, None))
+
+
+class ThroughTheRealEngineTests(_LiveStoreIsolatedTestCase):
     """Exercise the production dispatch path, not the helper in isolation."""
 
     def test_execute_action_pages_a_real_file(self):
@@ -280,7 +329,166 @@ class ClassificationCouplingTests(unittest.TestCase):
             self.assertNotIn(forbidden, source)
 
 
-class TheExactEpisodeTests(unittest.TestCase):
+class ContinuationHonestyTests(unittest.TestCase):
+    """The 2026-08-30 21:35 defect: a continuation offset that skips.
+
+    The first aperture sized its window to the sensor (5,000 chars) while
+    the planner received `bounded(out, 1500)` — 1,283 characters. The
+    published `next_offset=5000` therefore advanced past 3,717 characters
+    nobody had read. `returned_chars` was true of the tool and false of
+    the reader: the same shape as the defect the aperture was built to fix.
+    """
+
+    def test_every_view_reaches_the_planner_intact(self):
+        """The structural guarantee. If a view were ever truncated on the
+        way to the planner, returned_chars would overstate what was
+        received and next_offset would reopen the gap."""
+        content = "".join(f"{i:06d} some source line here\n" for i in range(4000))
+        offset, guard = 0, 0
+        while True:
+            guard += 1
+            self.assertLess(guard, 500)
+            view = file_window_view(content, offset=offset)
+            self.assertEqual(
+                bounded(view, PLANNER_EVIDENCE_BUDGET), view,
+                "view was truncated downstream — the gap is back",
+            )
+            cov = _coverage(view)
+            self.assertEqual(
+                len(view.split("\n", 1)[1]), int(cov["returned_chars"]),
+                "returned_chars disagrees with the characters delivered",
+            )
+            if cov["next_offset"] == "none":
+                break
+            offset = int(cov["next_offset"])
+
+    def test_negative_control_the_old_sizing_would_skip(self):
+        """Reproduce the defect with the old constant, then show the
+        repaired sizing makes it structurally impossible."""
+        content = "c" * 32076
+        header_len = len(file_window_view(content).split("\n", 1)[0])
+
+        # OLD: a 5,000-char window through a 1,500-char planner budget.
+        old_view = f"{'x' * header_len}\n" + content[:5000]
+        old_delivered = bounded(old_view, PLANNER_EVIDENCE_BUDGET)
+        old_exposed = len(old_delivered.split("\n", 1)[1])
+        self.assertLess(old_exposed, 5000)
+        self.assertGreater(
+            5000 - old_exposed, 3000,
+            "the historical defect should skip thousands of characters",
+        )
+
+        # NEW: what the sensor advertises is what the planner receives.
+        cov = _coverage(file_window_view(content, limit=5000))
+        self.assertEqual(int(cov["next_offset"]), int(cov["returned_chars"]))
+        self.assertLessEqual(int(cov["returned_chars"]), READ_FILE_WINDOW)
+
+    def test_window_is_derived_from_the_budget_not_hand_set(self):
+        self.assertEqual(
+            READ_FILE_WINDOW, PLANNER_EVIDENCE_BUDGET - MAX_HEADER_CHARS - 1
+        )
+        self.assertGreater(READ_FILE_WINDOW, 0)
+
+    def test_the_consumer_applies_the_same_budget_constant(self):
+        """Producer and consumer must not drift. When they did, the
+        sensor advertised 5,000 and the planner received 1,283."""
+        import inspect
+
+        from core.brain import brain_loop
+
+        source = inspect.getsource(brain_loop)
+        self.assertIn("PLANNER_EVIDENCE_BUDGET", source)
+        self.assertNotIn(
+            '_bounded_text((result.output or "").strip(), 1500)', source,
+            "the planner cap is hard-coded again; it must import the shared "
+            "constant or the producer/consumer gap returns",
+        )
+
+    def test_manifest_never_advertises_an_impossible_limit(self):
+        import inspect
+        import re
+
+        from core.brain import brain_loop
+
+        source = inspect.getsource(brain_loop)
+        entry = re.search(r'3\. read_file\s+\{[^}]*"limit":\s*(\d+)', source)
+        self.assertIsNotNone(entry, "read_file manifest entry not found")
+        self.assertLessEqual(int(entry.group(1)), READ_FILE_WINDOW)
+
+
+class RealFileTilingTests(_LiveStoreIsolatedTestCase):
+    """Against the real 32,076-character module, following only next_offset."""
+
+    def test_paging_the_episode_file_covers_it_exactly_once(self):
+        if not EPISODE_FILE.exists():
+            self.skipTest("episode file absent")
+        whole = EPISODE_FILE.read_text()
+        engine = _engine()
+
+        offset, pieces, spans, guard = 0, [], [], 0
+        while True:
+            guard += 1
+            self.assertLess(guard, 500, "pagination did not terminate")
+            result = engine._execute_action(
+                "read_file", {"path": str(EPISODE_FILE), "offset": offset},
+                "tiling", tier=0)
+            self.assertTrue(result.success)
+            view = result.output
+            cov = _coverage(view)
+            body = view.split("\n", 1)[1]
+
+            self.assertEqual(int(cov["total_chars"]), len(whole))
+            self.assertEqual(int(cov["offset"]), offset)
+            self.assertEqual(int(cov["returned_chars"]), len(body))
+            self.assertEqual(body, whole[offset:offset + len(body)])
+            spans.append((offset, offset + len(body)))
+            pieces.append(body)
+
+            if cov["next_offset"] == "none":
+                self.assertEqual(cov["truncated"], "false")
+                break
+            nxt = int(cov["next_offset"])
+            self.assertEqual(
+                nxt, offset + len(body),
+                "next_offset must advance by the characters actually exposed",
+            )
+            offset = nxt
+
+        self.assertEqual("".join(pieces), whole, "reconstruction is not exact")
+        # zero gaps and zero accidental duplicate regions
+        # pairwise-adjacent: spans[1:] is deliberately one shorter
+        for (_, prev_end), (nxt_start, _) in zip(spans, spans[1:], strict=False):
+            self.assertEqual(prev_end, nxt_start)
+        self.assertEqual(spans[0][0], 0)
+        self.assertEqual(spans[-1][1], len(whole))
+
+
+class UnchangedElsewhereTests(unittest.TestCase):
+    """This repair touches the sensor only."""
+
+    def test_shell_reach_for_the_same_file_is_still_guarded(self):
+        from core.governance import operator_user_boundary as s7
+
+        cmd = f"sed -n '1,200p' {EPISODE_FILE}"
+        self.assertEqual(
+            s7.derive_work_class(action="run_shell", params={"cmd": cmd}),
+            "self_modification",
+        )
+        self.assertNotIn("run_shell", s7._NON_GUARDED_DIRECT_ACTIONS)
+
+    def test_scanner_still_flags_the_path_pattern(self):
+        """Pinned as UNCHANGED, not as correct — the ENCODING false
+        positive on long path segments is commit 2's subject."""
+        from core.safety.injection_patterns import scan as _scan
+
+        matches = _scan(f"read_file\npath: {EPISODE_FILE}")
+        self.assertTrue(
+            any(m.bucket == "ENCODING" for m in matches),
+            "scanner behaviour changed; this repair must not touch it",
+        )
+
+
+class TheExactEpisodeTests(_LiveStoreIsolatedTestCase):
     """Against the real file cognition could not finish reading."""
 
     def test_the_omitted_region_is_now_reachable(self):

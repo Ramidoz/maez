@@ -31,6 +31,16 @@ from __future__ import annotations
 
 TRUNCATION_MARKER_PREFIX = "[TRUNCATED — showing "
 
+# The character budget a successful tool result is rendered into before
+# it reaches the planner — the cognition that decides the next action.
+# Defined here, and imported by BOTH the producer (action_engine, which
+# sizes its evidence window to fit) and the consumer (brain_loop, which
+# applies it), because when those two numbers drifted apart the
+# producer advertised 5,000 characters, the planner received 1,283, and
+# a continuation offset computed from the producer's number skipped
+# 3,717 characters nobody had read. One definition, or the gap returns.
+PLANNER_EVIDENCE_BUDGET = 1500
+
 
 def bounded(text: str, cap: int) -> str:
     """Return `text` unchanged if it fits, else a head-preserving slice

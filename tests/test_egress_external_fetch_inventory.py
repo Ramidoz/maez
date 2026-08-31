@@ -27,9 +27,13 @@ DIRECT_CALLER_INVENTORY = {
     # SHIFT: 14 entries before and after, identical per-file counts,
     # the same `from skills.web_search import search as _web_search,
     # format_for_context` construct, zero callers added or removed.
+    #
+    # Re-frozen a third time 2026-08-30 (read_file continuation repair):
+    # 1944 -> 2028. Same verification — one import site before and after,
+    # 14 entries total, no caller added or removed.
     ("cli.py", 224),
     ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 1944),
+    ("core/actions/action_engine.py", 2028),
     ("daemon/maez_daemon.py", 7638),
     ("daemon/maez_daemon.py", 8066),
     ("daemon/maez_daemon.py", 8190),

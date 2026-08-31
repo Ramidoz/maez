@@ -1759,12 +1759,16 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
      {"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install"}
 2. write_any_file  {"path":"__USER_HOME__/notes.txt","content":"...","reason":"..."}
    Write or replace any file under __USER_HOME__. Auto-backs up existing files.
-3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":5000}
-   Read any file under __USER_HOME__, up to 5KB per call. The FIRST line
-   is always a coverage report: total_chars, returned_chars, offset,
-   truncated, next_offset. If truncated=true you were shown one window of
-   the file — pass the given next_offset to read the next window. Never
-   conclude a file does not contain something from one window.
+3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":1200}
+   Read one window of any file under __USER_HOME__. The FIRST line is
+   always a coverage report: total_chars, returned_chars, offset,
+   truncated, next_offset, effective_limit. returned_chars is what you
+   actually receive, so following next_offset repeatedly reads the whole
+   file with no gap and nothing read twice. truncated=true means more of
+   the file follows this window; preceding_unseen (when present) says how
+   much comes before it. A limit larger than the window that fits is
+   clamped, and the coverage line says so. Never conclude a file does not
+   contain something from one window.
 4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__","offset":0,"limit":20}
    find -name pattern, max depth 5, lexicographic order. The FIRST line
    is always a coverage report: total_matches, returned, offset,
@@ -3111,8 +3115,13 @@ def run_brain_loop(
             result.exec_state() if hasattr(result, "exec_state") else None
         )
         if result.success:
+            from core.infra.bounded_text import (
+                PLANNER_EVIDENCE_BUDGET as _EVIDENCE_BUDGET,
+            )
             from core.infra.bounded_text import bounded as _bounded_text
-            out = _bounded_text((result.output or "").strip(), 1500) or "(no output)"
+            out = _bounded_text(
+                (result.output or "").strip(), _EVIDENCE_BUDGET
+            ) or "(no output)"
             transcript.append((action, params, out, True, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
         else:
