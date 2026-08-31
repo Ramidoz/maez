@@ -1,7 +1,9 @@
-# Lean evidence-integrity — live witness PENDING
+# Lean evidence-integrity — live witness ATTEMPT 1: NOT CLOSED
 
 **Repair:** `3d82840`. **Activated:** daemon restart 2026-08-31 16:18:32 CDT.
-**Status:** awaiting one natural qualifying turn. **Formation stays OFF until this closes.**
+**Status:** attempt 1 graded 2026-08-31 — **8 of 10 pass; checks 2 and 3 FAIL.**
+**NOT closed. Formation stays OFF.** The mechanism behaved correctly; the receipt
+that must prove it under-emits. See *Attempt 1* below.
 
 ## The gate (owner-set, causal — not a clock)
 
@@ -75,3 +77,71 @@ defect.** Nothing about Maez's ability to abstract follows from it.
 
 One is still a research question. The other was an engineering defect.
 That distinction decides which organ the next repair reaches for.
+
+
+---
+
+# Attempt 1 — 2026-08-31 16:30:02 CDT — NOT CLOSED
+
+Natural qualifying turn, trace `3c39f8e3a36c7a654e7c045e`, `telegram_surface`,
+`turn_kind=ordinary`. Not manufactured: an ordinary owner message, detected by
+the read-only watcher. Evidence frozen at
+`docs/superpowers/witness/evidence/lean-evidence-integrity-2026-08-31/`
+(repair telemetry + structural trace fields only — the owner's message text and
+Maez's reply are deliberately not copied into the repo).
+
+Working set: **15 items** = 3 dialogue anchors + 12 `memory_context`.
+Lean was **eligible** (`reason=eligible`) — pre-repair this turn would have
+applied lean and delivered 2 of 15. Undelivered arithmetic reconciles exactly:
+1 anchor beyond the 2-slot cap + 12 items with no slot = **13**.
+
+## Grade against the pre-registered checks
+
+| # | check | verdict | evidence |
+|---|---|---|---|
+| 1 | upstream selection completes normally | **PASS** | `evidence_item_count=15`, `dialogue_anchor,memory_context`, 7594 chars |
+| 2 | lean producer receipt **names** the selected evidence set | **FAIL** | no emitted artifact names the 15 items; only counts and reason *classes* survive |
+| 3 | lean reports `complete=False` | **FAIL** | on decline **no lean receipt is emitted at all**; incompleteness survives only as a decline reason string |
+| 4 | `lean_declined_incomplete_delivery` fires | **PASS** | `reason=13_undelivered:beyond_renderer_anchor_slot_count+renderer_has_no_slot_for_source_type` |
+| 5 | ordinary focused renderer takes over | **PASS** | `lean_conversation_applied` absent (0 occurrences); `renderer=focused`; `body_evidence_in_prompt path=focused` |
+| 6 | focused receipt reports the selected evidence complete | **PASS** | `complete=True selected=15 delivered=15 undelivered=[]` |
+| 7 | final prompt hash corresponds to the focused artifact | **PASS** | `prompt_sha256=9370746dd0316971`, `components={"evidence_block":"ef1f967d00d185ae"}`, emitted by the focused renderer at render time |
+| 8 | no upstream ranking changed to make the fallback fit | **PASS** | four independent reports of 15 (`prompt_shape`, `focused_items_count`, `selected_items`, `selected`); `recall_hygiene` precedes assembly; no ranking call between decline and render; fallback fit at 5053/36352 tokens |
+| 9 | no selected item disappears without an explicit disposition | **PARTIAL** | counts reconcile exactly (15=15, `undelivered=[]`), but per-item dispositions are not witnessable |
+| 10 | turn completes normally | **PASS** | `terminal_state=replied`, `error=""`, 475-char reply delivered, 12639 ms |
+
+## What this means
+
+**The organ works. The instrument that must prove it does not.**
+
+The behavioural repair is witnessed end to end: lean was eligible, could not
+represent the working set, declined with a mechanical reason, and the focused
+renderer delivered all 15 selected items inside budget on an ordinary turn.
+Pre-repair, this same turn would have silently delivered 2 of 15.
+
+What failed is the receipt's own coverage. `PromptDeliveryReceipt` *computes*
+per-item identity, id basis, content hash and disposition — but `emit()` logs
+only counts plus the *undelivered* list, and the receipt is not persisted to
+the trace. When nothing is undelivered, the emitted line is `undelivered=[]`
+and **which** 15 items were delivered is unrecoverable.
+
+That is the same defect this repair exists to fix, one level up: **a bounded
+view that does not state its own bounds.** I built a receipt whose silence is
+indistinguishable between "everything was delivered" and "the log elided it".
+
+## Proposed fix (NOT implemented — awaiting authorization)
+
+1. On decline, emit a **lean** receipt with `complete=False` and its per-item
+   dispositions, before falling through to focused. Closes check 3 and the lean
+   half of check 2.
+2. Name delivered items in the emitted receipt (`item_id` + short
+   `content_sha256`), not merely count them. Closes checks 2 and 9.
+3. If that list is ever capped for log volume, **the line must state the cap
+   and the omitted count in-band** — otherwise the fix reintroduces exactly the
+   aperture it is repairing.
+
+Optionally persist the full receipt to the trace, which would make coverage
+reconstructable without enlarging the log line at all.
+
+Then re-witness on the next natural qualifying turn. Attempt 1 does not count
+toward attempt 2 and its telemetry must not be pooled with it.

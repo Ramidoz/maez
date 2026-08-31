@@ -1,0 +1,15 @@
+{
+ "trace_id": "3c39f8e3a36c7a654e7c045e",
+ "created_at": "2026-08-31T21:29:59+00:00",
+ "surface": "telegram_surface",
+ "terminal_state": "replied",
+ "error": "",
+ "latency_ms": 12639,
+ "final_text_total_chars": 475,
+ "delivered_text_origin": "model_output",
+ "final_text_hash": "3d900034f46cc8d8",
+ "sent_text_hash": "3d900034f46cc8d8",
+ "user_text_chars": 23,
+ "memory_ids_count": 167,
+ "tool_calls_count": 0
+}
