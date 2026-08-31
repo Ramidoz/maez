@@ -622,3 +622,43 @@ cannot tell which, that is **standing provenance collapse** — a write
 perfectly authorized while its epistemic category is erased. That
 matters to the consolidation lineage independently of whether the
 authority model is legitimate.
+
+---
+
+## Phase 2B-B formation — epoch 1 CLOSED WITHOUT A CANDIDATE (2026-08-31)
+
+Formation ran live from `a1be6f8` activation until 2026-08-31 ~15:44 CDT.
+It was stopped deliberately, not because its stop condition fired.
+
+**Result: 8 formation passes, 0 `candidate_created`.**
+
+| outcome | count |
+|---|---|
+| `nominated_none` | 7 |
+| `ineligible_source` (`audit_rewrote_output`) | 1 |
+
+`logs/interpretation_candidates.jsonl` holds all 8 rows; the two turns of
+the lunch continuity incident (`8912c0fca891fa7289e85250`,
+`20905560f23397c6740fe455`) are among them, both `nominated_none`.
+
+**Why it was stopped early.** The lean evidence-preservation repair
+(`3d82840`) materially changes ordinary cognition — it changes which
+evidence reaches synthesis on mixed-evidence turns, and therefore the
+source distribution from which self-nomination is being observed.
+Continuing one experiment across that change would mix two anatomies and
+make any later candidate uninterpretable. `MAEZ_PHASE2B_FORMATION_ENABLED`
+was set to `0` in `config/.env` and the daemon restarted before the
+repair landed.
+
+**What this epoch does NOT show.** It is not evidence that Maez fails to
+form interpretations. It is one epoch, ended by the builder for an
+unrelated reason, with no nomination in it. Reading a quiet pre-repair
+interval as a negative result would be exactly the scope jump this
+lineage exists to catch — absence under an aperture whose coverage was
+never established.
+
+**Recovery remains nonexistent.** Unchanged.
+
+**Next.** A NEW epoch begins only after the repaired conversational
+substrate has been live and used normally for a while. Epoch 1 rows are
+not evidence for or against epoch 2 and must not be pooled with it.
