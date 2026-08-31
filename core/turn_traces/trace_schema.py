@@ -155,6 +155,11 @@ class Trace:
     # does not make its evidence good, an ungrounded turn does not make its
     # evidence bad. See core/learning/evidence_ancestry.py.
     evidence_ancestry: dict[str, Any] = field(default_factory=dict)
+    # 2026-08-31. A typed record when a text-only stage emitted an
+    # executable control envelope: stage, raw-output hash and length,
+    # and executed=false. Present only on violation, so its absence is
+    # not evidence of anything.
+    role_violation: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

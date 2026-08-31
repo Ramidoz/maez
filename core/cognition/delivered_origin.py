@@ -56,11 +56,16 @@ ORIGIN_SUBSTRATE_GUARD_REPLACEMENT = "substrate_guard_replacement"
 ORIGIN_UNKNOWN = "unknown"
 
 ORIGIN_SUBSTRATE_CANNED_REPLY = "substrate_canned_reply"
+# 2026-08-31. A text-only stage emitted an executable control envelope.
+# Distinct from a generic guard replacement so the violation stays
+# legible in the trace instead of being filed as ordinary screening.
+ORIGIN_SUBSTRATE_ROLE_VIOLATION = "substrate_role_violation"
 
 SUBSTRATE_ORIGINS = frozenset({
     ORIGIN_SUBSTRATE_ERROR_FALLBACK,
     ORIGIN_SUBSTRATE_GUARD_REPLACEMENT,
     ORIGIN_SUBSTRATE_CANNED_REPLY,
+    ORIGIN_SUBSTRATE_ROLE_VIOLATION,
 })
 
 # Origins that must not be rendered as ordinary Maez speech. `unknown`
@@ -83,6 +88,13 @@ _SUBSTRATE_EVENT_TEXT = {
         "reply on Maez's behalf. The owner saw it, but Maez did not "
         "compose it — its first-person wording is the substrate's, not "
         "Maez's.]"
+    ),
+    ORIGIN_SUBSTRATE_ROLE_VIOLATION: (
+        "[SUBSTRATE DELIVERY EVENT: the speaking stage emitted "
+        "action-control syntax although it has no action authority. The "
+        "substrate stopped it and delivered this notice instead. Nothing "
+        "was executed, and Maez did not decline anything — the draft was "
+        "not a decision Maez made about what to do.]"
     ),
     ORIGIN_SUBSTRATE_ERROR_FALLBACK: (
         "[SUBSTRATE DELIVERY EVENT: Maez's owner-reply cognition failed and "

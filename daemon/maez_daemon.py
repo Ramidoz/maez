@@ -203,6 +203,7 @@ from core.cognition.delivered_origin import (
     ORIGIN_SUBSTRATE_ERROR_FALLBACK as _DELIVERED_SUBSTRATE_FALLBACK,
     ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _DELIVERED_GUARD_REPLACEMENT,
     ORIGIN_UNKNOWN as _DELIVERED_UNKNOWN,
+    ORIGIN_SUBSTRATE_ROLE_VIOLATION as _DELIVERED_ROLE_VIOLATION,
 )
 
 StoreSpec = collections.namedtuple(
@@ -9628,6 +9629,40 @@ class MaezDaemon:
         except Exception as _strip_exc:
             logger.debug("tool-call-leak strip skipped: %s", _strip_exc)
 
+        # 2026-08-31 synthesis role boundary. A text-only stage may
+        # describe an action; it may not issue one. This runs AFTER the
+        # legacy strip deliberately: if the strip already removed a
+        # JSON-form leak there is nothing left to catch, and anything
+        # still present is a control envelope the strip does not model —
+        # which is exactly the class that reached the owner. Fail closed
+        # and keep the violation legible rather than laundering it into
+        # plausible speech.
+        _role_violation = None
+        try:
+            from core.safety.synthesis_role import (
+                STAGE_FOCUSED_SYNTHESIS as _ROLE_STAGE,
+            )
+            from core.safety.synthesis_role import (
+                evaluate as _evaluate_role,
+            )
+            from core.safety.synthesis_role import (
+                violation_notice as _role_notice,
+            )
+
+            _role_violation = _evaluate_role(reply, stage=_ROLE_STAGE)
+            if _role_violation is not None:
+                logger.warning(
+                    "synthesis_role_violation stage=%s executed=false "
+                    "raw_chars=%d raw_sha=%s",
+                    _role_violation["stage"],
+                    _role_violation["raw_output_chars"],
+                    _role_violation["raw_output_sha256"][:16],
+                )
+                reply = _role_notice()
+                _delivered_text_origin = _DELIVERED_ROLE_VIOLATION
+        except Exception as _role_exc:
+            logger.debug("synthesis role check skipped: %s", _role_exc)
+
         # Slice 2 Session 2 — Wondering-Pursuit. Optionally append a
         # proactive utterance BEFORE the audit pass so any LLM-authored
         # wondering content gets screened for fabrication / self-claim
@@ -10477,6 +10512,8 @@ class MaezDaemon:
                 )
             except Exception as _anc_exc:
                 logger.debug("evidence ancestry capture skipped: %s", _anc_exc)
+            if _role_violation is not None:
+                _trace.role_violation = dict(_role_violation)
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)

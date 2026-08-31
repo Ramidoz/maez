@@ -751,6 +751,17 @@ def _emit_lean_conversation_receipt(
     )
 
 
+# Proprioceptive truth about this organ, not personality instruction:
+# this stage has no hands. It is stated because the stage was shown its
+# own past actions and reconstructed a tool envelope from them.
+_ROLE_STATEMENT = (
+    "This stage speaks; it cannot execute anything. It has no tools and "
+    "no action authority this turn. If something still needs doing, say "
+    "so in ordinary words to the owner — never emit tool or control "
+    "syntax."
+)
+
+
 def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
     anchors = [
         item.text.strip()
@@ -759,7 +770,19 @@ def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
     ]
     if not anchors:
         return ""
-    return "RECENT DIALOGUE (for continuity only):\n" + "\n\n".join(anchors[:2])
+    # 2026-08-31. Anchors are Maez's own prior replies, and those replies
+    # accurately report actions it took — file reads, offsets, coverage
+    # lines. Handed back as bare continuity, that action detail read as
+    # resumable motor state and the stage emitted a control envelope
+    # copying an offset straight out of an anchor. The content was true;
+    # the scope jump was from action HISTORY to action AFFORDANCE. So the
+    # anchors arrive with their role attached.
+    return (
+        "RECENT DIALOGUE (for continuity only). It may describe actions "
+        "taken in earlier turns; those are historical evidence of what "
+        "already happened, not unfinished work for you to resume now:\n"
+        + "\n\n".join(anchors[:2])
+    )
 
 
 def _lean_system_prompt(
@@ -767,7 +790,7 @@ def _lean_system_prompt(
     *,
     voice_card_text: str | None = None,
 ) -> str:
-    parts = [voice_card_text or _VOICE_CARD_TEXT]
+    parts = [voice_card_text or _VOICE_CARD_TEXT, _ROLE_STATEMENT]
     anchor = _lean_dialogue_anchor_text(working_set)
     if anchor:
         parts.append(anchor)

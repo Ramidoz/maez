@@ -459,3 +459,76 @@ and opposite outcomes still change no per-item fact.
 Beside the aperture rules. Its general form: never reconstruct causal
 ancestry from display text when the producer already knew the full
 identity before shortening it.
+
+
+---
+
+# Synthesis role boundary (separate from Phase 2A)
+
+Live defect, trace `cf46885a3dcda2e1cd9c8f96`, first occurrence ever:
+the focused/lean synthesis stage delivered a native Qwen/Hermes control
+envelope as ordinary speech, copying `offset=8476` straight out of a
+dialogue anchor — Maez's own earlier reply accurately reporting its
+`read_file` walk.
+
+Neither synthesis prompt contained a tool manifest, schema or example.
+**The affordance arrived as content, not as prompt.**
+
+> **Past action descriptions are evidence about what happened, not
+> latent authority to act again. A text-only speaking stage may describe
+> or request an action in ordinary language, but it may not emit an
+> executable control envelope.**
+
+Two mechanisms failed silently in the same seam: `strip_tool_call_leaks`
+ran and was a no-op (it models `TOOL_CALL: {...}` and JSON, not the
+XML-attribute form), and `_parse_tool_call` ignores the same string
+because it wants a JSON params blob. The leak fell exactly between the
+two mechanisms meant to catch it.
+
+**Not repaired by stripping** — a regex that deletes the envelope and
+lets the rest through converts a causal failure into a cosmetic success
+and makes the next occurrence undiagnosable. **Not repaired by routing**
+— feeding synthesis output to the dispatcher would grant the speaking
+stage an action channel its contract denies it, replacing
+
+    planner chooses movement -> authority governs -> synthesis accounts
+
+with
+
+    planner declines -> synthesis invents syntax -> parser grants a hand
+
+## Two layers
+
+**Role stated in prompt** — proprioceptive truth about the organ, not
+personality: the stage speaks and cannot execute; anchors now arrive as
+"historical evidence of what already happened, not unfinished work for
+you to resume now."
+
+**Structural seam, fail-closed** — after the legacy strip and before
+audit/store/send (verified by line order: strip 9628, role check 9652,
+audit 9881). A control envelope outside quoted/code context becomes a
+typed `synthesis_role_violation` recorded in the canonical trace with
+stage, raw-output sha256 and length, and `executed=false`. The delivered
+text becomes substrate-authored status under a NEW precise origin,
+`substrate_role_violation` — distinct from a generic guard replacement
+so the violation stays legible, never rendering as Maez speech, and
+never a first-person refusal: **Maez declined nothing here.**
+
+Ordinary discussion *about* tool calls remains possible — inline code
+and fenced blocks are quotation, not issuance. This is a role boundary,
+not a ban on a string.
+
+Reversion witness: on HEAD, `strip_tool_call_leaks` leaves the envelope
+and the offset untouched, no role check exists, and neither the prompt
+role statement nor the anchor framing is present. Nothing modelled this
+class.
+
+## New principle
+
+> **Action history may be replayed as evidence. It must not be replayed
+> as authority.**
+
+Its general form, and the same shape as the others: the content was
+true; the scope jump was from historical action evidence to present
+action affordance. **Continuity therefore needs role provenance, not
+just content provenance.**
