@@ -10410,7 +10410,9 @@ class MaezDaemon:
                 )
             except Exception:
                 logger.debug("delivered origin receipt skipped", exc_info=True)
-            _trace.final_text_excerpt = (reply or "")[:500]
+            _trace.set_final_text(
+                reply or "", origin=str(_delivered_text_origin or ""),
+            )
             # Owner-bridge /message: the reply is sent (returned to
             # caller for surface delivery) and stored (via
             # store_telegram above) verbatim. Same hash for all three

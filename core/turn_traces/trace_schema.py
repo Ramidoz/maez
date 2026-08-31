@@ -160,9 +160,47 @@ class Trace:
     final_text_hash: str = ""
     sent_text_hash: str = ""
     stored_text_hash: str = ""
+    # 2026-08-31. The excerpt used to be a bare `reply[:500]` slice of
+    # replies running 2,500-5,600 characters, with nothing saying a slice
+    # had been taken. Grading what Maez concluded required screenshots on
+    # three consecutive turns, and the same invisible boundary let a
+    # reviewer mistake an excerpt for the whole cognitive output. The
+    # research instrument must obey the doctrine it is used to verify:
+    # a bounded view states its own bounds, quantitatively.
+    final_text_total_chars: int = 0
+    final_text_excerpt_chars: int = 0
+    final_text_truncated: bool = False
+    final_text_omitted_chars: int = 0
+    delivered_text_origin: str = ""
     latency_ms: int = 0
     terminal_state: str = ""
     error: str = ""
+
+    # A generous safety bound. Replies run a few thousand characters and
+    # trace rows already average ~8 KB, so retaining the delivered reply
+    # is operationally cheap and far more truthful than another small
+    # slice. The cap exists only for pathological output, and when it
+    # bites the view says so with counts rather than ending mid-word.
+    FINAL_TEXT_CAP: int = 20000
+
+    def set_final_text(self, text: str, *, origin: str = "") -> None:
+        """Record the owner-facing reply and the shape of what was kept.
+
+        Single writer, so every trace row describes its own aperture the
+        same way and a reader can never mistake an excerpt for the whole.
+        """
+        from core.infra.bounded_text import bounded
+
+        text = text or ""
+        total = len(text)
+        kept = bounded(text, self.FINAL_TEXT_CAP)
+        self.final_text_excerpt = kept
+        self.final_text_total_chars = total
+        self.final_text_excerpt_chars = len(kept)
+        self.final_text_truncated = total > self.FINAL_TEXT_CAP
+        self.final_text_omitted_chars = max(0, total - len(kept))
+        if origin:
+            self.delivered_text_origin = str(origin)
 
     @classmethod
     def start(cls, *, surface: str, user_text: str = "") -> "Trace":

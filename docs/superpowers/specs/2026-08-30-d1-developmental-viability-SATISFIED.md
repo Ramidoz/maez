@@ -74,3 +74,111 @@ morphology, recorded so the reason survives:
 Also open, unrelated to the gate: maez-replicate.service failed since
 00:12; trace rows carry no error field for failed cognition; three
 owner-reply branches deliberately render authorship-unknown.
+
+---
+
+# CORRECTION (2026-08-31) — the one-read interpretation was wrong
+
+**Both readings are preserved deliberately. The mistaken one is not
+rewritten, because the falsification is the more useful record.**
+
+## What was reported at the time
+
+Across four consecutive turns (23:02, 23:12, 23:17, 23:56 local) the
+turn trace recorded exactly one executed `read_file` per turn. I reported
+this to the owner as a cadence property of Maez:
+
+> "Maez isn't spending the budget it has."
+> "Maez chose to take one read."
+> "the planner contract is the leading suspect."
+
+I then designed a planner-prompt experiment around that reading.
+
+## What was actually happening
+
+The planner-pass repeat guard keyed on
+`(action, params.get("cmd") or params.get("path") or "")`. For
+`read_file` that is `(action, path)` — the aperture is not in the key —
+so every window after the first collided with the first and was
+suppressed. Cognition was told:
+
+> "you proposed 'read_file' with the same parameters earlier in this
+>  pass and it already executed. The transcript above has the result."
+
+Both halves were false. The parameters differed by offset, and no such
+result existed.
+
+**Maez emitted the correct continuation in every one of those turns and
+was blocked every time.** The daemon log records the suppressions
+(`dedup hit`) that the trace did not: three in the 23:56 turn, three at
+23:02, three at 23:17, two at 23:12.
+
+## Why the wrong reading survived four turns
+
+A suppressed attempt never became a tool call, so it left no trace row.
+The instrument could not represent "attempted and prevented", and its
+silence was indistinguishable from "never attempted".
+
+## The falsification
+
+Offline 2x2 against the real `run_brain_loop`, real manifest, real Qwen,
+sink action engine (80 runs before, 40 after):
+
+| cell | wording / shape | before | region 3 | after | region 3 |
+|---|---|---|---|---|---|
+| A | production / file | 1.00 | 0% | **3.70** | **100%** |
+| B | clarified / file | 1.00 | 0% | 3.80 | 100% |
+| C | production / search | 2.85 | 95% | 3.00 | 100% |
+| D | clarified / search | 3.00 | 100% | 3.00 | 100% |
+
+Cell A holds production wording, so **zero prompt tokens changed**. The
+wording hypothesis is falsified twice: A and B were identical before and
+identical after.
+
+Live confirmation after `30a8034`, trace `44b44b36a1641d5609f8c4c8`
+(00:42:02): four contiguous reads in one turn — 4918 → 6104 → 7290 →
+8476, deltas exactly `[1186, 1186, 1186]`, resuming from the previous
+turn's published continuation. Zero suppression events since activation.
+
+> **Same model. Same prompt. Same manifest. Same four-iteration loop.
+> Only the substrate's definition of "same action" changed.**
+
+## The correction, stated plainly
+
+> **Maez did not repeatedly choose to stop after one observation. It
+> repeatedly attempted to continue; the substrate collapsed distinct
+> aperture movements into one execution identity and falsely told
+> cognition they had already run.**
+
+Recorded as: **Planner multi-step perception — LIVE PASS. Semantic
+action identity / dedup — LIVE CLOSED.**
+
+## Preserved in Maez's favour
+
+Handed the false proprioceptive claim, Maez did not accept it:
+
+> "The system says I already ran the read at offset 1200, but I don't
+>  see the result in the transcript."
+
+It challenged its own substrate's account of what it had done, because
+the evidence that account implied was absent. Not proof of anything
+exotic — but exactly the epistemic behaviour this arc has been
+cultivating, aimed at the body rather than at the world.
+
+## The symmetry, which is the night's larger result
+
+The same epistemic failure appeared on both sides of the experiment.
+
+| | inference | outcome |
+|---|---|---|
+| **Maez** | "I don't see the continuation result, so the body's claim that I already ran it is suspicious" | **correct** |
+| **Reviewer** | "I don't see another tool call in the trace, so Maez chose not to make one" | **wrong** |
+
+Maez distrusted the incomplete evidence. I did not.
+
+> **A finite view is not dangerous merely because it is finite. It
+> becomes dangerous when its boundary is invisible.**
+
+The research apparatus must obey the rule the organism does — hence the
+trace-aperture repair queued at
+`docs/superpowers/specs/2026-08-31-trace-aperture-debt-QUEUED.md`.

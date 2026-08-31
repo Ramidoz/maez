@@ -126,7 +126,9 @@ class TraceEmissionSurvivesBadToolCallsTests(unittest.TestCase):
                 ]
             except Exception:
                 trace.tool_calls = []
-            trace.final_text_excerpt = reply[:500]
+            # Mirror the production writer, not a slice of our own: a
+            # fake that drifts from the daemon stops testing it.
+            trace.set_final_text(reply, origin="model_output")
             trace.latency_ms = int((time.time() - t0) * 1000)
             trace.terminal_state = "replied"
             _Writer().write(trace)
@@ -299,7 +301,11 @@ class LiveHandleMessageTraceTests(unittest.TestCase):
         self.assertIsNotNone(row.latency_ms)
         # owner-facing result recorded
         self.assertTrue(row.final_text_excerpt)
-        self.assertEqual(row.final_text_excerpt, (reply or "")[:500])
+        # The reply is retained whole, and the row states its own bounds.
+        self.assertEqual(row.final_text_excerpt, reply)
+        self.assertEqual(row.final_text_total_chars, len(reply))
+        self.assertFalse(row.final_text_truncated)
+        self.assertEqual(row.final_text_omitted_chars, 0)
         self.assertTrue(row.final_text_hash)
         # non-action turn: no tool calls, and that is not an error
         self.assertEqual(row.tool_calls, [])
