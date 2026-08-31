@@ -996,10 +996,19 @@ def dialogue_continuity_state(owner_question: str) -> DialogueContinuityState:
 
 
 def _cap_anchor_message(text: str) -> str:
-    """C8 per-message cap: head-preserving, 900 chars, marked."""
+    """C8 per-message cap: head-preserving, 900 chars, marked WITH COUNTS.
+
+    2026-08-30: a 7,232-char reply anchored here as 900 chars with a bare
+    "...[truncated]" — no indication that 6,300+ characters (containing
+    the discriminating identifiers) were omitted. The cap stays 900; the
+    marker now states what was cut so cognition can tell a complete
+    memory from a slice of one.
+    """
     if not held_now_enabled() or len(text) <= _ANCHOR_MESSAGE_CAP:
         return text
-    return text[: _ANCHOR_MESSAGE_CAP - len(_TRUNCATION_SUFFIX)].rstrip() + _TRUNCATION_SUFFIX
+    from core.infra.bounded_text import bounded
+
+    return bounded(text, _ANCHOR_MESSAGE_CAP)
 
 
 def dialogue_anchor_items(
@@ -1184,7 +1193,9 @@ def _truncate_item_text(text: str, limit: int) -> str:
         return ""
     if limit <= len(_TRUNCATION_SUFFIX):
         return text[:limit]
-    return text[: limit - len(_TRUNCATION_SUFFIX)].rstrip() + _TRUNCATION_SUFFIX
+    from core.infra.bounded_text import bounded
+
+    return bounded(text, limit)
 
 
 def _budget_items_held_now(

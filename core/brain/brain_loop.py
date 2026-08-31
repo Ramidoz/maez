@@ -360,15 +360,19 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
     status = _classify_transcript_status(out, ok)
     out_str = "" if out is None else str(out)
     if isinstance(exec_state, dict) and exec_state:
+        from core.infra.bounded_text import bounded as _bounded_summary
+
         return {
             "name": str(action or "?"),
             "args_summary": _summarize(params, limit=200),
             "elapsed_ms": 0,
             "status": status,
-            "output_summary": out_str[:500] if status == "ok" else "",
-            "error_summary": out_str[:500] if status != "ok" else "",
+            "output_summary": _bounded_summary(out_str, 500) if status == "ok" else "",
+            "error_summary": _bounded_summary(out_str, 500) if status != "ok" else "",
             "exec_state": dict(exec_state),
         }
+    from core.infra.bounded_text import bounded as _bounded_summary
+
     return {
         "name": str(action or "?"),
         "args_summary": _summarize(params, limit=200),
@@ -376,8 +380,8 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
         # separate small slice (wrap the dispatcher with a stopwatch).
         "elapsed_ms": 0,
         "status": status,
-        "output_summary": out_str[:500] if status == "ok" else "",
-        "error_summary": out_str[:500] if status != "ok" else "",
+        "output_summary": _bounded_summary(out_str, 500) if status == "ok" else "",
+        "error_summary": _bounded_summary(out_str, 500) if status != "ok" else "",
     }
 
 
@@ -1757,8 +1761,12 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
    Write or replace any file under __USER_HOME__. Auto-backs up existing files.
 3. read_file       {"path":"__MAEZ_HOME__/config/soul.md"}
    Read any file under __USER_HOME__. Returns up to 5KB.
-4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__"}
-   find -name pattern, max depth 5.
+4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__","offset":0,"limit":20}
+   find -name pattern, max depth 5, lexicographic order. The FIRST line
+   is always a coverage report: total_matches, returned, offset,
+   truncated, next_offset. If truncated=true there are more matches than
+   you were shown — pass the given next_offset to see the next slice.
+   Never conclude something does not exist from one truncated slice.
 5. web_search      {"query":"<search query relevant to the owner's current question>"}
    Real DuckDuckGo search. Use this whenever you need facts you don't have.
 6. fetch_url       {"url":"https://...","reason":"<why>","max_chars":3000}
@@ -2973,7 +2981,10 @@ def run_brain_loop(
             from core.decision_pipeline import PipelineStatus as _PS
 
             if presult.status == _PS.EXECUTED:
-                out = (presult.execution_output or "").strip()[:1500] or "(no output)"
+                from core.infra.bounded_text import bounded as _bounded_text
+                out = _bounded_text(
+                    (presult.execution_output or "").strip(), 1500
+                ) or "(no output)"
                 ok = bool(presult.execution_success)
                 transcript.append((
                     action, params,
@@ -3096,7 +3107,8 @@ def run_brain_loop(
             result.exec_state() if hasattr(result, "exec_state") else None
         )
         if result.success:
-            out = (result.output or "").strip()[:1500] or "(no output)"
+            from core.infra.bounded_text import bounded as _bounded_text
+            out = _bounded_text((result.output or "").strip(), 1500) or "(no output)"
             transcript.append((action, params, out, True, _exec_state))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
         else:
@@ -3168,7 +3180,10 @@ def run_brain_loop(
         else:
             mark = "✗"
         lines.append(f"\n{mark} {action}({_json.dumps(params, default=str)[:200]})")
-        lines.append(f"  → {out[:800]}")
+        from core.infra.bounded_text import bounded as _bounded_render
+        # 2026-08-30 aperture repair: a slice must say it is a slice. The
+        # cap stays 800; the marker carries the counts.
+        lines.append(f"  → {_bounded_render(out, 800)}")
     transcript_str = "\n".join(lines)
     if return_structured:
         return BrainLoopResult(

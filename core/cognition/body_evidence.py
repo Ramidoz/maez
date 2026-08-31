@@ -137,10 +137,12 @@ class BodyEvent:
 
 
 def _truncate(value: str, limit: int) -> str:
-    text = (value or "").strip()
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1].rstrip() + "…"
+    """Marked truncation (2026-08-30 aperture repair): a bounded view of
+    evidence must say it is bounded, with counts, so a reader can
+    distinguish "this is everything" from "a slice was taken"."""
+    from core.infra.bounded_text import bounded
+
+    return bounded((value or "").strip(), limit)
 
 
 def _classify(raw_status: str, detail: str) -> tuple[str, str]:

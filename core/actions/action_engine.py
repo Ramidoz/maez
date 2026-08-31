@@ -1692,11 +1692,33 @@ class ActionEngine:
         options.pop("reasoning", None)
         return _observe(operation, target, **options)
 
-    def search_files(self, pattern: str, directory: str, reasoning: str) -> ActionResult:
+    def search_files(self, pattern: str, directory: str, reasoning: str,
+                     offset: int = 0, limit: int = 20) -> ActionResult:
         """Tier 0: Find files matching pattern under /home/rohit."""
-        return self._execute_action("search_files", {"pattern": pattern, "directory": directory}, reasoning, tier=0)
+        return self._execute_action(
+            "search_files",
+            {"pattern": pattern, "directory": directory,
+             "offset": offset, "limit": limit},
+            reasoning, tier=0,
+        )
 
-    def _do_search_files(self, pattern: str, directory: str = "") -> str:
+    def _do_search_files(self, pattern: str, directory: str = "",
+                         offset: int = 0, limit: int = 20,
+                         **_ignored) -> str:
+        """Deterministic, navigable file search with explicit coverage.
+
+        2026-08-30 epistemic-aperture repair. The old form returned the
+        first 3,000 characters of `find` in directory-enumeration order
+        with no coverage information: a 217-match search rendered as nine
+        documentation paths and cognition reasonably concluded the other
+        208 files did not exist. Now every response leads with a coverage
+        line — total_matches, returned, offset, truncated, next_offset —
+        placed FIRST so it survives any downstream prose cap, and the
+        caller can page with `offset` instead of reaching for shell.
+        Ordering is lexicographic: deterministic, and deliberately not
+        ranked — ranking would encode today's investigation into the
+        sensor.
+        """
         if not directory:
             directory = str(BASE_DIR)
         p = Path(directory).resolve()
@@ -1707,7 +1729,42 @@ class ActionEngine:
             capture_output=True, text=True, timeout=15,
             env=sanitize_env(),
         )
-        return results.stdout.strip()[:3000] or "No files found"
+        matches = sorted(line for line in results.stdout.splitlines() if line.strip())
+        total = len(matches)
+        try:
+            start = max(0, int(offset))
+        except (TypeError, ValueError):
+            start = 0
+        try:
+            page = max(1, min(int(limit), 50))
+        except (TypeError, ValueError):
+            page = 20
+        window = matches[start:start + page]
+        # Char budget: trim the window (never the coverage line) so the
+        # response stays bounded; the coverage numbers follow the trim.
+        budget, kept = 2800, []
+        used = 0
+        for path in window:
+            if used + len(path) + 1 > budget:
+                break
+            kept.append(path)
+            used += len(path) + 1
+        returned = len(kept)
+        end = start + returned
+        truncated = end < total or start > 0
+        next_offset = end if end < total else "none"
+        header = (
+            f"[SEARCH COVERAGE] total_matches={total} returned={returned} "
+            f"offset={start} truncated={'true' if truncated else 'false'} "
+            f"next_offset={next_offset} ordering=lexicographic "
+            + (f"(pass offset={next_offset} to continue)"
+               if next_offset != "none" else "(end of results)")
+            if total
+            else "[SEARCH COVERAGE] total_matches=0 — no matching evidence exists"
+        )
+        if not total:
+            return header
+        return header + "\n" + "\n".join(kept)
 
     def query_system(self, cmd: str, reasoning: str) -> ActionResult:
         """Tier 0: Run readonly system queries. Delegates to run_shell."""

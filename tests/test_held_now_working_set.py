@@ -15,7 +15,6 @@ from core.routing.focused_cognition import (
     ANCHOR_FLOOR_CHARS,
     assemble_working_set,
     dialogue_anchor_items,
-    held_now_enabled,
 )
 
 
@@ -96,7 +95,12 @@ class AnchorCapTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         # capped: each message <= 900 chars + rendering overhead
         self.assertLess(len(items[0].text), 2 * 950)
-        self.assertIn("...[truncated]", items[0].text)
+        # 2026-08-30 aperture repair: the marker now carries counts
+        # ("[TRUNCATED — showing N of M characters; K omitted]") instead
+        # of the bare "...[truncated]"; the cap contract is unchanged.
+        from core.infra.bounded_text import is_truncated_view
+
+        self.assertTrue(is_truncated_view(items[0].text))
 
     def test_no_cap_when_disabled(self):
         long_hx = [{
@@ -192,7 +196,9 @@ class AllocatorDomainTests(unittest.TestCase):
                  max_working_set_chars=ANCHOR_FLOOR_CHARS + 300)
         anchors = [i for i in ws.items if i.source_type == "dialogue_anchor"]
         self.assertTrue(anchors)
-        truncated = [a for a in anchors if "...[truncated]" in a.text]
+        from core.infra.bounded_text import is_truncated_view
+
+        truncated = [a for a in anchors if is_truncated_view(a.text)]
         self.assertTrue(truncated, "allocator should have truncated here")
         for a in truncated:
             self.assertEqual(a.durable_id, _content_hash(a.text))
