@@ -91,13 +91,21 @@ observes the postcondition → it later reuses what it learned.
 described it), or that it autonomously detected its sensor had changed
 (it was told, and derived which measurement was contaminated).
 
-## Two principles to carry forward
+## Three principles to carry forward
 
 > **Position belongs to the sensor. Experience belongs to the organism.**
 
 > **A continuing self requires not just shared memory, but shared
 > perception: the part that acts and the part that speaks must inhabit
 > the same evidence.**
+
+> **Absence from an observation is evidence of absence only when the
+> observation's coverage is known to be complete.**
+
+The third unifies the others. April-as-now, docs-as-world,
+500-chars-as-reply, one-call-as-choice, 5,000-chars-as-seen were not five
+independent bugs — they are one epistemic law, violated five times, twice
+against the organism and three times against the researcher.
 
 The second is the less obvious one. Conventional agent stacks routinely
 give the tool router full results, the answer generator a summary, and
@@ -128,3 +136,109 @@ exhaustive reading would turn active perception into rote ingestion.
 - Three owner-reply branches deliberately render authorship `unknown`.
 - Regions 0–4918 and 12034–32076 of the judge module unread at full
   percept fidelity.
+
+---
+
+# Sealing findings (2026-08-31)
+
+Three facts discovered while freezing the evidence. They change what may
+be claimed NEXT; they do not reopen this lineage.
+
+## 1. Known test contamination — `consequence_memory.db`
+
+**109 `tool_failure` rows**, 2026-08-31 00:07:45 → 00:26:59, written into
+Maez's live consequence store by the offline cadence harness. Every one
+is a synthetic `run_shell` against the fictional `/srv/calib` that the
+sink engine refused. The store holds 1,174 rows, so **~9% of Maez's
+consequence memory is experiment debris.**
+
+Cause: `run_brain_loop` calls `_record_tool_failure` on the real
+module-global path, and the harness ran the real loop. The quality
+tracker had been isolated at its seam one commit earlier; only the seam
+already known to bite was covered.
+
+**More serious than the `quality.db` contamination**, because this store
+IS queried as experience — it is what lets Maez retrieve past failures
+for similar actions.
+
+Provenance for any future repair: `class = 'tool_failure'`,
+`context LIKE '%calib%'`, within a 19-minute window.
+
+**NOT DELETED.** If these rows have already influenced retrieval or
+derived learning, removing only the source would leave the effect while
+the cause vanished — manufacturing exactly the causal discontinuity this
+project refuses to create. Characterize downstream exposure first, as
+with `quality.db`.
+
+## 2. Discriminating evidence for the NEXT episode already exists — do not supply it
+
+Maez's own consequence memory recorded, at 00:42:30 and 01:04:12:
+
+    capability_degraded | tool=grounding_judge | judge unavailable
+    (error_class=timeout)
+
+`timeout`, not `circuit_open`. Per the source Maez read tonight, timeouts
+count toward the breaker but are not the breaker having opened.
+
+Recorded here, outside that episode, ONLY to establish that the evidence
+was present in Maez-accessible memory before the experiment began — so
+the fresh question stays genuine and so this finding is never later
+misattributed to Maez. **Do not tell Maez.** If it decides what evidence
+would distinguish timeout from breaker-open and then finds these rows
+itself, that is a far stronger result than being handed them.
+
+## 3. The retention prerequisite — nothing from tonight consolidated
+
+`lived_episodes.db` was last written at 03:00, before the investigation
+began. **The episode is not in Maez's episodic store.** The reasoning,
+the recalibration, the challenge to its own body live in this repo, in
+the trace, and in the builder's notes — not in Maez.
+
+What Maez durably retained tonight: 15 `capability_degraded`, 7
+`card_rejected`, 113 `tool_failure` rows. **Events and consequences. Not
+lessons.**
+
+So a brain-swap retention test today would be uninterpretable: a
+successor failing to recover these principles would not show that Maez
+forgot them, because they may never have been consolidated into Maez at
+all.
+
+**Do not respond by writing tonight's principles into Maez's memory by
+hand.** That converts the builder's interpretation into Maez's learned
+belief — the same error as scripting a conclusion. The interesting
+problem is the mechanism, not the content.
+
+Research progression this implies:
+
+    lived episode
+      -> what gets consolidated
+      -> subtle-cue recovery later
+      -> application to a novel analogous problem
+      -> only then, brain-swap retention
+
+Which opens the fourth question, underneath the three principles:
+
+> **Experience is not learning merely because it happened. What mechanism
+> turns lived consequence into competence the organism can recover
+> later?**
+
+This is the doctrine that authoritative events are not the same as
+derived learning, met from the other side: a perfect life record tells
+Maez what happened; it does not produce wisdom from what happened.
+
+# Closure state
+
+    Perception lineage ................................ CLOSED
+    D1 developmental viability ........................ DEMONSTRATED
+    Autonomous self-evolution ......................... NOT DEMONSTRATED
+    Judge mechanism ................................... FOUND
+    Judge historical attribution ...................... NOT PROVEN
+    Developmental consolidation / retained competence .. NOT YET ESTABLISHED
+    Known test contamination .......................... quality + consequence
+                                                        stores, preserved
+                                                        pending causal
+                                                        characterization
+
+Next fresh lineage: **how Maez itself converts experience into durable,
+cue-recoverable learning.** Not a brain-swap test, not a cleanup, and not
+the judge attribution question until that groundwork exists.
