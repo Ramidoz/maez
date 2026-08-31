@@ -1759,8 +1759,12 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
      {"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install"}
 2. write_any_file  {"path":"__USER_HOME__/notes.txt","content":"...","reason":"..."}
    Write or replace any file under __USER_HOME__. Auto-backs up existing files.
-3. read_file       {"path":"__MAEZ_HOME__/config/soul.md"}
-   Read any file under __USER_HOME__. Returns up to 5KB.
+3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":5000}
+   Read any file under __USER_HOME__, up to 5KB per call. The FIRST line
+   is always a coverage report: total_chars, returned_chars, offset,
+   truncated, next_offset. If truncated=true you were shown one window of
+   the file — pass the given next_offset to read the next window. Never
+   conclude a file does not contain something from one window.
 4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__","offset":0,"limit":20}
    find -name pattern, max depth 5, lexicographic order. The FIRST line
    is always a coverage report: total_matches, returned, offset,

@@ -383,6 +383,104 @@ CRITICAL_SERVICES = {'nginx', 'maez-web', 'maez-web.service', 'nginx.service'}
 TRUST_DB_PATH = BASE_DIR / "memory" / "action_trust.db"
 
 
+# --------------------------------------------------------------------- #
+#  read_file aperture — a window that says which window it is           #
+# --------------------------------------------------------------------- #
+READ_FILE_WINDOW = 5000          # default and maximum characters per read
+FILE_COVERAGE_PREFIX = "[FILE COVERAGE]"
+
+
+def _window_arg(value, *, name: str, default: int) -> int:
+    """Coerce an aperture argument, or refuse to guess.
+
+    A malformed offset must never degrade to 0. Silently restarting at
+    the head of the file would return window 1 in answer to a request
+    for window 2 — indistinguishable, to the reader, from a file whose
+    later region happens to repeat its opening.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise ValueError(
+            f"read_file {name}={value!r} is a boolean, not a position. "
+            f"Nothing was read; the read did not fall back to the start "
+            f"of the file."
+        )
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return default
+    try:
+        return int(text)
+    except ValueError:
+        raise ValueError(
+            f"read_file {name}={value!r} is not an integer. Nothing was "
+            f"read; the read did not fall back to the start of the file. "
+            f"Re-issue with an integer {name}."
+        ) from None
+
+
+def file_window_view(content: str, *, offset=0, limit=READ_FILE_WINDOW) -> str:
+    """Render one window of `content` behind an explicit coverage line.
+
+    The coverage line is always first and always present — a complete
+    read states its completeness rather than leaving the reader to infer
+    it from the absence of a marker.
+    """
+    start = _window_arg(offset, name="offset", default=0)
+    want = _window_arg(limit, name="limit", default=READ_FILE_WINDOW)
+    total = len(content)
+
+    if start < 0:
+        raise ValueError(
+            f"read_file offset={start} is before the start of the file. "
+            f"Nothing was read; the read did not fall back to the start "
+            f"of the file."
+        )
+    if want <= 0:
+        raise ValueError(
+            f"read_file limit={want} asks for no characters. Nothing was "
+            f"read. Re-issue with a positive limit."
+        )
+    clamped = min(want, READ_FILE_WINDOW)
+
+    if total == 0:
+        return (
+            f"{FILE_COVERAGE_PREFIX} total_chars=0 returned_chars=0 "
+            f"offset={start} truncated=false next_offset=none "
+            f"unit=characters — the file is empty"
+        )
+    if start >= total:
+        return (
+            f"{FILE_COVERAGE_PREFIX} total_chars={total} returned_chars=0 "
+            f"offset={start} truncated=true next_offset=none "
+            f"unit=characters (offset {start} is past the end of this "
+            f"{total}-character file; nothing was returned and the read "
+            f"did not restart at 0)"
+        )
+
+    window = content[start:start + clamped]
+    returned = len(window)
+    end = start + returned
+    truncated = end < total or start > 0
+    next_offset = end if end < total else "none"
+    note = (
+        f"(pass offset={next_offset} to continue)"
+        if next_offset != "none"
+        else "(end of file)" if start > 0 else "(complete file)"
+    )
+    if clamped < want:
+        note += f" [limit {want} clamped to {clamped}]"
+    header = (
+        f"{FILE_COVERAGE_PREFIX} total_chars={total} "
+        f"returned_chars={returned} offset={start} "
+        f"truncated={'true' if truncated else 'false'} "
+        f"next_offset={next_offset} unit=characters {note}"
+    )
+    return header + "\n" + window
+
+
 class ForbiddenActionError(Exception):
     """Raised when an action violates hardcoded safety constraints."""
     pass
@@ -1637,13 +1735,37 @@ class ActionEngine:
         ]
         return "\n".join(lines)
 
-    def read_file(self, path: str, reasoning: str) -> ActionResult:
-        """Tier 0: Read any file under /home/rohit."""
-        return self._execute_action("read_file", {"path": path}, reasoning, tier=0)
+    def read_file(self, path: str, reasoning: str, offset: int = 0,
+                  limit: int = READ_FILE_WINDOW) -> ActionResult:
+        """Tier 0: Read a window of any file under /home/rohit."""
+        return self._execute_action(
+            "read_file",
+            {"path": path, "offset": offset, "limit": limit},
+            reasoning, tier=0,
+        )
 
-    def _do_read_file(self, path: str, **_ignored) -> str:
-        # Session 11z: reads are an inalienable right. Only enforce
-        # the /home/rohit/ boundary — covenant paths are readable.
+    def _do_read_file(self, path: str, offset: int = 0,
+                      limit: int = READ_FILE_WINDOW, **_ignored) -> str:
+        """Read a window of a file, always stating what the window is.
+
+        Session 11z: reads are an inalienable right. Only the
+        /home/rohit/ boundary is enforced — covenant paths are readable.
+
+        2026-08-30 aperture repair (trace 11518efe7574f0de172468f5). The
+        eye could see a file's first 5,000 characters and nothing else:
+        no offset, no limit, and `**_ignored` silently swallowing any
+        attempt to ask for more. Cognition holding a truncated view of a
+        module it had just identified did the rational thing and reached
+        for a shell hand, which is guarded, and was refused. The eye was
+        working; it simply could not turn its gaze.
+
+        Same contract as search_files: the FIRST line is a coverage
+        report, so it survives every downstream prose cap, and the
+        caller moves the window with `offset` instead of escalating to a
+        hand. An unusable offset never silently restarts at byte 0 —
+        that would render a later window as the first one and make a
+        re-read look like confirmation of what was already seen.
+        """
         p = Path(path).resolve()
         if not str(p).startswith("/home/rohit/"):
             raise ForbiddenActionError(f"Path outside /home/rohit/: {path}")
@@ -1667,7 +1789,7 @@ class ActionEngine:
                 f"({e.reason}). The path resolved and the file exists; "
                 f"no readable content was returned."
             ) from e
-        return content[:5000] + (f"\n... ({len(content)} chars total)" if len(content) > 5000 else "")
+        return file_window_view(content, offset=offset, limit=limit)
 
     def runtime_observe(self, operation: str, target: str, reasoning: str,
                         **options) -> ActionResult:

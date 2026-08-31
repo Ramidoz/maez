@@ -19,9 +19,17 @@ DIRECT_CALLER_INVENTORY = {
     # 14 entries before and after, every moved entry the same
     # `from skills.web_search import ...` construct, zero callers
     # added and zero removed.
+    #
+    # Re-frozen again 2026-08-30 (read_file aperture). The single
+    # action_engine.py entry moved 1765 -> 1944; the evidence-aperture
+    # commit had already moved it to 1822 without a re-freeze, so this
+    # guard had been red on an uncaught shift. VERIFIED PURE LINE
+    # SHIFT: 14 entries before and after, identical per-file counts,
+    # the same `from skills.web_search import search as _web_search,
+    # format_for_context` construct, zero callers added or removed.
     ("cli.py", 224),
     ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 1765),
+    ("core/actions/action_engine.py", 1944),
     ("daemon/maez_daemon.py", 7638),
     ("daemon/maez_daemon.py", 8066),
     ("daemon/maez_daemon.py", 8190),
