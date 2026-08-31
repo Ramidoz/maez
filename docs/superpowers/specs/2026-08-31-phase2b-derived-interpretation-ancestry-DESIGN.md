@@ -285,3 +285,67 @@ because the pre-existing slot may or may not be relevant prior art for
 candidate generation — **unexamined, deliberately.** Choosing a producer
 is the ruling Phase 2B-A defers, and investigating that organ now would
 be the first step toward making the choice.
+
+
+---
+
+# Preserved invariant for when a producer is eventually connected
+
+**Not implemented in `833efa1`; recorded now so it is not forgotten.**
+
+> **Candidate intake must record the MECHANISM by which candidacy
+> occurred, not merely the interpretation text.**
+
+Future ancestry must distinguish at least:
+
+    spontaneously self-nominated
+    elicited during reflection
+    substrate-extracted from cognition
+
+Three candidates may carry **identical text** and still be different
+experimental facts. This is the standing-provenance lesson again, one
+level up: it is not enough to know what was interpreted, or even that
+Maez interpreted it — the way it came to be a candidate is itself part
+of what the record must not lose.
+
+The `mechanism` field on `DerivationAncestry` is the place this lands.
+`833efa1` deliberately leaves its vocabulary open, because fixing the
+vocabulary would be the producer ruling that Phase 2B-A defers.
+
+# Method rule earned in this lineage
+
+> **Questions about structure require structural instruments.**
+
+Substring search is useful for discovery. It is not proof of a call
+edge, an authority path, a writer, or a consumer. Four times in this
+lineage a substring instrument produced a false structural claim —
+`store` and `dispatch` matched inside the module's own docstrings,
+`audit_assistant_text` matched a call site 4,000 lines from the seam,
+and `interpretation_candidate` matched an unrelated organ slot. Each was
+replaced with an AST or line-ordering check.
+
+# Prior-art excavation (in progress, read-only)
+
+Before choosing a producer, `moment_assembly_diagnostic`'s existing
+`interpretation_candidates` slot is being excavated:
+
+> **Names are not anatomy. Before inventing a new organ, establish
+> whether the body already has one.**
+
+Second reason: the hardest unresolved Phase 2B question is **who decides
+that some cognition counts as a derived interpretation.** If that slot
+already answers it in some way, we need to know how before choosing
+between harvesting and a dedicated reflective moment.
+
+Still unruled, and deliberately:
+
+- **harvesting** spontaneous interpretations from ordinary cognition —
+  risks the substrate becoming a hidden editor deciding *this sentence
+  counts as a lesson, that one does not*;
+- **a dedicated reflective opportunity** — risks inducing the
+  phenomenon, so that Maez derives something because it was asked for a
+  lesson rather than because life produced one.
+
+Both satisfy "Maez supplies the content" and have very different
+experimental consequences. Discovery and suitability are separate
+rulings: the excavation may not recommend adoption.
