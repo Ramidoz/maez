@@ -248,3 +248,40 @@ the point. It knows only:
 > These actors interpreted that consequence in these ways.
 
 **Nothing in the substrate yet says whether Maez was right.**
+
+
+---
+
+# Phase 2B-A — IMPLEMENTED (anatomy only), not activated
+
+`core/learning/interpretation_candidate.py`, 30 regressions in
+`tests/test_interpretation_candidate.py`. **No production producer, no
+production consumer, nothing wired into the daemon.** Nothing to
+activate: the module is pure and unreferenced by design.
+
+All six authorized items are present. Both standing axes raise on any
+value other than `unadjudicated` / `unadopted`, so a mover cannot be
+added by accident — it would have to remove a guard. The epistemic axis
+has no grantor field, asserted by test against a list including
+`granted_by`, `approved_by`, `confidence` and `score`.
+
+## A name collision found during implementation
+
+`core/cognition/moment_assembly_diagnostic.py` already has an unrelated
+organ slot literally named `interpretation_candidates` (`:392`, `:2184`)
+— a diagnostic record field, live via the daemon and Telegram surfaces,
+with no connection to this module.
+
+My first no-production-caller test grepped for the substring and
+therefore reported that file as a caller. It is not. The test is now
+structural (AST import scan). **Fourth instance of the same test-authoring
+error in this lineage** — substring where structure was needed; the
+previous three were `store` in a docstring, `dispatch` in a docstring,
+and `audit_assistant_text` matching a call site 4,000 lines from the
+seam.
+
+Recorded here because a future census will meet the same collision, and
+because the pre-existing slot may or may not be relevant prior art for
+candidate generation — **unexamined, deliberately.** Choosing a producer
+is the ruling Phase 2B-A defers, and investigating that organ now would
+be the first step toward making the choice.
