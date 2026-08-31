@@ -61,9 +61,16 @@ inside "lately". Corrected before any conclusion was drawn.)*
 | ablation: inner-continuity removed | 20 | **7** | 5 | 2 | 3 | 10 |
 | closest reconstruction (+ gap line) | 20 | **9** | 4 | 5 | 4 | 7 |
 
-**The live answer was not a rare stochastic miss.** This brain grounds
-"that was heavy" in the meal roughly 35–45% of the time. Nothing is near
-19/20; the owner's stochastic-miss threshold is not met.
+**Status: referent-resolution reliability weakness — OBSERVED; causal
+mechanism UNRESOLVED.**
+
+The claim this supports, and no more: *the failure is reproducible under
+an approximate reconstruction; it was not merely one bizarre live
+completion.* 7/20, 7/20 and 9/20 say the model does **not reliably bind
+"that" to the meal even when meal evidence is prominent**. With a 97%
+reconstruction and N=20 per arm, that is the conservative reading —
+stronger phrasings like "not a stochastic miss" outrun the evidence and
+are withdrawn.
 
 **The inner-continuity block is not the aggregate driver.** Deleting 47%
 of the prompt left meal-grounding unchanged (7/20 → 7/20).
@@ -107,6 +114,32 @@ The open question the data leaves is the one worth keeping:
 That is answerable later with a proper design (varied episodes, matched
 controls, a non-lexical judge). It is not answerable by one frozen turn,
 and it is not a licence to edit cognition now.
+
+## The distinction hiding underneath (owner, 2026-08-31)
+
+The model may not be "forgetting" cognitively at all. The dominant
+behaviour looks like something subtler:
+
+> **semantic plausibility substituting for referential commitment** —
+> responding plausibly without resolving the proposition that would make
+> the response grounded.
+
+```text
+observed:            "that was heavy"
+                       -> detect tone: heaviness/tiredness
+                       -> produce empathetic continuation
+
+not observed:        "that"
+                       -> resolve referent from active episode
+                       -> lunch
+                       -> "heavy" = meal heaviness
+                       -> respond
+```
+
+A system can sound continuous while skipping the binding step, and that
+reaches well beyond pronouns. It may eventually deserve investigation as
+a cognition property. **It does not get a rail now**: the evidence is one
+natural incident plus an approximate replay characterization.
 
 ## Kept separate, permanently
 
