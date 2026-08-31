@@ -453,6 +453,11 @@ class FocusedResult:
     reply: str
     cited_ids: list[str]
     working_set_chars: int
+    # Every rendering attempt this turn, in order (a declined lean attempt
+    # then the focused fallback, or a single used renderer). The daemon
+    # persists these to the canonical turn trace; the log carries only a
+    # bounded summary.
+    prompt_delivery_receipts: tuple = ()
     prompt_build_ms: int | None = None
     chat_total_ms: int | None = None
     reply_token_est: int | None = None
@@ -1928,6 +1933,11 @@ def focused_synthesize(
     if inner_continuity_text:
         voice_card_text = f"{voice_card_text}\n\n{inner_continuity_text}"
     renderer_used = None
+    # Every rendering ATTEMPT this turn, in order. A declined lean attempt
+    # and the focused fallback are both real events and both belong in the
+    # canonical trace.
+    delivery_receipts = []
+    declined_receipt = None
     if shadow_enabled or lean_enabled:
         lean_system = _lean_system_prompt(
             working_set,
@@ -1967,6 +1977,29 @@ def focused_synthesize(
                     surface,
                     turn_kind,
                 )
+                # The declined attempt gets a real receipt of its own. It
+                # is what proves the fallback was not a silent narrowing:
+                # the same selected set, 13 of it withheld for named
+                # mechanical reasons, rendered by nobody.
+                try:
+                    _pdr = _pdr_module()
+                    _d, _u = _lean_anchor_items(working_set)
+                    declined_receipt = _pdr.build_receipt(
+                        renderer=_pdr.RENDERER_LEAN,
+                        prompt=lean_system,
+                        components={
+                            "voice_card": voice_card_text or _VOICE_CARD_TEXT,
+                            "role_statement": _ROLE_STATEMENT,
+                            "anchor_block": _lean_dialogue_anchor_text(working_set),
+                        },
+                        delivered_items=_d,
+                        undelivered_items=_u,
+                        disposition=_pdr.DISPOSITION_DECLINED,
+                    )
+                    delivery_receipts.append(declined_receipt)
+                    _pdr.emit(declined_receipt, surface=surface, turn_kind=turn_kind)
+                except Exception:  # pragma: no cover
+                    logger.debug("lean decline receipt skipped", exc_info=True)
         if use_lean:
             system = lean_system
             renderer_used = _pdr_module().RENDERER_LEAN
@@ -2016,17 +2049,25 @@ def focused_synthesize(
             _components = {
                 "evidence_block": working_set.ordered_evidence_text or "",
             }
-        _pdr.emit(
-            _pdr.build_receipt(
-                renderer=renderer_used,
-                prompt=system,
-                components=_components,
-                delivered_items=_delivered,
-                undelivered_items=_undelivered,
-            ),
-            surface=surface,
-            turn_kind=turn_kind,
+        _used = _pdr.build_receipt(
+            renderer=renderer_used,
+            prompt=system,
+            components=_components,
+            delivered_items=_delivered,
+            undelivered_items=_undelivered,
+            disposition=_pdr.DISPOSITION_USED,
         )
+        if declined_receipt is not None:
+            # Asserted, not reconstructed from counts: equal counts do not
+            # prove equal sets.
+            _used = replace(
+                _used,
+                same_selected_set_as_attempt=_pdr.same_selected_set(
+                    declined_receipt, _used
+                ),
+            )
+        delivery_receipts.append(_used)
+        _pdr.emit(_used, surface=surface, turn_kind=turn_kind)
     except Exception:  # pragma: no cover - a receipt must never break a turn
         logger.debug("prompt_delivery_receipt skipped", exc_info=True)
     # D1 defect A (2026-08-30). The working set is assembled from
@@ -2095,6 +2136,7 @@ def focused_synthesize(
         reply=reply,
         cited_ids=cited_ids,
         working_set_chars=working_set.working_set_chars,
+        prompt_delivery_receipts=tuple(delivery_receipts),
         prompt_build_ms=int((_t1 - _t0) * 1000),
         chat_total_ms=int((_t2 - _t1) * 1000),
         reply_token_est=len(reply) // 4,

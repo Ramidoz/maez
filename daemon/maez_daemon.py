@@ -10539,6 +10539,20 @@ class MaezDaemon:
                     _trace.formation_receipt = dict(_formation)
             except Exception as _formation_exc:
                 logger.debug("phase2b formation skipped: %s", _formation_exc)
+            try:
+                # Canonical prompt delivery coverage. The log line is a
+                # bounded summary; this is where full item identities and
+                # content hashes are preserved.
+                _pdr_receipts = getattr(
+                    _focused_result, "prompt_delivery_receipts", None
+                ) or ()
+                if _pdr_receipts:
+                    _trace.prompt_delivery_receipts = [
+                        r.to_trace_dict() if hasattr(r, "to_trace_dict") else dict(r)
+                        for r in _pdr_receipts
+                    ]
+            except Exception as _pdr_exc:
+                logger.debug("prompt delivery receipts not recorded: %s", _pdr_exc)
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)

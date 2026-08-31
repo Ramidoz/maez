@@ -53,6 +53,12 @@ logger = logging.getLogger(__name__)
 RENDERER_LEAN = "lean"
 RENDERER_FOCUSED = "focused"
 
+# What became of an attempted rendering. A turn may legitimately carry two
+# receipts: a lean attempt that declined, then the focused fallback that
+# was used.
+DISPOSITION_USED = "used"
+DISPOSITION_DECLINED = "declined_incomplete_delivery"
+
 # Mechanical reasons an item was not delivered. Each names a property of
 # the RENDERER, never a judgement about the item's usefulness — the
 # renderer is not entitled to an opinion about evidence value.
@@ -90,28 +96,54 @@ class ItemDelivery:
     source_type: str
     selected: bool
     delivered: bool
-    # sha256 of the item's model-visible CONTENT bytes. Renderer
-    # decoration (labels, authority tags, containment wrapper) is
-    # captured by the component hashes, not here — so this field is
-    # never mistaken for a hash of the rendered block.
-    content_sha256: str | None
+    # sha256 of the item's CONTENT bytes, recorded whether or not the item
+    # was delivered — so the trace says what was withheld, not merely that
+    # something was. `delivered` is the field that says whether the model
+    # saw it. Renderer decoration (labels, authority tags, containment
+    # wrapper) is captured by the component hashes, not here.
+    content_sha256: str
     undelivered_reason: str | None
 
 
 @dataclass(frozen=True)
 class PromptDeliveryReceipt:
     renderer: str
+    attempted: bool
+    disposition: str
     prompt_sha256: str
     component_sha256: dict
     selected_count: int
     delivered_count: int
+    undelivered_count: int
     complete: bool
+    receipt_id: str
     items: tuple
+    # Set on the receipt of the renderer that was USED, when an earlier
+    # attempt declined this same turn. Asserted directly rather than
+    # reconstructed from counts: equal counts do not prove equal sets.
+    same_selected_set_as_attempt: bool | None = None
 
-    def as_dict(self) -> dict:
+    def to_trace_dict(self) -> dict:
+        """Canonical form. FULL identities and FULL hashes.
+
+        The daemon log abbreviates for readability; causality may not.
+        This is the artifact a later reader reconstructs coverage from.
+        """
         payload = asdict(self)
         payload["items"] = [asdict(i) if not isinstance(i, dict) else i for i in self.items]
         return payload
+
+    # Back-compat alias; `to_trace_dict` is the name that says what it is.
+    as_dict = to_trace_dict
+
+
+def same_selected_set(a: PromptDeliveryReceipt, b: PromptDeliveryReceipt) -> bool:
+    """Do two receipts describe the SAME selected evidence set?
+
+    The point of the fallback is that declining lean does not change what
+    was selected. Counts matching is not that proof — identities are.
+    """
+    return {i.item_id for i in a.items} == {i.item_id for i in b.items}
 
 
 def build_receipt(
@@ -121,6 +153,8 @@ def build_receipt(
     components: dict,
     delivered_items,
     undelivered_items,
+    disposition: str = DISPOSITION_USED,
+    attempted: bool = True,
 ) -> PromptDeliveryReceipt:
     """Assemble the receipt from PRODUCER-REPORTED delivery.
 
@@ -152,41 +186,79 @@ def build_receipt(
             source_type=getattr(item, "source_type", "") or "",
             selected=True,
             delivered=False,
-            content_sha256=None,
+            content_sha256=sha256_hex((getattr(item, "text", "") or "").strip()),
             undelivered_reason=reason,
         ))
     blocking = [r for r in rows if not r.delivered
                 and r.undelivered_reason not in NON_BLOCKING_REASONS]
+    prompt_sha = sha256_hex(prompt)
+    delivered_count = sum(1 for r in rows if r.delivered)
+    receipt_id = "pdr_" + sha256_hex(
+        f"{renderer}|{disposition}|{prompt_sha}|{len(rows)}|{delivered_count}"
+    )[:16]
     return PromptDeliveryReceipt(
         renderer=renderer,
-        prompt_sha256=sha256_hex(prompt),
+        attempted=attempted,
+        disposition=disposition,
+        prompt_sha256=prompt_sha,
         component_sha256={k: sha256_hex(v) for k, v in (components or {}).items()},
         selected_count=len(rows),
-        delivered_count=sum(1 for r in rows if r.delivered),
+        delivered_count=delivered_count,
+        undelivered_count=len(rows) - delivered_count,
         complete=not blocking,
+        receipt_id=receipt_id,
         items=tuple(rows),
     )
 
 
+# How many undelivered identities the LOG line may preview. The trace
+# holds all of them; this only bounds the operator-facing summary.
+_LOG_PREVIEW_LIMIT = 5
+
+
 def emit(receipt: PromptDeliveryReceipt, *, surface: str = "", turn_kind: str = "") -> None:
-    """One machine-parsable line. Hashes, not prompt bytes."""
+    """A BOUNDED SUMMARY. The canonical receipt lives in the turn trace.
+
+    Two rules this line obeys, both learned from the defect it exists to
+    catch:
+
+    1. The log is never the only place complete coverage exists —
+       `receipt_trace_ref` points at the full record.
+    2. When the preview is truncated it says so IN-BAND, with returned /
+       total / omitted. A bounded view that does not state its own bounds
+       is the original defect, one level up.
+    """
     try:
-        undelivered = [
-            {"item_id": r.item_id, "source_type": r.source_type,
+        undelivered = [r for r in receipt.items if not r.delivered]
+        shown = undelivered[:_LOG_PREVIEW_LIMIT]
+        preview = [
+            {"item_id": r.item_id[:16], "source_type": r.source_type,
              "reason": r.undelivered_reason}
-            for r in receipt.items if not r.delivered
+            for r in shown
         ]
         logger.info(
-            "prompt_delivery_receipt renderer=%s complete=%s selected=%d delivered=%d "
-            "prompt_sha256=%s components=%s undelivered=%s surface=%s turn_kind=%s",
+            "prompt_delivery_receipt renderer=%s attempted=%s disposition=%s "
+            "complete=%s selected=%d delivered=%d undelivered=%d "
+            "same_selected_set_as_attempt=%s receipt_trace_ref=%s "
+            "prompt_sha256=%s components=%s "
+            "undelivered_preview=%s preview_returned=%d preview_total=%d preview_omitted=%d "
+            "surface=%s turn_kind=%s",
             receipt.renderer,
+            receipt.attempted,
+            receipt.disposition,
             receipt.complete,
             receipt.selected_count,
             receipt.delivered_count,
+            receipt.undelivered_count,
+            receipt.same_selected_set_as_attempt,
+            receipt.receipt_id,
             receipt.prompt_sha256[:16],
             json.dumps({k: v[:16] for k, v in receipt.component_sha256.items()},
                        sort_keys=True),
-            json.dumps(undelivered, sort_keys=True)[:600],
+            json.dumps(preview, sort_keys=True),
+            len(shown),
+            len(undelivered),
+            len(undelivered) - len(shown),
             surface,
             turn_kind,
         )

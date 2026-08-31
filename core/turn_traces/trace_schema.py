@@ -164,6 +164,15 @@ class Trace:
     # including the ordinary case where nothing was nominated — silence
     # must not masquerade as absence of formation.
     formation_receipt: dict[str, Any] = field(default_factory=dict)
+    # Prompt delivery receipts — the CANONICAL record of which selected
+    # working-set items crossed the seam into the model's context. A
+    # sequence because one turn may hold two rendering attempts: a lean
+    # attempt that declined for incomplete delivery, then the focused
+    # fallback that was used. Full item ids and full content hashes live
+    # here; the daemon log carries only a bounded summary, so this is the
+    # artifact a later reader reconstructs coverage from. Empty when no
+    # focused/lean rendering ran — absence is not evidence of delivery.
+    prompt_delivery_receipts: list[dict[str, Any]] = field(default_factory=list)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty
