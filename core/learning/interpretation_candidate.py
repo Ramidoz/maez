@@ -254,8 +254,17 @@ class InterpretationCandidate:
 #
 # A future anatomy census MUST read this as an intentional absence, not
 # as a severed organ.
-HAS_PRODUCTION_PRODUCER = False
-PRODUCTION_PRODUCER_ABSENCE_IS_INTENTIONAL = True
+#
+# AMENDED 2026-08-31 when Phase 2B-B landed. A producer now exists —
+# `core.learning.self_nomination`, post-hoc extractive self-nomination —
+# so the old `HAS_PRODUCTION_PRODUCER = False` became a false statement
+# about the substrate, which is the exact failure class this lineage
+# exists to prevent. What still holds, and is what actually matters, is
+# that NOTHING WIRES EITHER MODULE INTO A SURFACE.
+HAS_PRODUCTION_PRODUCER = True
+PRODUCTION_PRODUCER_MODULE = "core.learning.self_nomination"
+HAS_PRODUCTION_WIRING = False
+PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL = True
 
 
 def intake(

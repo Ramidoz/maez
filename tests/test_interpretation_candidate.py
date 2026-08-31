@@ -28,8 +28,10 @@ from core.learning.interpretation_candidate import (
     ASSESSMENT_SUPPORTING,
     EPISTEMIC_UNADJUDICATED,
     HAS_PRODUCTION_PRODUCER,
+    HAS_PRODUCTION_WIRING,
     IDENTITY_UNADOPTED,
-    PRODUCTION_PRODUCER_ABSENCE_IS_INTENTIONAL,
+    PRODUCTION_PRODUCER_MODULE,
+    PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL,
     RECOVERY_DELIVERED,
     RECOVERY_ELIGIBLE_NOT_SELECTED,
     RECOVERY_FAILED_UNKNOWN,
@@ -226,13 +228,17 @@ class ConsequenceIsNotItsAssessmentTests(unittest.TestCase):
 
 
 class IntakeIsSourceNeutralTests(unittest.TestCase):
-    def test_the_absence_of_a_production_producer_is_intentional(self):
-        """A future census must read this as a deliberate absence, not a
-        severed organ."""
-        self.assertFalse(HAS_PRODUCTION_PRODUCER)
-        self.assertTrue(PRODUCTION_PRODUCER_ABSENCE_IS_INTENTIONAL)
+    def test_the_absence_of_production_wiring_is_intentional(self):
+        """AMENDED when 2B-B landed. A producer now exists; what must
+        stay absent — and is what actually matters — is wiring into any
+        surface. A census must read that as deliberate, not severed."""
+        self.assertTrue(HAS_PRODUCTION_PRODUCER)
+        self.assertEqual(PRODUCTION_PRODUCER_MODULE,
+                         "core.learning.self_nomination")
+        self.assertFalse(HAS_PRODUCTION_WIRING)
+        self.assertTrue(PRODUCTION_WIRING_ABSENCE_IS_INTENTIONAL)
 
-    def test_no_production_caller_exists(self):
+    def test_only_the_2bb_producer_imports_this_and_it_is_unwired(self):
         # Structural, not textual. `core/cognition/moment_assembly_diagnostic.py`
         # already has an unrelated organ slot literally named
         # `interpretation_candidates`; a substring scan would report it as
@@ -257,8 +263,9 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
                         mod = " ".join(a.name for a in node.names)
                     if "interpretation_candidate" in mod:
                         importers.append(str(path))
-        self.assertEqual(importers, [],
-                         "Phase 2B-A ships no production producer")
+        self.assertEqual(
+            importers, ["/home/rohit/maez/core/learning/self_nomination.py"],
+            "only the 2B-B producer may import this, and it is unwired")
 
     def test_mechanism_is_the_producers_own_label(self):
         """Fixing a closed vocabulary would be the ruling 2B-A defers."""
