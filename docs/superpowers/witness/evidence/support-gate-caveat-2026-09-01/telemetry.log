@@ -1,0 +1,10 @@
+2026-08-31 22:19:37 [INFO] Web search triggered for: I got thai basil fried rice. Wanted to chow down on some rice you know
+2026-08-31 22:19:37 [INFO] Web search (searxng sense): I got thai basil fried rice. Wanted to chow down on some rice you know
+2026-08-31 22:19:38 [INFO] Web search: 3 results injected (web)
+2026-08-31 22:19:39 [INFO] focused_cognition_prompt_shape surface=telegram_surface summary={"evidence_item_count": 11, "legacy_prompt_chars": 160654, "legacy_prompt_tokens_est": 40163, "source_types": "dialogue_anchor,memory_context,memory_evidence,web_context", "working_set_chars": 8211, "working_set_tokens_est": 2052}
+2026-08-31 22:19:39 [INFO] lean_conversation_shadow eligible=False reason=fresh_evidence source_types=web_context,dialogue_anchor,memory_evidence,memory_context fresh_evidence=True date_addressed=False self_capability_question=False explicit_memory_question=False bodyish_lean_leak=False dialogue_anchor_count=2 legacy_prompt_chars=160654 lean_prompt_chars_est=3448 focused_items_count=11 surface=telegram_surface turn_kind=ordinary
+2026-08-31 22:19:47 [WARNING] self_claim_audit: grounding judge unavailable (error_class=timeout) — audit disabled until judge recovers. detail: timed out
+2026-08-31 22:19:47 [INFO] self_claim_audit | surface=telegram_surface flagged=0 mode=judge_unavailable kinds=-
+2026-08-31 22:19:47 [INFO] support_gate_scope surface=telegram_surface fresh_evidence=True path=gated
+2026-08-31 22:19:48 [INFO] support_gate_applied surface=telegram_surface cited=3 caveated_unsupported=3 caveated_unmatched=0 caveated_unverified=0 budget_exhausted=False verifier=HttpSupportVerifier latency_ms=880.6 row_written=True
+2026-08-31 22:19:53 [INFO] recall_outcome schema_version=recall_outcome.v2 mode=recall_triad turn_kind=ordinary outcome_class=ordinary_answered denial_kind=na had_confirmed=false citation_coverage=0.2727272727272727 reply_grounding=0.6 receipt_or_na=not_consulted latency_ms=17998 focused_elapsed_ms=3217 reply_path=focused shadow_pair_id=na receipt_eligible=false receipt_after_ms=900 ack_required=false ack_status=not_eligible ack_emit_ms=na

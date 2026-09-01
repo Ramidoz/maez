@@ -1,0 +1,96 @@
+{
+ "trace_id": "521ea6ce1184d5842403a0c6",
+ "created_at": "2026-09-01T03:19:35+00:00",
+ "surface": "telegram_surface",
+ "terminal_state": "replied",
+ "error": "",
+ "latency_ms": 18196,
+ "delivered_text_origin": "model_output",
+ "final_text_total_chars": 420,
+ "final_text_hash": "c7f65114a35d24af",
+ "sent_text_hash": "c7f65114a35d24af",
+ "stored_text_hash": "c7f65114a35d24af",
+ "audit": {
+  "ran": true,
+  "changed_output": false,
+  "flags": [],
+  "error": ""
+ },
+ "support_gate_row": {
+  "shadow_id": "285c04c64bbc419898001a05d6e302fb",
+  "ts": 1788232787,
+  "surface": "telegram_surface",
+  "boot_id": null,
+  "post_audit": true,
+  "audit_available": null,
+  "flag_count": null,
+  "flag_kinds": null,
+  "rewritten": null,
+  "mode": "gate",
+  "skipped_reason": null,
+  "sentence_count": 5,
+  "unsupported_count": 3,
+  "supported_count": 0,
+  "skipped_count": 0,
+  "status": "ok",
+  "sentences": [
+   {
+    "claim_hash": "7c8043b88aa8507a",
+    "cited_evidence_ids": [],
+    "support_verdict": "ABSTAIN",
+    "mode": "no_citation",
+    "verifier": "deterministic",
+    "score": null,
+    "latency_ms": 0.0,
+    "counts_as_grounded": true
+   },
+   {
+    "claim_hash": "a4cfa584fd01b97e",
+    "cited_evidence_ids": [
+     "E1"
+    ],
+    "support_verdict": "UNSUPPORTED",
+    "mode": "cited_support",
+    "verifier": "HttpSupportVerifier",
+    "score": 0.03459838405251503,
+    "latency_ms": 452.4,
+    "counts_as_grounded": true
+   },
+   {
+    "claim_hash": "4fc516d92909202c",
+    "cited_evidence_ids": [
+     "E2"
+    ],
+    "support_verdict": "UNSUPPORTED",
+    "mode": "cited_support",
+    "verifier": "HttpSupportVerifier",
+    "score": 0.015499782748520374,
+    "latency_ms": 232.4,
+    "counts_as_grounded": true
+   },
+   {
+    "claim_hash": "52128060b60a3c29",
+    "cited_evidence_ids": [
+     "E3"
+    ],
+    "support_verdict": "UNSUPPORTED",
+    "mode": "cited_support",
+    "verifier": "HttpSupportVerifier",
+    "score": 0.018494317308068275,
+    "latency_ms": 195.8,
+    "counts_as_grounded": true
+   },
+   {
+    "claim_hash": "d474c2014df7e028",
+    "cited_evidence_ids": [],
+    "support_verdict": "ABSTAIN",
+    "mode": "no_citation",
+    "verifier": "deterministic",
+    "score": null,
+    "latency_ms": 0.0,
+    "counts_as_grounded": true
+   }
+  ],
+  "gate_applied": true
+ }
+}
