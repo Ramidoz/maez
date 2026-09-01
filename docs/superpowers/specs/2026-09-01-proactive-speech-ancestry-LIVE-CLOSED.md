@@ -1,4 +1,4 @@
-# Proactive speech ancestry — SUPPRESSED branch CLOSED; FULL CLAIM OPEN pending a delivered witness
+# Proactive speech ancestry — LIVE CLOSED
 
 Repairs live: `bf6ff51` (intent record) + `7d15354` (autobiographical
 provenance), activated 2026-09-01 22:59:57 CDT, pid 3662330.
@@ -298,3 +298,62 @@ and the organism's autobiography correctly contains **no claim that it spoke**.
 
 > **Unexpressed intention is part of developmental evidence, but not part of
 > autobiographical speech.**
+
+
+---
+
+# Delivered witness — 2026-09-01 16:38 UTC — BRANCH A PASSES
+
+```
+transition_id   st_83070fe3e66251d7    candidate 2434556fbf86480f
+decision        speak                  delivery  delivered
+audit_ran       True   mode=noop  rewritten=False  flags=0
+draft 328  ->  post-audit 328  ->  delivered 328
+all three hashes identical: 8cf946191969…
+```
+
+**Branch A — audit leaves the draft untouched.**
+
+| pre-registered requirement | verdict |
+|---|---|
+| generated/chosen draft == delivered artifact == autobiographical document | **PASS** — one sha256 across all three |
+| `delivered_text_origin = model_output` | **PASS** |
+| `audit_transformed = false` | **PASS** (stored in the bool column as `0`) |
+| `speech_transition_id` joins memory ↔ transition | **PASS** — `st_83070fe3e66251d7` on both |
+| `proactive_candidate_id` joins memory ↔ transition | **PASS** — `2434556fbf86480f` on both |
+| **the stored row alone establishes WHETHER transformation occurred** | **PASS** — `delivered_text_origin` + `audit_transformed` answer it without opening the research log |
+
+*(An earlier pass read `audit_transformed` as absent. That was my query omitting
+Chroma's `bool_value` column, not a missing field. Corrected before grading.)*
+
+## Closure
+
+> **Proactive speech ancestry — LIVE CLOSED.**
+> Generated/chosen intent, substrate transformation, delivered speech, and
+> autobiographical record remain distinguishable and joinable.
+
+Two witnesses together carry it:
+
+- **suppressed** (`st_e855e439183d69d0`): a chosen 199-char draft, transformed
+  to 34, spoken never — intent and transformation preserved, no speech row
+  created;
+- **delivered** (`st_83070fe3e66251d7`): an untouched draft delivered whole and
+  remembered with a truthful origin and a working join.
+
+## The precise limit of this closure
+
+**Branch B has not been exercised.** `model_rewritten` has never been written to
+a memory row, because no delivered utterance has yet been transformed. The
+suppressed witness had `rewritten=True` but was never delivered; this witness was
+delivered but never transformed.
+
+The *path* is proven — a transformation is recorded (suppressed witness) and a
+delivery is joined (this witness) — but the **combination** remains unobserved
+live. Worth stating rather than letting the closure imply more than it earned.
+
+## Stage 2 may now begin
+
+The ancestry is closed, so drafts may be read. Of 26 candidates recorded: 24
+`decision=nothing`, 2 `decision=speak`, of which 1 was suppressed and 1
+delivered. Still bookkeeping — no draft has been read and nothing about salience
+or recency is claimed.

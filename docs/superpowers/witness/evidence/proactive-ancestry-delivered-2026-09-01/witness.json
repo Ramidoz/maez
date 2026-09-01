@@ -1,0 +1,45 @@
+{
+ "transition": {
+  "audit_flag_count": 0,
+  "audit_input_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+  "audit_mode": "noop",
+  "audit_ran": true,
+  "audit_rewritten": false,
+  "candidate_id": "2434556fbf86480f",
+  "context_aperture": {
+   "window_size": 20
+  },
+  "cycle": 50,
+  "decision": "speak",
+  "delivery_reason": "",
+  "delivery_state": "delivered",
+  "draft_chars": 328,
+  "draft_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+  "final_origin": "model_output",
+  "final_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+  "post_audit_chars": 328,
+  "post_audit_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+  "surface": "daemon_proactive",
+  "transition_id": "st_83070fe3e66251d7"
+ },
+ "memory_row_metadata": {
+  "audit_transformed": 0,
+  "concept_tags": "mentioned,comfort,food,rotates,based,usually,haven,specified",
+  "cycle": 50,
+  "delivered_text_origin": "model_output",
+  "memory_phase": "gestation",
+  "proactive_candidate_id": "2434556fbf86480f",
+  "provenance_source": "introspection",
+  "sent_to_owner": 1,
+  "source_window_count": 20,
+  "speech_transition_id": "st_83070fe3e66251d7",
+  "surface": "daemon_proactive",
+  "timestamp": "2026-09-01T16:38:20.755394+00:00",
+  "trust_tier": "lived",
+  "type": "proactive_opinion",
+  "wing": "general"
+ },
+ "memory_document_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+ "memory_document_chars": 328,
+ "_note": "delivered text deliberately excluded \u2014 provenance witness, Stage 2 not begun"
+}
