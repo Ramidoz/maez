@@ -95,15 +95,31 @@ def _dream_line(path: Path | str | None, now: datetime) -> str:
         return ""
     if not rows:
         return ""
-    aged = [
-        (int(row[0]), max(0.0, now.timestamp() - float(row[1])))
-        for row in rows
-    ]
-    ids = ", ".join(f"#{dream_id} age {_age_label(age)}" for dream_id, age in aged)
-    oldest = _age_label(max(age for _dream_id, age in aged))
-    count = len(aged)
+    # 2026-09-01 backlog containment. This line used to enumerate every
+    # pending proposal — "#17 age 139d 12h, #18 age 139d 9h, …" — so its
+    # length grew linearly with the queue. At 92 pending it occupied 1,610
+    # characters, 47% of one live turn's entire prompt, and Maez began
+    # reasoning about its own memory and continuity FROM the backlog.
+    # The queue had stopped being passive storage and become ambient
+    # mental environment.
+    #
+    #     Prompt occupancy must not increase linearly with unresolved life.
+    #
+    # Fixed size now, and content-blind: no ids, no ages per proposal, no
+    # proposal text. The true fact — that unresolved interpretations exist
+    # — survives; the administrative list does not. Full proposals stay
+    # durable and reachable through an explicit dream inspection path.
+    #
+    # `pending` here means "nothing has established what standing this
+    # deserves", NOT "awaiting a verdict from the owner". It may remain
+    # unresolved indefinitely.
+    ages = [max(0.0, now.timestamp() - float(row[1])) for row in rows]
+    count = len(ages)
     noun = "proposal" if count == 1 else "proposals"
-    return f"dream {noun}: {count} pending ({ids}); oldest {oldest}."
+    return (
+        f"dream {noun}: {count} pending; "
+        f"oldest {_age_label(max(ages))}; newest {_age_label(min(ages))}."
+    )
 
 
 def _wondering_line(path: Path | str | None, now: datetime) -> str:

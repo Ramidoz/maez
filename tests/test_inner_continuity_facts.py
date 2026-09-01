@@ -90,8 +90,14 @@ class InnerContinuityFactTests(unittest.TestCase):
 
         self.assertIn("INNER CONTINUITY FACTS", block)
         self.assertIn("dream proposals: 2 pending", block)
-        self.assertIn("#65 age 8h", block)
-        self.assertIn("#66 age 2h", block)
+        # 2026-09-01 backlog containment: the block no longer enumerates
+        # proposals, because its length grew linearly with the queue and
+        # at 92 pending it consumed 47% of a live turn's prompt. The
+        # facts survive; the administrative list does not.
+        self.assertNotIn("#65", block, "no per-proposal enumeration")
+        self.assertIn("oldest 8h", block)
+        self.assertIn("newest 2h", block)
+        self.assertNotIn("#66", block, "no per-proposal enumeration")
         self.assertIn("oldest 8h", block)
         self.assertIn("open wonderings: 2", block)
         self.assertIn("oldest 5h", block)

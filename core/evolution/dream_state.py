@@ -583,6 +583,31 @@ class DreamState:
         self._last_dream_at = now
         logger.info("dream: proposal #%d stored — %s", prop_id, insight[:120])
 
+        # 2026-09-01 input ancestry, INSTRUMENTATION ONLY. #124 could
+        # only be answered by forensic reconstruction because the
+        # proposal recorded its conclusion and nothing about what Maez
+        # had actually been looking at. Nothing here filters, ranks,
+        # reorders or relabels the window — the dream saw exactly what it
+        # saw, including the 300-char truncation and any web material.
+        try:
+            from core.evolution.dream_input_ancestry import build as _build_ancestry
+            from core.evolution.dream_input_ancestry import record as _record_ancestry
+            from datetime import datetime as _dt, timezone as _tz
+
+            _record_ancestry(_build_ancestry(
+                proposal_id=prop_id,
+                generation_time=_dt.now(_tz.utc).isoformat(),
+                brain_identity=str(MODEL or ""),
+                documents=docs,
+                ids=recent.get("ids") or [],
+                metadatas=recent.get("metadatas") or [],
+                rendered_input=joined,
+                output_proposal=insight,
+                window_requested=DREAM_MEMORY_WINDOW,
+            ))
+        except Exception:  # a receipt must never break a dream cycle
+            logger.debug("dream input ancestry skipped", exc_info=True)
+
         # 7. Send to private Telegram bot.
         # Wrap command hints in backticks so Telegram MarkdownV2
         # renders the underscores literally instead of converting
