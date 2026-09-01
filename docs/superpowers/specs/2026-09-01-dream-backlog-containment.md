@@ -1,4 +1,4 @@
-# Dream backlog containment — first half CLOSED, ancestry witness pending
+# Dream backlog containment — BOTH HALVES CLOSED
 
 Repair `ffe2289`, activated 2026-09-01. Dream statuses identical across the
 restart — **applied 11, pending 97, rejected 24**. Nothing approved, rejected,
@@ -42,7 +42,7 @@ longer affects cognition":
 
 The ages and count stay unless later evidence gives a reason to remove them.
 
-## Second half — IMPLEMENTED, awaiting a natural live witness
+## Second half — CLOSED on proposal #133
 
 **Do not manufacture a dream.** When the next proposal naturally appears after
 `ffe2289`, verify only that its receipt truthfully joins:
@@ -90,3 +90,54 @@ Proactive delivered witness and support-gate Attempt 2 may arrive naturally; C0
 remains non-cognitive and ungraded; formation stays off; judge latency stays
 queued; C1 remains undesigned. **No further dream changes.** The ancestry witness
 does not jump ahead of the already-open causal arcs.
+
+
+---
+
+# Dream-input ancestry witness — proposal #133, 2026-09-01 17:03 UTC
+
+First natural proposal after `ffe2289`. Graded on the join only; the dream's
+content was **not read** — verification is by hash throughout.
+
+```
+proposal_id      133          status pending
+brain            qwen36-27b
+members          40           window_requested 40      (coverage complete)
+rendered input   9,732 chars  sha f1d930139fa6b0ff…
+output proposal    598 chars  sha bcdfdbdd2b595acd…
+```
+
+| link in the chain | verdict |
+|---|---|
+| input member identities | **PASS** — 40 members, 40 distinct source ids |
+| member metadata | **PASS** — every member carries source type, provenance_source, trust tier |
+| full-content hashes | **PASS** — 64-char sha256 on all 40 |
+| `rendered_chars` / `content_chars` | **PASS** — both present on every member, rendered never exceeds content, 23 of 40 truncated |
+| exact rendered-input hash | **PASS** — and internally consistent: `sum(rendered_chars) + 2×40 prefixes + 39 newlines = 9,732`, exactly the recorded `rendered_input_chars` |
+| proposal output hash | **PASS** — `sha256(insight)` in the dream database equals `output_proposal_sha256`, 598 chars both |
+| stored proposal id | **PASS** — #133 exists, `status=pending` |
+
+> **Future dream-input ancestry — LIVE CLOSED.**
+> A new proposal records which memories it saw, what each one was, the exact
+> bytes it was given, and the hash of what came out.
+
+## What this does NOT do
+
+It gives **no ancestry to the existing 97 pending proposals**. Their missing
+provenance remains historical fact, and #124's forensic reconstruction remains
+the reason this exists.
+
+## Now measurable, still deliberately unrepaired
+
+The receipt immediately made all three known defects visible on the very first
+proposal:
+
+- **23 of 40 members truncated** at the 300-char render boundary;
+- **three trust tiers mixed** in one window — `lived`, `self_observed`,
+  **`untrusted`**;
+- **`self_web_claim` material present** among the provenance sources, i.e. the
+  unfiltered web content.
+
+This is exactly what the instrument was for, and exactly what must not be acted
+on here. **Measurability is not a mandate.** No filtering, no truncation change,
+no re-weighting. Recorded and left alone.

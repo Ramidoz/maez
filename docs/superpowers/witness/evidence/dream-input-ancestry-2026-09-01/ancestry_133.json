@@ -1,0 +1,373 @@
+{
+ "brain_identity": "qwen36-27b",
+ "generation_time": "2026-09-01T17:03:10.189082+00:00",
+ "input_member_count": 40,
+ "members": [
+  {
+   "content_chars": 1086,
+   "content_sha256": "0093b4e4d979da3505edb1383f5ef49ea1775057e5ac99fb3bc33d1dc3821989",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "503b3ff6-9e94-40b4-a42c-0eb3a1fc29cb",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 473,
+   "content_sha256": "6b62241f841e89cd3f6d9f7bd2be8063fba6eac6d8ea4e0a2c51fe707f6375cf",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "45830ad1-b0e7-4ea8-9d28-1772538584a4",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 283,
+   "content_sha256": "03514146ea69c88c70aa518523fc9457019ddc4e653565d4b42ffa3f034da823",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 283,
+   "source_id": "8b2e6c21-5f22-4a94-abc2-5880c6eb12e4",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 146,
+   "content_sha256": "aeabbcb816bcf52bf029c43e2f56e1c9debb2d0f953243563abf3a1a14088c09",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 146,
+   "source_id": "2a0c368d-c546-4363-9106-19867a98479d",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 374,
+   "content_sha256": "6762f82323881a61eb2f37e1324d909dbe8f98595b211f1d3f601a823766715a",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "f9a84b9e-1aef-476b-b067-f40e7dad53da",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 314,
+   "content_sha256": "16cccdb462f3c4a5453b77cb18c1683cae268a5bc59d915ba79c76928380364d",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "57161ce4-ce34-4bcb-b99c-fc8926ec7816",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 231,
+   "content_sha256": "7f7f0cfe50412edc15c3f2ce60745f17b2a5da3d4b401ccdf2de7b8335618099",
+   "provenance_source": "introspection",
+   "rendered_chars": 231,
+   "source_id": "ae8336d3-682f-4bef-8864-7160c97835ec",
+   "source_type": "proactive_opinion",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 134,
+   "content_sha256": "6f7143632fbe9bf6705bff21ec0bfec00bebd7213001cfda2fe84092206ceade",
+   "provenance_source": "introspection",
+   "rendered_chars": 134,
+   "source_id": "1a2467b7-7511-4d5a-93b3-09478b694d3a",
+   "source_type": "reasoning",
+   "trust_tier": "self_observed"
+  },
+  {
+   "content_chars": 63,
+   "content_sha256": "0aa0365e125b36cfcce89d0a27dc5455825432ead2af8533f88360c940dba105",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 63,
+   "source_id": "c344d18d-319a-4cc2-9ecb-f3c5d52e42d5",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 189,
+   "content_sha256": "d4056f06c51cad14743e9a6ee6390430c892995163b7bef1c180210035137372",
+   "provenance_source": "self_web_claim",
+   "rendered_chars": 189,
+   "source_id": "0f4e1ff6-b8ce-4deb-82fe-3d9d3bef18da",
+   "source_type": "telegram_exchange",
+   "trust_tier": "untrusted"
+  },
+  {
+   "content_chars": 447,
+   "content_sha256": "faf439a969653eda3244e48cd64c125a69bd1c0ee5287385724d5b6cbfaa1421",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "b5e8d601-0d9c-4a05-b286-d343fba719d0",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 100,
+   "content_sha256": "f6ac182891e57ed67780d89ac04e3206a08f256fbb33146d1351760b48670638",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 100,
+   "source_id": "6544864b-db7b-4b59-bc23-c21020a0611b",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 426,
+   "content_sha256": "bbec4653427ef116527a6029c5dca3a0beb01eb898bc42e824897fd6c8618059",
+   "provenance_source": "self_web_claim",
+   "rendered_chars": 300,
+   "source_id": "5d092b93-c990-44e3-b43b-a60eb60bb2b0",
+   "source_type": "telegram_exchange",
+   "trust_tier": "untrusted"
+  },
+  {
+   "content_chars": 50,
+   "content_sha256": "42020c5c779f9b206b42bf79f5a031ca8c1a5b158f62d5f5ae8b1a966812dd82",
+   "provenance_source": "introspection",
+   "rendered_chars": 50,
+   "source_id": "5d04fa6b-516a-4240-8423-167e3d9f803b",
+   "source_type": "proactive_opinion",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 765,
+   "content_sha256": "7c5c4e288a389c006b841e123975995c554e770abe574ac4900e78a3b2fd12af",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "56e98854-c187-4266-beea-e993881ea912",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 694,
+   "content_sha256": "0f26e973a1cbecb512eda7a27d3678c92495d85608f89dc317594258711d6e65",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "7b72806c-187d-4a00-b35a-6ad5fee97642",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 572,
+   "content_sha256": "2ffa42e7cc7e60a4870789177fd16d09c36924353c4a068f01ad15e800d6dcc7",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "071b2cb4-ea87-46b7-b8c6-cac76f773402",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 832,
+   "content_sha256": "ea199a1f2310bbae58ebbe69a27c265ce0d6fd95dc088ccb27edd79789f4545a",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "7bdd145b-35a2-4826-ac53-7ac639faaf3d",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 85,
+   "content_sha256": "de1081d576d877fa01c38f4ea5d0b1d8a83b7094268b7ee4c19004fb6b3953f3",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 85,
+   "source_id": "271e6e34-7cd7-4392-9b4c-85e02c5ab501",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 1118,
+   "content_sha256": "bd45ba5798eaecc49272ed813a2eb64191506e6c23b33fe34e70d156d9a32270",
+   "provenance_source": "self_web_claim",
+   "rendered_chars": 300,
+   "source_id": "0621adae-9ea1-46a1-87a9-fa8f3dff51be",
+   "source_type": "telegram_exchange",
+   "trust_tier": "untrusted"
+  },
+  {
+   "content_chars": 814,
+   "content_sha256": "74835bda528412cca488a7672b5abc5e44fca10d8939f696190b48ba13708996",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "bb935d46-7e78-45c0-a66a-71523d5cad4b",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 371,
+   "content_sha256": "1df904ca215c5225eced257c4a85c2763ad28835429c20308a9df71eacd325b3",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "65eabb95-7e2a-43b0-9b18-7b2206912d28",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 82,
+   "content_sha256": "dc3a99b292e3c6ef218b0f0971b8ddeec941766424694c3abbf80982d7b15ef9",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 82,
+   "source_id": "c6e037ae-4f17-439b-b62c-8d6ec44743d1",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 104,
+   "content_sha256": "7fb7bcf3e1e81d2781cd38714dbc25cc6a5e2297f0a0c3bf93cd4f22008619fe",
+   "provenance_source": "self_web_claim",
+   "rendered_chars": 104,
+   "source_id": "9d3df726-281e-407a-abfd-71a48a8418b6",
+   "source_type": "telegram_exchange",
+   "trust_tier": "untrusted"
+  },
+  {
+   "content_chars": 443,
+   "content_sha256": "82883a52199762de0c71c7155fd4340a8593caf0482fded004ffe11d861a55b7",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "b69d8372-f3a0-4592-9376-ddcdc0eacef3",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 282,
+   "content_sha256": "0ab38f3476ba1ba0b7e34a398e9c24f0e3fcc21a51c68053d351ed18cfb3df6c",
+   "provenance_source": "introspection",
+   "rendered_chars": 282,
+   "source_id": "45fe4883-0fe1-41dc-9b91-1fd323f130fb",
+   "source_type": "reasoning",
+   "trust_tier": "self_observed"
+  },
+  {
+   "content_chars": 454,
+   "content_sha256": "3e0dec73d4de9a656934ee31f2d66fb56e5666b506d277ec15ef24108e5cf775",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "a351784f-10a7-4d04-af58-385e596ea9ec",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 571,
+   "content_sha256": "ab5c7fafbbdecb99ab1f4e12a253d2dd68f357f2d090abc82ba918b741a3f1d8",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "d6b3fd69-9be1-455c-b91a-8bc51ea193d7",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 293,
+   "content_sha256": "88e70457594083f40815ef28d54e24c8d99683e8ead9c67f6d0182220d6b7d2a",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 293,
+   "source_id": "8b16d66f-f9e4-497b-a52a-92d10a664d18",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 152,
+   "content_sha256": "6ec70f92454b5672f566669fdcf4445fe813fd52b2a2b607768b6e4fdf18993e",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 152,
+   "source_id": "07e77506-a1eb-40db-8ecd-7294306c47a7",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 131,
+   "content_sha256": "88735345e3ac80c2bf1c0380e0b46bcc7938a51b0218e159ef6fca1c82e5438f",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 131,
+   "source_id": "cf40eb82-80f9-4351-8012-b0c5b0313fdb",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 264,
+   "content_sha256": "de1523e5a82263873f61975bbc1e2560bc7dfdcb672dcc32e0fe3a4a29b1fb8f",
+   "provenance_source": "self_web_claim",
+   "rendered_chars": 264,
+   "source_id": "7387875c-a590-49e6-b79c-74aec8a277b9",
+   "source_type": "telegram_exchange",
+   "trust_tier": "untrusted"
+  },
+  {
+   "content_chars": 124,
+   "content_sha256": "3d1a3ed9c2587ac2ada7a81284d2886623740c99007e0adccd4142917abcd2ac",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 124,
+   "source_id": "3aa1d872-0971-452a-8f16-c1afea7df5ad",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 637,
+   "content_sha256": "8498d8a60324f5f8d25274ee33d2790b1ef12d3a963e0f85a79f63372ab5d65f",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "fc44d30e-cccc-4a50-8831-cf9fa4163458",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 841,
+   "content_sha256": "0e26dfc456daea64bd59c2923db4d7ac7e89342bad7c35ec34aa6a1a44f16e99",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "14c206fb-cf3d-410e-9161-bacfeca691b3",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 530,
+   "content_sha256": "ec565ff9e451993714bdc73049832d9df5448bb75cd4e247ca7e1ff3684a13e1",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "a72bdfcc-c104-4312-a3f4-eb43ab5f642e",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 454,
+   "content_sha256": "b329bf3f52f763ed7504b100ae4db1f2ee457d186b982a998cbe7acaf324917d",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "77ff078b-3367-4c8d-b50d-b6ad88fde6f1",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 1031,
+   "content_sha256": "aa4b0a11dc20896778106f9514f911911853f82233c536d3e003912841a14219",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "5fd695b9-3cb2-4958-8dbf-8baac5799000",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 1207,
+   "content_sha256": "aa7e1e3b60b7cd945481ded54a847195b013710b121ce4641ecd31eafb1edc34",
+   "provenance_source": "user_utterance",
+   "rendered_chars": 300,
+   "source_id": "ccd6e4bd-dc88-48fc-9155-b02c668999b1",
+   "source_type": "telegram_exchange",
+   "trust_tier": "lived"
+  },
+  {
+   "content_chars": 328,
+   "content_sha256": "8cf9461919699334373bdad209b21bd930a81d72ec28fe7977aca6c367fe79cd",
+   "provenance_source": "introspection",
+   "rendered_chars": 300,
+   "source_id": "9a678ac7-a972-458e-8314-e8f8eda179f5",
+   "source_type": "proactive_opinion",
+   "trust_tier": "lived"
+  }
+ ],
+ "output_proposal_chars": 598,
+ "output_proposal_sha256": "bcdfdbdd2b595acd65b30f386cb01f6a712bcf259fe9f9b8965edf95254b8097",
+ "proposal_id": "133",
+ "rendered_input_chars": 9732,
+ "rendered_input_sha256": "f1d930139fa6b0ff58ed8d3634485c50fab77c6e3697e325a8f31e52fc8431ac",
+ "window_requested": 40
+}
