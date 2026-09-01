@@ -77,6 +77,14 @@ class Observation:
     text: str
     timestamp: datetime
     integrity: str = ""
+    # 2026-09-01, Stage-2 proactive characterization. Classification the
+    # archive row already carried; read at window construction from the
+    # metadata that was ALREADY fetched. Purely observational — the
+    # renderer does not consult these, so prompt bytes are unchanged and
+    # selection is untouched.
+    source_type: str = ""
+    provenance_source: str = ""
+    trust_tier: str = ""
 
     def age_phrase(self, now: datetime) -> str:
         delta = now - self.timestamp
@@ -150,6 +158,9 @@ def _rows_from_result(result: Any) -> list[Observation]:
                 text=str(document or ""),
                 timestamp=stamp,
                 integrity=str(metadata.get("integrity") or ""),
+                source_type=str(metadata.get("type") or ""),
+                provenance_source=str(metadata.get("provenance_source") or ""),
+                trust_tier=str(metadata.get("trust_tier") or ""),
             )
         )
     return rows

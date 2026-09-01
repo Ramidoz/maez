@@ -5657,6 +5657,24 @@ class MaezDaemon:
                 )
                 return
             thoughts_text = _render_window(_window)
+            # Stage-2 context aperture. Observational: built FROM the
+            # window that was already selected and the block that was
+            # already rendered, so selection and prompt bytes are
+            # untouched. `{"window_size": N}` could not answer what Maez
+            # was looking at when it decided whether to speak.
+            try:
+                from core.cognition.proactive_context_aperture import (
+                    build as _build_context_aperture,
+                )
+
+                _context_aperture = _build_context_aperture(
+                    window=_window,
+                    rendered_block=thoughts_text,
+                    window_size_requested=window_size,
+                ).to_dict()
+            except Exception:
+                logger.debug("proactive context aperture skipped", exc_info=True)
+                _context_aperture = {"window_size": window_size}
             prompt = (
                 f"Below are {_describe_span(_window)}.\n"
                 f"Each entry is stamped with when it was recorded and how long "
@@ -5724,7 +5742,7 @@ class MaezDaemon:
             ):
                 self._record_speech_transition(
                     candidate_id=opinion_id, cycle=self.cycle_count,
-                    context_aperture={"window_size": window_size},
+                    context_aperture=_context_aperture,
                     draft_text=result, decision="nothing",
                     delivery_state="suppressed",
                     delivery_reason="model_declined_to_speak",
@@ -5815,7 +5833,7 @@ class MaezDaemon:
             if not _survives:
                 self._record_speech_transition(
                     candidate_id=opinion_id, cycle=self.cycle_count,
-                    context_aperture={"window_size": window_size},
+                    context_aperture=_context_aperture,
                     draft_text=_pre_audit, decision="speak",
                     audit_ran=True, audit_outcome=_audit_outcome,
                     post_audit_text=result,
@@ -5851,7 +5869,7 @@ class MaezDaemon:
             # later "remembers saying".
             self._record_speech_transition(
                 candidate_id=opinion_id, cycle=self.cycle_count,
-                context_aperture={"window_size": window_size},
+                context_aperture=_context_aperture,
                 draft_text=_pre_audit, decision="speak",
                 audit_ran=True, audit_outcome=_audit_outcome,
                 post_audit_text=result,
