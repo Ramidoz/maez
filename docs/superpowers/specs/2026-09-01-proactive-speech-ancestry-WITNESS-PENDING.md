@@ -1,4 +1,4 @@
-# Proactive speech ancestry — witness PENDING (pre-registered)
+# Proactive speech ancestry — witness PENDING (attempt 1: DECLINE branch only)
 
 Repairs live: `bf6ff51` (intent record) + `7d15354` (autobiographical
 provenance), activated 2026-09-01 22:59:57 CDT, pid 3662330.
@@ -100,3 +100,55 @@ autobiography   raw memory row                             what Maez can later e
 
 They may point to identical text when nothing was transformed. They must not be
 built so they always pretend to.
+
+
+---
+
+# Attempt 1 — 2026-09-01 04:26 UTC — INCOMPLETE, does not close
+
+First speech-transition record written under the repair:
+
+```
+transition_id   st_485b483d64a235b2
+candidate_id    1da0d7e3a18c45b1     cycle 50
+decision        nothing              delivery  suppressed
+delivery_reason model_declined_to_speak
+draft_text      "NOTHING"            draft_chars 7
+audit_ran       False
+final_text      ""                   final_origin ""
+context         {"window_size": 20}
+```
+
+## What it proves
+
+- the record fires at the **decline** terminal and captures the model's literal
+  output rather than inventing a thought;
+- **no autobiographical speech row was created.** Verified two ways: no
+  `proactive_opinion` row exists in the 23:2x CDT window, and the newest such row
+  in the whole store is still `2026-09-01T03:24:37` — the **pre-repair**
+  fried-rice row. Nothing has been stored by this path since the repair landed.
+
+## Why it cannot close the witness
+
+This is a **fourth branch the pre-registration did not enumerate**: `decision =
+nothing`. Maez never chose to speak, so it is not the SUPPRESSED case, which
+requires a draft that *was* chosen and then failed to survive the audit.
+
+It therefore exercises none of:
+
+- generated → chosen → delivered → remembered chain
+- audit transformation (`audit_ran=False`)
+- memory-row provenance (`delivered_text_origin`, `audit_transformed`)
+- id reconciliation **across both records** — only the transition record exists
+
+**A `decision=speak` event is required.** The watcher is re-armed to wait for
+one specifically, rather than firing on the next decline.
+
+## An incidental finding worth keeping
+
+`cycle` is **not** a stable identifier across daemon restarts. A query for
+`cycle=50` returned three rows from Aug 30–31, all from earlier daemon runs, none
+carrying a `candidate_id`. The repair's `proactive_candidate_id` and
+`speech_transition_id` are unique precisely because they do not rely on `cycle`
+alone — but any future archaeology keying on `cycle` by itself would silently
+mix daemon lifetimes.
