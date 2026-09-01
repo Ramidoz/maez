@@ -5586,6 +5586,15 @@ class MaezDaemon:
         except Exception as e:
             logger.error("Curiosity check-in error: %s", e)
 
+    def _record_speech_transition(self, **kw):
+        """Preserve the speech transition. Never allowed to break a cycle."""
+        try:
+            from core.cognition import speech_transition as _st
+
+            _st.record(_st.build(surface="daemon_proactive", **kw))
+        except Exception:  # pragma: no cover
+            logger.debug("speech transition record skipped", exc_info=True)
+
     def _check_proactive_opinion(self):
         """Every 50 cycles, check if there's something worth telling the owner unprompted.
 
@@ -5713,6 +5722,13 @@ class MaezDaemon:
                 and len(result) > 10
                 and "NOTHING" not in result.upper()
             ):
+                self._record_speech_transition(
+                    candidate_id=opinion_id, cycle=self.cycle_count,
+                    context_aperture={"window_size": window_size},
+                    draft_text=result, decision="nothing",
+                    delivery_state="suppressed",
+                    delivery_reason="model_declined_to_speak",
+                )
                 logger.info(
                     "proactive_opinion id=%s cycle=%s stage=candidate "
                     "origin=model draft_chars=%d decision=nothing sent=false",
@@ -5797,6 +5813,16 @@ class MaezDaemon:
                 )
                 return
             if not _survives:
+                self._record_speech_transition(
+                    candidate_id=opinion_id, cycle=self.cycle_count,
+                    context_aperture={"window_size": window_size},
+                    draft_text=_pre_audit, decision="speak",
+                    audit_ran=True, audit_outcome=_audit_outcome,
+                    post_audit_text=result,
+                    delivery_state="suppressed",
+                    delivery_reason=str(_audit_outcome.get("mode") or "did_not_survive"),
+                )
+            if not _survives:
                 # Record the internal event; say nothing outward.
                 logger.info(
                     "proactive_opinion id=%s cycle=%s stage=send "
@@ -5819,6 +5845,20 @@ class MaezDaemon:
                 len(result),
             )
             logger.info("[OPINION] Unprompted: %s", result[:80])
+            # Research aperture. The DRAFT is preserved here and nowhere
+            # else — never in memory or dialogue history, because Maez did
+            # not say it and a stored draft would become something it
+            # later "remembers saying".
+            self._record_speech_transition(
+                candidate_id=opinion_id, cycle=self.cycle_count,
+                context_aperture={"window_size": window_size},
+                draft_text=_pre_audit, decision="speak",
+                audit_ran=True, audit_outcome=_audit_outcome,
+                post_audit_text=result,
+                delivery_state="delivered",
+                final_text=result,
+                final_origin="model_rewritten" if _rewritten else "model_output",
+            )
 
             # Provenance-tagged storage so later recall can distinguish
             # owner-initiated exchanges from Maez-initiated messages.
