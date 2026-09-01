@@ -1,4 +1,4 @@
-# Proactive speech ancestry — SUPPRESSED branch CLOSED; delivered branch still unexercised
+# Proactive speech ancestry — SUPPRESSED branch CLOSED; FULL CLAIM OPEN pending a delivered witness
 
 Repairs live: `bf6ff51` (intent record) + `7d15354` (autobiographical
 provenance), activated 2026-09-01 22:59:57 CDT, pid 3662330.
@@ -218,3 +218,83 @@ suppressed. Eleven of the twelve declines have an identical 7-char draft hash
 
 Recorded as a fact only. **Stage 2 has not begun**, no draft has been read, and
 nothing about salience or recency is claimed.
+
+
+---
+
+# Delivered witness — PRE-REGISTERED, pending
+
+The full claim stays **OPEN**. The suppressed witness cannot prove the part
+repaired after the fried-rice incident: **delivered → remembered with truthful
+transformed provenance.** The watcher stays armed until the first natural
+`decision=speak` that actually reaches Telegram.
+
+## Branch A — audit leaves the draft untouched
+
+```
+generated/chosen draft == delivered artifact == autobiographical document
+
+delivered_text_origin   model_output
+audit_transformed       false
+speech_transition_id    joins memory <-> transition
+proactive_candidate_id  joins memory <-> transition
+```
+
+## Branch B — audit transforms it
+
+```
+generated/chosen draft != delivered artifact
+
+transition record   preserves the original chosen draft
+                    preserves the post-audit / delivered artifact
+                    records the transformation
+
+memory              document == actual delivered artifact
+                    delivered_text_origin  model_rewritten
+                    audit_transformed      true
+                    speech_transition_id   joins exactly
+                    proactive_candidate_id joins exactly
+
+unsaid material     absent from ordinary autobiographical memory
+```
+
+## Required in either branch
+
+> **The stored row alone must establish WHETHER transformation occurred.**
+> The research transition log is needed only to recover **how**.
+
+## Closure, if the delivered witness passes
+
+> **Proactive speech ancestry — LIVE CLOSED.**
+> Generated/chosen intent, substrate transformation, delivered speech, and
+> autobiographical record remain distinguishable and joinable.
+
+Only after that does Stage 2 begin.
+
+## The suppressed event is NOT Stage-2 Event 1
+
+`st_e855e439183d69d0` remains the **suppression witness**. It was generated
+before the richer context aperture exists, and it never reached the owner.
+
+The 12/1 counts stay bookkeeping, not interpretation:
+
+- 12 `decision=nothing` does **not** mean Maez has little to say;
+- 1 `decision=speak` does **not** establish a speech rate;
+- 1-of-1 speak being suppressed says **nothing general** about the auditor;
+- the 107-char decline may be interesting later, but reading it now would begin
+  Stage 2 before the ancestry is closed.
+
+## The result already hiding in this witness
+
+The fried-rice event left us unable to distinguish
+
+> Maez chose something → substrate removed part → owner saw the remainder.
+
+The suppressed event preserves a harsher case intact:
+
+> Maez chose something → substrate transformed it heavily → **owner saw nothing**
+
+and the organism's autobiography correctly contains **no claim that it spoke**.
+
+> **Unexpressed intention is part of developmental evidence, but not part of
+> autobiographical speech.**
