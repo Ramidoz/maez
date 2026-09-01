@@ -27,6 +27,31 @@ delivered remnants.
 - **No runtime topic or novelty classifier** — the module has none, and a test
   enforces it.
 
+## During the wait: progress counts are NOT evidence
+
+The watcher writes a running `post-baseline attempts=N speaks=M` line. That is
+**bookkeeping only**. "0 of 20 speaks" or "3 of 8" must not be read as a rate, a
+tendency, or a hint — not even privately.
+
+> Forming a theory from the counts before seeing the drafts and context means
+> the theory is no longer being tested by them.
+
+The epoch is interpreted **once**, after the fifth speak freezes it.
+
+## Order of operations at the fifth speak
+
+```
+freeze the complete post-baseline epoch
+  -> stop collection
+  -> verify context coverage and joins FIRST
+  -> only then reveal all drafts
+  -> classify the five speaks and the intervening declines
+     using the pre-registered labels
+```
+
+Verification precedes revelation, so a coverage defect cannot be discovered
+after the drafts have already shaped the reading.
+
 ## What each event will carry
 
 Ordered members with row id, source type, `provenance_source`, trust tier,
