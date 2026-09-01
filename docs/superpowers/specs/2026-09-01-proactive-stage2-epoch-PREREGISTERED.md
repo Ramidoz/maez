@@ -27,6 +27,38 @@ delivered remnants.
 - **No runtime topic or novelty classifier** — the module has none, and a test
   enforces it.
 
+## Runtime interruption — 2026-09-01 18:44, NOT a new epoch
+
+The host rebooted. Verified post-reboot before anything resumed:
+
+| check | result |
+|---|---|
+| `maez.service` | active, pid 3363, started 18:44:26 CDT |
+| inference servers | 8080 and 8081 both `{"status":"ok"}` |
+| resident brain | `Runtime brain confirmed: qwen36-27b via llama.cpp (8080)` — **byte-identical to the pre-reboot line of 2026-08-31 17:35:39** |
+| formation | `False` |
+| C0 aperture | `True` |
+| Stage-2 instrumentation | `True` |
+| Attempt-2 repair loaded | `ed750ab` is an ancestor of HEAD `c37e0ee`, tree clean, `project_span` present |
+| ledger | **0 bytes** |
+| dreams | `applied 11 / rejected 24` unchanged; pending 97 → 99 by natural growth only |
+
+**The baseline stays at 35.** The instrumentation and configuration came back
+byte-equivalent with the same Stage-2 code loaded, so this is a runtime
+interruption *inside* the same epoch, not a new one. Pre-reboot post-baseline
+events are counted once and not re-counted. Post-baseline rows were confirmed to
+carry the full aperture (20 members, `coverage_complete=true`).
+
+> **A runtime interruption is not an experimental boundary when the anatomy that
+> came back is the same anatomy that left.**
+
+One label discrepancy, recorded and **pre-existing, not a reboot artifact**: the
+server on 8080 reports `qwen38-27b` and loads `Qwen3.8-27B-UD-Q4_K_XL.gguf`,
+`config/.env` says `qwen36-35b-sft`, and the daemon logs `qwen36-27b`. All three
+names predate the reboot and are unchanged by it. It matters only because
+receipts elsewhere record `nominator_identity: qwen36-27b`, so a later reader
+should not assume that string names the file on disk.
+
 ## During the wait: progress counts are NOT evidence
 
 The watcher writes a running `post-baseline attempts=N speaks=M` line. That is
