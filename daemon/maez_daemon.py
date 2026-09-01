@@ -8885,6 +8885,13 @@ class MaezDaemon:
         # same artifact, which is the ordinary case.
         _history_reply_override = None
         _support_authorship = {}
+        # How the delivered artifact was produced from the marked one.
+        # Needed to project gate-frame spans into the delivered frame.
+        _render_transform = None
+        # sha256 of the bytes actually written as the autobiographical
+        # artifact, hashed where the payload is chosen — never inferred
+        # from the delivered text.
+        _history_stored_hash = ""
         _budget_initial = None
         _capacity_overflow = False
         _budget_reason = "not_measured"
@@ -10285,7 +10292,11 @@ class MaezDaemon:
                     )
                 except Exception:
                     pass
-                reply = render_natural(
+                from core.routing.attribution_render import (
+                    render_natural_with_transform as _render_with_transform,
+                )
+
+                reply, _render_transform = _render_with_transform(
                     reply,
                     web_evidence_present=bool(_turn_ev.get("web_present")),
                 )
@@ -10450,6 +10461,9 @@ class MaezDaemon:
         # the pre-gate utterance instead. The delivered composite is not
         # lost — it stays in the turn trace with segment provenance.
         _stored_reply = _history_reply_override or reply
+        _history_stored_hash = _trace_hash_text(
+            f"the owner ({source}): {text}\nMaez: {_stored_reply}"
+        )
         _specs = decide_turn_storage(
             source=source,
             text=text,
@@ -10689,17 +10703,56 @@ class MaezDaemon:
             if _support_authorship.get("changed_output"):
                 # Segment provenance for the delivered artifact: which
                 # spans Maez wrote and which the substrate did.
+                # Attempt 1 recorded gate offsets beside the DELIVERED
+                # text; they index the MARKED text and did not slice.
+                # Both frames are now explicit, and the delivered-frame
+                # offsets are PROJECTED through the renderer's own
+                # reported edits — never re-derived by searching for the
+                # literal, which repeats and would be ambiguous.
+                _spans = list(_support_authorship.get("interventions") or [])
+                _delivered_spans = []
+                try:
+                    from core.routing.attribution_render import project_span
+
+                    for _sp in _spans:
+                        _proj = project_span(
+                            _render_transform, _sp["span_start"], _sp["span_end"]
+                        )
+                        _delivered_spans.append({
+                            "span_start": None if _proj is None else _proj[0],
+                            "span_end": None if _proj is None else _proj[1],
+                            "projectable": _proj is not None,
+                            "verdict": _sp.get("verdict"),
+                            "reason": _sp.get("reason"),
+                        })
+                except Exception:
+                    logger.debug("span projection skipped", exc_info=True)
                 _trace.support_gate_intervention = {
                     "raw_sha256": _support_authorship.get("raw_sha256"),
                     "final_sha256": _support_authorship.get("final_sha256"),
                     "changed_output": True,
                     "intervention_count": _support_authorship.get("intervention_count"),
-                    "substrate_spans": _support_authorship.get("interventions"),
+                    # frame=support_gate_marked: offsets into the artifact
+                    # whose hash is `gate_frame_sha256`.
+                    "gate_frame": "support_gate_marked",
+                    "gate_frame_sha256": _support_authorship.get("final_sha256"),
+                    "substrate_spans": _spans,
+                    # frame=delivered: offsets into the owner-visible
+                    # artifact whose hash is `delivered_frame_sha256`.
+                    "delivered_frame": "delivered",
+                    "delivered_frame_sha256": getattr(
+                        _render_transform, "output_sha256", ""),
+                    "renderer_input_sha256": getattr(
+                        _render_transform, "input_sha256", ""),
+                    "renderer_applied": bool(
+                        getattr(_render_transform, "applied", False)),
+                    "delivered_spans": _delivered_spans,
                     "delivered_text_origin": _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
                     "history_stored_raw_utterance": bool(_history_reply_override),
                 }
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
+            _trace.history_stored_text_hash = _history_stored_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)
             _trace.terminal_state = "errored" if reply.startswith("Error: ") else "replied"
             default_writer().write(_trace)

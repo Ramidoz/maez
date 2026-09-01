@@ -13,10 +13,17 @@ Honesty contract for the schema itself:
 
 - ``audit.changed_output`` is a literal pre/post comparison hash, not a
   guess. The daemon stamps it from the actual two strings.
-- ``stored_text_hash`` / ``sent_text_hash`` / ``final_text_hash`` are
-  three separate fields so the audit-before-store invariant
-  (``stored == sent == final_after_audit``) is *inspectable*. Equal
-  hashes confirm the invariant held; unequal hashes are a real signal.
+- ``sent_text_hash`` / ``final_text_hash`` / ``history_stored_text_hash``
+  each hash a NAMED artifact. **Equality is not the invariant.** The
+  invariant is that each named hash describes the bytes its name claims
+  to describe. On an ordinary turn all three agree; on a
+  support-gate-transformed turn the owner saw a co-authored composite
+  while history kept Maez's own pre-gate words, so they legitimately
+  differ and `support_gate_intervention` says why.
+  ``stored_text_hash`` predates this distinction, was stamped from the
+  delivered text, and is ambiguous across a turn's multiple storage
+  destinations. It is retained and deprecated, never redefined, so
+  historical traces keep meaning what they meant.
 - ``tool_calls`` is an empty list when no tools ran, NOT ``None``. The
   empty list is the truthful representation of "synthesis-only turn".
 - ``terminal_state`` is set explicitly: ``"replied"``, ``"errored"``,
@@ -212,7 +219,19 @@ class Trace:
     final_text_excerpt: str = ""
     final_text_hash: str = ""
     sent_text_hash: str = ""
+    # AMBIGUOUS — retained, deprecated, never redefined. Historically the
+    # daemon stamped this from the delivered text, and a turn can write
+    # more than one storage record (the web-grounded split), so "the
+    # stored bytes" was never a single artifact. Do NOT read it as the
+    # autobiographical payload; read `history_stored_text_hash`.
     stored_text_hash: str = ""
+    # 2026-09-01. sha256 of the bytes actually written as the
+    # assistant-history / autobiographical artifact, hashed where that
+    # payload is chosen rather than inferred from the delivered text.
+    # On a support-gate-transformed turn this LEGITIMATELY differs from
+    # `sent_text_hash`: the owner saw a co-authored composite while
+    # history kept Maez's own pre-gate words.
+    history_stored_text_hash: str = ""
     # 2026-08-31. The excerpt used to be a bare `reply[:500]` slice of
     # replies running 2,500-5,600 characters, with nothing saying a slice
     # had been taken. Grading what Maez concluded required screenshots on

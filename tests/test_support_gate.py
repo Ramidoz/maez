@@ -335,7 +335,10 @@ class DaemonSupportGateSourceTests(unittest.TestCase):
         src = Path("daemon/maez_daemon.py").read_text()
         guard_idx = src.find("reply = self._trf_apply_fragment_guard(")
         receipt_idx = src.find("retain_receipt(", guard_idx)
-        render_idx = src.find("reply = render_natural(", guard_idx)
+        # 2026-09-01: the render seam now calls the transform-reporting
+        # wrapper so gate spans can be projected into the delivered frame.
+        # Same seam, same position — only the wrapper's name changed.
+        render_idx = src.find("reply, _render_transform = _render_with_transform(", guard_idx)
         scope_call_idx = src.find("_run_support_scope(", guard_idx)
 
         # the helper body still reads both flags independently and dispatches both observers

@@ -24,7 +24,9 @@ class DrainOrderTests(unittest.TestCase):
         drain = _DAEMON_SRC[_DAEMON_SRC.index("pop_turn_evidence") :]
         retain = drain.index("retain_receipt")
         observe = drain.index("observe_marked_draft")
-        render = drain.index("render_natural(")
+        # the render seam is the transform-reporting wrapper as of
+        # 2026-09-01; ordering relative to retain/observe is unchanged
+        render = drain.index("_render_with_transform(")
         self.assertLess(retain, observe)
         self.assertLess(observe, render)
 
