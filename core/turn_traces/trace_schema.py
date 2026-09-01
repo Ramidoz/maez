@@ -179,6 +179,12 @@ class Trace:
     # digests only; candidate text is structurally absent. Empty when the
     # pass did not run, which is not evidence the aperture was empty.
     recovery_aperture_receipt: dict[str, Any] = field(default_factory=dict)
+    # 2026-09-01. Present only when the support gate wrote substrate-
+    # authored spans into a reply Maez had already finished. Carries the
+    # raw and final hashes and the exact spans, so the delivered artifact
+    # can be decomposed into model-authored and substrate-authored
+    # segments. Absent on ordinary turns, so its absence is not a claim.
+    support_gate_intervention: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

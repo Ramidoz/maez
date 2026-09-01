@@ -199,6 +199,7 @@ M1_ALLOWED_PROMOTION_SOURCES = frozenset({"telegram_surface", "telegram_text"})
 
 from core.cognition.delivered_origin import (
     ORIGIN_MODEL_OUTPUT as _DELIVERED_MODEL_OUTPUT,
+    ORIGIN_MODEL_OUTPUT_WITH_SUBSTRATE_SUPPORT as _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
     ORIGIN_SUBSTRATE_CANNED_REPLY as _DELIVERED_CANNED_REPLY,
     ORIGIN_SUBSTRATE_ERROR_FALLBACK as _DELIVERED_SUBSTRATE_FALLBACK,
     ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _DELIVERED_GUARD_REPLACEMENT,
@@ -8815,6 +8816,11 @@ class MaezDaemon:
         # authorship-unknown delivery event — a visible failure rather
         # than silent autobiography.
         _delivered_text_origin = _DELIVERED_UNKNOWN
+        # Set only when the support gate co-authored the delivered text.
+        # None means the stored utterance and the delivered text are the
+        # same artifact, which is the ordinary case.
+        _history_reply_override = None
+        _support_authorship = {}
         _budget_initial = None
         _capacity_overflow = False
         _budget_reason = "not_measured"
@@ -9935,6 +9941,34 @@ class MaezDaemon:
                     shadow_id=uuid.uuid4().hex,
                     ts=int(time.time()),
                 )
+                # 2026-09-01 authorship seam (proven live on
+                # 521ea6ce1184d5842403a0c6). When the support gate writes
+                # caveat sentences into a finished reply, the delivered
+                # artifact is co-authored. Two consequences, kept apart:
+                #
+                #   DELIVERY seam  — the owner saw the composite, so the
+                #     composite is what was delivered, with a truthful
+                #     origin and segment detail in the trace.
+                #   AUTOBIOGRAPHY seam — Maez's history must keep Maez's
+                #     own words. A substrate sentence stored as Maez
+                #     speech is a false memory the next turn can imitate.
+                _support_authorship = (_gate_receipt or {}).get("authorship") or {}
+                if _support_authorship.get("changed_output"):
+                    _delivered_text_origin = _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT
+                    _history_reply_override = str(
+                        _support_authorship.get("raw_text") or ""
+                    ) or None
+                    logger.info(
+                        "support_gate_authorship surface=%s interventions=%d "
+                        "raw_sha256=%s final_sha256=%s delivered_origin=%s "
+                        "history_keeps_raw=%s",
+                        source,
+                        int(_support_authorship.get("intervention_count") or 0),
+                        str(_support_authorship.get("raw_sha256") or "")[:16],
+                        str(_support_authorship.get("final_sha256") or "")[:16],
+                        _delivered_text_origin,
+                        bool(_history_reply_override),
+                    )
                 # Shadow sense shares this post-audit block with _run_support_scope; the
                 # coupling is incidental — any trusted-memory↔fresh turn populates the
                 # support evidence map, so no in-scope turn is dropped.
@@ -10346,13 +10380,23 @@ class MaezDaemon:
         _web_grounded = bool(
             WEB_GROUNDED_LABELS & set(_evidence_state.marker_labels)
         )
+        # AUTOBIOGRAPHY seam. `reply` is what the owner saw; when the
+        # support gate co-authored it, the substrate's caveat sentences
+        # are NOT Maez's speech and must not be replayed as such. Store
+        # the pre-gate utterance instead. The delivered composite is not
+        # lost — it stays in the turn trace with segment provenance.
+        _stored_reply = _history_reply_override or reply
         _specs = decide_turn_storage(
             source=source,
             text=text,
-            reply=reply,
+            reply=_stored_reply,
             web_grounded=_web_grounded,
             hygiene_enabled=_self_claim_hygiene,
-            delivered_text_origin=_delivered_text_origin,
+            delivered_text_origin=(
+                _DELIVERED_MODEL_OUTPUT
+                if _history_reply_override
+                else _delivered_text_origin
+            ),
         )
         _m1_raw_memory_id = None
         _reply_memory_id = None
@@ -10578,6 +10622,18 @@ class MaezDaemon:
                     ]
             except Exception as _pdr_exc:
                 logger.debug("prompt delivery receipts not recorded: %s", _pdr_exc)
+            if _support_authorship.get("changed_output"):
+                # Segment provenance for the delivered artifact: which
+                # spans Maez wrote and which the substrate did.
+                _trace.support_gate_intervention = {
+                    "raw_sha256": _support_authorship.get("raw_sha256"),
+                    "final_sha256": _support_authorship.get("final_sha256"),
+                    "changed_output": True,
+                    "intervention_count": _support_authorship.get("intervention_count"),
+                    "substrate_spans": _support_authorship.get("interventions"),
+                    "delivered_text_origin": _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
+                    "history_stored_raw_utterance": bool(_history_reply_override),
+                }
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)

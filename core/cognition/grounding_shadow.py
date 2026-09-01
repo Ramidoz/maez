@@ -251,11 +251,38 @@ def _uncited_all_evidence_diagnostic(sentence, evidence_map, verifier, timeout_s
     }
 
 
+@dataclass(frozen=True)
+class SupportGateIntervention:
+    """One span the SUBSTRATE wrote into a draft Maez had already finished.
+
+    Recorded with exact offsets into the final text so the delivered
+    artifact can be decomposed into model-authored and substrate-authored
+    segments. Without this, a caveat is indistinguishable from Maez's own
+    sentence the moment the text is stored.
+    """
+
+    span_start: int
+    span_end: int
+    inserted_text: str
+    reason: str
+    verdict: str
+    cited_evidence_ids: tuple
+
+
 @dataclass
 class GateOutcome:
     gated_marked_draft: str
     gate_receipt: dict
     support_row: dict
+    # 2026-09-01. The gate used to hand back only the mutated string, so
+    # every downstream seam had to guess whether anything had been
+    # written. It now reports its own intervention.
+    raw_text: str = ""
+    raw_sha256: str = ""
+    final_text: str = ""
+    final_sha256: str = ""
+    changed_output: bool = False
+    interventions: tuple = ()
 
 
 def _caveat_for(rec: dict) -> str | None:
@@ -283,11 +310,14 @@ def apply_support_gate(
     """Synchronously caveat unsupported cited claims in a marked draft."""
     sentences = split_sentences(marked_draft)
     started = time.monotonic()
-    parts: list[str] = []
+    # (text, is_substrate_authored, rec). The flag travels with the part
+    # so authorship survives the join instead of being re-derived from
+    # string matching afterwards.
+    parts: list[tuple] = []
     recs: list[dict] = []
     budget_hit = False
     for sentence in sentences:
-        parts.append(sentence)
+        parts.append((sentence, False, None))
         if budget_hit or (time.monotonic() - started) >= budget_s:
             budget_hit = True
             labels = _cited_labels(sentence)
@@ -304,7 +334,7 @@ def apply_support_gate(
                 recs.append(rec)
                 caveat = _caveat_for(rec)
                 if caveat:
-                    parts.append(caveat)
+                    parts.append((caveat, True, rec))
             continue
         rec = classify_sentence(
             sentence,
@@ -315,8 +345,23 @@ def apply_support_gate(
         recs.append(rec)
         caveat = _caveat_for(rec)
         if caveat:
-            parts.append(caveat)
-    gated = " ".join(part for part in parts if part)
+            parts.append((caveat, True, rec))
+    kept = [(t, sub, rec) for (t, sub, rec) in parts if t]
+    gated = " ".join(t for (t, _sub, _rec) in kept)
+    # Exact offsets of every substrate-authored span in `gated`.
+    interventions: list[SupportGateIntervention] = []
+    _offset = 0
+    for _text, _is_sub, _rec in kept:
+        if _is_sub:
+            interventions.append(SupportGateIntervention(
+                span_start=_offset,
+                span_end=_offset + len(_text),
+                inserted_text=_text,
+                reason=str((_rec or {}).get("mode") or ""),
+                verdict=str((_rec or {}).get("verdict") or ""),
+                cited_evidence_ids=tuple((_rec or {}).get("cited_evidence_ids") or ()),
+            ))
+        _offset += len(_text) + 1  # the join inserts one space
     status = "ok"
     if budget_hit:
         status = "budget_exceeded"
@@ -359,10 +404,18 @@ def apply_support_gate(
         "verifier": _verifier_name(verifier),
         "latency_ms": round(sum(rec.get("latency_s") or 0.0 for rec in recs) * 1000, 1),
     }
+    _raw = marked_draft or ""
     return GateOutcome(
         gated_marked_draft=gated,
         gate_receipt=gate_receipt,
         support_row=support_row,
+        raw_text=_raw,
+        raw_sha256=hashlib.sha256(_raw.encode("utf-8")).hexdigest(),
+        final_text=gated,
+        final_sha256=hashlib.sha256(gated.encode("utf-8")).hexdigest(),
+        # Authorship, not string diffing: the gate knows whether it wrote.
+        changed_output=bool(interventions),
+        interventions=tuple(interventions),
     )
 
 
@@ -416,6 +469,23 @@ def observe_focused_support_gate(
             boot_id=boot_id,
         )
         receipt = outcome.gate_receipt
+        # 2026-09-01 authorship seam. The gate reports what IT wrote, so
+        # no downstream stage has to infer authorship by diffing strings.
+        # Carried on the receipt to keep every existing caller's
+        # signature intact.
+        from dataclasses import asdict as _asdict
+
+        receipt["authorship"] = {
+            "raw_sha256": outcome.raw_sha256,
+            "final_sha256": outcome.final_sha256,
+            "changed_output": outcome.changed_output,
+            "intervention_count": len(outcome.interventions),
+            "interventions": [_asdict(i) for i in outcome.interventions],
+            # The pre-gate text, so the autobiographical record can keep
+            # Maez's own words instead of the composite the substrate
+            # helped write.
+            "raw_text": outcome.raw_text,
+        }
         row_written = emit_support_row(outcome.support_row)
         logger.info(
             "support_gate_applied surface=%s cited=%s caveated_unsupported=%s "

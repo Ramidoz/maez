@@ -56,6 +56,16 @@ ORIGIN_SUBSTRATE_GUARD_REPLACEMENT = "substrate_guard_replacement"
 ORIGIN_UNKNOWN = "unknown"
 
 ORIGIN_SUBSTRATE_CANNED_REPLY = "substrate_canned_reply"
+# 2026-09-01. A COMPOSITE: Maez wrote the reply, and the support gate
+# then appended substrate-authored caveat sentences to it. Deliberately
+# NOT a member of SUBSTRATE_ORIGINS — Maez's own words are still Maez's,
+# and marking the whole artifact non-Maez would commit the inverse error
+# this module warns about (stripping authorship FROM Maez). It exists so
+# that "purely model_output" stops being claimed for a text the substrate
+# co-wrote; segment-level detail lives in the turn trace.
+ORIGIN_MODEL_OUTPUT_WITH_SUBSTRATE_SUPPORT = (
+    "model_output_with_substrate_support_intervention"
+)
 # 2026-08-31. A text-only stage emitted an executable control envelope.
 # Distinct from a generic guard replacement so the violation stays
 # legible in the trace instead of being filed as ordinary screening.
