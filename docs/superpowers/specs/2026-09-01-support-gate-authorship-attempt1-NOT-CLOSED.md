@@ -86,3 +86,26 @@ No fix applied. The witness stands frozen at
 This is **not** one of the proactive-mouth samples. Proactive speech ancestry
 remains pending its own separate witness, C0 still delivers nothing, formation
 stays off, and no C1 design has begun.
+
+---
+
+## Attempt 2 instrumentation landed — `ed750ab`, activated 2026-09-01
+
+Both Attempt-1 defects repaired observationally. Attempt 1 stays frozen as:
+
+> **Support-gate authorship Attempt 1 — AUTOBIOGRAPHICAL CONTAINMENT PASSED;
+> LIVE CLOSURE INVALIDATED BY FALSE COORDINATE AND STORAGE-HASH TELEMETRY.**
+
+Not regraded.
+
+## OPEN, and deliberately not answered by this patch
+
+The autobiographical artifact retains model-produced `[E#]` markers that
+`render_natural` removes before the owner sees the utterance. Row 44298 stores
+`"…familiar richness that wraps around you [E2]."` — Maez's own words, including
+a control marker the owner never saw.
+
+**Whether those markers belong in Maez's remembered speech is a real
+representational question**, separate from the two false telemetry claims fixed
+here. It is recorded, not resolved: this instrumentation patch must not answer it
+accidentally, and no rendering or history policy changed.
