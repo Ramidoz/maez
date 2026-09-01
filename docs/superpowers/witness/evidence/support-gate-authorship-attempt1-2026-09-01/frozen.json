@@ -1,0 +1,88 @@
+{
+ "trace_id": "c1d028b852647cfcf8f7f550",
+ "created_at": "2026-09-01T04:04:36+00:00",
+ "surface": "telegram_surface",
+ "terminal_state": "replied",
+ "error": "",
+ "latency_ms": 21557,
+ "delivered_text_origin": "model_output_with_substrate_support_intervention",
+ "final_text_total_chars": 1412,
+ "final_text_hash": "02ac4ce4dd40b5be",
+ "sent_text_hash": "02ac4ce4dd40b5be",
+ "stored_text_hash": "02ac4ce4dd40b5be",
+ "support_gate_intervention": {
+  "raw_sha256": "de775b8dc4918a72ad7e8ae0890d216e63205f533dec9b310de908408ada1b38",
+  "final_sha256": "c638849f9bda2797e648abfa8577c3cf002160c62857a4fffebfeeea75fa6e7c",
+  "changed_output": true,
+  "intervention_count": 7,
+  "substrate_spans": [
+   {
+    "span_start": 91,
+    "span_end": 139,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E2"
+    ]
+   },
+   {
+    "span_start": 255,
+    "span_end": 303,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E3"
+    ]
+   },
+   {
+    "span_start": 449,
+    "span_end": 497,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E2"
+    ]
+   },
+   {
+    "span_start": 705,
+    "span_end": 753,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E1"
+    ]
+   },
+   {
+    "span_start": 912,
+    "span_end": 960,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E3",
+     "E2"
+    ]
+   },
+   {
+    "span_start": 1348,
+    "span_end": 1396,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E3"
+    ]
+   },
+   {
+    "span_start": 1404,
+    "span_end": 1452,
+    "reason": "cited_support",
+    "verdict": "UNSUPPORTED",
+    "cited_evidence_ids": [
+     "E1"
+    ]
+   }
+  ],
+  "delivered_text_origin": "model_output_with_substrate_support_intervention",
+  "history_stored_raw_utterance": true
+ },
+ "_note": "spans recorded without inserted_text; the literal is a substrate constant"
+}
