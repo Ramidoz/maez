@@ -83,11 +83,22 @@ def _split_sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text or "") if s.strip()]
 
 
+def transition_id_for(candidate_id: str, cycle: int) -> str:
+    """Stable join between the research record and the memory row.
+
+    Derived from facts both sides already hold at their own moment, so
+    neither has to carry state for the other.
+    """
+    return "st_" + sha256_hex(f"{candidate_id}|{int(cycle or 0)}")[:16]
+
+
 @dataclass(frozen=True)
 class SpeechTransition:
     candidate_id: str
     cycle: int
     surface: str
+    # Stable join to the durable memory row written for this utterance.
+    transition_id: str = ""
     # What the autonomous pass was looking at when it formed the thought.
     context_aperture: dict = field(default_factory=dict)
 
@@ -148,6 +159,7 @@ def build(
         after = set(_split_sentences(post_audit_text))
         omitted = tuple(s for s in _split_sentences(draft_text) if s not in after)
     return SpeechTransition(
+        transition_id=transition_id_for(str(candidate_id or ""), cycle),
         candidate_id=str(candidate_id or ""),
         cycle=int(cycle or 0),
         surface=str(surface or ""),

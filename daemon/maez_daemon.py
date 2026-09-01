@@ -5870,6 +5870,22 @@ class MaezDaemon:
             # introspection/lived because this is Maez's own
             # audited self-emitted text.
             try:
+                # 2026-09-01 authorship repair. The delivered remnant IS
+                # Maez's mouth and belongs in lived history — but history
+                # must retain that it was a TRANSFORMED SUBSET of what
+                # Maez chose to express. Before this, the row carried no
+                # origin at all and read as something Maez said whole.
+                #
+                # The row alone must establish THAT a transformation
+                # occurred; the research log is only needed to recover
+                # HOW. The 188-char draft stays out of memory — it was
+                # not spoken.
+                from core.cognition.delivered_origin import (
+                    ORIGIN_MODEL_OUTPUT as _O_MODEL,
+                    ORIGIN_MODEL_REWRITTEN as _O_REWRITTEN,
+                )
+                from core.cognition.speech_transition import transition_id_for
+
                 self.memory.store(
                     result,
                     cycle=self.cycle_count,
@@ -5878,6 +5894,14 @@ class MaezDaemon:
                         "surface": "daemon_proactive",
                         "source_window_count": window_size,
                         "sent_to_owner": True,
+                        "delivered_text_origin": (
+                            _O_REWRITTEN if _rewritten else _O_MODEL
+                        ),
+                        "audit_transformed": bool(_rewritten),
+                        "proactive_candidate_id": str(opinion_id),
+                        "speech_transition_id": transition_id_for(
+                            str(opinion_id), self.cycle_count
+                        ),
                     },
                     provenance_source="introspection",
                     trust_tier="lived",

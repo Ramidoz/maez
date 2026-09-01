@@ -55,6 +55,15 @@ ORIGIN_SUBSTRATE_ERROR_FALLBACK = "substrate_error_fallback"
 ORIGIN_SUBSTRATE_GUARD_REPLACEMENT = "substrate_guard_replacement"
 ORIGIN_UNKNOWN = "unknown"
 
+# 2026-09-01. Maez wrote it, and the self-claim audit then transformed it
+# — typically by omitting a flagged sentence. The words that remain ARE
+# Maez's, so this is deliberately NOT a member of SUBSTRATE_ORIGINS: the
+# delivered remnant is a legitimate part of lived history. What it must
+# carry is the fact that it is a TRANSFORMED SUBSET of what Maez chose to
+# express. Matches the literal the proactive send path has always logged,
+# rather than introducing a second vocabulary for the same fact.
+ORIGIN_MODEL_REWRITTEN = "model_rewritten"
+
 ORIGIN_SUBSTRATE_CANNED_REPLY = "substrate_canned_reply"
 # 2026-09-01. A COMPOSITE: Maez wrote the reply, and the support gate
 # then appended substrate-authored caveat sentences to it. Deliberately
