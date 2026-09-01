@@ -1,4 +1,4 @@
-# Proactive speech ancestry — witness PENDING (attempt 1: DECLINE branch only)
+# Proactive speech ancestry — SUPPRESSED branch CLOSED; delivered branch still unexercised
 
 Repairs live: `bf6ff51` (intent record) + `7d15354` (autobiographical
 provenance), activated 2026-09-01 22:59:57 CDT, pid 3662330.
@@ -152,3 +152,69 @@ carrying a `candidate_id`. The repair's `proactive_candidate_id` and
 `speech_transition_id` are unique precisely because they do not rely on `cycle`
 alone — but any future archaeology keying on `cycle` by itself would silently
 mix daemon lifetimes.
+
+
+---
+
+# Attempt 2 — 2026-09-01 — SUPPRESSED branch PASSES
+
+Thirteen transition records now exist. The last is the first
+`decision=speak` event under the repair:
+
+```
+transition_id   st_e855e439183d69d0
+candidate_id    caf55e9d9ae544bd     cycle 650
+decision        speak
+audit_ran       True   mode=shortcircuit  rewritten=True  flags=1
+draft           199 chars   sha 884bfee0…
+post-audit       34 chars   sha 8da541f5…   omitted sentences: 1
+delivery        suppressed   reason=shortcircuit   final_text ""
+```
+
+This is the **SUPPRESSED** case as pre-registered. Graded without reading the
+draft — content is Stage 2, and this witness is provenance only.
+
+| pre-registered condition | verdict |
+|---|---|
+| generated/chosen intent exists in the research transition record | **PASS** — 199-char draft present, `draft_sha256` verified against the text, `decision=speak` recorded |
+| delivery says suppressed | **PASS** — `delivery_state=suppressed`, `reason=shortcircuit`, `final_text` empty |
+| **no autobiographical speech row exists** | **PASS** — 0 rows for candidate `caf55e9d9ae544bd`; **0 proactive rows stored at all since the repair landed**; the newest such row in the store is still `2026-09-01T03:24:37`, the pre-repair fried-rice row |
+
+Transformation was additionally recorded although this branch does not require
+it: 199 → 34 chars, one derived omitted sentence, `post_audit_sha256` verified,
+draft and post-audit hashes distinct.
+
+**The thing that was destroyed on the fried-rice event is now preserved.** Maez
+chose to say 199 characters, the audit reduced it to 34, and none of it was
+spoken — and all three of those facts survive as separate, hash-verified records
+instead of vanishing.
+
+## What this does NOT close
+
+The pre-registered closure sentence names four things: *generated/chosen intent,
+substrate transformation, delivered speech, and autobiographical record*. This
+witness exercises three. **`delivered speech` is not among them** — nothing was
+delivered, so the delivered → remembered arc has still never run live:
+
+- `delivered_text_origin` / `audit_transformed` on a memory row: unexercised
+- `speech_transition_id` join from a stored row: **0 rows carry it anywhere**
+- `model_rewritten` vs `model_output` on a real delivery: unexercised
+
+So the honest close is narrower than the pre-registered sentence:
+
+> **Proactive speech ancestry, SUPPRESSED branch — LIVE CLOSED.**
+> A chosen-but-unspoken draft is preserved with its transformation, and creates
+> no autobiographical speech row.
+
+Whether that is sufficient to close the whole ancestry claim, or whether a
+delivered event is required first, is the owner's call. The watcher stays armed
+for a `decision=speak` that reaches delivery.
+
+## A bare count, interpretation deferred
+
+Of 13 candidates: **12 `decision=nothing`, 1 `decision=speak`**, and that one was
+suppressed. Eleven of the twelve declines have an identical 7-char draft hash
+(`46ea8ad0…`, the literal `NOTHING`); one declined with a 107-char draft.
+
+Recorded as a fact only. **Stage 2 has not begun**, no draft has been read, and
+nothing about salience or recency is claimed.
