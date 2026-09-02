@@ -214,6 +214,12 @@ class Trace:
     # returned before ``handle_message`` and the turn — including the
     # owner's own utterance — was written nowhere at all.
     s4_intercept: dict[str, Any] = field(default_factory=dict)
+    # 2026-09-02. Evidence labels are a CLOSED namespace: valid only if the
+    # substrate issued them for this pass. Records what was issued, which
+    # of those the model used, and which evidence-shaped labels it invented.
+    # Stripping a fabricated label from the delivered text must not erase
+    # the evidence that it was fabricated.
+    evidence_label_audit: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

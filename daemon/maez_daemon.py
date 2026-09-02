@@ -9005,6 +9005,7 @@ class MaezDaemon:
         # How the delivered artifact was produced from the marked one.
         # Needed to project gate-frame spans into the delivered frame.
         _render_transform = None
+        _web_evidence_present = False
         # sha256 of the bytes actually written as the autobiographical
         # artifact, hashed where the payload is chosen — never inferred
         # from the delivered text.
@@ -10413,12 +10414,66 @@ class MaezDaemon:
                     render_natural_with_transform as _render_with_transform,
                 )
 
-                reply, _render_transform = _render_with_transform(
-                    reply,
-                    web_evidence_present=bool(_turn_ev.get("web_present")),
-                )
+                _web_evidence_present = bool(_turn_ev.get("web_present"))
         except Exception:
             pass
+
+        # CLOSED-NAMESPACE EVIDENCE LABELS (2026-09-02). Runs on EVERY turn,
+        # not only web-sense ones: the focused renderer issues [E<n>] labels
+        # on every pass, so gating this behind web sense left internal
+        # control markup in the owner's message and in remembered speech.
+        #
+        # Audit BEFORE stripping — otherwise removing a fabricated marker
+        # would erase the evidence that the model invented it.
+        try:
+            from core.routing.attribution_render import (
+                audit_evidence_labels as _audit_labels,
+                render_natural_with_transform as _render_with_transform,
+            )
+
+            _issued_labels: list = []
+            _issued_available = False
+            for _rcpt in getattr(
+                _focused_result, "prompt_delivery_receipts", None
+            ) or ():
+                _rd = (
+                    _rcpt.to_trace_dict()
+                    if hasattr(_rcpt, "to_trace_dict")
+                    else dict(_rcpt)
+                )
+                if _rd.get("disposition") != "used":
+                    continue
+                _issued_available = True
+                _issued_labels = [
+                    str(_it.get("local_label"))
+                    for _it in _rd.get("items") or []
+                    if _it.get("local_label")
+                ]
+                break
+            _label_audit = _audit_labels(
+                reply,
+                _issued_labels,
+                issued_set_available=_issued_available,
+            )
+            try:
+                _trace.evidence_label_audit = _label_audit.to_trace_dict()
+            except Exception:
+                pass
+            if _label_audit.fabricated:
+                # A model may make a claim. It may not manufacture substrate
+                # provenance for that claim.
+                logger.warning(
+                    "evidence_label_fabrication surface=%s issued=%d "
+                    "fabricated=%s",
+                    source,
+                    len(_label_audit.issued_labels),
+                    list(_label_audit.fabricated_labels),
+                )
+            reply, _render_transform = _render_with_transform(
+                reply, web_evidence_present=_web_evidence_present,
+            )
+        except Exception:
+            logger.debug("evidence-label audit/render skipped", exc_info=True)
 
         # Slice 2 Session 3: record the surface decision in the
         # wonderings store + emit a lived episode (ADR 0019
@@ -10577,7 +10632,21 @@ class MaezDaemon:
         # are NOT Maez's speech and must not be replayed as such. Store
         # the pre-gate utterance instead. The delivered composite is not
         # lost — it stays in the turn trace with segment provenance.
-        _stored_reply = _history_reply_override or reply
+        # AUTOBIOGRAPHY = Maez's SEMANTIC UTTERANCE. `reply` has already had
+        # the evidence namespace stripped; the support-gate override has not,
+        # because the gate runs on the MARKED text. Strip here so the single
+        # seam that chooses what is remembered always chooses the same
+        # artifact: what Maez said, without the substrate's internal citation
+        # control and without caveat sentences Maez did not author.
+        #
+        # New writes only. The 298 stored rows that already carry [E<n>] are
+        # left exactly as they are — history is not rewritten to match a
+        # later understanding of it.
+        from core.routing.attribution_render import (
+            strip_evidence_labels as _strip_labels,
+        )
+
+        _stored_reply = _strip_labels(_history_reply_override or reply)
         _history_stored_hash = _trace_hash_text(
             f"the owner ({source}): {_record_text}\nMaez: {_stored_reply}"
         )

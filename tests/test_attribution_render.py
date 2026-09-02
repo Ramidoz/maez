@@ -25,10 +25,20 @@ class RenderTests(unittest.TestCase):
         out2 = ar.render_natural(marked, web_evidence_present=False)
         self.assertNotIn("looked at the live web", out2)
 
-    def test_flag_off_returns_marked_draft_unchanged(self):
+    def test_flag_off_still_strips_internal_labels_but_adds_no_web_suffix(self):
+        """2026-09-02: this test asserted the marked draft came back UNCHANGED
+        with the sense flag off. That gate is what left [E<n>] control markup
+        in the owner's message and in remembered speech on every non-web turn
+        — the focused renderer issues labels on every pass, not only web ones.
+
+        Stripping is now unconditional. The web SUFFIX stays flag-gated,
+        because it advertises a sense that is switched off.
+        """
         os.environ.pop("MAEZ_SEARCH_AS_SENSE_ENABLED", None)
-        marked = "kept [E1]."
-        self.assertEqual(ar.render_natural(marked, web_evidence_present=True), marked)
+        out = ar.render_natural("kept [E1].", web_evidence_present=True)
+        self.assertEqual(out, "kept.")
+        self.assertNotIn("[E1]", out)
+        self.assertNotIn("looked at the live web", out)
 
     def test_page_read_flag_also_enables_natural_rendering(self):
         os.environ.pop("MAEZ_SEARCH_AS_SENSE_ENABLED", None)

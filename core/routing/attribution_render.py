@@ -14,6 +14,96 @@ from dataclasses import dataclass
 from core.search.sense_flag import page_read_enabled, sense_enabled
 
 _CITE_RE = re.compile(r"\s*\[E(\d+)\]")
+
+# 2026-09-02 CLOSED-NAMESPACE EVIDENCE LABELS.
+#
+# THE DEFECT (proven live, 09:18 turn, trace 9f160bd3e349)
+#
+#     `_CITE_RE` matches digits only. Genuine citations [E1]..[E17] were
+#     stripped before delivery; the model's INVENTED [E-self] and [E-body]
+#     matched nothing and survived untouched. The owner saw precisely the
+#     citations that were false and none of the ones that were true.
+#
+# The fix is not a looser regex. A label is valid only if the substrate
+# ISSUED it for this pass; everything else evidence-shaped is fabricated,
+# gets no evidentiary standing, and is recorded as fabricated rather than
+# silently erased.
+#
+#     A model may make a claim. It may not manufacture substrate
+#     provenance for that claim.
+#
+# SHAPE BOUND, and why it is not curation: the candidate pattern must not
+# swallow ordinary bracketed content. A sweep of the live raw archive
+# found [ERROR] (28 rows) and [EYE_LEVEL] (74 rows) as legitimate quoted
+# text. Requiring a digit or a separator immediately after `E` excludes
+# both while still catching every observed fabrication.
+_LABEL_CANDIDATE_RE = re.compile(r"\s*\[E(\d+|[-_][A-Za-z][A-Za-z0-9_-]{0,15})\]")
+
+
+@dataclass(frozen=True)
+class EvidenceLabelAudit:
+    """Which evidence labels the substrate issued, and what the model used."""
+
+    issued_labels: tuple = ()
+    used_valid_labels: tuple = ()
+    fabricated_labels: tuple = ()
+    # False when this turn produced no delivery receipt, so the issued set
+    # could not be read. Absence of provenance is not evidence of
+    # fabrication, and a reader must not confuse the two.
+    issued_set_available: bool = True
+
+    @property
+    def fabricated(self) -> bool:
+        return bool(self.fabricated_labels)
+
+    def to_trace_dict(self) -> dict:
+        return {
+            "schema_version": "evidence_label_audit.v1",
+            "issued_labels": list(self.issued_labels),
+            "used_valid_labels": list(self.used_valid_labels),
+            "fabricated_labels": list(self.fabricated_labels),
+            "fabricated_count": len(self.fabricated_labels),
+            "issued_set_available": bool(self.issued_set_available),
+        }
+
+
+def audit_evidence_labels(
+    text: str, issued, *, issued_set_available: bool = True
+) -> EvidenceLabelAudit:
+    """Partition the evidence-shaped labels in `text` against the issued set.
+
+    Closed world: membership in `issued` is the only thing that makes a
+    label valid. An empty issued set means nothing was cited-able, so every
+    evidence-shaped label in the text is fabricated.
+    """
+    issued_set = {str(label) for label in (issued or ()) if str(label).strip()}
+    used, fabricated = [], []
+    for match in _LABEL_CANDIDATE_RE.finditer(text or ""):
+        label = f"E{match.group(1)}"
+        target = used if label in issued_set else fabricated
+        if label not in target:
+            target.append(label)
+    return EvidenceLabelAudit(
+        issued_labels=tuple(sorted(issued_set, key=_label_sort_key)),
+        used_valid_labels=tuple(used),
+        fabricated_labels=tuple(fabricated),
+        issued_set_available=bool(issued_set_available),
+    )
+
+
+def _label_sort_key(label: str):
+    body = label[1:]
+    return (0, int(body)) if body.isdigit() else (1, body)
+
+
+def strip_evidence_labels(text: str) -> str:
+    """Remove every evidence-shaped label, valid or fabricated.
+
+    Internal citation control is not part of what Maez said. Neither a
+    real label nor an invented one belongs in the owner's message or in
+    remembered speech.
+    """
+    return _LABEL_CANDIDATE_RE.sub("", text or "")
 _WEB_SUFFIX = "\n\n-- I looked at the live web for this (ask /receipts for sources)."
 
 _RECEIPTS: "OrderedDict[str, dict]" = OrderedDict()
@@ -108,17 +198,18 @@ def project_span(transform: "RenderTransform", start: int, end: int):
 
 def render_natural_with_transform(marked_draft, *, web_evidence_present: bool):
     """Render, and report exactly how. `render_natural` wraps this."""
-    if not (sense_enabled() or page_read_enabled()):
-        return marked_draft, RenderTransform(
-            input_sha256=_sha(marked_draft), output_sha256=_sha(marked_draft),
-            applied=False)
+    # 2026-09-02: stripping is no longer gated on the web-sense flag. The
+    # focused renderer issues [E<n>] labels on EVERY pass, so gating the
+    # strip behind web sense left internal control markup in the owner's
+    # message and in autobiography on every non-web turn. 298 stored rows
+    # carry such markup. What the flag still gates is the web suffix.
     try:
         if not isinstance(marked_draft, str) or not marked_draft:
             return marked_draft, RenderTransform(
                 input_sha256=_sha(marked_draft), output_sha256=_sha(marked_draft),
                 applied=False)
         passes = []
-        out, e1 = _sub_recording(_CITE_RE, "", marked_draft)
+        out, e1 = _sub_recording(_LABEL_CANDIDATE_RE, "", marked_draft)
         passes.append(e1)
         out, e2 = _sub_recording(re.compile(r"[ \t]{2,}"), " ", out)
         passes.append(e2)
@@ -127,7 +218,9 @@ def render_natural_with_transform(marked_draft, *, web_evidence_present: bool):
         stripped = out
         leading = len(stripped) - len(stripped.lstrip())
         out = stripped.strip()
-        if web_evidence_present:
+        # The suffix advertises the web sense, so it stays tied to that flag.
+        # Only the label stripping became unconditional.
+        if web_evidence_present and (sense_enabled() or page_read_enabled()):
             out = out + _WEB_SUFFIX
         return out, RenderTransform(
             input_sha256=_sha(marked_draft), output_sha256=_sha(out),
