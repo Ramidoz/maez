@@ -1,0 +1,2 @@
+terminated_at_utc=2026-09-02T19:25:17Z
+reason=runtime-continuity block changes model-visible body evidence; not pooled, not interpreted
