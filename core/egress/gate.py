@@ -45,6 +45,13 @@ INTENTIONAL_OUTBOUND = {
     "maez_authored_local_bonded_surface",
     "maez_authored_owner_third_party_transport",
     "maez_authored_public_third_party_transport",
+    # 2026-09-02. Text the SUBSTRATE wrote and delivered to the owner on
+    # Maez's behalf — an S4 boundary template, an error fallback, a guard
+    # replacement. The bytes leave exactly as before; what changes is that
+    # the egress record stops calling them Maez's words. Deliberately NOT
+    # added to the public-transport allow list: a boundary reply written
+    # for the owner has no public audience.
+    "substrate_authored_owner_transport",
 }
 
 # Personal-account-derived data (Reddit/Gmail/Spotify/calendar/saved posts).
@@ -313,6 +320,7 @@ def _decide_owner_third_party_transport(request: EgressRequest) -> EgressDecisio
             origin in NON_PRIVATE
             or origin in {"memory", "lived_store", "owner_message_context"}
             or origin == "maez_authored_owner_third_party_transport"
+            or origin == "substrate_authored_owner_transport"
         ):
             sanitized.append(segment.text)
             continue

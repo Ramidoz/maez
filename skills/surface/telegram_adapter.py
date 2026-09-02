@@ -1432,9 +1432,31 @@ class TelegramAdapter(BasePlatformAdapter):
         max_retries: int = 2,
         base_delay: float = 2.0,
     ) -> SendResult:
+        # 2026-09-02 (F3 repair). This site used to assert Maez authorship
+        # for EVERY owner reply, including text Maez never wrote: S4
+        # boundary templates, error fallbacks, guard replacements. The
+        # egress record then said `maez_authored_...` for a sentence the
+        # substrate composed — the ledger seam had it right as CANNED and
+        # the correct label simply never reached transport.
+        #
+        # Derived, not guessed: `classify_delivered_text` matches by exact
+        # identity against strings this codebase wrote. Anything it does
+        # not recognise stays Maez's, which is the safe default — it never
+        # strips authorship FROM Maez.
+        _origin_class = "maez_authored_owner_third_party_transport"
+        try:
+            from core.cognition.delivered_origin import (
+                classify_delivered_text,
+                is_substrate_delivered,
+            )
+
+            if is_substrate_delivered(classify_delivered_text(str(content))):
+                _origin_class = "substrate_authored_owner_transport"
+        except Exception:  # pragma: no cover - never break the send path
+            logger.debug("delivered-origin derivation skipped", exc_info=True)
         reviewed_metadata = self._metadata_with_reviewed_origin(
             metadata,
-            "maez_authored_owner_third_party_transport",
+            _origin_class,
         )
         return await super()._send_with_retry(
             chat_id=chat_id,
@@ -4127,6 +4149,11 @@ class TelegramAdapter(BasePlatformAdapter):
         text = str(content)
         if origin_class == "maez_authored_owner_third_party_transport":
             return ProvenancedText.maez_authored_owner_third_party_transport(
+                text,
+                source_ref=source_ref,
+            )
+        if origin_class == "substrate_authored_owner_transport":
+            return ProvenancedText.substrate_authored_owner_transport(
                 text,
                 source_ref=source_ref,
             )

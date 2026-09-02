@@ -247,6 +247,27 @@ class ProvenancedText:
         ])
 
     @classmethod
+    def substrate_authored_owner_transport(
+        cls,
+        text: str,
+        *,
+        source_ref: str,
+    ) -> "ProvenancedText":
+        """Substrate-written text delivered to the owner on Maez's behalf.
+
+        The substrate may speak at a boundary; it may not become Maez in
+        the record of what was said.
+        """
+        return cls.from_spans([
+            ProvenanceSpan(
+                text,
+                "substrate_authored_owner_transport",
+                source_ref,
+                False,
+            )
+        ])
+
+    @classmethod
     def reserved_raw(
         cls,
         text: str,
