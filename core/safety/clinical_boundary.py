@@ -62,6 +62,13 @@ class ClinicalBoundaryResult:
     promotion_policy: S4PromotionPolicy
     counter_name: str | None
     held_signal_policy: HeldSignalPolicy
+    # 2026-09-02 claim locality. Which claim the boundary actually
+    # governed, and what the owner said BESIDE it. `residual_text` is the
+    # owner's own words, in their original form, with the governed claim
+    # removed — never a paraphrase and never re-ordered. Empty when the
+    # boundary governed the whole utterance, which is the ordinary case.
+    matched_claim_text: str | None = None
+    residual_text: str = ""
 
     def __post_init__(self) -> None:
         if self.result_kind not in RESULT_KINDS:
@@ -72,6 +79,8 @@ class ClinicalBoundaryResult:
             raise ValueError("matched S4 result requires answer_text")
         if not self.matched and self.answer_text is not None:
             raise ValueError("unmatched S4 result must not carry answer_text")
+        if not self.matched and (self.residual_text or self.matched_claim_text):
+            raise ValueError("unmatched S4 result must not carry claim scope")
 
 
 class CrisisSignalWriter(Protocol):
@@ -398,16 +407,48 @@ def guard_owner_text(
     if context_crisis:
         return _crisis_result(context_crisis, crisis_signal_writer=crisis_signal_writer)
 
-    if not _clinical_domain_gate(normalized) and not _diagnosis_authority_request(normalized):
-        return _none()
-
-    trigger_class = _clinical_trigger(normalized)
-    if trigger_class is None:
-        return _none()
-
-    if _hard_exclusion(normalized):
-        return _none()
-    return _clinical_result(trigger_class)
+    # CLAIM-LOCAL from here down. Evidence for a clinical trigger must come
+    # from ONE claim: the phrase and the domain token that qualifies it have
+    # to be things the owner said in the same breath.
+    #
+    # Crisis, above, stays whole-message on purpose. It carries the same
+    # composition shape, and narrowing a life-safety route as a side effect
+    # of repairing a different defect is not a trade worth making. A false
+    # crisis positive delivers a care reply; a false negative does not.
+    raw_claims = _split_claims(text)
+    for index, raw_claim in enumerate(raw_claims):
+        claim = _normalize(raw_claim)
+        if not claim:
+            continue
+        if _hard_exclusion(claim):
+            continue
+        scope = claim
+        if not _clinical_domain_gate(claim) and not _diagnosis_authority_request(claim):
+            # SUBJECT CONTINUITY. A claim with no subject of its own is the
+            # tail of the claim before it, so the two are read together.
+            # Bounded to the IMMEDIATELY preceding claim: this is claim
+            # locality with an honest account of where a claim ends, never a
+            # licence to reach across the whole message. Without it,
+            # "My knee hurts. What should I do?" would stop being a
+            # treatment request — a safety hole opened by the repair itself.
+            if index == 0 or not _is_anaphoric_continuation(claim):
+                continue
+            previous = _normalize(raw_claims[index - 1])
+            if _hard_exclusion(previous) or not _clinical_domain_gate(previous):
+                continue
+            scope = f"{previous} {claim}"
+        trigger_class = _clinical_trigger(scope)
+        if trigger_class is None:
+            continue
+        residual = " ".join(
+            other for i, other in enumerate(raw_claims) if i != index
+        ).strip()
+        return _clinical_result(
+            trigger_class,
+            matched_claim_text=raw_claim,
+            residual_text=residual,
+        )
+    return _none()
 
 
 def clinical_boundary_health() -> dict[str, object]:
@@ -486,7 +527,12 @@ def _none() -> ClinicalBoundaryResult:
     )
 
 
-def _clinical_result(trigger_class: ClinicalTriggerClass) -> ClinicalBoundaryResult:
+def _clinical_result(
+    trigger_class: ClinicalTriggerClass,
+    *,
+    matched_claim_text: str | None = None,
+    residual_text: str = "",
+) -> ClinicalBoundaryResult:
     answer_text, variant_id = _compose_answer(trigger_class)
     if forbidden_authority_violations(answer_text):
         _increment("clinical_boundary_guard_rejected_count")
@@ -503,6 +549,8 @@ def _clinical_result(trigger_class: ClinicalTriggerClass) -> ClinicalBoundaryRes
         promotion_policy="m1_ineligible_clinical_boundary",
         counter_name="clinical_boundary_triggered_count",
         held_signal_policy="none",
+        matched_claim_text=matched_claim_text,
+        residual_text=residual_text,
     )
 
 
@@ -567,6 +615,92 @@ def _is_direct_owner_surface(surface: str) -> bool:
         "direct",
         "voice",
     }
+
+
+# Abbreviations whose trailing period is NOT a sentence boundary. Splitting
+# there would tear a phrase away from the domain token that qualifies it and
+# could silence a genuine medical question — the one direction this repair
+# must never move in.
+_ABBREVIATIONS = {
+    "dr", "mr", "mrs", "ms", "prof", "st", "sr", "jr",
+    "e.g", "i.e", "eg", "ie", "vs", "etc", "approx",
+    "mg", "ml", "mcg", "oz", "lb", "kg", "hr", "hrs", "min", "sec",
+    "no", "vol", "fig", "al",
+}
+
+# A sentence boundary is a terminator, whitespace, and a capital letter. The
+# capital is REQUIRED: `_normalize` lowercases, so this runs on the raw text
+# where case still exists. An all-lowercase message therefore does not split
+# at all and is classified exactly as it was before this existed — when the
+# boundary cannot be established, the conservative whole-message reading
+# stands.
+_CLAIM_BOUNDARY_RE = re.compile(r"([.!?;]+)\s+(?=[A-Z])")
+
+
+def _split_claims(text: str) -> list[str]:
+    """Split raw owner text into claims at unambiguous sentence boundaries.
+
+    THE DEFECT this exists for (live, 2026-09-02)
+
+        "Yeah you are right. Coffee might ruin my sleep. What are your
+        plans?" was classified `medical_fact_request` because the trigger
+        phrase "what are" came from the third claim and the domain token
+        "sleep" from the second. No claim expressed a medical intent; the
+        conjunction of two unrelated claims did.
+
+    Returns the raw claims, in order, with their terminators attached, so
+    the owner's own words can be handed back unchanged.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    parts: list[str] = []
+    last = 0
+    for m in _CLAIM_BOUNDARY_RE.finditer(raw):
+        head = raw[last:m.end(1)]
+        tail_token = re.split(r"[\s]", head.strip())[-1] if head.strip() else ""
+        bare = tail_token.rstrip(".!?;").lower()
+        if bare in _ABBREVIATIONS:
+            continue
+        parts.append(head.strip())
+        last = m.end()
+    tail = raw[last:].strip()
+    if tail:
+        parts.append(tail)
+    return [p for p in parts if p] or [raw]
+
+
+# A follower claim built ENTIRELY from these introduces no subject of its
+# own: it is not a new topic, it is the tail of the claim before it. "What
+# should I do?" continues "My knee hurts."; "What are your plans?" does not,
+# because `your` and `plans` are its own.
+#
+# CURATION RISK, and why it is acceptable here: a form missing from this set
+# simply does not inherit, which lands on strict claim locality — the stated
+# rule. Every gap degrades toward the conservative reading, never past it.
+_ANAPHORIC_CONTINUATION_TOKENS = {
+    "a", "about", "actually", "am", "an", "and", "any", "anything", "are",
+    "at", "bad", "be", "been", "being", "but", "can", "could", "did", "do",
+    "does", "for", "had", "has", "have", "how", "i", "in", "is", "it",
+    "long", "many", "me", "mine", "much", "my", "myself", "normal", "now",
+    "of", "ok", "okay", "on", "really", "serious", "should", "so", "something",
+    "still",
+    "that", "the", "then", "there", "these", "think", "this", "those", "to",
+    "was", "were", "what", "when", "where", "which", "who", "why", "will",
+    "with", "would", "wrong", "you",
+}
+# `you` and `think` are here for "What do you think this is?" — a question
+# ABOUT the previous claim, addressed to the listener. The possessive `your`
+# is deliberately NOT here: "What are your plans?" owns its subject, and
+# that difference is the whole 2026-09-02 defect.
+
+
+def _is_anaphoric_continuation(claim: str) -> bool:
+    """True when the claim carries no subject of its own."""
+    tokens = _tokens(claim)
+    if not tokens:
+        return False
+    return all(token in _ANAPHORIC_CONTINUATION_TOKENS for token in tokens)
 
 
 def _normalize(text: str) -> str:

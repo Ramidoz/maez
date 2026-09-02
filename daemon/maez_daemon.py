@@ -7626,6 +7626,18 @@ class MaezDaemon:
         held_now_history: "list | None" = None,
         dispatcher_transcript: str = "",
         combined_mode: bool = False,
+        # 2026-09-02 claim locality. What the RECORD should say the owner
+        # said, when that differs from what cognition was given to answer.
+        # An S4 boundary governing ONE claim of a mixed utterance hands
+        # cognition the remaining claims but must never shrink the
+        # autobiography to match: the owner said the whole thing.
+        #
+        # The threading is deliberately inverted. `text` — what cognition
+        # sees — is untouched at all of its uses; only the four record
+        # sites consult this. A missed record site degrades the record; a
+        # missed cognition site would be an S4 hole. The cheap failure is
+        # the one this shape makes possible.
+        record_text: "str | None" = None,
         _hn_holder: "dict | None" = None,
     ) -> str:
         """Process an incoming message through full reasoning context. Returns reply string.
@@ -7750,7 +7762,8 @@ class MaezDaemon:
         # synthesis; the writer fails silent, and every capture below
         # is wrapped in try/except so a degraded trace never short-
         # circuits the reply path.
-        _trace = Trace.start(surface=source, user_text=text)
+        _record_text = record_text if record_text is not None else text
+        _trace = Trace.start(surface=source, user_text=_record_text)
         _trace_t_start = time.time()
         # 2026-09-02 cognitive ancestry. The v2 inbound core opens the
         # owner episode at the true turn boundary; a surface that calls
@@ -7810,7 +7823,7 @@ class MaezDaemon:
                     submit_user_message as _sum,
                 )
                 _user_msg_submission_id = _sum(
-                    str(LEDGER_DB_PATH), text, **_surface_kwargs)
+                    str(LEDGER_DB_PATH), _record_text, **_surface_kwargs)
                 _user_msg_turn_id = None
             else:
                 _user_msg_turn_id = _try_write_turn(
@@ -10529,11 +10542,11 @@ class MaezDaemon:
         # lost — it stays in the turn trace with segment provenance.
         _stored_reply = _history_reply_override or reply
         _history_stored_hash = _trace_hash_text(
-            f"the owner ({source}): {text}\nMaez: {_stored_reply}"
+            f"the owner ({source}): {_record_text}\nMaez: {_stored_reply}"
         )
         _specs = decide_turn_storage(
             source=source,
-            text=text,
+            text=_record_text,
             reply=_stored_reply,
             web_grounded=_web_grounded,
             hygiene_enabled=_self_claim_hygiene,

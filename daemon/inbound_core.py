@@ -283,6 +283,7 @@ def _s4_record_intercepted_turn(
     owner_text: str,
     delivered_text: str,
     s4_result: Any,
+    cognition_continues: bool = False,
 ) -> None:
     """Write the canonical record for a turn cognition never saw.
 
@@ -349,7 +350,13 @@ def _s4_record_intercepted_turn(
         _trace.inference_passes = []
         if _memory_id:
             _trace.memory_ids = [str(_memory_id)]
-        _trace.set_final_text(delivered_text)
+        if not cognition_continues:
+            _trace.set_final_text(delivered_text)
+        else:
+            # The owner saw more than this. Recording it as the final text
+            # would claim an aperture this trace does not have.
+            _trace.set_final_text(delivered_text)
+            _trace.terminal_state = "s4_intercept_partial"
         _trace.s4_intercept = {
             "result_kind": str(getattr(s4_result, "result_kind", "") or ""),
             "trigger_class": str(getattr(s4_result, "trigger_class", "") or ""),
@@ -361,6 +368,13 @@ def _s4_record_intercepted_turn(
             ),
             "owner_text_chars": len(owner_text or ""),
             "cognition_ran": False,
+            # True when the boundary governed only PART of the utterance and
+            # the remaining claims went on to cognition. The delivered text
+            # is then a composite and this trace covers only its first piece.
+            "cognition_continues_on_residual": bool(cognition_continues),
+            "residual_chars": len(
+                (getattr(s4_result, "residual_text", "") or "").strip()
+            ),
         }
         default_writer().write(_trace)
     except Exception:
@@ -437,6 +451,11 @@ async def run_inbound_turn(
     text = (text or "").strip()
     if not text:
         return None
+
+    # Set only when an S4 boundary governed part of a MIXED utterance.
+    # None on every ordinary turn, which is therefore byte-identical.
+    _s4_boundary_prefix = ""
+    _s4_record_text: str | None = None
 
     # 2026-09-02 cognitive ancestry. The owner turn's EPISODE opens here —
     # the true turn boundary — so the planner pass (below) and every pass
@@ -569,6 +588,7 @@ async def run_inbound_turn(
                 "A3 organ record failed on the S4 path; the crisis reply "
                 "ships regardless"
             )
+        _s4_residual = (getattr(_s4_result, "residual_text", "") or "").strip()
         _s4_record_intercepted_turn(
             daemon=daemon,
             surface=owner_surface_label,
@@ -576,8 +596,23 @@ async def run_inbound_turn(
             owner_text=text,
             delivered_text=_s4_result.answer_text or "",
             s4_result=_s4_result,
+            cognition_continues=bool(_s4_residual),
         )
-        return _s4_result.answer_text
+        if not _s4_residual:
+            return _s4_result.answer_text
+        # MIXED UTTERANCE. The boundary governed one claim; the owner also
+        # said something ordinary, and that part is still a turn.
+        #
+        #   A safety classifier may constrain the risky claim in a mixed
+        #   utterance; it must not erase unrelated conversational intent.
+        #
+        # Cognition is handed the claims the boundary did NOT govern —
+        # never the governed one, or the guard would be decorative. The
+        # RECORD keeps the owner's whole utterance: `record_text` below.
+        # Two pieces are delivered, and they do not share an author.
+        _s4_boundary_prefix = _s4_result.answer_text or ""
+        _s4_record_text = text
+        text = _s4_residual
 
     # Pre-processing — same signals the daemon's own
     # handle_message path picks up. Safe to run here too because
@@ -1224,6 +1259,7 @@ async def run_inbound_turn(
                             held_now_history=held_now_history,
                             send_intermediate=send_progress_receipt,
                             brain_failed=brain_failed,
+                            record_text=_s4_record_text,
                         )
                     ),
                 )
@@ -1248,4 +1284,10 @@ async def run_inbound_turn(
         except Exception:
             pass
 
+    if _s4_boundary_prefix and isinstance(reply, str) and reply.strip():
+        # Two pieces, two authors: the substrate's boundary sentence and
+        # Maez's own answer. The composite is what the owner sees; the
+        # store keeps Maez's half as Maez's, and the boundary half is
+        # recorded on the intercept trace written above.
+        reply = f"{_s4_boundary_prefix}\n\n{reply}"
     return reply

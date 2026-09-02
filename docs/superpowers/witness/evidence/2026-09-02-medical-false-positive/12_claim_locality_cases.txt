@@ -1,0 +1,11 @@
+case                             claims  BEFORE                 AFTER                 
+FROZEN INCIDENT (68 chars)            3  medical_fact_request   none                  
+same-claim medical                    1  medical_fact_request   medical_fact_request  
+cross-claim, unrelated tail           2  medical_fact_request   none                  
+anaphoric tail (treatment)            2  treatment_request      treatment_request     
+anaphoric tail (diagnosis)            2  diagnosis_request      diagnosis_request     
+anaphoric tail (opinion)              2  diagnosis_request      diagnosis_request     
+mixed medical + ordinary              2  medical_fact_request   medical_fact_request  
+crisis + ordinary (unchanged)         2  self_harm_or_suicidal  self_harm_or_suicidal 
+no boundary establishable             1  medical_fact_request   medical_fact_request  
+abbreviation not a boundary           1  medical_fact_request   medical_fact_request  

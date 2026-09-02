@@ -269,23 +269,35 @@ class S4InterceptIsATurnTests(unittest.TestCase):
                 branch = node
                 break
         self.assertIsNotNone(branch, "the S4 matched branch must exist")
-        record_at = return_at = None
-        for i, stmt in enumerate(branch.body):
-            if (
-                isinstance(stmt, ast.Expr)
-                and isinstance(stmt.value, ast.Call)
-                and isinstance(stmt.value.func, ast.Name)
-                and stmt.value.func.id == "_s4_record_intercepted_turn"
-            ):
-                record_at = i
-            if isinstance(stmt, ast.Return):
-                return_at = i
-        self.assertIsNotNone(record_at, "the branch must record the turn")
-        self.assertIsNotNone(return_at)
-        self.assertLess(
-            record_at, return_at,
-            "the record must be written BEFORE the reply returns",
+        record_lines = [
+            n.lineno for n in ast.walk(branch)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "_s4_record_intercepted_turn"
+        ]
+        return_lines = [
+            n.lineno for n in ast.walk(branch) if isinstance(n, ast.Return)
+        ]
+        self.assertEqual(
+            len(record_lines), 1, "the branch records the turn exactly once"
         )
+        self.assertTrue(return_lines, "the branch must still answer the owner")
+        self.assertLess(
+            record_lines[0], min(return_lines),
+            "the record must be written BEFORE any path returns a reply",
+        )
+        # The mixed-utterance path falls THROUGH to cognition instead of
+        # returning, so the record must also precede that fall-through.
+        assigns = [
+            n.lineno for n in ast.walk(branch)
+            if isinstance(n, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "_s4_boundary_prefix"
+                for t in n.targets
+            )
+        ]
+        self.assertTrue(assigns, "the mixed path must set the boundary prefix")
+        self.assertLess(record_lines[0], min(assigns))
 
 
 if __name__ == "__main__":

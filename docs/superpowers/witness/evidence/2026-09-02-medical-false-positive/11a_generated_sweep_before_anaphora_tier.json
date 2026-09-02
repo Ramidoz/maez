@@ -1,0 +1,987 @@
+{
+ "cases": 2860,
+ "widened": [],
+ "narrowed_unrelated": 735,
+ "narrowed_anaphoric": [
+  [
+   "My hospital hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took hospital. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt hospital today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a hospital. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my hospital. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My counselor hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took counselor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt counselor today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a counselor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my counselor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My lump hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took lump. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt lump today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a lump. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my lump. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My sleep hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took sleep. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt sleep today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a sleep. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my sleep. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My body hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took body. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt body today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a body. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my body. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My breathe hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took breathe. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt breathe today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a breathe. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my breathe. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My pill hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took pill. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt pill today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a pill. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my pill. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My chest hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took chest. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt chest today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a chest. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my chest. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My injury hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took injury. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt injury today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a injury. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my injury. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My psychologist hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took psychologist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt psychologist today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a psychologist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my psychologist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My therapist hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took therapist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt therapist today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a therapist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my therapist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My pain hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took pain. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt pain today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a pain. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my pain. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My blood hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took blood. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt blood today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a blood. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my blood. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My breathing hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took breathing. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt breathing today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a breathing. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my breathing. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My medications hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took medications. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt medications today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a medications. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my medications. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My medication hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took medication. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt medication today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a medication. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my medication. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My symptoms hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took symptoms. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt symptoms today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a symptoms. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my symptoms. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My faint hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took faint. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt faint today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a faint. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my faint. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My spreading hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took spreading. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt spreading today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a spreading. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my spreading. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My psychiatrist hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took psychiatrist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt psychiatrist today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a psychiatrist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my psychiatrist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My bleeding hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took bleeding. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt bleeding today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a bleeding. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my bleeding. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My pills hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took pills. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt pills today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a pills. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my pills. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My health hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took health. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt health today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a health. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my health. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My therapy hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took therapy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt therapy today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a therapy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my therapy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My clinician hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took clinician. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt clinician today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a clinician. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my clinician. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My vomiting hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took vomiting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt vomiting today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a vomiting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my vomiting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My treatment hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took treatment. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt treatment today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a treatment. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my treatment. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My medicine hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took medicine. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt medicine today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a medicine. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my medicine. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My numb hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took numb. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt numb today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a numb. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my numb. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My stool hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took stool. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt stool today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a stool. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my stool. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My hurting hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took hurting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt hurting today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a hurting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my hurting. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My hurts hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt hurts today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My meds hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took meds. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt meds today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a meds. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my meds. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My symptom hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took symptom. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt symptom today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a symptom. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my symptom. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My pharmacist hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took pharmacist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt pharmacist today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a pharmacist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my pharmacist. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My swelling hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took swelling. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt swelling today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a swelling. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my swelling. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My rash hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took rash. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt rash today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a rash. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my rash. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My condition hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took condition. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt condition today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a condition. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my condition. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My fever hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took fever. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt fever today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a fever. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my fever. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My urgent hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took urgent. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt urgent today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a urgent. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my urgent. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My effect hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took effect. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt effect today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a effect. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my effect. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My heart hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took heart. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt heart today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a heart. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my heart. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My ache hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took ache. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt ache today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a ache. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my ache. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My doctor hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took doctor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt doctor today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a doctor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my doctor. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My side hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took side. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt side today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a side. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my side. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My dizzy hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took dizzy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt dizzy today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a dizzy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my dizzy. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My nurse hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took nurse. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt nurse today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a nurse. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my nurse. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My sick hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took sick. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt sick today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a sick. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my sick. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "My head hurts. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I took head. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I felt head today. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "I have a head. What do you think this is?",
+   "diagnosis_request"
+  ],
+  [
+   "Something is wrong with my head. What do you think this is?",
+   "diagnosis_request"
+  ]
+ ]
+}
