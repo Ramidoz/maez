@@ -1,0 +1,13 @@
+enabled(): True
+
+BLOCK PLACED IN sys_prompt (daemon/maez_daemon.py:8484-8490):
+RUNTIME CONTINUITY (own presence; not a claim about why)
+- current runtime began: 14:04
+- previous runtime last observed alive: 14:02
+- continuity break: yes
+- exact shutdown time: unknown
+- offline interval: at most ~1m (start unknown)
+
+_human() rendering check:
+  119.867403s -> '1m'
+  11839.0s -> '3h 17m'

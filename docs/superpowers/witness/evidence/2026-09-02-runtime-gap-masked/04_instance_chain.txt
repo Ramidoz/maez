@@ -1,0 +1,9 @@
+RUNTIME INSTANCE CHAIN (each inference pass names its runtime instance)
+  104cfd4a0450  21:18:51 -> 00:20:58 CDT  passes=49
+  ?  00:17:05 -> 00:20:53 CDT  passes=43   gap -3.9 min
+  b770085070bc  00:21:48 -> 08:37:11 CDT  passes=76   gap 0.9 min
+  24f432e2ed98  08:38:47 -> 10:33:56 CDT  passes=44   gap 1.6 min
+  b69e20b9e3c1  10:35:32 -> 10:36:06 CDT  passes=2   gap 1.6 min
+  049e67d868e8  10:40:34 -> 10:44:39 CDT  passes=4   gap 4.5 min
+  4ea182cb9d6a  14:01:58 -> 14:02:01 CDT  passes=2   gap 197.3 min
+  c4b2c34ab8e5  14:04:36 -> 14:06:17 CDT  passes=6   gap 2.6 min
