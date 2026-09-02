@@ -1,0 +1,9 @@
+=== live renderer, evaluated under the DAEMON's environ ===
+MAEZ_RECALL_CITATION_RENDER_V2=1 (systemd EnvironmentFile; NOT in config/.env, NOT in my shell)
+=> citation render version: v2
+
+v2 line shape (focused_cognition.py:396):
+  [E#] · date: <date|(none)> · provenance: <method>/<status> · source: <type> · authority: <label>
+
+v1 line shape (the version my shell resolved, and NOT what ran):
+  [E#] (<authority>) <text>     <- no date, no age
