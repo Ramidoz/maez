@@ -2372,6 +2372,7 @@ def run_brain_loop(
     turn=None,
     return_structured: bool = False,
     action_referents: tuple = (),
+    temporal_packet: str = "",
 ) -> "str | BrainLoopResult":
     """ReAct-style tool-use loop. Returns a transcript block to inject
     into the streaming reply prompt, or an empty string if no tools were
@@ -2887,14 +2888,39 @@ def run_brain_loop(
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
         _planner_messages = [
-            {"role": "system", "content": _planner_system},
+            {
+                "role": "system",
+                # 2026-09-02 SHARED TEMPORAL PROPRIOCEPTION. The planner is
+                # the stage that chooses present-turn ACTION and it had no
+                # representation of "now" at all — its whole system message
+                # was a 79-character tool-planning instruction. The packet
+                # is built ONCE per turn by the daemon and handed to both
+                # this stage and focused synthesis, so the acting part and
+                # the speaking part cannot hold different facts about the
+                # present. Not read here: two independent clock reads would
+                # be two facts, not one shared proprioception.
+                "content": (
+                    f"{_planner_system}\n\n{temporal_packet}"
+                    if temporal_packet else _planner_system
+                ),
+            },
             {"role": "user", "content": convo},
         ]
         try:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
 
-            with _brain_purpose("owner_reply", producer="brain_loop.tool_planner"):
+            from core.cognition.cognitive_ancestry import (
+                with_declared_artifacts as _declare,
+            )
+
+            # Declared, then PROVEN: record_pass frame-addresses the packet
+            # in the real messages and records the component only on a
+            # unique exact match. A declaration alone would be a claim.
+            with _declare(
+                {"temporal_proprioception": temporal_packet}
+                if temporal_packet else {}
+            ), _brain_purpose("owner_reply", producer="brain_loop.tool_planner"):
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,

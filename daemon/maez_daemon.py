@@ -7675,6 +7675,12 @@ class MaezDaemon:
         # missed cognition site would be an S4 hole. The cheap failure is
         # the one this shape makes possible.
         record_text: "str | None" = None,
+        # ONE turn-scoped temporal packet. inbound_core builds it BEFORE the
+        # planner runs and hands the same artifact here, so the acting stage
+        # and the speaking stage share one "now". A caller that omits it (the
+        # maez_adapter path) gets one built here — still exactly one per turn.
+        temporal_packet: "str | None" = None,
+        temporal_receipt: "dict | None" = None,
         _hn_holder: "dict | None" = None,
     ) -> str:
         """Process an incoming message through full reasoning context. Returns reply string.
@@ -8475,6 +8481,8 @@ class MaezDaemon:
         )
 
         # Build system prompt with public bot awareness
+        _temporal_packet = ""
+        _temporal_receipt: dict = {}
         sys_prompt = self.system_prompt
         # 2026-09-02 CORRECTION. This comment used to claim runtime presence
         # "reaches the PLANNER here and focused SYNTHESIS through the body
@@ -8520,6 +8528,23 @@ class MaezDaemon:
                 _trace.runtime_continuity = _rp_sum(_rp_anchor).to_dict()
             except Exception:
                 pass
+            # ONE turn-scoped temporal packet: one clock read, one runtime
+            # summary, rendered once. Handed as the SAME artifact to the two
+            # proven consumers — brain_loop.tool_planner (chooses present-turn
+            # action) and focused_cognition.synthesis (speaks about the
+            # present). Never re-read inside either: two reads would be two
+            # facts, not one shared proprioception.
+            try:
+                if temporal_packet is None:
+                    from core.body.runtime_presence import temporal_packet as _tp
+
+                    _temporal_packet, _temporal_receipt = _tp(_rp_anchor)
+                else:
+                    _temporal_packet = str(temporal_packet or "")
+                    _temporal_receipt = dict(temporal_receipt or {})
+                _trace.temporal_proprioception = dict(_temporal_receipt or {})
+            except Exception:
+                logger.debug("temporal packet unavailable", exc_info=True)
         except Exception:
             _runtime_presence_block = ""
         if _runtime_presence_block:
@@ -9657,6 +9682,7 @@ class MaezDaemon:
                                     if _between_turn_block
                                     else _body_evidence_block
                                 ),
+                                temporal_packet=_temporal_packet,
                             )
                             logger.info(
                                 "focused_synthesis_timing prompt_build_ms=%s "

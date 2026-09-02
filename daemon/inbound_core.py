@@ -452,6 +452,9 @@ async def run_inbound_turn(
     if not text:
         return None
 
+    _temporal_packet: str = ""
+    _temporal_receipt: dict = {}
+
     # Set only when an S4 boundary governed part of a MIXED utterance.
     # None on every ordinary turn, which is therefore byte-identical.
     _s4_boundary_prefix = ""
@@ -1065,6 +1068,29 @@ async def run_inbound_turn(
                 # handle_message and the per-turn trace records the actual tool
                 # trajectory. Falls back to a string + empty tool_calls if a
                 # future change reverts the structured API.
+                #
+                # ONE turn-scoped temporal packet, built HERE because the
+                # planner runs before handle_message. The same artifact goes
+                # to brain_loop.tool_planner and to
+                # focused_cognition.synthesis, so the stage that chooses
+                # action and the stage that speaks cannot hold different
+                # facts about the present.
+                try:
+                    from core.body.runtime_presence import temporal_packet as _tp
+
+                    _tp_anchor = None
+                    for _entry in chat_history or []:
+                        if not isinstance(_entry, dict):
+                            continue
+                        _meta = _entry.get("metadata")
+                        _ts = _meta.get("timestamp") if isinstance(_meta, dict) else None
+                        if isinstance(_ts, str) and _ts and (
+                            _tp_anchor is None or _ts > _tp_anchor
+                        ):
+                            _tp_anchor = _ts
+                    _temporal_packet, _temporal_receipt = _tp(_tp_anchor)
+                except Exception:
+                    logger.debug("temporal packet unavailable", exc_info=True)
                 with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.brain_loop_dispatch"):
                     _result = await loop.run_in_executor(
                         get_shared_executor(),
@@ -1081,6 +1107,7 @@ async def run_inbound_turn(
                                 turn=turn,
                                 return_structured=True,
                                 action_referents=action_referents,
+                                temporal_packet=_temporal_packet,
                             )
                         ),
                     )
@@ -1260,6 +1287,8 @@ async def run_inbound_turn(
                             send_intermediate=send_progress_receipt,
                             brain_failed=brain_failed,
                             record_text=_s4_record_text,
+                            temporal_packet=_temporal_packet,
+                            temporal_receipt=_temporal_receipt,
                         )
                     ),
                 )

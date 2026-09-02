@@ -779,6 +779,51 @@ def begin_runtime_instance(
         return None
 
 
+def temporal_packet(since=None) -> tuple[str, dict]:
+    """The one turn-scoped temporal artifact: now, plus own continuity.
+
+    ONE clock read and ONE runtime summary per turn, rendered once into an
+    immutable string handed to every proven consumer. Two consumers reading
+    the clock independently could disagree by seconds and would be two
+    facts, not one shared proprioception.
+
+    Nothing here is inferred from archive timestamps: the canonical clock
+    fact exists, so "now" is read, never reconstructed from how old the
+    newest memory is. That reconstruction is what produced
+    "It's 5:00 AM where you are" at 02:34.
+
+    Returns (packet_text, receipt). Empty text when nothing is available;
+    the receipt always says why.
+    """
+    import hashlib as _hashlib
+
+    receipt: dict = {"clock_fact": {}, "runtime_continuity": {}, "sha256": ""}
+    parts: list[str] = ["TEMPORAL PROPRIOCEPTION"]
+    try:
+        from core.memory.perception import current_clock_fact, render_clock_fact
+
+        fact = current_clock_fact()
+        receipt["clock_fact"] = fact.to_dict()
+        parts.append(render_clock_fact(fact))
+    except Exception:  # pragma: no cover
+        logger.debug("temporal packet: clock unavailable", exc_info=True)
+    try:
+        if enabled() and _CURRENT is not None:
+            block = describe(_CURRENT)
+            summary = summarize_since(since)
+            receipt["runtime_continuity"] = summary.to_dict()
+            gap = "\n".join(_describe_owner_gap(summary))
+            parts.append("\n".join(x for x in (block, gap) if x))
+    except Exception:  # pragma: no cover
+        logger.debug("temporal packet: runtime continuity unavailable", exc_info=True)
+    if len(parts) == 1:
+        return "", receipt
+    text = "\n\n".join(parts)
+    receipt["sha256"] = _hashlib.sha256(text.encode("utf-8")).hexdigest()
+    receipt["chars"] = len(text)
+    return text, receipt
+
+
 def current_block(since=None) -> str:
     """The model-visible block for this runtime. Empty when disabled.
 

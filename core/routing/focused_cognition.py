@@ -1862,6 +1862,7 @@ def focused_synthesize(
     inner_continuity_block: str | None = None,
     screen_perception_block: str | None = None,
     body_evidence: str | None = None,
+    temporal_packet: str = "",
 ) -> FocusedResult:
     import time as _time
 
@@ -1870,7 +1871,17 @@ def focused_synthesize(
         from core.routing.brain_gateway import BrainPurpose, with_purpose
 
         def chat_fn(**kwargs):
-            with with_purpose(BrainPurpose.OWNER_RECALL, producer="focused_cognition.synthesis"):
+            from core.cognition.cognitive_ancestry import (
+                with_declared_artifacts as _declare,
+            )
+
+            # Declared, then PROVEN by frame-addressed containment.
+            with _declare(
+                {"temporal_proprioception": temporal_packet}
+                if temporal_packet else {}
+            ), with_purpose(
+                BrainPurpose.OWNER_RECALL, producer="focused_cognition.synthesis"
+            ):
                 return _llm_client.chat(**kwargs)
     if model is None:
         from core.model_config import PRIMARY_MODEL
@@ -2024,6 +2035,11 @@ def focused_synthesize(
             surface=surface,
             voice_card_text=voice_card_text,
         )
+    # SHARED TEMPORAL PROPRIOCEPTION (2026-09-02). The identical packet the
+    # planner received, handed in by the daemon rather than re-read here —
+    # the speaking stage and the acting stage must hold the same "now".
+    if temporal_packet:
+        system = f"{temporal_packet}\n\n{system}"
     # 2026-08-31. One receipt for the prompt that was actually built,
     # emitted after every branch has chosen its renderer. It records what
     # crossed the seam into the model's context — assembled is not

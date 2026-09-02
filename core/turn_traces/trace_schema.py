@@ -226,6 +226,12 @@ class Trace:
     # "the body told it the truth about its own absence" is falsifiable
     # from the record instead of asserted.
     runtime_continuity: dict[str, Any] = field(default_factory=dict)
+    # 2026-09-02. The ONE temporal packet this turn built: its sha256 plus
+    # the clock fact and runtime-continuity summary that produced it. The
+    # same hash must appear as a frame-addressed `temporal_proprioception`
+    # component on both the planner and the synthesis pass — otherwise the
+    # acting and speaking stages did not share a present.
+    temporal_proprioception: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty
