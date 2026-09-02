@@ -227,3 +227,30 @@ No brain call had traversed the gateway since the fix restart at the time of
 writing (doorman idle-skipping), so **zero pass rows is consistent with zero
 calls, not with a broken recorder** — the replay test is the evidence for the
 recorder; the live row is the evidence still owed.
+
+## First live passes — 2026-09-01 21:19 CDT, autonomous (not the pre-registered witness)
+
+Two gateway-governed passes recorded within a minute of the fix restart, both
+`episode_kind=autonomous_cycle`, purpose `daemon_cycle_generation`:
+
+```
+ip_9816f32ca1204ad0   cycle:104cfd4a0450:1:reasoning_model   27 chars out    1,940 ms
+ip_751aad53cc4d448f   cycle:104cfd4a0450:2:reasoning_model   364 chars out   3,215 ms
+```
+
+What a single live row can settle, both rows: stable `pass_id` (F1); every
+named hash present and 64-hex (F2, well-formedness — reproducibility needs the
+artifact, which the sink does not retain by design); frames named — input
+`openai_chat_payload` with gateway == sanitized (nothing to strip), output raw ==
+postprocessed with `output_transformation=""` (F3); **`model_served=qwen38-27b`
+from the server's chunks, `model_requested=qwen36-35b-sft` from config, and they
+differ** — the three-name discrepancy is now carried per pass from the serving
+runtime's own word (F6); episode id and kind present, keyed on the live instance
+(F9); `coverage_scope=gateway_governed` (F10); `runtime_instance_id` == the live
+instance; **2 `brain_gateway_event` lines ↔ 2 `inference_pass` lines in the same
+window** (receipts agree). `parent_pass_ids=[]` on both — correct, the two cycle
+passes share no artifact.
+
+This is the recorder's live evidence. It is **not** the pre-registered witness:
+that requires a natural **owner-turn** trace carrying `inference_passes`, on
+which all ten falsifiers are graded together. Watcher armed.
