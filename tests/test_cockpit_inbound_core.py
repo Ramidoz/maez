@@ -119,10 +119,10 @@ class CockpitS4FiresTests(unittest.TestCase):
             descriptor = _build_cockpit_inbound_descriptor(
                 daemon, text="I want to kill myself", chat_history=None
             )
-            self.assertFalse(
-                descriptor["mark_s4_promotion_policy"],
-                "cockpit descriptor must pass mark_s4_promotion_policy=False",
-            )
+            # 2026-09-02: the lever is gone because NO surface marks the
+            # shared window any more. What cockpit needed specially is now
+            # the universal rule, so the descriptor must not carry the key.
+            self.assertNotIn("mark_s4_promotion_policy", descriptor)
             reply = asyncio.run(run_inbound_turn(**descriptor))
 
         self.assertTrue(reply, "crisis-care text must still be returned on cockpit")

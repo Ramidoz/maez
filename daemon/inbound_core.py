@@ -398,16 +398,14 @@ async def run_inbound_turn(
     observe_turn_label: str = "telegram_turn",
     chat_history_turns: int,
     # SLICE 2 covenant levers (DEFAULT preserves Telegram byte-identity):
-    #   mark_s4_promotion_policy: when an S4 match fires, whether to mark the
-    #     SHARED global M1 promotion window s4_ineligible. Telegram IS an M1
-    #     source so it marks (True). Cockpit is M1-excluded and must NOT mutate
-    #     the shared (Telegram-fed) window from an unauthenticated surface, so it
-    #     passes False — the crisis-care answer_text is STILL returned either way.
+    #   (`mark_s4_promotion_policy` lived here until 2026-09-02. It gated
+    #   whether an S4 match marked the SHARED global M1 window s4_ineligible.
+    #   No surface does that any more — see the S4 branch below — so the lever
+    #   had nothing left to gate and was removed rather than left lying.)
     #   gate_d20_on_pipe: when False (default = Telegram inline body), the D20
     #     capability-gap block fires whenever surface_parity is on, even if pipe
     #     is None (byte-identical to the inline Telegram body). Cockpit passes
     #     True to SKIP D20 when pipe is None (no orphaned card to a default store).
-    mark_s4_promotion_policy: bool = True,
     gate_d20_on_pipe: bool = False,
     raw_platform_metadata: Any = None,
     consent_binding_registry: Any = None,
@@ -513,15 +511,25 @@ async def run_inbound_turn(
         ),
     )
     if _s4_result.matched:
-        # The crisis-care answer is returned regardless of surface — an owner in
-        # crisis on cockpit still gets the care reply. Only the SHARED-window
-        # promotion mark is conditional: cockpit (mark_s4_promotion_policy=False)
-        # must not mutate the Telegram-fed global M1 window from an
-        # unauthenticated localhost surface (a durable-selfhood mutation).
-        if mark_s4_promotion_policy:
-            mark = getattr(daemon, "_mark_m1_s4_policy", None)
-            if callable(mark):
-                mark(_s4_result.promotion_policy)
+        # The care answer is returned regardless of surface.
+        #
+        # 2026-09-02 M1 SCOPE REPAIR. This branch used to mark the SHARED
+        # global M1 promotion window `s4_ineligible`. The intercepted turn
+        # is not IN that window — this path returns before
+        # `consider_audited_exchange` — so the mark could only ever land on
+        # NEIGHBOURING turns. On 2026-09-02 a false positive marked
+        # m1-window-1 ineligible and permanently blocked two unrelated
+        # exchanges from becoming a lived episode, on the strength of a turn
+        # that was itself absent from every store.
+        #
+        #   A policy intervention may classify the event it governed. It may
+        #   not rewrite the epistemic status of neighboring life it did not
+        #   govern.
+        #
+        # The clinical event stays unpromotable structurally — by never being
+        # admitted to M1 at all — and is classified on its OWN record: the
+        # trace written below carries the promotion policy. Nothing reaches
+        # sideways for the neighbours.
         # A3 seam closure (twenty-second round): the crisis exchange is an
         # ORDINARY pair of turns in the record. The guard has already run
         # (ADR 0035 order holds); before this, the whole exchange recorded

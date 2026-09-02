@@ -64,14 +64,6 @@ VALID_PROMOTION_TRIGGERS = frozenset(
     }
 )
 
-VALID_S4_PROMOTION_POLICIES = frozenset(
-    {
-        "ordinary",
-        "m1_ineligible_clinical_boundary",
-        "m1_ineligible_crisis_candidate",
-    }
-)
-
 VALID_S4_SKIP_REASONS = frozenset(
     {
         "s4_clinical_boundary",
@@ -251,17 +243,6 @@ def _validate_s4_skip_reason(reason: str) -> str:
 def _validate_s4_skip_reasons(reasons: Sequence[str]) -> list[str]:
     return [_validate_s4_skip_reason(str(reason)) for reason in reasons]
 
-
-def _s4_skip_reason_for_policy(policy: str) -> str | None:
-    normalized = (policy or "").strip()
-    if normalized not in VALID_S4_PROMOTION_POLICIES:
-        _increment_observability_counter("invalid_s4_skip_reason_rejected_count")
-        raise ValueError(f"invalid S4 promotion policy: {policy!r}")
-    if normalized == "m1_ineligible_clinical_boundary":
-        return "s4_clinical_boundary"
-    if normalized == "m1_ineligible_crisis_candidate":
-        return "s4_crisis_candidate"
-    return None
 
 
 def marker_is_owner_authored(text: str) -> bool:
@@ -590,28 +571,22 @@ class M1LivedEpisodePromoter:
 
         return PromotionOutcome(False, skipped_reason="pending")
 
-    def mark_current_window_s4_policy(self, policy: str) -> PromotionOutcome:
-        if not self.config.enabled:
-            return PromotionOutcome(False, skipped_reason="disabled")
-        skip_reason = _s4_skip_reason_for_policy(policy)
-        if skip_reason is None:
-            return PromotionOutcome(False, skipped_reason="ordinary")
-        current = self.promotion_store.load_pending_window()
-        reasons = list(dict.fromkeys([*current.s4_skip_reasons, skip_reason]))
-        marked = PendingWindow(
-            window_id=current.window_id or "m1-window-1",
-            source_memory_ids=current.source_memory_ids,
-            first_owner_at=current.first_owner_at,
-            last_owner_at=current.last_owner_at,
-            pair_count=current.pair_count,
-            explicit_marker_seen=current.explicit_marker_seen,
-            promotion_state="s4_ineligible",
-            last_flush_checked_at=current.last_flush_checked_at,
-            eligibility_reasons=current.eligibility_reasons,
-            s4_skip_reasons=reasons,
-        )
-        self.promotion_store.save_pending_window(marked)
-        return PromotionOutcome(False, skipped_reason=skip_reason)
+    # 2026-09-02. ``mark_current_window_s4_policy`` stood here. It set the
+    # SHARED pending window's promotion_state to "s4_ineligible" whenever the
+    # S4 boundary fired on ANY incoming message — but the intercepted turn is
+    # never admitted to a window, so the mark could only ever land on
+    # NEIGHBOURING turns. A false positive on 2026-09-02 permanently blocked
+    # two unrelated exchanges this way.
+    #
+    #   A policy intervention may classify the event it governed. It may not
+    #   rewrite the epistemic status of neighboring life it did not govern.
+    #
+    # The WRITER is gone; the SCHEMA and the READER stay. `s4_skip_reasons`,
+    # `promotion_state` and `_validate_s4_skip_reason` are all still live so
+    # the window marked by that false positive keeps loading and keeps
+    # skipping. Its derived state is known wrong, and it is preserved as the
+    # defect witness rather than quietly recomputed into a clean history.
+
 
     def _clear_s4_ineligible_window(self, window: PendingWindow) -> PromotionOutcome:
         self.promotion_store.clear_pending_window()

@@ -432,49 +432,51 @@ class PromotionBehaviorTests(M1PromotionTestCase):
             ["raw-silence"],
         )
 
-    def test_s4_marker_skips_entire_pending_window(self):
-        self.promoter.consider_audited_exchange(
-            owner_text="plain setup turn",
-            maez_reply="I am here.",
-            raw_memory_id="raw-before-s4",
-            occurred_at="2026-05-14T18:00:00+00:00",
+    def test_no_writer_can_mark_a_shared_window_s4_ineligible(self):
+        """The three tests that stood here exercised the WINDOW-WIDE mark.
+
+        It was removed on 2026-09-02: the S4-intercepted turn is never
+        admitted to a window, so the mark could only ever land on
+        neighbours, and a false positive discarded two unrelated
+        exchanges that way.
+
+            A policy intervention may classify the event it governed. It
+            may not rewrite the epistemic status of neighboring life it
+            did not govern.
+        """
+        self.assertFalse(
+            hasattr(self.promoter, "mark_current_window_s4_policy"),
+            "no writer may mark a shared window s4_ineligible",
         )
 
-        outcome = self.promoter.mark_current_window_s4_policy("m1_ineligible_clinical_boundary")
+    def test_a_window_marked_before_the_repair_still_skips_on_flush(self):
+        """The READER stays. A window carrying the old mark is honoured.
+
+        The derived state of the real 2026-09-02 window is known wrong and
+        is preserved as the defect witness rather than recomputed clean.
+        """
+        self.sidecar.save_pending_window(
+            PendingWindow(
+                window_id="m1-window-1",
+                source_memory_ids=["raw-1", "raw-2", "raw-3"],
+                first_owner_at="2026-09-02T04:26:28+00:00",
+                last_owner_at="2026-09-02T04:27:14+00:00",
+                pair_count=3,
+                explicit_marker_seen=False,
+                promotion_state="s4_ineligible",
+                eligibility_reasons=[],
+                s4_skip_reasons=["s4_clinical_boundary"],
+            )
+        )
+        outcome = self.promoter.consider_audited_exchange(
+            owner_text="an ordinary turn that fills the window",
+            maez_reply="I hear you.",
+            raw_memory_id="raw-4",
+            occurred_at="2026-09-02T04:28:00+00:00",
+        )
         self.assertFalse(outcome.promoted)
         self.assertEqual(outcome.skipped_reason, "s4_clinical_boundary")
-
-        self.promoter.consider_audited_exchange(
-            owner_text="I promise we will come back to the ordinary part.",
-            maez_reply="I hear the commitment.",
-            raw_memory_id="raw-after-s4",
-            occurred_at="2026-05-14T18:01:00+00:00",
-        )
-        self.now = self.now + timedelta(seconds=901)
-
-        outcomes = self.promoter.flush_due_windows()
-
-        self.assertEqual(outcomes[0].skipped_reason, "s4_clinical_boundary")
         self.assertEqual(self.episodes.list_active(), [])
-
-    def test_s4_marker_uses_closed_policy_values_and_content_free_skip_reason(self):
-        outcome = self.promoter.mark_current_window_s4_policy("m1_ineligible_crisis_candidate")
-
-        self.assertFalse(outcome.promoted)
-        self.assertEqual(outcome.skipped_reason, "s4_crisis_candidate")
-        window = self.sidecar.load_pending_window()
-        self.assertEqual(window.s4_skip_reasons, ["s4_crisis_candidate"])
-        self.assertNotIn("crisis", repr(window.source_memory_ids))
-        self.assertNotIn("symptom", repr(window))
-
-    def test_m1_rejects_invalid_s4_policy_with_content_free_counter(self):
-        with self.assertRaises(ValueError):
-            self.promoter.mark_current_window_s4_policy("not_a_real_s4_policy")  # type: ignore[arg-type]
-
-        self.assertEqual(
-            self.promoter.status_health()["invalid_s4_skip_reason_rejected_count"],
-            1,
-        )
 
 
 class StalenessHealthTests(unittest.TestCase):

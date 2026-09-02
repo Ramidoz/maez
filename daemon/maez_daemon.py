@@ -3325,7 +3325,9 @@ def _build_cockpit_inbound_descriptor(
       PROMOTION from this surface. Raw conversation is still stored as ordinary
       lived memory, same as the legacy UI path; whether cockpit should write
       lived memory at all is an open owner covenant decision.
-    * No shared-window mutation: ``mark_s4_promotion_policy=False`` so an S4
+    * No shared-window mutation: no surface marks the shared M1 window at all
+      since the 2026-09-02 scope repair. Formerly this passed
+      ``mark_s4_promotion_policy=False`` so an S4
       match on cockpit returns the crisis-care reply WITHOUT marking the shared
       (Telegram-fed) global M1 promotion window s4_ineligible — an
       unauthenticated localhost surface must not mutate durable selfhood.
@@ -3395,7 +3397,6 @@ def _build_cockpit_inbound_descriptor(
         chat_history_turns=_COCKPIT_CHAT_HISTORY_TURNS,
         action_engine=None,
         get_pipeline=None,
-        mark_s4_promotion_policy=False,
         gate_d20_on_pipe=True,
         chat_history_provider=_chat_history_provider,
         try_proposal_intent=_try_proposal_intent,
@@ -4344,18 +4345,6 @@ class MaezDaemon:
                 "staleness_status": "unavailable",
                 "error": str(exc)[:120],
             }
-
-    def _mark_m1_s4_policy(self, policy: str) -> None:
-        if policy == "ordinary":
-            return
-        promoter = getattr(self, "m1_promoter", None)
-        if promoter is None:
-            return
-        try:
-            with self._m1_lock:
-                promoter.mark_current_window_s4_policy(policy)
-        except Exception as exc:
-            logger.debug("S4 M1 promotion-policy mark skipped: %s", exc)
 
     def _m1_status_health(self) -> dict:
         """Content-free M1 state for observation."""
@@ -7739,7 +7728,8 @@ class MaezDaemon:
         if _pre_tail_decision.skip_tail:
             if _pre_tail_decision.mode is ReplyMode.CLINICAL:
                 _hn_holder["final_reply_path"] = "clinical"
-                self._mark_m1_s4_policy(_s4_result.promotion_policy)
+                # No shared-window mark: see the M1 scope repair in
+                # daemon/inbound_core.py's S4 branch.
                 return _s4_result.answer_text or ""
             if _pre_tail_decision.mode is ReplyMode.CAMERA:
                 _hn_holder["final_reply_path"] = "camera"
