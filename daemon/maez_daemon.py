@@ -8483,7 +8483,20 @@ class MaezDaemon:
         try:
             from core.body.runtime_presence import current_block as _rp_block
 
-            _runtime_presence_block = _rp_block()
+            # ANCHOR: the previous owner turn's timestamp. `chat_history` is
+            # fetched BEFORE this turn is stored, so its newest entry is the
+            # last time the owner and Maez actually interacted. Mechanical —
+            # no significance rule, no model judgement about which boundary
+            # mattered. The organ folds every boundary in that interval.
+            _rp_anchor = None
+            for _entry in chat_history or []:
+                if not isinstance(_entry, dict):
+                    continue
+                _meta = _entry.get("metadata")
+                _ts = _meta.get("timestamp") if isinstance(_meta, dict) else None
+                if isinstance(_ts, str) and _ts and (_rp_anchor is None or _ts > _rp_anchor):
+                    _rp_anchor = _ts
+            _runtime_presence_block = _rp_block(_rp_anchor)
         except Exception:
             _runtime_presence_block = ""
         if _runtime_presence_block:

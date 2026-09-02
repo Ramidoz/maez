@@ -102,10 +102,21 @@ def _state_path(explicit=None) -> Path:
 
 
 def _human(seconds: float) -> str:
+    """Render a duration without materially understating it.
+
+    2026-09-02 REPRESENTATION-TRUTH DEFECT. This floored: 119.867 s — very
+    nearly two minutes — rendered as "1m", and Maez said "under a minute".
+    Every band now either loses nothing or rounds UP, because these figures
+    are mostly UPPER BOUNDS on an absence and understating a bound is the
+    one direction that lies.
+    """
     seconds = max(0, int(seconds))
-    if seconds < 90:
+    if seconds < 60:
         return f"{seconds}s"
-    minutes = seconds // 60
+    if seconds < 600:
+        minutes, rem_s = divmod(seconds, 60)
+        return f"{minutes}m {rem_s}s" if rem_s else f"{minutes}m"
+    minutes = -(-seconds // 60)  # ceil: never round an absence down
     if minutes < 90:
         return f"{minutes}m"
     hours, rem_m = divmod(minutes, 60)
@@ -135,6 +146,53 @@ class RuntimeContinuity:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+_HISTORY_NAME = "runtime_boundaries.jsonl"
+HISTORY_SCHEMA = "runtime_boundary.v1"
+
+
+def _history_path(explicit=None) -> Path:
+    if explicit is not None:
+        return Path(explicit)
+    return _state_path().parent / _HISTORY_NAME
+
+
+def _append_boundary(record: dict, *, history_path=None) -> None:
+    """Append one lifecycle event. Never rewrites, never truncates.
+
+    THE SEPARATION (2026-09-02). The model-visible block must stay a fixed
+    size; the HISTORY must not. Keeping only the immediately previous
+    boundary meant a 33-second instance could stand in front of a 3h17m
+    absence and erase it. Storage is cheap and is not prompt context.
+    """
+    try:
+        path = _history_path(history_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except Exception:  # pragma: no cover - history must never break startup
+        logger.debug("runtime boundary append skipped", exc_info=True)
+
+
+def read_boundaries(*, history_path=None) -> list[dict]:
+    """READ-ONLY: every recorded lifecycle event, oldest first."""
+    try:
+        path = _history_path(history_path)
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return out
+    except OSError:
+        return []
 
 
 def _read_state(path: Path) -> dict:
@@ -201,6 +259,16 @@ def begin_instance(*, now: datetime | None = None, state_path=None) -> RuntimeCo
         # Deliberately absent until a graceful stop writes it.
         "previous": {k: v for k, v in continuity.to_dict().items()},
     })
+    _append_boundary(
+        {
+            "schema_version": HISTORY_SCHEMA,
+            "event": "instance_start",
+            **continuity.to_dict(),
+        },
+        history_path=(
+            Path(state_path).parent / _HISTORY_NAME if state_path else None
+        ),
+    )
     return continuity
 
 
@@ -240,9 +308,174 @@ def mark_clean_shutdown(*, now: datetime | None = None, state_path=None) -> None
         state["clean_shutdown_at"] = stamp
         state["last_seen_alive"] = stamp
         _write_state(path, state)
+        _append_boundary(
+            {
+                "schema_version": HISTORY_SCHEMA,
+                "event": "clean_shutdown",
+                "instance_id": str(state.get("instance_id") or ""),
+                "at": stamp,
+            },
+            history_path=(
+                Path(state_path).parent / _HISTORY_NAME if state_path else None
+            ),
+        )
         logger.info("runtime_presence: clean shutdown marked at %s", stamp)
     except Exception:  # pragma: no cover
         logger.debug("runtime presence shutdown mark skipped", exc_info=True)
+
+
+@dataclass(frozen=True)
+class OwnerGapContinuity:
+    """Presence across the interval since the owner last interacted.
+
+    THE DEFECT (proven live, 2026-09-02, trace 5a275e7a8b37)
+
+        The owner left at 10:44 and returned at 14:05. Between them:
+        a 3h17m absence, then a runtime instance that lived 33 SECONDS,
+        then the current one. The organ kept exactly one predecessor, so
+        the 33-second instance took the slot and the block said
+        "offline interval: at most ~1m". Maez read it faithfully and
+        said "the gap was short — under a minute".
+
+    Recency answers "what happened last?". This answers "what happened
+    across the interval I am trying to understand?" — and the interval is
+    mechanically identifiable from the dialogue, so no significance rule
+    and no model judgement is involved in choosing it.
+
+    Fixed size for any number of breaks. Uncertainty is never collapsed:
+    a break with an unknown stop time contributes to an UPPER bound only,
+    and never to the exact total.
+    """
+
+    since: str
+    anchor_available: bool
+    instances_started: int = 0
+    continuity_breaks: int = 0
+    breaks_with_unknown_start: int = 0
+    longest_break_seconds: float | None = None
+    longest_break_exact: bool = False
+    most_recent_break_seconds: float | None = None
+    most_recent_break_exact: bool = False
+    known_offline_lower_bound: float = 0.0
+    possible_offline_upper_bound: float = 0.0
+    coverage: str = "incomplete"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def summarize_since(
+    since, *, now: datetime | None = None, history_path=None
+) -> OwnerGapContinuity:
+    """Fold every boundary in the interval into a constant-size summary."""
+    anchor = _parse(since) if isinstance(since, str) else since
+    if anchor is None:
+        return OwnerGapContinuity(since="", anchor_available=False)
+    records = [
+        r for r in read_boundaries(history_path=history_path)
+        if r.get("event") == "instance_start"
+    ]
+    # Coverage is INCOMPLETE unless the history reaches back past the
+    # anchor — otherwise boundaries may have happened that were never
+    # recorded, and absence of a record is not evidence of continuity.
+    earliest = min((_parse(r.get("started_at")) for r in records if _parse(r.get("started_at"))), default=None)
+    covers_anchor = earliest is not None and earliest <= anchor
+
+    in_window = []
+    for r in records:
+        started = _parse(r.get("started_at"))
+        if started is not None and started >= anchor:
+            in_window.append((started, r))
+    in_window.sort(key=lambda pair: pair[0])
+
+    breaks = [(t, r) for t, r in in_window if r.get("continuity_break")]
+    lower = 0.0
+    upper = 0.0
+    unknown_start = 0
+    durations: list[tuple[float, bool]] = []
+    for _t, r in breaks:
+        exact = r.get("offline_seconds_exact")
+        bound = r.get("offline_seconds_upper_bound")
+        if exact is not None:
+            lower += float(exact)
+            upper += float(exact)
+            durations.append((float(exact), True))
+        elif bound is not None:
+            # Lower bound gains NOTHING: the process may have died an
+            # instant before the restart. Only the ceiling is known.
+            upper += float(bound)
+            unknown_start += 1
+            durations.append((float(bound), False))
+        else:
+            unknown_start += 1
+
+    longest = max(durations, key=lambda d: d[0]) if durations else (None, False)
+    recent = durations[-1] if durations else (None, False)
+    if not covers_anchor:
+        coverage = "incomplete"
+    elif unknown_start:
+        coverage = "bounded"
+    else:
+        coverage = "exact"
+    return OwnerGapContinuity(
+        since=anchor.isoformat(),
+        anchor_available=True,
+        instances_started=len(in_window),
+        continuity_breaks=len(breaks),
+        breaks_with_unknown_start=unknown_start,
+        longest_break_seconds=longest[0],
+        longest_break_exact=longest[1],
+        most_recent_break_seconds=recent[0],
+        most_recent_break_exact=recent[1],
+        known_offline_lower_bound=lower,
+        possible_offline_upper_bound=upper,
+        coverage=coverage,
+    )
+
+
+def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
+    """Constant-size rendering: identical line count for 1 break or 50."""
+    anchor = _parse(summary.since)
+    when = anchor.astimezone().strftime("%H:%M") if anchor else "?"
+    if not summary.anchor_available:
+        return ["- interval since your previous message: anchor unavailable"]
+
+    def bound(seconds, exact):
+        if seconds is None:
+            return "none recorded"
+        return f"~{_human(seconds)}" if exact else f"at most ~{_human(seconds)} (start unknown)"
+
+    lines = [f"- since your previous message ({when}):"]
+    lines.append(f"    runtime instances started: {summary.instances_started}")
+    lines.append(f"    continuity breaks: {summary.continuity_breaks}")
+    lines.append(
+        f"    longest absence: "
+        f"{bound(summary.longest_break_seconds, summary.longest_break_exact)}"
+    )
+    lines.append(
+        f"    most recent absence: "
+        f"{bound(summary.most_recent_break_seconds, summary.most_recent_break_exact)}"
+    )
+    lines.append(
+        f"    offline total: at least {_human(summary.known_offline_lower_bound)}, "
+        f"at most ~{_human(summary.possible_offline_upper_bound)}"
+    )
+    lines.append(
+        f"    coverage: {summary.coverage}"
+        + (
+            f" — {summary.breaks_with_unknown_start} break(s) with unknown stop time"
+            if summary.breaks_with_unknown_start
+            else ""
+        )
+    )
+    if summary.coverage == "incomplete":
+        lines.append("    (boundary history does not reach back to that message)")
+    else:
+        lines.append(
+            "- continuous presence across that interval: "
+            + ("no" if summary.continuity_breaks else "yes, no recorded break")
+        )
+    return lines
 
 
 def describe(continuity: RuntimeContinuity | None) -> str:
@@ -317,12 +550,27 @@ def open_runtime(*, now: datetime | None = None, state_path=None) -> RuntimeCont
         return None
 
 
-def current_block() -> str:
-    """The model-visible block for this runtime. Empty when disabled."""
+def current_block(since=None) -> str:
+    """The model-visible block for this runtime. Empty when disabled.
+
+    `since` is the previous owner turn's timestamp. Given one, the block
+    describes continuity across THAT interval — every boundary in it —
+    instead of only the boundary that happened to be most recent. Without
+    one it degrades to the immediate boundary AND says the anchor is
+    missing, because presenting the last boundary as if it were the whole
+    interval is precisely the 2026-09-02 defect.
+    """
     if not enabled() or _CURRENT is None:
         return ""
     try:
-        return describe(_CURRENT)
+        block = describe(_CURRENT)
+        if not block:
+            return ""
+        summary = summarize_since(since)
+        gap_lines = _describe_owner_gap(summary)
+        if not gap_lines:
+            return block
+        return block + "\n" + "\n".join(gap_lines)
     except Exception:  # pragma: no cover
         return ""
 

@@ -210,10 +210,37 @@ class BothPartsOfCognitionReceiveIt(unittest.TestCase):
     SRC = Path("daemon/maez_daemon.py").read_text()
 
     def test_the_planner_seam_carries_the_block(self):
-        i = self.SRC.index("sys_prompt = self.system_prompt")
-        window = self.SRC[i:i + 900]
-        self.assertIn("_runtime_presence_block", window)
-        self.assertIn('sys_prompt += "\\n\\n" + _runtime_presence_block', window)
+        """Structural, not a character window.
+
+        2026-09-02: this asserted the assignment fell within 900 chars of
+        the sys_prompt line. Adding a comment above the call moved it out
+        of the window and failed a test whose invariant still held. The
+        invariant is 'the block is built from _rp_block and appended to
+        sys_prompt', so assert that.
+        """
+        import ast
+
+        tree = ast.parse(self.SRC)
+        assigned_from_rp_block = False
+        appended_to_sys_prompt = False
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name)
+                            and t.id == "_runtime_presence_block"
+                            for t in node.targets)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "_rp_block"):
+                assigned_from_rp_block = True
+            if (isinstance(node, ast.AugAssign)
+                    and isinstance(node.target, ast.Name)
+                    and node.target.id == "sys_prompt"
+                    and "_runtime_presence_block" in ast.dump(node.value)):
+                appended_to_sys_prompt = True
+        self.assertTrue(assigned_from_rp_block,
+                        "the block must come from runtime_presence.current_block")
+        self.assertTrue(appended_to_sys_prompt,
+                        "the block must reach the planner's system prompt")
 
     def test_the_synthesis_seam_carries_the_same_variable(self):
         i = self.SRC.index("_body_evidence_block = _build_body_evidence(")
@@ -228,7 +255,17 @@ class BothPartsOfCognitionReceiveIt(unittest.TestCase):
         self.assertLess(planner, body)
 
     def test_one_source_feeds_both_so_they_cannot_diverge(self):
-        self.assertEqual(self.SRC.count("_runtime_presence_block = _rp_block()"), 1)
+        """Exactly one call to _rp_block, so planner and synthesis cannot
+        be handed different runtime evidence. AST, so the argument list is
+        free to change (it now carries the owner-gap anchor)."""
+        import ast
+
+        calls = [
+            n for n in ast.walk(ast.parse(self.SRC))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id == "_rp_block"
+        ]
+        self.assertEqual(len(calls), 1, "one source, or the two parts can diverge")
 
     def test_startup_opens_the_instance_and_shutdown_marks_it(self):
         self.assertIn("_open_runtime()", self.SRC)
