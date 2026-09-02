@@ -1,0 +1,32 @@
+owner turns with recorded passes: 24
+created               reply_path recall_sys planner_sys passes
+2026-09-02T02:24:33   focused         15690          79      2
+2026-09-02T02:26:58   focused         14469          79      2
+2026-09-02T03:16:59   focused         15771          79      2
+2026-09-02T03:18:17   focused          2287          79      2
+2026-09-02T03:19:01   focused         13680          79      2
+2026-09-02T03:19:42   focused          2915          79      2
+2026-09-02T03:20:17   focused         14091          79      2
+2026-09-02T04:26:05   focused          6601          79      2
+2026-09-02T04:27:09   focused          1706          79      2
+2026-09-02T04:54:12   focused         14786          79      2
+2026-09-02T13:47:13   focused         15043          79      2
+2026-09-02T13:48:53   focused          5668          79      2
+2026-09-02T13:49:09   focused         13600          79      2
+2026-09-02T14:07:56   focused          9432          79      2
+2026-09-02T14:09:47   focused         13690          79      5
+2026-09-02T14:14:04   focused          2132          79      5
+2026-09-02T14:16:34   focused          3081          79      5
+2026-09-02T14:18:21   focused         13618          79      2
+2026-09-02T15:44:36   focused         15339          79      2
+2026-09-02T19:05:36   focused         13656          79      2
+2026-09-02T19:06:15   focused          1632          79      2
+2026-09-02T19:46:18   focused          1738          79      2
+2026-09-02T19:46:54   focused          1835          79      2
+2026-09-02T19:47:34   focused          1903        4265      6
+
+reply_path distribution: {'focused': 24}
+
+sys_prompt is soul(~8.4k)+runtime block+capability registry, so >10k and near-CONSTANT.
+No owner_reply system exceeded 4265 chars. owner_recall systems range 1632-15771,
+varying ~10x with working-set size, which is focused_cognition's signature, not sys_prompt's.

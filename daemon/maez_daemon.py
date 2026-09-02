@@ -8476,10 +8476,27 @@ class MaezDaemon:
 
         # Build system prompt with public bot awareness
         sys_prompt = self.system_prompt
-        # Runtime presence reaches the PLANNER here and focused SYNTHESIS
-        # through the body packet below — the identical block in both, so
-        # the acting part and the speaking part cannot disagree about
-        # whether this organism was running.
+        # 2026-09-02 CORRECTION. This comment used to claim runtime presence
+        # "reaches the PLANNER here and focused SYNTHESIS through the body
+        # packet below — the identical block in both, so the acting part and
+        # the speaking part cannot disagree." The synthesis half is true; the
+        # planner half was never true on the live path.
+        #
+        # `sys_prompt` has exactly ONE model consumer: messages[0] below, the
+        # LEGACY owner path. An owner-turn wire census (24/24 turns, all
+        # reply_path=focused) found the legacy path did not run once, so this
+        # composite is assembled every turn and reaches no model. The real
+        # planner is core/brain/brain_loop.py, whose system message is a
+        # 79-char tool-planning instruction and which imports nothing from
+        # runtime_presence.
+        #
+        #   Constructed context is not cognitive context.
+        #
+        # Runtime continuity does reach SYNTHESIS — via body_evidence below,
+        # not via sys_prompt. Planner parity remains OPEN. Do not close it by
+        # feeding this whole composite into the planner: it carries soul text,
+        # legacy instructions and capability material that planner was never
+        # designed to see. Route only ruled proprioceptive facts.
         try:
             from core.body.runtime_presence import current_block as _rp_block
 

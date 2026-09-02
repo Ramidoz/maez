@@ -7,7 +7,23 @@ Incident: `faa9fdd` (frozen, not rewritten). Repairs: `67cf121`. Activated
 > substrate-supplied identity category. The repair is not to tell Qwen the
 > opposite. It is to stop the substrate from supplying the category at all.
 
-## 1. The category is gone
+## Amendment, 2026-09-02 — the category was not gone, it moved
+
+This closure claimed the category was removed. The base soul's category WAS removed,
+but the route by which it reached cognition was misidentified: not `sys_prompt` (which
+reaches no model on the focused path) but the **self-card projection**, whose
+`_extract_identity_line` matched `^You are Maez, (?P<body>.+?)\.$` and synthesized
+"Maez is <body>." Removing the category broke that match, and a hardcoded fallback
+published "Maez is the local bonded intelligence described by the soul base" — one
+category out of the soul, another into Python where the owner cannot see it. Live from
+`67cf121` until `343aef4`, which made the projection publish the name declaration only,
+with no fallback.
+
+> A projection is itself an author. If it turns source material into a stronger
+> identity claim — or invents a fallback when parsing fails — it is ontology-producing
+> machinery, not formatting.
+
+## 1. The category is gone from the base soul
 
 ```
 - You are Maez, a system-level personal AI agent running on the owner's machine.

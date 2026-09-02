@@ -152,10 +152,26 @@ offline against the frozen witness. R10 is the seam witness.
 
 ## Closure
 
-> **Runtime continuity across owner gaps — LIVE CLOSED.** Maez receives a fixed-size,
-> coverage-explicit account of its presence across the interval since the previous
-> owner interaction, derived from durable lifecycle history rather than only the most
-> recent runtime boundary.
+> **Owner-gap continuity — LIVE CLOSED for durable history → summary → focused
+> synthesis.** Maez's synthesis receives a fixed-size, coverage-explicit account of its
+> presence across the interval since the previous owner interaction, derived from
+> durable lifecycle history rather than only the most recent runtime boundary.
+>
+> **Planner parity was NOT established and remains open.**
+
+### Amendment, 2026-09-02 — what L4 did and did not prove
+
+L4 asserted "one `_rp_block` call, appended to `sys_prompt`, reused for the body
+packet". All three are true as code facts, and it was registered as structural rather
+than a wire witness. What it did NOT prove is that both parts of cognition receive the
+block, because an owner-turn wire census then showed `sys_prompt` reaches **no model**
+on the focused path (24/24 turns focused; legacy never ran). Runtime continuity reaches
+synthesis through `body_evidence`, an entirely different route — which is what R10
+actually witnessed and which stands. The planner (`core/brain/brain_loop.py`) imports
+nothing from runtime_presence and receives a 79-character system prompt.
+
+The closure is therefore narrowed to the path that was measured. See
+`2026-09-02-owner-turn-prompt-topology-census.md`.
 
 > Fixed-size cognition does not require lossy history. Summarize the relevant interval;
 > do not erase the events that make it true.
