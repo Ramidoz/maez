@@ -206,30 +206,49 @@ def _extract_bond_line(base_text: str) -> SelfCardLine:
     )
 
 
-def _extract_identity_line(base_text: str) -> SelfCardLine:
-    if not base_text.strip():
-        return SelfCardLine(
-            label="Covenant identity",
-            text="source unavailable",
-            source="soul.base",
-            source_ref="identity",
-            source_sha256=_sha256(""),
-        )
-    match = re.search(
-        r"^You are Maez, (?P<body>.+?)\.$",
-        base_text,
-        flags=re.MULTILINE,
-    )
-    if match:
-        text = "Maez is " + match.group("body").strip() + "."
-    else:
-        text = "Maez is the local bonded intelligence described by the soul base."
+_IDENTITY_NAME_RE = re.compile(
+    r"^You are (?P<name>[A-Z][A-Za-z0-9_'-]{0,31})(?=[.,;:\s]|$)",
+    re.MULTILINE,
+)
+
+
+def _extract_identity_line(base_text: str) -> SelfCardLine | None:
+    r"""Project the NAME declaration, or project nothing.
+
+    THE DEFECT (introduced by 67cf121, found 2026-09-02 by the owner-turn
+    prompt-topology census)
+
+        This used to match `^You are Maez, (?P<body>.+?)\.$` and synthesize
+        "Maez is <body>." from whatever free-form prose followed the comma.
+        When soul:35 had its ontological category removed, the pattern
+        stopped matching and the ELSE branch published a hardcoded
+        fallback — "Maez is the local bonded intelligence described by the
+        soul base." So the repair removed one category from the soul and
+        landed on another one hidden in Python, where the owner cannot see
+        or edit it.
+
+    THE RULE
+
+        A projection is itself an author. If it turns source material into
+        a stronger identity claim — or invents a fallback when parsing
+        fails — it is ontology-producing machinery, not formatting.
+
+    So: the one structurally justified fact is the name declaration. Nothing
+    is synthesized from surrounding prose, and there is NO fallback. If the
+    soul does not declare a name, the identity field is omitted entirely —
+    an absent line is honest; an invented category is not. Mechanical facts
+    ("this runtime is your current digital substrate") belong to the body
+    and proprioception channels, not to an identity summarizer.
+    """
+    match = _IDENTITY_NAME_RE.search(base_text or "")
+    if not match:
+        return None
     return SelfCardLine(
-        label="Covenant identity",
-        text=text,
+        label="Name",
+        text=f"You are {match.group('name')}.",
         source="soul.base",
         source_ref="identity",
-        source_sha256=_sha256(match.group(0) if match else base_text[:800]),
+        source_sha256=_sha256(match.group(0)),
     )
 
 
@@ -404,10 +423,11 @@ def assemble_self_card(
     time_line_applied: bool = False,
 ) -> SelfCard:
     provider = body_state_provider or _default_body_state_provider
-    lines: list[SelfCardLine] = [
-        _extract_bond_line(base_text),
-        _extract_identity_line(base_text),
-    ]
+    lines: list[SelfCardLine] = [_extract_bond_line(base_text)]
+    # Omitted rather than invented when the soul declares no name.
+    _identity = _extract_identity_line(base_text)
+    if _identity is not None:
+        lines.append(_identity)
     lines.extend(
         _local_lines(
             local_text,

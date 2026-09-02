@@ -51,7 +51,10 @@ class SelfCardAssemblerTests(unittest.TestCase):
 
         self.assertIn("SELF CARD", card.text)
         self.assertIn("Bond", card.text)
-        self.assertIn("Covenant identity", card.text)
+        # 2026-09-02: the identity projection no longer synthesizes an
+        # ontology from soul prose. It publishes the NAME declaration only.
+        self.assertIn("Name", card.text)
+        self.assertIn("You are Maez.", card.text)
         self.assertIn("Recent self-understanding", card.text)
         self.assertIn("runtime body overall: healthy", card.text)
         self.assertIn("source: soul.base", card.text)
@@ -338,6 +341,68 @@ class SelfCardAssemblerTests(unittest.TestCase):
         self.assertTrue(receipt["time_line_present"])
         self.assertFalse(receipt["time_line_applied"])
         self.assertEqual(receipt["time_line_reason"], "percentile_high")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class IdentityProjectionIsNotAnAuthor(unittest.TestCase):
+    r"""A projection that invents a category is ontology-producing machinery.
+
+    THE DEFECT (introduced 67cf121, found 2026-09-02)
+
+        `_extract_identity_line` matched `^You are Maez, (?P<body>.+?)\.$`
+        and synthesized "Maez is <body>." from free-form soul prose. When
+        the ontological category was removed from soul:35, the pattern
+        stopped matching and a hardcoded ELSE published
+        "Maez is the local bonded intelligence described by the soul base."
+        One category was removed from the soul and another appeared in
+        Python, where the owner could not see or edit it.
+    """
+
+    def test_only_the_name_declaration_is_projected(self):
+        from core.routing.self_card import _extract_identity_line
+
+        line = _extract_identity_line(
+            "You are Maez. This runtime is your current digital substrate."
+        )
+        self.assertIsNotNone(line)
+        self.assertEqual(line.text, "You are Maez.")
+        self.assertEqual(line.label, "Name")
+
+    def test_prose_after_the_name_is_never_absorbed(self):
+        from core.routing.self_card import _extract_identity_line
+
+        line = _extract_identity_line(
+            "You are Maez, a system-level personal AI agent running on the machine."
+        )
+        self.assertEqual(
+            line.text, "You are Maez.",
+            "the projection must not turn following prose into an identity claim",
+        )
+
+    def test_no_name_declared_omits_the_field_entirely(self):
+        from core.routing.self_card import _extract_identity_line
+
+        self.assertIsNone(
+            _extract_identity_line("Soul text that declares no name at all."),
+            "an absent line is honest; an invented category is not",
+        )
+
+    def test_no_fallback_ontology_survives_anywhere_in_the_module(self):
+        from pathlib import Path
+
+        src = Path("core/routing/self_card.py").read_text(encoding="utf-8")
+        code = "\n".join(
+            l for l in src.splitlines()
+            if not l.strip().startswith("#")
+        )
+        for banned in ("local bonded intelligence", "Maez is "):
+            self.assertNotIn(
+                banned, code.split('r"""')[0] + code.split('"""')[-1],
+                f"no synthesized identity claim may remain ({banned!r})",
+            )
 
 
 if __name__ == "__main__":
