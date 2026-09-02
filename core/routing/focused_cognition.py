@@ -1870,7 +1870,7 @@ def focused_synthesize(
         from core.routing.brain_gateway import BrainPurpose, with_purpose
 
         def chat_fn(**kwargs):
-            with with_purpose(BrainPurpose.OWNER_RECALL):
+            with with_purpose(BrainPurpose.OWNER_RECALL, producer="focused_cognition.synthesis"):
                 return _llm_client.chat(**kwargs)
     if model is None:
         from core.model_config import PRIMARY_MODEL
@@ -2157,7 +2157,7 @@ def build_honest_empty_reply(
         from core.routing.brain_gateway import BrainPurpose, with_purpose
 
         def chat_fn(**kwargs):
-            with with_purpose(BrainPurpose.OWNER_RECALL):
+            with with_purpose(BrainPurpose.OWNER_RECALL, producer="focused_cognition.honest_empty_reply"):
                 return _llm_client.chat(**kwargs)
     if model is None:
         from core.model_config import PRIMARY_MODEL
@@ -2363,7 +2363,7 @@ def synthesize_photo_turn(
         from core.routing.brain_gateway import BrainPurpose, with_purpose
 
         def chat_fn(**kwargs):
-            with with_purpose(BrainPurpose.OWNER_REPLY):
+            with with_purpose(BrainPurpose.OWNER_REPLY, producer="focused_cognition.photo_synthesis"):
                 return _llm_client.chat(**kwargs)
     if model is None:
         from core.model_config import PRIMARY_MODEL

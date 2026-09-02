@@ -5774,7 +5774,7 @@ class MaezDaemon:
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("daemon_cycle_rewrite"):
+            with _brain_purpose("daemon_cycle_rewrite", producer="daemon.proactive_opinion"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=[{"role": "user", "content": prompt}],
@@ -7378,7 +7378,7 @@ class MaezDaemon:
         # connection refused), wait 2s and try once more. BrainPreempted is not
         # a backend error and must not enter this retry path.
         try:
-            with _brain_purpose("daemon_cycle_generation"):
+            with _brain_purpose("daemon_cycle_generation", producer="daemon.cycle_reasoning"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=chat_messages,
@@ -7410,7 +7410,7 @@ class MaezDaemon:
                 )
                 time.sleep(2.0)
                 try:
-                    with _brain_purpose("daemon_cycle_retry"):
+                    with _brain_purpose("daemon_cycle_retry", producer="daemon.cycle_reasoning_retry"):
                         response = _llm_client.chat(
                             model=MODEL,
                             messages=chat_messages,
@@ -9794,7 +9794,7 @@ class MaezDaemon:
                     from core import llm_client as _llm_client
                     from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-                    with _brain_purpose("owner_reply"):
+                    with _brain_purpose("owner_reply", producer="daemon.legacy_synthesis"):
                         response = _llm_client.chat(
                             model=MODEL,
                             messages=_plain_llm_messages(messages),
@@ -10039,7 +10039,7 @@ class MaezDaemon:
                     mismatch=_claim_receipt_outcome.action_mismatch,
                     owner_text=text,
                 )
-                with _brain_purpose("owner_reply"):
+                with _brain_purpose("owner_reply", producer="daemon.claim_receipt_redo"):
                     _redo_response = _llm_client.chat(
                         model=MODEL,
                         messages=_plain_llm_messages(_redo_messages),
@@ -11216,7 +11216,7 @@ class MaezDaemon:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
 
-            with _brain_purpose("voice_reply"):
+            with _brain_purpose("voice_reply", producer="daemon.voice_stream_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
                     messages=[
@@ -11382,7 +11382,7 @@ class MaezDaemon:
             if _envelope_block:
                 _messages.append({"role": "system", "content": _envelope_block})
             _messages.append({"role": "user", "content": briefing_prompt})
-            with _brain_purpose("daemon_cycle_generation"):
+            with _brain_purpose("daemon_cycle_generation", producer="daemon.morning_briefing"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=_messages,
@@ -12050,7 +12050,7 @@ class MaezDaemon:
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("daemon_cycle_generation"):
+            with _brain_purpose("daemon_cycle_generation", producer="daemon.journal_entry"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=[
@@ -12221,7 +12221,7 @@ class MaezDaemon:
             if _envelope_block:
                 _messages.append({"role": "system", "content": _envelope_block})
             _messages.append({"role": "user", "content": build_prompt(evidence)})
-            with _brain_purpose("daemon_cycle_generation"):
+            with _brain_purpose("daemon_cycle_generation", producer="daemon.developmental_heartbeat"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=_messages,

@@ -7375,7 +7375,7 @@ def chat():
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="web_interface.chat_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
                     messages=messages_list,
@@ -7394,7 +7394,7 @@ def chat():
             ]
             if _envelope_block:
                 simple_msgs.insert(-1, {"role": "system", "content": _envelope_block})
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="web_interface.chat_followup"):
                 resp2 = _llm_client.chat(
                     model=MODEL,
                     messages=simple_msgs,

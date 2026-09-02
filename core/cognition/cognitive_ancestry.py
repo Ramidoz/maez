@@ -208,6 +208,13 @@ class InferencePass:
     output_transformation: str
     output_chars: int
 
+    # 2026-09-02. WHAT computation ran, as declared by the stage that ran it.
+    # `purpose` is a gateway SCHEDULING label and five distinct stages share
+    # `owner_reply` (brain_loop's planner and its consent variant, the
+    # card-reply classifier, and two self-claim audit calls). This says which
+    # one. Empty means the producer declared nothing — unattributed and
+    # visible, never inferred from sampling or prompt length.
+    producer_id: str = ""
     parent_pass_ids: tuple = ()
     parent_evidence: tuple = ()
     # Tool/action descendants by stable id; filled by the producer that
@@ -279,6 +286,7 @@ def _append(row: dict) -> None:
 def record_pass(
     *,
     purpose: str,
+    producer_id: str = "",
     priority: int,
     backend: str,
     model_requested: str,
@@ -317,6 +325,7 @@ def record_pass(
             episode_id=ep.episode_id if ep else "",
             episode_kind=ep.episode_kind if ep else EPISODE_UNKNOWN,
             purpose=str(purpose or ""),
+            producer_id=str(producer_id or ""),
             priority=int(priority or 0),
             backend=str(backend or ""),
             coverage_scope=COVERAGE_GATEWAY_GOVERNED,
@@ -350,9 +359,11 @@ def record_pass(
             prior.append(rec)
         _append(rec.to_dict())
         logger.info(
-            "inference_pass pass_id=%s episode=%s kind=%s purpose=%s served=%s "
+            "inference_pass pass_id=%s episode=%s kind=%s purpose=%s "
+            "producer=%s served=%s "
             "gw=%s wire=%s raw_out=%s post_out=%s parents=%d in_tx=%s out_tx=%s",
             rec.pass_id, rec.episode_id, rec.episode_kind, rec.purpose,
+            rec.producer_id or "-",
             rec.model_served or "-", gw_hash[:12], rec.wire_input_sha256[:12],
             raw_hash[:12], post_hash[:12], len(rec.parent_pass_ids),
             rec.input_transformation or "-", rec.output_transformation or "-",

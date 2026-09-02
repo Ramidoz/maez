@@ -1276,7 +1276,7 @@ class ConversationController:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="conversation_controller.next_step_proposer"):
                 resp = _llm_client.chat(
                     model=model,
                     messages=[

@@ -558,7 +558,7 @@ def _llm_fallback(
     try:
         from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-        with _brain_purpose("owner_reply"):
+        with _brain_purpose("owner_reply", producer="card_reply_classifier.pending_card_intent"):
             resp = llm_client.chat(
                 model=os.environ.get("MAEZ_AUDIT_MODEL") or _PRIMARY_MODEL,
                 messages=[

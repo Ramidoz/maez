@@ -496,7 +496,7 @@ class DreamState:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
 
-            with _brain_purpose("daemon_cycle_generation"):
+            with _brain_purpose("daemon_cycle_generation", producer="dream_state.dream_cycle"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=[{"role": "user", "content": prompt}],

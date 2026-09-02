@@ -147,7 +147,7 @@ def _call_llm(system_prompt: str, user_prompt: str,
     try:
         from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-        with _brain_purpose("daemon_cycle_generation"):
+        with _brain_purpose("daemon_cycle_generation", producer="wondering_cycle.generation"):
             resp = _llm_client.chat(
                 model=model,
                 messages=[

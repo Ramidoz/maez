@@ -3667,7 +3667,7 @@ class TelegramVoice:
         try:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("voice_reply"):
+            with _brain_purpose("voice_reply", producer="telegram_voice.recovery_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
                     messages=[
@@ -4239,7 +4239,7 @@ class TelegramVoice:
 
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("voice_reply"):
+            with _brain_purpose("voice_reply", producer="telegram_voice.message_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
                     messages=messages,

@@ -52,6 +52,13 @@ _CURRENT_PURPOSE: contextvars.ContextVar[BrainPurpose] = contextvars.ContextVar(
     "maez_brain_purpose",
     default=BrainPurpose.NEUTRAL,
 )
+# Stage identity, parallel to purpose and independent of it. Empty means the
+# producer declared nothing — recorded visibly as unattributed rather than
+# guessed from a fingerprint.
+_CURRENT_PRODUCER: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "maez_brain_producer",
+    default="",
+)
 
 
 def _coerce_purpose(purpose) -> BrainPurpose:
@@ -84,12 +91,35 @@ def copy_current_context_callable(fn, /, *args, **kwargs):
 
 
 @contextlib.contextmanager
-def with_purpose(purpose):
+def with_purpose(purpose, producer: str = ""):
+    """Scope a gateway purpose, and optionally name the producing stage.
+
+    `purpose` is a SCHEDULING label — it decides priority and preemption.
+    Five distinct cognitive stages share `owner_reply` (proven 2026-09-02:
+    brain_loop's planner, its consent variant, the card-reply classifier
+    and two self-claim audit calls), so purpose cannot say what
+    computation happened.
+
+    `producer` names the stage. It is supplied HERE, by the code that
+    knows, and is never inferred afterward from sampling, token limits,
+    prompt length or line numbers — the census had to do exactly that
+    archaeology and it is not a way for a body to know itself.
+
+    Scheduling is untouched: `producer` affects no priority, no ordering,
+    and never reaches a message or a wire payload.
+    """
     token = _CURRENT_PURPOSE.set(_coerce_purpose(purpose))
+    producer_token = _CURRENT_PRODUCER.set(str(producer or ""))
     try:
         yield
     finally:
         _CURRENT_PURPOSE.reset(token)
+        _CURRENT_PRODUCER.reset(producer_token)
+
+
+def current_producer() -> str:
+    """The producing stage for this scope, or "" when none was declared."""
+    return _CURRENT_PRODUCER.get()
 
 
 class _InFlight:

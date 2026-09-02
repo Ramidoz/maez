@@ -845,7 +845,7 @@ def classify_reply(
             from core import llm_client  # lazy; avoids import at module load
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="self_mod_dialog.classify_reply"):
                 resp = llm_client.chat(
                     model=os.environ.get("MAEZ_SELF_MOD_CLASSIFIER_MODEL")
                           or _PRIMARY_MODEL,
@@ -1014,7 +1014,7 @@ def generate_opening_turn(
             from core import llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="self_mod_dialog.opening_turn"):
                 resp = llm_client.chat(
                     model=os.environ.get("MAEZ_SELF_MOD_OPENER_MODEL")
                           or _PRIMARY_MODEL,
@@ -1181,7 +1181,7 @@ def generate_response_turn(
             from core import llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="self_mod_dialog.response_turn"):
                 _responder_model = (
                     os.environ.get("MAEZ_SELF_MOD_RESPONDER_MODEL")
                     or _PRIMARY_MODEL

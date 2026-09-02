@@ -458,7 +458,7 @@ Respond naturally. Be present. Be real."""
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
-            with _brain_purpose("owner_reply"):
+            with _brain_purpose("owner_reply", producer="telegram_public.third_party_reply"):
                 response = _llm_client.chat(
                     model=_PRIMARY_MODEL, messages=messages,
                     think=False,  # 11m parity — no thinking on conversational paths

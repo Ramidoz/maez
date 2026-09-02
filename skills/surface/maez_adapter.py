@@ -1262,7 +1262,7 @@ class MaezMessageHandler:
                     # actual tool trajectory, not just the synthesis
                     # text. Falls back to a string + empty tool_calls
                     # if a future change reverts the structured API.
-                    with with_purpose(BrainPurpose.OWNER_REPLY):
+                    with with_purpose(BrainPurpose.OWNER_REPLY, producer="maez_adapter.brain_loop_dispatch"):
                         _result = await loop.run_in_executor(
                             get_shared_executor(),
                             copy_current_context_callable(
@@ -1327,7 +1327,7 @@ class MaezMessageHandler:
                         exc_info=True,
                     )
             try:
-                with with_purpose(BrainPurpose.OWNER_REPLY):
+                with with_purpose(BrainPurpose.OWNER_REPLY, producer="maez_adapter.handle_message_dispatch"):
                     reply = await loop.run_in_executor(
                         get_shared_executor(),
                         copy_current_context_callable(

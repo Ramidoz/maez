@@ -1065,7 +1065,7 @@ async def run_inbound_turn(
                 # handle_message and the per-turn trace records the actual tool
                 # trajectory. Falls back to a string + empty tool_calls if a
                 # future change reverts the structured API.
-                with with_purpose(BrainPurpose.OWNER_REPLY):
+                with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.brain_loop_dispatch"):
                     _result = await loop.run_in_executor(
                         get_shared_executor(),
                         copy_current_context_callable(
@@ -1239,7 +1239,7 @@ async def run_inbound_turn(
                     exc_info=True,
                 )
         try:
-            with with_purpose(BrainPurpose.OWNER_REPLY):
+            with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.handle_message_dispatch"):
                 reply = await loop.run_in_executor(
                     get_shared_executor(),
                     copy_current_context_callable(

@@ -260,7 +260,25 @@ class RoutingTest(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "skills" / "surface" / "maez_adapter.py").read_text()
 
         self.assertIn("copy_current_context_callable", src)
-        self.assertGreaterEqual(src.count("with_purpose(BrainPurpose.OWNER_REPLY)"), 2)
+        # 2026-09-02: asserted the exact call text, so adding the
+        # `producer=` stage id broke a test whose invariant still held.
+        # The invariant is "at least two OWNER_REPLY-scoped gateway calls",
+        # so assert that structurally and let the argument list evolve.
+        import ast
+
+        owner_reply_scopes = 0
+        for node in ast.walk(ast.parse(src)):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name not in ("with_purpose", "_brain_purpose"):
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Attribute) and first.attr == "OWNER_REPLY":
+                owner_reply_scopes += 1
+            elif isinstance(first, ast.Constant) and first.value == "owner_reply":
+                owner_reply_scopes += 1
+        self.assertGreaterEqual(owner_reply_scopes, 2)
 
     def test_old_dnd_and_ollama_lock_are_not_brain_lane_mechanisms(self):
         root = Path(__file__).resolve().parents[1]
@@ -279,7 +297,13 @@ class RoutingTest(unittest.TestCase):
             : daemon_src.index("    def _send_morning_briefing")
         ]
 
-        self.assertIn('with _brain_purpose("voice_reply")', voice_src)
+        # Structural: the voice stream is gateway-scoped to voice_reply.
+        # Asserted as text before 2026-09-02, which broke when the stage id
+        # was added even though the scoping was unchanged.
+        self.assertRegex(
+            voice_src, r'_brain_purpose\(\s*"voice_reply"',
+            "the voice stream must run inside the voice_reply gateway scope",
+        )
         self.assertIn("_llm_client.chat", voice_src)
         self.assertNotIn("_req.post", voice_src)
         self.assertNotIn("requests.post", voice_src)

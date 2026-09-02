@@ -900,6 +900,13 @@ def chat(
         return call
 
     _purpose = purpose if purpose is not None else brain_gateway.current_purpose()
+    # Stage identity, declared by the producer. Empty stays empty: an
+    # unattributed pass is visible, never guessed from a fingerprint.
+    _producer_id = ""
+    try:
+        _producer_id = str(brain_gateway.current_producer() or "")
+    except Exception:
+        _producer_id = ""
     _t_wall0 = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _t_mono0 = _time.monotonic()
     reply = brain_gateway.GATEWAY.submit(
@@ -921,6 +928,7 @@ def chat(
         if _anc.enabled():
             _rec = _anc.record_pass(
                 purpose=str(getattr(_purpose, "value", _purpose) or ""),
+                producer_id=_producer_id,
                 priority=int(brain_gateway.priority_of(_purpose)),
                 backend=str(active_backend() or ""),
                 model_requested=str(getattr(_call, "model_requested", model) or model or ""),
