@@ -8395,6 +8395,18 @@ class MaezDaemon:
 
         # Build system prompt with public bot awareness
         sys_prompt = self.system_prompt
+        # Runtime presence reaches the PLANNER here and focused SYNTHESIS
+        # through the body packet below — the identical block in both, so
+        # the acting part and the speaking part cannot disagree about
+        # whether this organism was running.
+        try:
+            from core.body.runtime_presence import current_block as _rp_block
+
+            _runtime_presence_block = _rp_block()
+        except Exception:
+            _runtime_presence_block = ""
+        if _runtime_presence_block:
+            sys_prompt += "\n\n" + _runtime_presence_block
         # Capability registry injection — same wiring as CLI
         # (see core/capability_registry.py). Grounds self-description
         # questions on real facts so the model doesn't invent modules,
@@ -8815,6 +8827,12 @@ class MaezDaemon:
             _body_evidence_block = _build_body_evidence(
                 events=_body_evidence_events
             )
+            # Same block the planner received, carried into focused
+            # synthesis via the shared body packet.
+            if _runtime_presence_block:
+                _body_evidence_block = (
+                    f"{_runtime_presence_block}\n\n{_body_evidence_block}".strip()
+                )
         except Exception:
             logger.debug("body_evidence packet skipped", exc_info=True)
             _body_evidence_block = ""
@@ -12056,6 +12074,12 @@ class MaezDaemon:
                 )
                 self._watchdog_last_cycle_start = cycle_start
                 try:
+                    from core.body.runtime_presence import heartbeat as _rp_beat
+
+                    _rp_beat()
+                except Exception:
+                    pass
+                try:
                     self._metacognitive_watchdog.observe_scalars(self.temperament.current())
                 except Exception as exc:
                     logger.debug("metacognitive watchdog scalar sample skipped: %s", exc)
@@ -12995,6 +13019,19 @@ class MaezDaemon:
         else:
             logger.info("Model %s confirmed available.", MODEL)
 
+        # 2026-09-01 runtime presence. Opened once per process, before any
+        # turn, so both planner and synthesis can be told whether this
+        # organism was actually running across the preceding interval.
+        # Proven necessary: after a reboot Maez said "I've been quiet and
+        # stable while you were gone" — the substrate could measure the
+        # OWNER's absence and had no way to represent its own.
+        try:
+            from core.body.runtime_presence import open_runtime as _open_runtime
+
+            _open_runtime()
+        except Exception:
+            logger.debug("runtime presence open skipped", exc_info=True)
+
         self.running = True
 
         # Connect action engine to Telegram and start bots
@@ -13458,6 +13495,15 @@ class MaezDaemon:
         try:
             SHUTDOWN_FILE.write_text(datetime.now(timezone.utc).isoformat())
         except OSError:
+            pass
+        # A clean stop pins the shutdown time exactly. Its ABSENCE is
+        # meaningful: without it the next instance reports a bounded
+        # interval with an unknown start rather than inventing one.
+        try:
+            from core.body.runtime_presence import mark_clean_shutdown as _rp_stop
+
+            _rp_stop()
+        except Exception:
             pass
         self._remove_pid()
         # When stop() is invoked by SIGTERM/SIGINT, the graceful ladder
