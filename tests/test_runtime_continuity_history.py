@@ -172,7 +172,12 @@ class OwnerGapSummaryTests(unittest.TestCase):
         self.assertNotIn("continuity breaks", rendered)
 
     def test_history_not_reaching_the_anchor_reports_incomplete(self):
-        """Absence of a record is not evidence of continuity."""
+        """Absence of a record is not evidence of continuity.
+
+        And an incomplete history must not publish its recorded figures as
+        interval TOTALS — that would be the same erasure in a new dress:
+        a small true number standing in for an interval it does not cover.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "runtime_boundaries.jsonl"
             p.write_text(json.dumps({
@@ -183,7 +188,19 @@ class OwnerGapSummaryTests(unittest.TestCase):
             s = rp.summarize_since("2026-09-02T09:00:00+00:00", history_path=p)
         self.assertEqual(s.coverage, "incomplete")
         rendered = "\n".join(rp._describe_owner_gap(s))
-        self.assertIn("does not reach back", rendered)
+        self.assertIn("history begins after that message", rendered)
+        self.assertIn("(recorded)", rendered)
+        self.assertNotIn("offline total: at least", rendered)
+        self.assertIn("longest absence: unknown", rendered)
+        # The MOST RECENT break is genuinely known — it is the one that just
+        # happened — so it is still reported. Only the figures that would
+        # characterise the UNCOVERED interval are withheld.
+        self.assertIn("most recent absence: at most ~1m", rendered)
+        self.assertIn("continuous presence across that interval: no", rendered)
+
+    def test_a_sub_second_gap_is_not_rendered_as_no_gap(self):
+        self.assertEqual(rp._human(0.99891), "<1s")
+        self.assertEqual(rp._human(0), "0s")
 
 
 class RenderingTruthTests(unittest.TestCase):

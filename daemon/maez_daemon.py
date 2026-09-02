@@ -8497,6 +8497,12 @@ class MaezDaemon:
                 if isinstance(_ts, str) and _ts and (_rp_anchor is None or _ts > _rp_anchor):
                     _rp_anchor = _ts
             _runtime_presence_block = _rp_block(_rp_anchor)
+            try:
+                from core.body.runtime_presence import summarize_since as _rp_sum
+
+                _trace.runtime_continuity = _rp_sum(_rp_anchor).to_dict()
+            except Exception:
+                pass
         except Exception:
             _runtime_presence_block = ""
         if _runtime_presence_block:

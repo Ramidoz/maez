@@ -220,6 +220,12 @@ class Trace:
     # Stripping a fabricated label from the delivered text must not erase
     # the evidence that it was fabricated.
     evidence_label_audit: dict[str, Any] = field(default_factory=dict)
+    # 2026-09-02. The owner-gap continuity summary this turn's cognition
+    # received: how many runtime boundaries fell in the interval since the
+    # previous owner message, and with what coverage. Present so the claim
+    # "the body told it the truth about its own absence" is falsifiable
+    # from the record instead of asserted.
+    runtime_continuity: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

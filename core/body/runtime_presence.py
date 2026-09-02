@@ -110,6 +110,9 @@ def _human(seconds: float) -> str:
     are mostly UPPER BOUNDS on an absence and understating a bound is the
     one direction that lies.
     """
+    if 0 < seconds < 1:
+        # An exact sub-second gap is not "no gap".
+        return "<1s"
     seconds = max(0, int(seconds))
     if seconds < 60:
         return f"{seconds}s"
@@ -445,36 +448,45 @@ def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
             return "none recorded"
         return f"~{_human(seconds)}" if exact else f"at most ~{_human(seconds)} (start unknown)"
 
+    incomplete = summary.coverage == "incomplete"
+    # When the history does not reach back to the anchor, the recorded
+    # figures bound the RECORDED PORTION and say nothing about the rest.
+    # Publishing them as interval totals would repeat the erasure this
+    # organ exists to fix, in a new dress: a small true number standing in
+    # for an interval it does not cover.
+    unknown = "unknown — history begins after that message"
+    suffix = " (recorded)" if incomplete else ""
     lines = [f"- since your previous message ({when}):"]
-    lines.append(f"    runtime instances started: {summary.instances_started}")
-    lines.append(f"    continuity breaks: {summary.continuity_breaks}")
+    lines.append(f"    runtime instances started: {summary.instances_started}{suffix}")
+    lines.append(f"    continuity breaks: {summary.continuity_breaks}{suffix}")
     lines.append(
-        f"    longest absence: "
-        f"{bound(summary.longest_break_seconds, summary.longest_break_exact)}"
+        "    longest absence: "
+        + (unknown if incomplete
+           else bound(summary.longest_break_seconds, summary.longest_break_exact))
     )
     lines.append(
-        f"    most recent absence: "
-        f"{bound(summary.most_recent_break_seconds, summary.most_recent_break_exact)}"
+        "    most recent absence: "
+        + bound(summary.most_recent_break_seconds, summary.most_recent_break_exact)
     )
     lines.append(
-        f"    offline total: at least {_human(summary.known_offline_lower_bound)}, "
-        f"at most ~{_human(summary.possible_offline_upper_bound)}"
+        "    offline total: "
+        + (unknown if incomplete else
+           f"at least {_human(summary.known_offline_lower_bound)}, "
+           f"at most ~{_human(summary.possible_offline_upper_bound)}")
     )
     lines.append(
         f"    coverage: {summary.coverage}"
         + (
             f" — {summary.breaks_with_unknown_start} break(s) with unknown stop time"
-            if summary.breaks_with_unknown_start
+            if summary.breaks_with_unknown_start and not incomplete
             else ""
         )
     )
-    if summary.coverage == "incomplete":
-        lines.append("    (boundary history does not reach back to that message)")
-    else:
-        lines.append(
-            "- continuous presence across that interval: "
-            + ("no" if summary.continuity_breaks else "yes, no recorded break")
-        )
+    lines.append(
+        "- continuous presence across that interval: "
+        + ("no" if summary.continuity_breaks
+           else ("unknown" if incomplete else "yes, no recorded break"))
+    )
     return lines
 
 

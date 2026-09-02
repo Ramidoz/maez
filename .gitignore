@@ -189,3 +189,4 @@ local/
 # runtime-presence lifecycle state (mutable, per instance) — never commit
 memory/runtime_presence.json
 memory/runtime_presence.json.tmp
+memory/runtime_boundaries.jsonl
