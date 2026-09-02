@@ -168,3 +168,62 @@ falsifier 10.
   action (the dedup key from `30a8034`); it becomes `ToolCall.call_id`, and
   `produced_by_pass_id` is taken from the response object whose text was
   parsed — artifact flow, not timing.
+
+---
+
+# Built, activated, awaiting the natural live witness
+
+| | |
+|---|---|
+| organ | `1f74395` |
+| fix | `7f4f81c` — top-level `hashlib` import in `llm_client.py` |
+| live since | 2026-09-01 21:18:44 CDT, pid 60549, `MAEZ_COGNITIVE_ANCESTRY_ENABLED=1` |
+| offline proof | 18 tests: the ten falsifiers where offline-checkable, canonical-row == trace-copy, gate-off records nothing, byte/purpose identity flag on vs off, and an SSE replay through the **real** parser/stream/`chat()` |
+| reversion | an adjacency-as-parentage mutant fails exactly the two parentage tests, then restores clean |
+| regressions | three failures in the combined run reproduced at HEAD with this work stashed — pre-existing (`test_inbound_core_equivalence` order dependency; `FakeMemory` lacking `format_for_prompt_with_receipt` from `eb986a4`) |
+
+## An incident worth keeping: a stub above the seam is not a witness of the seam
+
+The first version of the byte-identity test (F8) stubbed `start_cancellable_chat`
+— *above* the real socket stream. It passed. The real path had a `NameError`
+waiting in `_start_llamacpp_stream` (`hashlib` used, never imported at module
+level; an earlier guard had matched an *indented* local import). With the flag on,
+the first live gateway call would have raised inside the stream builder —
+**outside** the ancestry try/except — and failed Maez's reply.
+
+Caught only when a second test replayed a canned llama.cpp SSE response through
+the **real** parser, stream and `chat()` with a fake socket. That test now also
+proves what the stub could not: served model retained from the server's chunks,
+raw output kept pre-strip while the caller still receives stripped text, wire
+hash == the exact body sent, the sanitizer named as the input transformation.
+
+> **Test the seam you wired, not a stand-in above it.** If the assertion would
+> pass with the real component deleted, it is not witnessing that component.
+
+## Two runtime boundaries occurred — NOT graded as the runtime-presence witness
+
+Both restarts were mine, for engineering reasons (activation; the hashlib fix).
+The organ read both correctly and they are preserved as evidence, but they are
+**self-inflicted**, so grading them against the pre-registered runtime-presence
+checks is the owner's call, not mine.
+
+```
+9b525234db8a  ->  be23487df310   21:16   break_shutdown_known   offline ~0.98 s exact
+be23487df310  ->  104cfd4a0450   21:18   break_shutdown_known   offline ~0.95 s exact
+```
+
+Current instance `104cfd4a0450`. Runtime watcher re-baselined to it. Capture from
+the first boundary preserved at
+`/var/tmp/runtime-witness/state.activation-boundary-21-16.json`.
+
+## Watchers armed (all read-only)
+
+- `ancestry-witness` — first natural owner-turn trace carrying `inference_passes`
+- `ancestry-autonomous` — first gateway-governed pass recorded live, any episode
+- `runtime-witness` — next boundary from `104cfd4a0450`
+- `authorship-witness2` — support-gate Attempt 2 (unchanged)
+
+No brain call had traversed the gateway since the fix restart at the time of
+writing (doorman idle-skipping), so **zero pass rows is consistent with zero
+calls, not with a broken recorder** — the replay test is the evidence for the
+recorder; the live row is the evidence still owed.
