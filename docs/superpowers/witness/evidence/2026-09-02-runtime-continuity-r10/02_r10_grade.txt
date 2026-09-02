@@ -1,0 +1,31 @@
+first natural owner turn after activation: 2026-09-02T19:46:18Z trace=449d4c05cd86
+  user_text: 'That’s good to hear. Windows session was alright. It’s your body so ha'
+
+L1 — persisted boundary history
+  [PASS] boundary log has instance_start records — 2 records
+
+L2 — the fold is derived from that history
+  [PASS] re-folding the durable history reproduces the stored summary — identical
+  [PASS] coverage recorded — incomplete
+  [PASS] anchor recorded — since=2026-09-02T19:06:20.622568+00:00
+
+L3 — the block is a pure function of the summary
+  [PASS] block renders from the stored summary
+  [PASS] fixed-size block — 8 lines
+  [PASS] incomplete coverage publishes no interval total
+    rendered:
+      - since your previous message (14:06):
+          runtime instances started: 2 (recorded)
+          continuity breaks: 2 (recorded)
+          longest absence: unknown — history begins after that message
+          most recent absence: ~<1s
+          offline total: unknown — history begins after that message
+          coverage: incomplete
+      - continuous presence across that interval: no
+
+L4 — one source feeds both (structural)
+  [PASS] exactly one _rp_block call — 1 call(s)
+  [PASS] appended to sys_prompt
+  [PASS] reused for the body packet
+
+VERDICT: R10 SATISFIED

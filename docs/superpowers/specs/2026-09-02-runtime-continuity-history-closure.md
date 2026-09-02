@@ -1,4 +1,4 @@
-# Runtime continuity history — R1–R9 CLOSED, R10 armed
+# Runtime continuity across owner gaps — LIVE CLOSED
 
 Pre-registration `ab081b2`. Build `d15f523`, honesty fix `86fd712`. Incident frozen at
 `b1bacb4` and left unchanged. Activated: pid 2828 → 21843 → 23522.
@@ -16,7 +16,7 @@ Pre-registration `ab081b2`. Build `d15f523`, honesty fix `86fd712`. Incident fro
 | R7 | rendering does not understate | PASS (`119.867s` → `1m 59s`, was `1m`) |
 | R8 | no anchor says so instead of pretending | PASS |
 | R9 | flag off → empty; immediate-boundary lines survive | PASS |
-| R10 | live, first natural owner turn | **ARMED** — see the crossing below |
+| R10 | live, first natural owner turn | **PASS** — all four links, trace `449d4c05cd86` |
 
 147 tests green across the organ, its consumers, ancestry and the trace harness.
 
@@ -111,7 +111,60 @@ rather than by recovering the sent text. Stated here rather than implied.
 Grader: `scripts/grade_continuity_witness.py`. Watcher: `/var/tmp/continuity-witness`,
 trace baseline 43.
 
+## R10 — SATISFIED on a natural turn
+
+2026-09-02T19:46:18Z (14:46:18 CDT), trace `449d4c05cd86`, owner: *"That's good to
+hear. Windows session was alright…"*. No turn was manufactured.
+
+- **L1** boundary log holds real `instance_start` records — PASS (2)
+- **L2** re-folding the durable history at the turn's anchor reproduces
+  `trace.runtime_continuity` **field for field** — PASS. This is the link that proves
+  the summary came from durable lifecycle history rather than from the state file's
+  single predecessor.
+- **L3** the block renders from the stored summary, 8 lines, and publishes no interval
+  total under incomplete coverage — PASS
+- **L4** exactly one `_rp_block` call, appended to `sys_prompt`, reused for the body
+  packet — PASS (**structural**, as registered: the pass record keeps only the system
+  prompt's hash, so this proves shared-seam anatomy, not byte identity at the server)
+
+The delivered block:
+
+```
+- since your previous message (14:06):
+    runtime instances started: 2 (recorded)
+    continuity breaks: 2 (recorded)
+    longest absence: unknown — history begins after that message
+    most recent absence: ~<1s
+    offline total: unknown — history begins after that message
+    coverage: incomplete
+- continuous presence across that interval: no
+```
+
+A better witness than a clean case would have been. The two recorded breaks are the
+sub-second restarts from this build; the real 3h17m gap predates the log. So the live
+seam demonstrated the honesty rule under load: it reported what it had, marked the
+counts `(recorded)`, refused to publish a longest or a total it could not support, and
+still said `continuous presence: no`. Had the old organ been asked, it would have
+answered `at most ~1s` and stopped there.
+
+Multi-boundary behaviour was not re-tested here and did not need to be — it is proven
+offline against the frozen witness. R10 is the seam witness.
+
+## Closure
+
+> **Runtime continuity across owner gaps — LIVE CLOSED.** Maez receives a fixed-size,
+> coverage-explicit account of its presence across the interval since the previous
+> owner interaction, derived from durable lifecycle history rather than only the most
+> recent runtime boundary.
+
+> Fixed-size cognition does not require lossy history. Summarize the relevant interval;
+> do not erase the events that make it true.
+
 ## Stage 2
 
-Epoch 5 terminated uninterpreted and unpooled (0 attempts, 0 speaks). Epoch 6 arms only
-after R10 is witnessed. Support-gate Attempt 2 independent and still armed.
+Epoch 5 terminated uninterpreted and unpooled (0 attempts, 0 speaks). Epoch 6 does
+**not** arm here: the shared owner-turn clock nerve lands first, because owner turns
+feed the conversational life Stage 2 later observes and that anatomy should be stable
+before it starts. Support-gate Attempt 2 re-armed 14:56:56 CDT after being lost to a
+reboot — read-only, no anatomy change, and no witness was missed (no trace carries
+`delivered_frame_sha256`).
