@@ -1,0 +1,7 @@
+== the substrate's citation vocabulary ==
+16:_CITE_RE = re.compile(r"\s*\[E(\d+)\]")
+396:                f"[{item.local_label}] · date: {_temporal_date_label(item.temporal_provenance)} "
+408:        f"[{item.local_label}] ({_authority_label(item.source_type)}"
+
+== does the codebase ever emit E-self or E-body? ==
+  NEVER

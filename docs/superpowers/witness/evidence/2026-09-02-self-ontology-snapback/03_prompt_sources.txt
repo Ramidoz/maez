@@ -1,0 +1,9 @@
+== the only prompt source asserting the identity clause ==
+config/soul.base.md:35:You are Maez, a system-level personal AI agent running on the owner's machine.
+config/soul.md:35:You are Maez, a system-level personal AI agent running on the owner's machine.
+
+== any denial of opinions/feelings in the soul? ==
+  NONE
+
+== any denial in the self-card / capability card / routing prompts? ==
+  NONE
