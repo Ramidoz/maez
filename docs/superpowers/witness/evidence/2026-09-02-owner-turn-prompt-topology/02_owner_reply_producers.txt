@@ -1,8 +1,10 @@
 owner_reply passes recorded: 80
-  temp=0.15 max=512 sys=79  n= 48  brain_loop.py:2897 planner
-  temp=0.15 max=512 sys=246  n= 15  UNIDENTIFIED
-  temp=0.0 max=120 sys=719  n= 15  card_reply_classifier.py:561 (system is 719 chars EXACT)
+  temp=0.15 max=512 sys=79  n= 48  brain_loop.py:2877 planner (base, 79 EXACT)
+  temp=0.15 max=512 sys=246  n= 15  brain_loop.py:2879 planner (consent variant, 246 EXACT)
+  temp=0.0 max=120 sys=719  n= 15  card_reply_classifier.py:561 (719 EXACT)
   temp=0.0 max=350 sys=2450  n=  1  audit.py:202 self-claim audit
   temp=0.0 max=700 sys=4265  n=  1  audit.py:353 self-claim audit
 
-conversation_controller.py:1279 fingerprint (temp 0.2 / 120):  ABSENT — never fired
+conversation_controller.py:1279 (temp 0.2 / 120): ABSENT — never fired
+
+Every producer identified by byte-exact system-prompt length. No UNIDENTIFIED rows remain.

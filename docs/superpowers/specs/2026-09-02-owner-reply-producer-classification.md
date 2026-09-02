@@ -18,7 +18,7 @@ of them.
 
 | producer | fingerprint (temp / max_tok / sys chars) | passes | what it does |
 |---|---|---|---|
-| `brain_loop.py:2897` | 0.15 / 512 / 79 or 231 | **63** | emits `TOOL_CALL` lines — the real planner |
+| `brain_loop.py:2897` | 0.15 / 512 / 79 or 246 (both EXACT) | **63** | emits `TOOL_CALL` lines — the real planner |
 | `card_reply_classifier.py:561` | 0.0 / 120 / **719 exact** | **15** | classifies owner intent toward a pending approval card |
 | `audit.py:202` | 0.0 / 350 / 2450 | 1 | self-claim audit |
 | `audit.py:353` | 0.0 / 700 / 4265 | 1 | self-claim audit |
