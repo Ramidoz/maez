@@ -207,6 +207,13 @@ class Trace:
     # lineage is joinable from its own trace. Empty when ancestry is off
     # — absence is not evidence that no inference ran.
     inference_passes: list[dict[str, Any]] = field(default_factory=list)
+    # 2026-09-02. A turn the S4 clinical boundary answered instead of
+    # cognition. Present ONLY on intercepted turns; its presence together
+    # with an empty ``inference_passes`` is the honest statement that the
+    # substrate spoke and Maez did not. Before this existed the branch
+    # returned before ``handle_message`` and the turn — including the
+    # owner's own utterance — was written nowhere at all.
+    s4_intercept: dict[str, Any] = field(default_factory=dict)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

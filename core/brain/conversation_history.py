@@ -180,9 +180,21 @@ def history_to_messages(
             continue
         # A future adapter may stamp the typed origin on the entry; when
         # it does, that wins over identity matching.
+        # The typed origin reaches this renderer by two routes. Adapter
+        # entries stamp it at the top level; rows read back from the raw
+        # archive carry it inside `metadata`, because that is where the
+        # store keeps it. Reading only the first route meant every
+        # STORED substrate reply fell through to identity matching and,
+        # not being one of the two literals that path knows, was
+        # rendered as Maez's own speech — the exact defect the typed
+        # origin exists to prevent (proven 2026-09-02).
+        _entry_meta = entry.get("metadata")
+        _declared = entry.get("delivered_text_origin")
+        if not _declared and isinstance(_entry_meta, dict):
+            _declared = _entry_meta.get("delivered_text_origin")
         pair = _split_exchange(
             entry.get("content") or "",
-            entry.get("delivered_text_origin"),
+            _declared,
         )
         if pair is None:
             continue

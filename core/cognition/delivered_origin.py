@@ -165,6 +165,25 @@ def _known_fallback_texts() -> dict[str, str]:
             texts[text.strip()] = ORIGIN_SUBSTRATE_GUARD_REPLACEMENT
     except Exception:  # pragma: no cover
         logger.debug("delivered_origin: output guard unavailable", exc_info=True)
+    # 2026-09-02. The S4 clinical boundary answers the owner directly with
+    # one of its own approved templates. Those sentences are first-person
+    # and read exactly like Maez speaking; nothing here knew them, so a
+    # stored S4 turn with no typed origin was classified `model_output`
+    # and re-entered dialogue as Maez's autobiography. Registered by
+    # IDENTITY against the templates this codebase wrote — never by
+    # sniffing for medical-sounding text.
+    try:
+        from core.safety.clinical_boundary import (
+            APPROVED_TEMPLATES,
+            CRISIS_BOUNDARY_PHRASE,
+        )
+
+        for variants in APPROVED_TEMPLATES.values():
+            for variant in variants:
+                texts[variant.strip()] = ORIGIN_SUBSTRATE_CANNED_REPLY
+        texts[CRISIS_BOUNDARY_PHRASE.strip()] = ORIGIN_SUBSTRATE_CANNED_REPLY
+    except Exception:  # pragma: no cover
+        logger.debug("delivered_origin: clinical boundary unavailable", exc_info=True)
     return texts
 
 

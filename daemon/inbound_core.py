@@ -275,6 +275,100 @@ def _a3_record_dialog_step(*, surface, owner_text, reply_text, result) -> None:
         )
 
 
+def _s4_record_intercepted_turn(
+    *,
+    daemon: Any,
+    surface: str,
+    chat_id: str,
+    owner_text: str,
+    delivered_text: str,
+    s4_result: Any,
+) -> None:
+    """Write the canonical record for a turn cognition never saw.
+
+    THE DEFECT (proven live, 2026-09-02 04:27:50Z, classified in
+    docs/superpowers/specs/2026-09-02-medical-false-positive-classification.md)
+
+        A 68-character owner message was intercepted here and answered
+        with a 207-character substrate literal. The branch returned
+        before ``handle_message``, so the turn was written NOWHERE: no
+        trace, no raw-store row, and an A3 ledger that is byte-inert
+        until birth. Not just the canned reply — the OWNER'S UTTERANCE
+        vanished from Maez's autobiography. Two adapter log lines and a
+        content digest were the only witnesses that the turn happened.
+
+    THE INVARIANT
+
+        Interception is still experience. A policy response may replace
+        cognition without erasing the turn that caused it.
+
+    Cognition legitimately did not run, so the trace carries
+    ``inference_passes=[]``. That empty list is a TRUE STATEMENT about
+    this turn — the substrate answered — not a recording gap.
+
+    Authorship: the delivered bytes are stored verbatim (what the owner
+    saw is history and is never rewritten) and carry
+    ``substrate_canned_reply``, which is already a member of
+    ``NON_MAEZ_ORIGINS``. Dialogue history therefore renders this turn
+    as a substrate delivery event rather than as Maez speech. No new
+    provenance vocabulary is invented for it.
+
+    Half-exchange rule, as everywhere on this seam: separate try blocks,
+    and the reply ships regardless of what recording does.
+    """
+    from core.cognition.delivered_origin import ORIGIN_SUBSTRATE_CANNED_REPLY
+
+    _memory_id = None
+    try:
+        _memory = getattr(daemon, "memory", None)
+        if _memory is not None:
+            _memory_id = _memory.store_telegram(
+                f"the owner ({surface}): {owner_text}\nMaez: {delivered_text}",
+                provenance_source="user_utterance",
+                trust_tier="lived",
+                origin_surface=surface,
+                chat_id=chat_id or surface,
+                delivered_text_origin=ORIGIN_SUBSTRATE_CANNED_REPLY,
+            )
+    except Exception:
+        logger.exception(
+            "S4 intercept raw-store record failed; the reply ships regardless"
+        )
+
+    # The intercepted turn is deliberately NOT offered to M1
+    # (``consider_audited_exchange`` is never called on this path), so the
+    # clinical event stays unpromotable by never being admitted — not by
+    # marking the surrounding window. See the M1 scope repair.
+    try:
+        from core.turn_traces.trace_schema import Trace
+        from core.turn_traces.trace_writer import default_writer
+
+        _trace = Trace.start(surface=surface, user_text=owner_text)
+        _trace.terminal_state = "s4_intercept"
+        _trace.delivered_text_origin = ORIGIN_SUBSTRATE_CANNED_REPLY
+        _trace.inference_passes = []
+        if _memory_id:
+            _trace.memory_ids = [str(_memory_id)]
+        _trace.set_final_text(delivered_text)
+        _trace.s4_intercept = {
+            "result_kind": str(getattr(s4_result, "result_kind", "") or ""),
+            "trigger_class": str(getattr(s4_result, "trigger_class", "") or ""),
+            "template_variant_id": str(
+                getattr(s4_result, "template_variant_id", "") or ""
+            ),
+            "promotion_policy": str(
+                getattr(s4_result, "promotion_policy", "") or ""
+            ),
+            "owner_text_chars": len(owner_text or ""),
+            "cognition_ran": False,
+        }
+        default_writer().write(_trace)
+    except Exception:
+        logger.exception(
+            "S4 intercept trace failed; the reply ships regardless"
+        )
+
+
 async def run_inbound_turn(
     *,
     daemon: Any,
@@ -467,6 +561,14 @@ async def run_inbound_turn(
                 "A3 organ record failed on the S4 path; the crisis reply "
                 "ships regardless"
             )
+        _s4_record_intercepted_turn(
+            daemon=daemon,
+            surface=owner_surface_label,
+            chat_id=chat_id,
+            owner_text=text,
+            delivered_text=_s4_result.answer_text or "",
+            s4_result=_s4_result,
+        )
         return _s4_result.answer_text
 
     # Pre-processing — same signals the daemon's own
