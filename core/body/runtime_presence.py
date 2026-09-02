@@ -325,3 +325,13 @@ def current_block() -> str:
         return describe(_CURRENT)
     except Exception:  # pragma: no cover
         return ""
+
+
+def current_instance_id() -> str:
+    """READ-ONLY: this process's runtime-instance id, "" if not opened.
+
+    Consumed by cognitive ancestry so every inference pass names the
+    runtime it ran under. Reads the process-lifetime cache only; touches
+    no file.
+    """
+    return _CURRENT.instance_id if _CURRENT is not None else ""

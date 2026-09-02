@@ -400,6 +400,8 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
             "output_summary": _percept if status == "ok" else "",
             "error_summary": _percept if status != "ok" else "",
             "exec_state": dict(exec_state),
+            "call_id": str(exec_state.get("call_id") or ""),
+            "produced_by_pass_id": str(exec_state.get("produced_by_pass_id") or ""),
         }
     from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET as _PB
     from core.infra.bounded_text import bounded as _bounded_summary
@@ -3092,8 +3094,23 @@ def run_brain_loop(
                         "failure_reason": (
                             "" if ok else str(presult.execution_error or "")
                         ),
+                        # 2026-09-02 cognitive ancestry. The call's stable
+                        # identity, and the inference pass whose OUTPUT was
+                        # parsed into it — artifact flow, never timing.
+                        "call_id": _fingerprint,
+                        "produced_by_pass_id": str(getattr(resp, "pass_id", "") or ""),
                     },
                 ))
+                try:
+                    from core.cognition.cognitive_ancestry import (
+                        attach_descendants as _attach_descendants,
+                    )
+
+                    _attach_descendants(
+                        str(getattr(resp, "pass_id", "") or ""), [_fingerprint]
+                    )
+                except Exception:
+                    pass
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
             elif presult.status in (_PS.PENDING_APPROVAL, _PS.PENDING_DIALOG):
                 # A-core #4b: if this is a PENDING_DIALOG (Lane 3

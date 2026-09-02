@@ -89,6 +89,13 @@ class ToolCall:
     planner_percept_hash: str = ""
     synthesis_percept_chars: int = 0
     synthesis_percept_hash: str = ""
+    # 2026-09-02 cognitive ancestry. `call_id` is the execution
+    # fingerprint (action + execution-relevant params) — the stable
+    # identity a pass's `descendants` names. `produced_by_pass_id` is
+    # the inference pass whose OUTPUT was parsed into this call:
+    # artifact flow, not timing. Both "" on pre-ancestry rows.
+    call_id: str = ""
+    produced_by_pass_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -192,6 +199,14 @@ class Trace:
     # can be decomposed into model-authored and substrate-authored
     # segments. Absent on ordinary turns, so its absence is not a claim.
     support_gate_intervention: dict[str, Any] = field(default_factory=dict)
+    # 2026-09-02 cognitive ancestry. Every gateway-governed inference pass
+    # recorded inside this owner turn's episode, in order, as full pass
+    # records (immutable ids, both input frames, both output frames,
+    # served model, sampling, timing, proven parent edges). The canonical
+    # sink is logs/inference_passes.jsonl; this copy exists so a turn's
+    # lineage is joinable from its own trace. Empty when ancestry is off
+    # — absence is not evidence that no inference ran.
+    inference_passes: list[dict[str, Any]] = field(default_factory=list)
     # Working-self goal hierarchy assembled at this turn. Each entry is
     # a compact ``"source: text"`` label (e.g.
     # ``"cares_about: Rohit cares about truthful continuity"``). Empty

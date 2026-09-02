@@ -346,6 +346,25 @@ async def run_inbound_turn(
     if not text:
         return None
 
+    # 2026-09-02 cognitive ancestry. The owner turn's EPISODE opens here —
+    # the true turn boundary — so the planner pass (below) and every pass
+    # inside `daemon.handle_message` share one episode id. Both are
+    # dispatched through `copy_current_context_callable`, so the
+    # contextvar reaches them. Keyed on the surface's event identity when
+    # it has one; never on wall-clock. Off by default; never raises.
+    try:
+        from core.cognition import cognitive_ancestry as _anc
+
+        if _anc.enabled():
+            import uuid as _uuid
+
+            _anc.open_episode(
+                episode_id=(event_identity or f"turn:{_uuid.uuid4().hex[:16]}"),
+                episode_kind=_anc.EPISODE_OWNER_TURN,
+            )
+    except Exception:
+        pass
+
     # Phase 2: advance the conversation turn ordinal ONCE at admitted-
     # turn entry, before every interceptor (gate build note 1) --
     # idempotent on event identity; None when the action-lane flags

@@ -39,6 +39,10 @@ Staging-only
 
 from __future__ import annotations
 
+import logging
+import datetime as _dt
+import time as _time
+
 import json
 import os
 import re
@@ -63,6 +67,8 @@ LLAMACPP_BASE_URL = os.environ.get('MAEZ_LLAMACPP_URL', 'http://127.0.0.1:8080/v
 # any string when only one model is loaded).
 from core.model_config import PRIMARY_BASE_URL as _PRIMARY_BASE_URL
 from core.model_config import PRIMARY_MODEL as _PRIMARY_MODEL
+
+logger = logging.getLogger(__name__)
 PRIMARY_BASE_URL = _PRIMARY_BASE_URL
 PRIMARY_MODEL = _PRIMARY_MODEL
 # MAEZ_LLAMACPP_MODEL is a legacy override; prefer MAEZ_PRIMARY_MODEL via model_config.
@@ -191,6 +197,12 @@ class _LlmResponse:
     finish_reason: Optional[str] = None
     backend: Optional[str] = None
     thinking_suppressed: Optional[bool] = None
+    # 2026-09-02 cognitive ancestry. Identity of the gateway-governed
+    # inference pass that produced this response, "" when ancestry is
+    # off or the call bypassed the gateway. Lets the producer that
+    # PARSES this output into actions attach descendants by artifact
+    # flow rather than by timing.
+    pass_id: str = ""
 
 
 class _LlamaCppStreamParser:
@@ -204,6 +216,13 @@ class _LlamaCppStreamParser:
         self._yielded = False
         self.cancelled = False
         self.server_prompt_ms: int | None = None
+        # Ancestry frames. `served_model` is what the SERVER reported in
+        # its chunks — never the config label. `raw_chunks` are the
+        # chunk contents BEFORE `_strip_special_tokens`, so the raw
+        # output artifact is hashable; what consumers receive is
+        # unchanged.
+        self.served_model: str = ""
+        self.raw_chunks: list[str] = []
 
     @property
     def done(self) -> bool:
@@ -320,6 +339,10 @@ class _LlamaCppStreamParser:
                     continue
                 try:
                     data = json.loads(payload)
+                    if not self.served_model:
+                        _m = data.get("model")
+                        if isinstance(_m, str) and _m:
+                            self.served_model = _m
                     timings = data.get("timings")
                     if isinstance(timings, dict) and timings.get("prompt_ms") is not None:
                         try:
@@ -331,6 +354,8 @@ class _LlamaCppStreamParser:
                     if self.cancelled:
                         return tokens
                     raise BackendError("llamacpp malformed SSE json") from exc
+                if content:
+                    self.raw_chunks.append(content)
                 content = _strip_special_tokens(content or "")
                 if content:
                     self._yielded = True
@@ -413,6 +438,14 @@ class _LlamaCppSocketStream:
     @property
     def server_prompt_ms(self) -> int | None:
         return self._parser.server_prompt_ms
+
+    @property
+    def served_model(self) -> str:
+        return self._parser.served_model
+
+    @property
+    def raw_output(self) -> str:
+        return "".join(self._parser.raw_chunks)
 
     def _close(self, *, mark_cancelled: bool) -> None:
         with self._close_lock:
@@ -705,7 +738,16 @@ def _start_llamacpp_stream(
         body,
         timeout_s=timeout_s if timeout_s is not None else 90,
     )
-    return _LlamaCppSocketStream(sock=sock)
+    stream = _LlamaCppSocketStream(sock=sock)
+    # Ancestry: the exact bytes the server was handed, and the sampling
+    # that was actually sent. Hash only — the body is not retained.
+    stream.wire_input_sha256 = hashlib.sha256(body).hexdigest()
+    stream.resolved_sampling = {
+        "temperature": temperature, "max_tokens": max_tokens,
+        **({"chat_template_kwargs": extra_body.get("chat_template_kwargs")}
+           if extra_body and extra_body.get("chat_template_kwargs") else {}),
+    }
+    return stream
 
 
 def start_cancellable_chat(
@@ -719,7 +761,12 @@ def start_cancellable_chat(
 
     backend = active_backend()
     if backend == BACKEND_LLAMACPP:
+        _gateway_messages = messages
         messages = _sanitize_messages_for_llamacpp(messages)
+        _input_transformation = (
+            "sanitize_messages_for_llamacpp(strip_special_tokens)+openai_chat_payload"
+            if messages != _gateway_messages else "openai_chat_payload"
+        )
         temperature = 0.7
         max_tokens = 512
         if options:
@@ -739,6 +786,9 @@ def start_cancellable_chat(
             max_tokens=max_tokens,
             extra_body=extra_body,
         )
+        stream.sanitized_messages = messages
+        stream.input_transformation = _input_transformation
+        stream.model_requested = LLAMACPP_MODEL
         return CancellableBrainCall(raw_stream=stream)
 
     return CancellableBrainCall(
@@ -848,14 +898,55 @@ def chat(
         call_box["call"] = call
         return call
 
+    _purpose = purpose if purpose is not None else brain_gateway.current_purpose()
+    _t_wall0 = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    _t_mono0 = _time.monotonic()
     reply = brain_gateway.GATEWAY.submit(
-        purpose=purpose if purpose is not None else brain_gateway.current_purpose(),
+        purpose=_purpose,
         run_streaming_fn=_start_gateway_call,
     )
-    server_prompt_ms = getattr(call_box.get("call"), "server_prompt_ms", None)
+    _t_mono1 = _time.monotonic()
+    _t_wall1 = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    _call = call_box.get("call")
+    server_prompt_ms = getattr(_call, "server_prompt_ms", None)
+
+    # 2026-09-02 cognitive ancestry, instrumentation only. Everything
+    # below READS what this call already produced; nothing here alters
+    # messages, the reply, or scheduling. Off by default.
+    _pass_id = ""
+    try:
+        from core.cognition import cognitive_ancestry as _anc
+
+        if _anc.enabled():
+            _rec = _anc.record_pass(
+                purpose=str(getattr(_purpose, "value", _purpose) or ""),
+                priority=int(brain_gateway.priority_of(_purpose)),
+                backend=str(active_backend() or ""),
+                model_requested=str(getattr(_call, "model_requested", model) or model or ""),
+                model_served=str(getattr(_call, "served_model", "") or ""),
+                messages=messages,
+                sanitized_messages=getattr(_call, "sanitized_messages", messages),
+                wire_input_sha256=str(getattr(_call, "wire_input_sha256", "") or ""),
+                input_transformation=str(getattr(_call, "input_transformation", "") or ""),
+                body_packet_sha256="",
+                sampling={
+                    **dict(getattr(_call, "resolved_sampling", {}) or {}),
+                    "think": think,
+                    "options": dict(options or {}),
+                },
+                started_at_wall=_t_wall0, ended_at_wall=_t_wall1,
+                started_at_mono=_t_mono0, ended_at_mono=_t_mono1,
+                server_prompt_ms=server_prompt_ms,
+                raw_output=str(getattr(_call, "raw_output", reply) or reply),
+                postprocessed_output=reply,
+            )
+            _pass_id = _rec.pass_id if _rec is not None else ""
+    except Exception:  # ancestry must never break a call
+        logger.debug("cognitive ancestry skipped", exc_info=True)
     return _LlmResponse(
         message=_LlmMessage(content=reply, thinking=None),
         server_prompt_ms=server_prompt_ms,
+        pass_id=_pass_id,
     )
 
 

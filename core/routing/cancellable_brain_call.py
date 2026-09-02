@@ -37,6 +37,37 @@ class CancellableBrainCall:
     def server_prompt_ms(self) -> int | None:
         return getattr(self._raw_stream, "server_prompt_ms", None)
 
+    # 2026-09-02 cognitive ancestry: pass-through of facts the backend
+    # stream already holds. Read-only; nothing here changes the call.
+    @property
+    def served_model(self) -> str:
+        return str(getattr(self._raw_stream, "served_model", "") or "")
+
+    @property
+    def raw_output(self) -> str:
+        return str(getattr(self._raw_stream, "raw_output", "") or "")
+
+    @property
+    def wire_input_sha256(self) -> str:
+        return str(getattr(self._raw_stream, "wire_input_sha256", "") or "")
+
+    @property
+    def sanitized_messages(self):
+        return getattr(self._raw_stream, "sanitized_messages", None)
+
+    @property
+    def input_transformation(self) -> str:
+        return str(getattr(self._raw_stream, "input_transformation", "") or "")
+
+    @property
+    def resolved_sampling(self) -> dict:
+        v = getattr(self._raw_stream, "resolved_sampling", None)
+        return dict(v) if isinstance(v, dict) else {}
+
+    @property
+    def model_requested(self) -> str:
+        return str(getattr(self._raw_stream, "model_requested", "") or "")
+
     def cancel(self) -> bool:
         """Cancel the stream.
 

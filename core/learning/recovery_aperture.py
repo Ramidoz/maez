@@ -109,7 +109,7 @@ def turn_is_eligible_cue(*, surface: str, turn_kind: str) -> bool:
 def _logs_dir() -> Path:
     from core.infra import paths as _paths
 
-    return Path(getattr(_paths, "LOGS_DIR", "logs"))
+    return Path(_paths.logs_dir())
 
 
 @dataclass(frozen=True)

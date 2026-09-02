@@ -4948,6 +4948,22 @@ class MaezDaemon:
         self._cycle_stage = stage
         self._cycle_stage_started_at = datetime.now(timezone.utc).isoformat()
         logger.debug("Cycle %d stage: %s", self.cycle_count, stage)
+        # 2026-09-02 cognitive ancestry. Every autonomous stage is its
+        # own episode, so an owner-turn pass and a cycle pass can never
+        # blur (falsifier 9). Cycle count alone is not stable across
+        # daemon restarts, so the runtime instance id is part of the key.
+        try:
+            from core.cognition import cognitive_ancestry as _anc
+
+            if _anc.enabled():
+                from core.body.runtime_presence import current_instance_id as _rid
+
+                _anc.open_episode(
+                    episode_id=f"cycle:{_rid() or 'noinst'}:{self.cycle_count}:{stage}",
+                    episode_kind=_anc.EPISODE_AUTONOMOUS_CYCLE,
+                )
+        except Exception:
+            pass
 
     def _cycle_thread_alive(self) -> bool:
         thread = getattr(self, "_reasoning_loop_thread", None)
@@ -5619,6 +5635,16 @@ class MaezDaemon:
             import uuid as _uuid
 
             opinion_id = _uuid.uuid4().hex[:16]
+            try:
+                from core.cognition import cognitive_ancestry as _anc
+
+                if _anc.enabled():
+                    _anc.open_episode(
+                        episode_id=f"proactive:{opinion_id}",
+                        episode_kind=_anc.EPISODE_PROACTIVE,
+                    )
+            except Exception:
+                pass
             # Temporal window (2026-08-30). `raw.get(limit=N)` has no
             # ordering and returned the twenty OLDEST rows of a 44k
             # archive — April disk snapshots already tagged
@@ -7736,6 +7762,21 @@ class MaezDaemon:
         # circuits the reply path.
         _trace = Trace.start(surface=source, user_text=text)
         _trace_t_start = time.time()
+        # 2026-09-02 cognitive ancestry. The v2 inbound core opens the
+        # owner episode at the true turn boundary; a surface that calls
+        # handle_message directly (maez_adapter) reaches here with none
+        # open, so open one keyed on this trace. Never re-open an existing
+        # episode — that would split one turn's lineage in two.
+        try:
+            from core.cognition import cognitive_ancestry as _anc
+
+            if _anc.enabled() and _anc.current_episode() is None:
+                _anc.open_episode(
+                    episode_id=str(_trace.trace_id),
+                    episode_kind=_anc.EPISODE_OWNER_TURN,
+                )
+        except Exception:
+            pass
         _turn_started_mono = time.monotonic()
         _trace_pre_audit_text: str = ""
 
@@ -10791,6 +10832,15 @@ class MaezDaemon:
             _trace.history_stored_text_hash = _history_stored_hash
             _trace.latency_ms = int((time.time() - _trace_t_start) * 1000)
             _trace.terminal_state = "errored" if reply.startswith("Error: ") else "replied"
+            try:
+                from core.cognition import cognitive_ancestry as _anc
+
+                if _anc.enabled():
+                    _trace.inference_passes = [
+                        p.to_dict() for p in _anc.drain_episode_passes()
+                    ]
+            except Exception:
+                logger.debug("inference_passes not attached", exc_info=True)
             default_writer().write(_trace)
         except Exception as _trace_exc:
             logger.warning("trace emission failed (skipping): %s", _trace_exc)

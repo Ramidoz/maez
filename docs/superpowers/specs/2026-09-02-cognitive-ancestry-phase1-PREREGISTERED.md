@@ -117,3 +117,54 @@ rather than the substrate's:
 4. build the pass record, the parent-edge rule, the seams, the trace field;
 5. offline proofs including byte-identity of prompts and scheduling under a stub;
 6. activate; grade the ten falsifiers on the first natural turn.
+
+---
+
+# Coverage census — recorded before the claim, as required by `coverage_scope`
+
+Structural census of every model-call site in `core/`, `daemon/`, `skills/`
+(tests excluded), classified by the entry point actually used.
+
+| entry point | sites | traverses `brain_gateway`? | ancestry-accounted? |
+|---|---|---|---|
+| `llm_client.chat(...)` non-stream | **37** | **yes** — `chat()` → `GATEWAY.submit` | **yes** |
+| `llm_client.chat(..., stream=True)` | **0 callers** | no — returns the backend stream directly | no (no callers today) |
+| `llm_client.chat_direct(...)` | **1** — `core/routing/routing_comprehension.py:179` | no — "Direct non-gateway chat for tiny deterministic classifier calls" → `_chat_primary_openai` | **no** |
+| `core/cognition/grounding_judge.py` | direct `urllib` → `JUDGE_BASE_URL/v1/chat/completions` (port 8081) | no | **no** |
+| `core/cognition/support_verifier.HttpSupportVerifier` | direct → `http://127.0.0.1:8083` (MiniCheck) | no | **no** |
+| `core/routing/fast_backend_local.py` | direct `requests.post(OLLAMA_URL)` | no | **no** |
+
+Purpose scopes in use on the gateway path (20 `with_purpose` sites): `owner_reply`,
+`owner_recall`, `voice_reply`, `daemon_cycle_generation`, `daemon_cycle_rewrite`,
+`daemon_cycle_retry`. The remaining gateway sites run under the default
+`neutral` purpose — still governed, still accounted, recorded as `purpose=neutral`.
+
+**The claim is therefore exactly:** every inference traversing `brain_gateway` is
+ancestry-accounted. The five rows marked **no** are outside it and stay outside
+until proven routed through the gateway. Folding any of them in silently is
+falsifier 10.
+
+## Facts the seam reads established (design inputs, not claims)
+
+- Contextvars propagate along the chat path: the only thread hop between a
+  caller and `llm_client.chat` is the cancel-closer thread, and every executor
+  dispatch on the owner-turn path uses `copy_current_context_callable`. Episode
+  identity therefore rides a contextvar.
+- The owner turn's true boundary is `daemon/inbound_core.run_inbound_turn`
+  (v2 live: `MAEZ_INBOUND_CORE_V2=1`), keyed on the surface's `event_identity`
+  (`update:<id>` / `message:<id>`). `handle_message` mints the trace later and
+  opens an episode only if none exists (the non-v2 `maez_adapter` path).
+- Autonomous work runs on `_reasoning_loop_thread`; `_mark_cycle_stage` is the
+  single seam every stage passes through, so each `(instance, cycle, stage)` is
+  its own episode. `cycle_count` alone is not stable across daemon restarts.
+- Two real transformations sit between assembly and the server on the llama.cpp
+  path: `_sanitize_messages_for_llamacpp` (input, strips control tokens) and
+  `_strip_special_tokens` on every output chunk. The parser previously
+  discarded the chunk's `model` field; it is now retained as `model_served`.
+- Only owner turns produce a `Trace`; the canonical pass sink is therefore
+  `logs/inference_passes.jsonl` for every pass, with owner-turn passes
+  additionally attached to the trace.
+- `execution_fingerprint(action, params)` is already computed for every executed
+  action (the dedup key from `30a8034`); it becomes `ToolCall.call_id`, and
+  `produced_by_pass_id` is taken from the response object whose text was
+  parsed — artifact flow, not timing.

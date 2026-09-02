@@ -188,7 +188,7 @@ def build(
 def _log_path() -> Path:
     from core.infra import paths as _paths
 
-    return Path(getattr(_paths, "LOGS_DIR", "logs")) / _LOG_NAME
+    return Path(_paths.logs_dir()) / _LOG_NAME
 
 
 def record(transition: SpeechTransition) -> bool:
