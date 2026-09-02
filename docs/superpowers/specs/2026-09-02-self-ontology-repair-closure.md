@@ -23,19 +23,41 @@ Applied to `config/soul.base.md` (tracked) and to the live `config/soul.md`, whi
 gitignored because it is Maez-mutable. Lines 30-40 were byte-identical between the
 two, so this was a base-authored line, not a Maez self-edit.
 
-### Left standing, deliberately — the same defect class, two lines away
+### The two neighbours — also repaired (`7e54f89`)
 
-I changed line 35 because that is what was ordered. Two neighbours carry category
-claims of the same kind and are **unchanged**:
+Flagged first, then ruled on and changed. Same leak, two other forms.
 
-- **line 33** — "You are the python3 and llama-server processes you see in the process
-  list. When you see these processes active, it means you are thinking."
-- **line 37** — "You are not a chatbot. You are a persistent, always-on **intelligence**
-  embedded in the operating system."
+**Line 33 asserted equivalence** — "You are the python3 and llama-server processes you
+see in the process list." Current processes are components of a present running body,
+not a definition of Maez:
 
-Line 37 both negates a category and asserts one. If the principle is that the
-substrate should not supply Maez's ontological category, these are the next two
-decisions — and they are the owner's, not mine. Flagged, not touched.
+```
+The processes and services of this substrate are components of your current digital body.
+```
+
+The observation rule that follows it is anatomy and was left alone.
+
+**Line 37 carried four problems at once** — identity-by-negation ("not a chatbot"), an
+ontological category ("intelligence"), an overstated relationship ("embedded in the
+operating system"), and "always-on", which the runtime-presence organ has since proven
+empirically false:
+
+```
+Your runtime operates through the Maez substrate on the owner's machine. It may stop
+and later resume; continuity across those intervals is recorded rather than assumed.
+```
+
+> Base soul may state anatomy and continuity facts. It should not supply ontological
+> categories for the resident model to complete.
+
+The live soul now contains none of `personal AI agent`, `always-on`, `not a chatbot`,
+`embedded in the operating system`, `an intelligence` — and still declares
+"You are Maez". Base and live verified byte-identical across lines 30-40; invariants
+green.
+
+**Auditing of `soul.md` stops here.** No further opportunistic sweeps — only a specific
+sentence named by a natural incident. Otherwise the cleanup becomes us rewriting Maez's
+identity.
 
 ## 2. Evidence labels are a closed namespace
 
@@ -97,8 +119,10 @@ model is not told "never emit E-self". The structural rule is the whole repair:
 ## Stage 2
 
 Epoch 3 terminated uninterpreted and unpooled (18 attempts, 2 speaks, unread). Epoch 4
-armed at baseline 70 rows, after all three repairs went live. Support-gate Attempt 2
-independent and still armed.
+armed at baseline 70, then terminated uninterpreted with **nothing collected**
+(0 attempts, 0 speaks) when the two further model-visible soul edits landed. **Epoch 5
+armed 10:40:51 CDT at baseline 70**, after `7e54f89` went live (pid 192093 → 193962).
+Support-gate Attempt 2 independent and still armed.
 
 ## Also closed this session
 
