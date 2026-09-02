@@ -1,0 +1,66 @@
+=== row#46 cycle 250 observed 2026-09-02T04:32:36.232629+00:00 aperture 45a4ef8e58a84e26
+  pos 1 2f1d80d5-faa2-4c1b-b399-1ed3e03abf7c telegram_exchange  self_web_claim   untrusted  age= 37619s chars=  695 2026-09-01T18:05:37.149274+00:00
+  pos 2 99c61179-2adc-440a-8379-a8ac848ccb52 telegram_exchange  user_utterance   lived      age= 37397s chars=  521 2026-09-01T18:09:18.759104+00:00
+  pos 3 71fa485e-d0e1-4990-a43b-7245afad72bf telegram_exchange  user_utterance   lived      age= 37323s chars=  410 2026-09-01T18:10:32.747601+00:00
+  pos 4 194c5e50-82f6-482c-8aaf-482480db63f0 telegram_exchange  user_utterance   lived      age= 33608s chars=  212 2026-09-01T19:12:27.929222+00:00
+  pos 5 61d5019b-7b52-4cce-96e7-cc13355e8961 telegram_exchange  user_utterance   lived      age= 16928s chars=  267 2026-09-01T23:50:28.027524+00:00
+  pos 6 a52c2a3f-7aae-4764-b136-815217fa4cd7 telegram_exchange  user_utterance   lived      age= 16874s chars=   53 2026-09-01T23:51:21.799256+00:00
+  pos 7 5ae2ae42-4f27-4d6f-8102-2d04c1b8d18b telegram_exchange  self_web_claim   untrusted  age= 16874s chars=  396 2026-09-01T23:51:21.898853+00:00
+  pos 8 1cc7e1f0-d6f2-4e67-875d-724fbe468750 telegram_exchange  user_utterance   lived      age= 16057s chars=  400 2026-09-02T00:04:58.238665+00:00
+  pos 9 b2765f3b-6349-447e-a385-60a4170a86cb telegram_exchange  user_utterance   lived      age=  7670s chars=  344 2026-09-02T02:24:45.418126+00:00
+  pos10 fe6adbcf-9bd5-43bd-932e-b6121ea22403 telegram_exchange  user_utterance   lived      age=  7522s chars=  114 2026-09-02T02:27:13.662322+00:00
+  pos11 aad46d79-eb5c-42ae-931c-9d296821b268 telegram_exchange  self_web_claim   untrusted  age=  7522s chars=  706 2026-09-02T02:27:13.757514+00:00
+  pos12 7d993ade-262a-4c88-94b5-e973cbae6c99 reasoning          introspection    self_observed age=  4793s chars=   93 2026-09-02T03:12:43.038407+00:00
+  pos13 336a7789-25c3-4f93-b655-bae1444bd099 telegram_exchange  user_utterance   lived      age=  4526s chars=  410 2026-09-02T03:17:09.237345+00:00
+  pos14 4f4213e2-128f-4ae1-a851-65192490fe93 telegram_exchange  user_utterance   lived      age=  4450s chars=  855 2026-09-02T03:18:26.072762+00:00
+  pos15 e1b9ae6e-f1f8-439c-84a8-4c2ba5e2bfcc telegram_exchange  user_utterance   lived      age=  4405s chars= 1166 2026-09-02T03:19:10.308006+00:00
+  pos16 ff99036e-005a-4323-bcbc-f81680d3b165 telegram_exchange  user_utterance   lived      age=  4367s chars=  704 2026-09-02T03:19:49.198868+00:00
+  pos17 91d68900-547e-454a-ba9a-1fc2690733df telegram_exchange  user_utterance   lived      age=  4332s chars=  196 2026-09-02T03:20:23.823415+00:00
+  pos18 b5e066e0-2a4c-4a89-a88b-73e92aafc612 telegram_exchange  user_utterance   lived      age=   367s chars=   86 2026-09-02T04:26:28.345960+00:00
+  pos19 89e77700-1737-49ea-886d-dc6e52f21924 telegram_exchange  self_web_claim   untrusted  age=   367s chars=  367 2026-09-02T04:26:28.435992+00:00
+  pos20 2622ba72-bd57-458d-9e8d-3cade054bea8 telegram_exchange  user_utterance   lived      age=   321s chars=  437 2026-09-02T04:27:14.806652+00:00
+
+=== row#47 cycle 300 observed 2026-09-02T04:59:56.198363+00:00 aperture be44e6b0d140d3e1
+  pos 1 71fa485e-d0e1-4990-a43b-7245afad72bf telegram_exchange  user_utterance   lived      age= 38963s chars=  410 2026-09-01T18:10:32.747601+00:00
+  pos 2 194c5e50-82f6-482c-8aaf-482480db63f0 telegram_exchange  user_utterance   lived      age= 35248s chars=  212 2026-09-01T19:12:27.929222+00:00
+  pos 3 61d5019b-7b52-4cce-96e7-cc13355e8961 telegram_exchange  user_utterance   lived      age= 18568s chars=  267 2026-09-01T23:50:28.027524+00:00
+  pos 4 a52c2a3f-7aae-4764-b136-815217fa4cd7 telegram_exchange  user_utterance   lived      age= 18514s chars=   53 2026-09-01T23:51:21.799256+00:00
+  pos 5 5ae2ae42-4f27-4d6f-8102-2d04c1b8d18b telegram_exchange  self_web_claim   untrusted  age= 18514s chars=  396 2026-09-01T23:51:21.898853+00:00
+  pos 6 1cc7e1f0-d6f2-4e67-875d-724fbe468750 telegram_exchange  user_utterance   lived      age= 17697s chars=  400 2026-09-02T00:04:58.238665+00:00
+  pos 7 b2765f3b-6349-447e-a385-60a4170a86cb telegram_exchange  user_utterance   lived      age=  9310s chars=  344 2026-09-02T02:24:45.418126+00:00
+  pos 8 fe6adbcf-9bd5-43bd-932e-b6121ea22403 telegram_exchange  user_utterance   lived      age=  9162s chars=  114 2026-09-02T02:27:13.662322+00:00
+  pos 9 aad46d79-eb5c-42ae-931c-9d296821b268 telegram_exchange  self_web_claim   untrusted  age=  9162s chars=  706 2026-09-02T02:27:13.757514+00:00
+  pos10 7d993ade-262a-4c88-94b5-e973cbae6c99 reasoning          introspection    self_observed age=  6433s chars=   93 2026-09-02T03:12:43.038407+00:00
+  pos11 336a7789-25c3-4f93-b655-bae1444bd099 telegram_exchange  user_utterance   lived      age=  6166s chars=  410 2026-09-02T03:17:09.237345+00:00
+  pos12 4f4213e2-128f-4ae1-a851-65192490fe93 telegram_exchange  user_utterance   lived      age=  6090s chars=  855 2026-09-02T03:18:26.072762+00:00
+  pos13 e1b9ae6e-f1f8-439c-84a8-4c2ba5e2bfcc telegram_exchange  user_utterance   lived      age=  6045s chars= 1166 2026-09-02T03:19:10.308006+00:00
+  pos14 ff99036e-005a-4323-bcbc-f81680d3b165 telegram_exchange  user_utterance   lived      age=  6006s chars=  704 2026-09-02T03:19:49.198868+00:00
+  pos15 91d68900-547e-454a-ba9a-1fc2690733df telegram_exchange  user_utterance   lived      age=  5972s chars=  196 2026-09-02T03:20:23.823415+00:00
+  pos16 b5e066e0-2a4c-4a89-a88b-73e92aafc612 telegram_exchange  user_utterance   lived      age=  2007s chars=   86 2026-09-02T04:26:28.345960+00:00
+  pos17 89e77700-1737-49ea-886d-dc6e52f21924 telegram_exchange  self_web_claim   untrusted  age=  2007s chars=  367 2026-09-02T04:26:28.435992+00:00
+  pos18 2622ba72-bd57-458d-9e8d-3cade054bea8 telegram_exchange  user_utterance   lived      age=  1961s chars=  437 2026-09-02T04:27:14.806652+00:00
+  pos19 7c46eaaf-c6f0-4c10-bfe5-4cf11db15957 proactive_opinion  introspection    lived      age=  1634s chars=  178 2026-09-02T04:32:41.534077+00:00
+  pos20 f6a64a0f-0514-4364-ad95-039b6def734c telegram_exchange  user_utterance   lived      age=   337s chars=  157 2026-09-02T04:54:18.336020+00:00
+
+=== row#54 cycle 350 observed 2026-09-02T08:26:58.786591+00:00 aperture 9cdb9d96404550a6
+  pos 1 61d5019b-7b52-4cce-96e7-cc13355e8961 telegram_exchange  user_utterance   lived      age= 30990s chars=  267 2026-09-01T23:50:28.027524+00:00
+  pos 2 a52c2a3f-7aae-4764-b136-815217fa4cd7 telegram_exchange  user_utterance   lived      age= 30936s chars=   53 2026-09-01T23:51:21.799256+00:00
+  pos 3 5ae2ae42-4f27-4d6f-8102-2d04c1b8d18b telegram_exchange  self_web_claim   untrusted  age= 30936s chars=  396 2026-09-01T23:51:21.898853+00:00
+  pos 4 1cc7e1f0-d6f2-4e67-875d-724fbe468750 telegram_exchange  user_utterance   lived      age= 30120s chars=  400 2026-09-02T00:04:58.238665+00:00
+  pos 5 b2765f3b-6349-447e-a385-60a4170a86cb telegram_exchange  user_utterance   lived      age= 21733s chars=  344 2026-09-02T02:24:45.418126+00:00
+  pos 6 fe6adbcf-9bd5-43bd-932e-b6121ea22403 telegram_exchange  user_utterance   lived      age= 21585s chars=  114 2026-09-02T02:27:13.662322+00:00
+  pos 7 aad46d79-eb5c-42ae-931c-9d296821b268 telegram_exchange  self_web_claim   untrusted  age= 21585s chars=  706 2026-09-02T02:27:13.757514+00:00
+  pos 8 7d993ade-262a-4c88-94b5-e973cbae6c99 reasoning          introspection    self_observed age= 18855s chars=   93 2026-09-02T03:12:43.038407+00:00
+  pos 9 336a7789-25c3-4f93-b655-bae1444bd099 telegram_exchange  user_utterance   lived      age= 18589s chars=  410 2026-09-02T03:17:09.237345+00:00
+  pos10 4f4213e2-128f-4ae1-a851-65192490fe93 telegram_exchange  user_utterance   lived      age= 18512s chars=  855 2026-09-02T03:18:26.072762+00:00
+  pos11 e1b9ae6e-f1f8-439c-84a8-4c2ba5e2bfcc telegram_exchange  user_utterance   lived      age= 18468s chars= 1166 2026-09-02T03:19:10.308006+00:00
+  pos12 ff99036e-005a-4323-bcbc-f81680d3b165 telegram_exchange  user_utterance   lived      age= 18429s chars=  704 2026-09-02T03:19:49.198868+00:00
+  pos13 91d68900-547e-454a-ba9a-1fc2690733df telegram_exchange  user_utterance   lived      age= 18394s chars=  196 2026-09-02T03:20:23.823415+00:00
+  pos14 b5e066e0-2a4c-4a89-a88b-73e92aafc612 telegram_exchange  user_utterance   lived      age= 14430s chars=   86 2026-09-02T04:26:28.345960+00:00
+  pos15 89e77700-1737-49ea-886d-dc6e52f21924 telegram_exchange  self_web_claim   untrusted  age= 14430s chars=  367 2026-09-02T04:26:28.435992+00:00
+  pos16 2622ba72-bd57-458d-9e8d-3cade054bea8 telegram_exchange  user_utterance   lived      age= 14383s chars=  437 2026-09-02T04:27:14.806652+00:00
+  pos17 7c46eaaf-c6f0-4c10-bfe5-4cf11db15957 proactive_opinion  introspection    lived      age= 14057s chars=  178 2026-09-02T04:32:41.534077+00:00
+  pos18 f6a64a0f-0514-4364-ad95-039b6def734c telegram_exchange  user_utterance   lived      age= 12760s chars=  157 2026-09-02T04:54:18.336020+00:00
+  pos19 23198794-2e9a-46fb-a5fc-b3e348b63883 proactive_opinion  introspection    lived      age= 12419s chars=  178 2026-09-02T04:59:59.456738+00:00
+  pos20 c9973cc3-8ff2-4adb-a770-2fe4b9867a97 proactive_opinion  introspection    lived      age=  3149s chars=   70 2026-09-02T07:34:29.464423+00:00
+

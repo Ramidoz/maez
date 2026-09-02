@@ -1,0 +1,24 @@
+row#46 cycle=250 decision=speak state=delivered
+  candidate_id   8e39744e7ee940b4
+  transition_id  st_aad76d3dda8a3c52
+  draft_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d
+  final_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d  origin=model_output audit_ran=True rewritten=False
+  aperture_sha   45a4ef8e58a84e26e6f3803d5b7ed8f2eabbb4999f6171f7965da9624f26c4af  observed=2026-09-02T04:32:36.232629+00:00
+  members=20  self-authored members=0 -> []
+
+row#47 cycle=300 decision=speak state=delivered
+  candidate_id   d0d1833454954201
+  transition_id  st_80629516fdaf5f01
+  draft_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d
+  final_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d  origin=model_output audit_ran=True rewritten=False
+  aperture_sha   be44e6b0d140d3e14a5cd2e91a9b10e3a261938ac2dfab67ab4a06b481c4528a  observed=2026-09-02T04:59:56.198363+00:00
+  members=20  self-authored members=1 -> ['7c46eaaf']
+
+row#54 cycle=350 decision=speak state=delivered
+  candidate_id   f7af082e7c434812
+  transition_id  st_d78414726b867b41
+  draft_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d
+  final_sha256   14242d0d7936030fe478ac2a89387f9dde2ceced2852ba5e42ac0e78a4f8494d  origin=model_output audit_ran=True rewritten=False
+  aperture_sha   9cdb9d96404550a6ea27034f08d91a3bf4cb3d06d1eb71ac348623b7245845e1  observed=2026-09-02T08:26:58.786591+00:00
+  members=20  self-authored members=3 -> ['7c46eaaf', '23198794', 'c9973cc3']
+

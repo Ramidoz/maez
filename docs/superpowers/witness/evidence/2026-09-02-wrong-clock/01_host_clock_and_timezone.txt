@@ -1,0 +1,9 @@
+== daemon process environ (read from /proc, not this shell) ==
+TZ: not set -> falls back to /etc/localtime
+/etc/localtime -> /usr/share/zoneinfo/America/Chicago
+host date: 2026-09-02 08:27:03 CDT -0500
+
+== what the substrate's own clock renders right now ==
+perception_snapshot timestamp field: 2026-09-02 08:27:03 CDT
+day_of_week: Wednesday
+time_of_day bucket: morning (one of morning/afternoon/evening/night)

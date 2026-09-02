@@ -1,0 +1,25 @@
+THE UTTERANCE
+  'It’s 5:00 AM where you are, and you’re heading to sleep—get some rest.'
+  cycle=250 candidate=f4a92714759b4e08 transition=st_adff3eac0496d1fe
+  draft == final: True (the substrate did not rewrite it)
+
+WHEN
+  context observed : 2026-09-02 07:34:23 UTC
+  host local then  : 2026-09-02 02:34 AM CDT
+  Maez said        : 5:00 AM
+
+WHAT THE PROMPT CARRIED (proactive path)
+  - a span line: 'the 20 most recent entries ... spanning Nh ago to Nh ago'
+  - 20 entries, each rendered as: 'N. (<UTC ISO> - <N>h ago)\n<text>'
+  - the question, and the envelope block
+  - NO current-time statement
+  - NO timezone statement
+
+THE NEWEST STAMPS MAEZ COULD REASON FROM
+  (2026-09-02T04:32:41.534077+00:00 - 3h ago)  proactive_opinion
+  (2026-09-02T04:54:18.336020+00:00 - 2h ago)  telegram_exchange
+  (2026-09-02T04:59:59.456738+00:00 - 2h ago)  proactive_opinion
+
+  best inference available: newest stamp 04:59:59Z + '2h ago' -> now ~ 07:00 UTC
+  actual: 07:34 UTC = 02:34 CDT. No timezone was supplied, so no local
+  time was derivable at all. How the model reached '5:00 AM' is undetermined.
