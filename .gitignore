@@ -185,3 +185,7 @@ scripts/judge_bench/results.md
 
 # Owner-local bench corpora, GPU archives, quarantine — never source (2026-08-14)
 local/
+
+# runtime-presence lifecycle state (mutable, per instance) — never commit
+memory/runtime_presence.json
+memory/runtime_presence.json.tmp
