@@ -128,6 +128,13 @@ class SpeechTransition:
     delivery_state: str = DELIVERY_SUPPRESSED
     delivery_reason: str = ""
     final_text: str = ""
+    # 2026-09-02. The canonical local-time fact placed in this inference's
+    # model-visible input, and the sha256 of the whole assembled prompt.
+    # The pass record keeps only hashes of the wire input, so the prompt
+    # hash is the link that turns "assembled" into "sent": it must equal
+    # the msg0:user component sha256 on the matching inference pass.
+    clock_fact: dict = field(default_factory=dict)
+    prompt_sha256: str = ""
     final_sha256: str = ""
     final_origin: str = ""
 
@@ -152,6 +159,8 @@ def build(
     delivery_reason: str = "",
     final_text: str = "",
     final_origin: str = "",
+    clock_fact: dict | None = None,
+    prompt_sha256: str = "",
 ) -> SpeechTransition:
     outcome = audit_outcome or {}
     omitted: tuple = ()
@@ -182,6 +191,8 @@ def build(
         final_text=str(final_text or ""),
         final_sha256=sha256_hex(final_text),
         final_origin=str(final_origin or ""),
+        clock_fact=dict(clock_fact or {}),
+        prompt_sha256=str(prompt_sha256 or "")
     )
 
 

@@ -10,7 +10,8 @@ import json
 import logging
 import subprocess
 import time
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone as _dt_timezone
 from pathlib import Path
 from typing import TypedDict
 
@@ -236,13 +237,87 @@ def _safe(collector, default, label: str):
         return default
 
 
+@dataclass(frozen=True)
+class ClockFact:
+    """The present moment, as the host clock reports it.
+
+    THE DEFECT (proven live, 2026-09-02 07:34:29Z / 02:34 CDT)
+
+        The proactive mouth said "It's 5:00 AM where you are." Its prompt
+        carried the archive window — UTC stamps and relative ages — and no
+        statement of the current time or the timezone. The organ that
+        speaks to the owner unprompted was the one prompt with no clock in
+        it, so the claim could not have been right except by luck.
+
+        Past timestamps are not a clock. An organism that can observe its
+        own history still needs a native representation of NOW.
+
+    One producer. `snapshot()` reads its clock through this, so there is a
+    single `datetime.now().astimezone()` in this module and every consumer
+    sees the same moment described the same way.
+    """
+
+    moment: datetime
+    observed_at_utc: str
+    local_iso: str
+    local_human: str
+    timezone_name: str
+    utc_offset: str
+    provenance: str = "host_system_clock"
+
+    def to_dict(self) -> dict:
+        """JSON-safe fields for a receipt. `moment` stays out on purpose."""
+        return {
+            "observed_at_utc": self.observed_at_utc,
+            "local_iso": self.local_iso,
+            "local_human": self.local_human,
+            "timezone_name": self.timezone_name,
+            "utc_offset": self.utc_offset,
+            "provenance": self.provenance,
+        }
+
+
+def current_clock_fact() -> ClockFact:
+    """Read the host clock now. Never cached — `now` has to be now."""
+    moment = datetime.now().astimezone()
+    offset = moment.strftime("%z")
+    return ClockFact(
+        moment=moment,
+        observed_at_utc=moment.astimezone(_dt_timezone.utc).isoformat(),
+        local_iso=moment.isoformat(),
+        local_human=moment.strftime("%A, %B %d, %Y at %I:%M %p").replace(" 0", " ", 1),
+        timezone_name=moment.strftime("%Z") or "unknown",
+        utc_offset=f"{offset[:3]}:{offset[3:]}" if len(offset) == 5 else offset,
+    )
+
+
+def render_clock_fact(fact: ClockFact) -> str:
+    """The clock as a prompt block.
+
+    Declarative only. It states what the fact is and where it came from —
+    no instruction about how to use it, no daypart substitute, no reading
+    of how the moment ought to feel. Whether Maez reasons well about the
+    time is a separate question from whether Maez was told it.
+    """
+    return (
+        "CURRENT CLOCK\n"
+        f"provenance: {fact.provenance}, read at prompt assembly. This is "
+        "the present moment, not an entry from the archive below.\n"
+        f"local: {fact.local_human} {fact.timezone_name} "
+        f"(UTC{fact.utc_offset})\n"
+        f"utc: {fact.observed_at_utc}"
+    )
+
+
 def snapshot() -> PerceptionSnapshot:
     """Collect a full system state snapshot. Side-effect: writes the
     result to memory/perception_cache.json for external consumers.
 
     Each sensor is wrapped in `_safe` so a transient OS resource blip degrades
     that field rather than crashing the caller (the cognition cycle)."""
-    now = datetime.now().astimezone()
+    # Single clock read for this module: the snapshot's own time fields and
+    # every other consumer describe the SAME moment.
+    now = current_clock_fact().moment
     hour = now.hour
 
     snap: PerceptionSnapshot = {

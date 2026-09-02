@@ -5690,8 +5690,37 @@ class MaezDaemon:
             except Exception:
                 logger.debug("proactive context aperture skipped", exc_info=True)
                 _context_aperture = {"window_size": window_size}
+            # 2026-09-02 CURRENT-TIME PROPRIOCEPTION. This prompt used to
+            # carry the archive window and nothing else — UTC stamps and
+            # relative ages, no statement of now, no timezone. The organ
+            # that speaks to the owner unprompted was the one prompt with
+            # no clock in it, and on 2026-09-02 at 02:34 CDT it said
+            # "It's 5:00 AM where you are."
+            #
+            #   Past timestamps are not a clock.
+            #
+            # Read from the SAME producer the cycle prompt already uses —
+            # `core.memory.perception` holds the one
+            # `datetime.now().astimezone()` for this nerve.
+            try:
+                from core.memory.perception import (
+                    current_clock_fact as _clock_fact_now,
+                    render_clock_fact as _render_clock,
+                )
+
+                _clock_fact = _clock_fact_now()
+                _clock_block = _render_clock(_clock_fact)
+            except Exception as _clock_exc:
+                logger.warning(
+                    "current-clock fact unavailable for daemon_proactive "
+                    "(speaking without it): %s",
+                    _clock_exc,
+                )
+                _clock_fact = None
+                _clock_block = ""
             prompt = (
-                f"Below are {_describe_span(_window)}.\n"
+                (f"{_clock_block}\n\n" if _clock_block else "")
+                + f"Below are {_describe_span(_window)}.\n"
                 f"Each entry is stamped with when it was recorded and how long "
                 f"ago that was. Some may be tagged as historical artifacts; "
                 f"those are history, not what is happening now. Do not "
@@ -5735,6 +5764,11 @@ class MaezDaemon:
                 _envelope_block = ""
             if _envelope_block:
                 prompt += "\n\n" + _envelope_block
+            # Hashed AFTER the last append: this is the exact string handed
+            # to the model, and the link that turns "assembled" into "sent"
+            # when compared with the inference pass's msg0:user component.
+            _prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            _clock_receipt = _clock_fact.to_dict() if _clock_fact else {}
 
             # Session 11r: via llm_client (was missed in 11p batch)
             from core import llm_client as _llm_client
@@ -5756,6 +5790,7 @@ class MaezDaemon:
                 and "NOTHING" not in result.upper()
             ):
                 self._record_speech_transition(
+                    clock_fact=_clock_receipt, prompt_sha256=_prompt_sha256,
                     candidate_id=opinion_id, cycle=self.cycle_count,
                     context_aperture=_context_aperture,
                     draft_text=result, decision="nothing",
@@ -5847,6 +5882,7 @@ class MaezDaemon:
                 return
             if not _survives:
                 self._record_speech_transition(
+                    clock_fact=_clock_receipt, prompt_sha256=_prompt_sha256,
                     candidate_id=opinion_id, cycle=self.cycle_count,
                     context_aperture=_context_aperture,
                     draft_text=_pre_audit, decision="speak",
@@ -5883,6 +5919,7 @@ class MaezDaemon:
             # not say it and a stored draft would become something it
             # later "remembers saying".
             self._record_speech_transition(
+                clock_fact=_clock_receipt, prompt_sha256=_prompt_sha256,
                 candidate_id=opinion_id, cycle=self.cycle_count,
                 context_aperture=_context_aperture,
                 draft_text=_pre_audit, decision="speak",
