@@ -1,0 +1,26 @@
+turn 2026-09-02T21:19:04Z trace=96bea37c0f8f
+  user: 'What’s up?'
+
+T4 — the trace records the packet
+  [PASS] sha256 recorded — a52bff3a02778201b4ed5e4812b02178
+  [PASS] clock fact retained — Wednesday, September 2, 2026 at 04:19 PM
+  [PASS] runtime continuity retained — exact
+
+T5 — the planner received it, frame-addressed
+  [PASS] brain_loop.tool_planner carries the component
+  [PASS] verified by unique containment — occurrences=1 msg0:system span=(81,803)
+  [PASS] hash matches the trace
+
+T6 — synthesis received the same artifact
+  [PASS] focused_cognition.synthesis carries the component
+  [PASS] verified by unique containment — occurrences=1 msg0:system span=(0,722)
+  [PASS] hash matches the trace
+
+T7 — same owner episode
+  [PASS] both consumers in one episode — {'update:259480325'}
+  [PASS] episode is an owner turn
+
+T9 — out-of-scope stages did not receive it
+  [PASS] no other producer carries the packet — []
+
+VERDICT: SHARED TEMPORAL PROPRIOCEPTION SATISFIED

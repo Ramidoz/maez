@@ -1,4 +1,4 @@
-# Shared temporal proprioception transport — pre-registration
+# Shared temporal proprioception — LIVE CLOSED
 
 Authorized 2026-09-02, after the owner-turn prompt-topology census (`9b267f8`), the
 `owner_reply` producer classification (`7e7f142`) and producer identity going live
@@ -93,3 +93,37 @@ Historical passes with an empty `producer_id` stay untouched.
 
 No mass migration of the remaining `datetime.now()` sites; they are classified first.
 No instruction telling Maez to know or state the time.
+
+
+---
+
+## LIVE WITNESS — SATISFIED
+
+Natural owner turn 2026-09-02T21:19:04Z (16:19 CDT), trace `96bea37c0f8f`, owner:
+*"What's up?"*. No turn was manufactured.
+
+```
+trace.temporal_proprioception.sha256                       = a52bff3a02778201b4ed5e4812b02178
+brain_loop.tool_planner       temporal_proprioception      = a52bff3a…  verified,
+                                                             occurrences=1, msg0:system, span=(81,803)
+focused_cognition.synthesis   temporal_proprioception      = a52bff3a…  verified,
+                                                             occurrences=1, msg0:system, span=(0,722)
+episode update:259480325 (owner_turn), both passes
+no other producer carries the packet
+```
+
+The clock fact retained in the trace reads *Wednesday, September 2, 2026 at 04:19 PM*,
+and the runtime-continuity summary reads coverage `exact`.
+
+All fifteen checks pass: T1-T3 and T8-T15 structurally (11 tests), T4-T7 and T9 on this
+turn.
+
+> **Shared temporal proprioception — LIVE CLOSED for the proven owner-turn planner and
+> focused-synthesis paths.** Acting and speaking cognition receive the same canonical
+> facts of "now" and runtime continuity. **Correct temporal reasoning remains
+> unproven.** The dormant `conversation_controller.next_step_proposer` remains outside
+> witnessed coverage as a known conditional consumer.
+
+The component is proven by ADDRESS, not by presence: unique occurrence, containing
+message identified and hashed, exact byte span recorded. Zero matches would have read
+absent; two would have been refused as ambiguous rather than guessed.

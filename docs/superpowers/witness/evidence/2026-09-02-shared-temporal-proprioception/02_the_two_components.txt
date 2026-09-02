@@ -1,0 +1,33 @@
+trace.temporal_proprioception:
+{
+ "clock_fact": {
+  "observed_at_utc": "2026-09-02T21:19:00.412100+00:00",
+  "local_iso": "2026-09-02T16:19:00.412100-05:00",
+  "local_human": "Wednesday, September 2, 2026 at 04:19 PM",
+  "timezone_name": "CDT",
+  "utc_offset": "-05:00",
+  "provenance": "host_system_clock"
+ },
+ "runtime_continuity": {
+  "since": "2026-09-02T19:47:40.382560+00:00",
+  "anchor_available": true,
+  "instances_started": 3,
+  "continuity_breaks": 3,
+  "breaks_with_unknown_start": 0,
+  "longest_break_seconds": 1.005108,
+  "longest_break_exact": true,
+  "most_recent_break_seconds": 0.967233,
+  "most_recent_break_exact": true,
+  "known_offline_lower_bound": 2.9559999999999995,
+  "possible_offline_upper_bound": 2.9559999999999995,
+  "coverage": "exact"
+ },
+ "sha256": "a52bff3a02778201b4ed5e4812b021785cdfa9cd3045bcdabdd948f43d91d3ae",
+ "chars": 722
+}
+
+verified components carrying that hash:
+  producer=brain_loop.tool_planner          verified=True occ=1 msg0:system span=(81,803) msg_sha=85ca07e9cd57ec49
+    episode=update:259480325 kind=owner_turn
+  producer=focused_cognition.synthesis      verified=True occ=1 msg0:system span=(0,722) msg_sha=981019a0cd5b5559
+    episode=update:259480325 kind=owner_turn
