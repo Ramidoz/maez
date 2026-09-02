@@ -1,0 +1,2 @@
+telegram_exchange rows after 04:27:09Z: ['2026-09-02T04:27:14.806652+00:00']
+rows containing canned phrase or owner clause 2: 0

@@ -1,0 +1,9 @@
+classifier_version: s4.classifier.v1
+whole                    matched=True  trigger=medical_fact_request   variant=medical_fact_request.v1.a chars=207
+clause1                  matched=False trigger=None                   variant=None chars=0
+clause2                  matched=False trigger=None                   variant=None chars=0
+prior_water_turn         matched=False trigger=None                   variant=None chars=0
+domain_only_no_phrase    matched=False trigger=None                   variant=None chars=0
+phrase_only_no_domain    matched=False trigger=None                   variant=None chars=0
+gate token 'sleep' in _BODY_TERMS: True
+trigger phrases: ('what does', 'what is this condition', 'what is a', 'what are')

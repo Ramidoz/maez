@@ -1,0 +1,23 @@
+{
+ "clinical_boundary": {
+  "classifier_version": "s4.classifier.v1",
+  "clinical_boundary_guard_rejected_count": 0,
+  "clinical_boundary_triggered_count": 1,
+  "crisis_candidate_held_count": 0,
+  "crisis_candidate_hold_failed_count": 0,
+  "enabled": true,
+  "invalid_trigger_class_rejected_count": 0,
+  "m1_ineligible_mark_count": 1,
+  "schema_version": "s4.clinical_boundary.v1"
+ },
+ "lived_episodes.m1": {
+  "enabled": true,
+  "identity_fallback_count": 0,
+  "invalid_eligibility_reason_rejected_count": 0,
+  "invalid_promotion_trigger_rejected_count": 0,
+  "invalid_s4_skip_reason_rejected_count": 0,
+  "last_flush_checked_at": "2026-09-02T04:39:50.995885+00:00",
+  "pending_source_count": 2,
+  "pending_state": "s4_ineligible"
+ }
+}

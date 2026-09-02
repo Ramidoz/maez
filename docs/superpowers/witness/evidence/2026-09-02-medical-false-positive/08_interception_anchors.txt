@@ -1,0 +1,12 @@
+19:  (1) S4 guard_owner_text
+55:    guard_owner_text,
+414:    _s4_result = guard_owner_text(
+421:    if _s4_result.matched:
+428:            mark = getattr(daemon, "_mark_m1_s4_policy", None)
+455:                record_organ_event,
+458:            record_organ_event(
+461:                provenance=OrganProvenance.CANNED,
+470:        return _s4_result.answer_text
+746:                record_organ_event,
+749:            record_organ_event(
+752:                provenance=OrganProvenance.CANNED,
