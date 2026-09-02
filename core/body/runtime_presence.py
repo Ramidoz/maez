@@ -204,6 +204,17 @@ def begin_instance(*, now: datetime | None = None, state_path=None) -> RuntimeCo
     return continuity
 
 
+def inspect_state(*, state_path=None) -> dict:
+    """READ-ONLY view of the state file. Writes nothing.
+
+    2026-09-02 scar: verifying the organ by calling `open_runtime()` in a
+    throwaway process OPENED A NEW INSTANCE and demoted the live daemon's
+    record to "previous". The daemon then heartbeated a dead process's id.
+    Inspection must never be able to do that, so it has its own door.
+    """
+    return dict(_read_state(_state_path(state_path)))
+
+
 def heartbeat(*, now: datetime | None = None, state_path=None) -> None:
     """Record that this instance was alive at this moment. Never raises."""
     try:

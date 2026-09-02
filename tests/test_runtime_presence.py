@@ -254,3 +254,36 @@ class GatedAndNonDestructive(unittest.TestCase):
         self.assertIn("_STATE_NAME = \"runtime_presence.json\"", src)
         for forbidden in ("ledger", "soul", "dream_proposals", "chroma"):
             self.assertNotIn(forbidden, src.lower())
+
+
+class InspectionCannotMutate(unittest.TestCase):
+    """2026-09-02 scar: I verified the organ with open_runtime() and
+    overwrote the running daemon's instance record."""
+
+    def test_inspect_state_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _p(d)
+            rp.begin_instance(now=T0, state_path=path)
+            before = path.read_bytes()
+            for _ in range(3):
+                rp.inspect_state(state_path=path)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_inspect_state_reports_the_live_instance(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _p(d)
+            c = rp.begin_instance(now=T0, state_path=path)
+            self.assertEqual(rp.inspect_state(state_path=path)["instance_id"],
+                             c.instance_id)
+
+    def test_only_three_functions_write_state(self):
+        import ast
+        tree = ast.parse(Path("core/body/runtime_presence.py").read_text())
+        writers = set()
+        for fn in [n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef)]:
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id == "_write_state"):
+                    writers.add(fn.name)
+        self.assertEqual(writers, {"begin_instance", "heartbeat", "mark_clean_shutdown"})
