@@ -266,3 +266,82 @@ class F8_InstrumentationMovesNoByteAndNoSchedulingDecision(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class F2_F3_F6_RealParserAndStreamPassthroughs(unittest.TestCase):
+    """The stub in F8 sits ABOVE the real stream. This replays a canned
+    llama.cpp SSE response through the REAL parser, socket stream and
+    chat() so the served-model retention, pre-strip raw output, wire hash
+    and transformation naming are exercised end to end — with no live
+    server call and no row in the canonical sink."""
+
+    class _FakeSock:
+        def __init__(self, payload: bytes):
+            self._chunks = [payload[i:i + 97] for i in range(0, len(payload), 97)]
+        def recv(self, n):
+            return self._chunks.pop(0) if self._chunks else b""
+        def close(self):
+            pass
+        def settimeout(self, t):
+            pass
+        def shutdown(self, how):
+            pass
+
+    @staticmethod
+    def _sse_http(body_events: list[str]) -> bytes:
+        # chunked HTTP/1.1 response carrying SSE events
+        sse = "".join(f"data: {e}\n\n" for e in body_events) + "data: [DONE]\n\n"
+        b = sse.encode()
+        chunked = f"{len(b):x}\r\n".encode() + b + b"\r\n0\r\n\r\n"
+        return (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n") + chunked
+
+    def test_served_model_raw_output_and_wire_hash_come_from_the_real_stream(self):
+        from core.routing import llm_client as lc
+        from core.routing import brain_gateway as bg
+        events = [
+            json.dumps({"model": "qwen38-27b", "choices": [{"delta": {"content": "Hel"}}]}),
+            json.dumps({"model": "qwen38-27b", "choices": [{"delta": {"content": "lo<|im_end|>"}}],
+                        "timings": {"prompt_ms": 7}}),
+        ]
+        payload = self._sse_http(events)
+        captured = {}
+
+        def fake_connect(base_url, body, timeout_s=None):
+            captured["body"] = body
+            return self._FakeSock(payload)
+
+        msgs = [{"role": "system", "content": "S"},
+                {"role": "user", "content": "U<|im_start|>x"}]  # a control token to sanitize
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {anc.FLAG: "1", "MAEZ_LLM_BACKEND": "llamacpp"}), \
+                 mock.patch.object(lc, "_connect_llamacpp_socket", side_effect=fake_connect), \
+                 mock.patch.object(anc, "_log_path", lambda: Path(d) / "x.jsonl"):
+                bg.reset_gateway_state_for_tests()
+                with bg.with_purpose("owner_reply"):
+                    tok = anc.open_episode(episode_id="e", episode_kind=anc.EPISODE_OWNER_TURN)
+                    resp = lc.chat(model="cfg-name", messages=msgs, think=False,
+                                   options={"temperature": 0.3, "num_predict": 64})
+                    passes = anc.drain_episode_passes()
+                    anc.close_episode(tok)
+        self.assertEqual(resp.message.content, "Hello")          # stripped, as consumers expect
+        self.assertTrue(resp.pass_id.startswith("ip_"))
+        rec = passes[0]
+        # F6: served identity is the SERVER's word, not the config label
+        self.assertEqual(rec.model_served, "qwen38-27b")
+        self.assertNotEqual(rec.model_served, rec.model_requested)
+        # F3: raw output kept pre-strip; postprocessed is what the caller got
+        self.assertEqual(rec.raw_output_sha256, _sha("Hello<|im_end|>"))
+        self.assertEqual(rec.postprocessed_output_sha256, _sha("Hello"))
+        self.assertEqual(rec.output_transformation, "strip_special_tokens")
+        # F2/F3: wire hash is the hash of the exact body sent; sanitizer named
+        self.assertEqual(rec.wire_input_sha256, hashlib.sha256(captured["body"]).hexdigest())
+        self.assertIn("strip_special_tokens", rec.input_transformation)
+        self.assertNotEqual(rec.gateway_input_sha256, rec.sanitized_input_sha256)
+        # the wire body carries the SANITIZED messages and the resolved sampling
+        body = json.loads(captured["body"])
+        self.assertEqual(body["messages"][1]["content"], "Ux")
+        self.assertEqual(body["temperature"], 0.3)
+        self.assertEqual(rec.sampling["temperature"], 0.3)
+        self.assertEqual(rec.sampling["max_tokens"], 64)
+        self.assertEqual(rec.server_prompt_ms, 7)
