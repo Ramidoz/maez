@@ -1,0 +1,2 @@
+terminated_at_utc=2026-09-02T13:32:54Z
+reason=model-visible proactive bytes change (current-time proprioception); not pooled, not interpreted
