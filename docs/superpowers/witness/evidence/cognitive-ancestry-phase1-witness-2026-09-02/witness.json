@@ -1,0 +1,142 @@
+{
+ "trace_id": "3262cadc029d5606c56e69d9",
+ "created_at": "2026-09-02T02:24:33+00:00",
+ "surface": "telegram_surface",
+ "terminal_state": "replied",
+ "error": "",
+ "latency_ms": 11568,
+ "final_text_hash": "d54422f2eabee4cc",
+ "sent_text_hash": "d54422f2eabee4cc",
+ "history_stored_text_hash": "6b858e755028d370",
+ "user_text_chars": 13,
+ "tool_calls": [],
+ "inference_passes": [
+  {
+   "schema_version": "inference_pass.v1",
+   "pass_id": "ip_b1eb8b7961364c61",
+   "runtime_instance_id": "104cfd4a0450",
+   "episode_id": "update:259480300",
+   "episode_kind": "owner_turn",
+   "purpose": "owner_reply",
+   "priority": 100,
+   "backend": "llamacpp",
+   "coverage_scope": "gateway_governed",
+   "model_requested": "qwen36-35b-sft",
+   "model_served": "qwen38-27b",
+   "gateway_input_sha256": "3bf145d9eccde1814a25b5fdb954de79677870c1fcf132eb6cba6e728ce574e4",
+   "sanitized_input_sha256": "3bf145d9eccde1814a25b5fdb954de79677870c1fcf132eb6cba6e728ce574e4",
+   "wire_input_sha256": "253db916d936975fc8bb529c84c0dfb1668672bd776cc30767bf940b1542921d",
+   "input_transformation": "openai_chat_payload",
+   "input_components": [
+    {
+     "label": "msg0:system",
+     "sha256": "e34825a665b42a6df95bf3378b5f8b0c5d4e9e00d74ff9124e5568ab595b9940",
+     "chars": 79
+    },
+    {
+     "label": "msg1:user",
+     "sha256": "c2ef5127ca14e4ec2661d24e4349a269f8a0758c7f68f7f3788b8684b5def846",
+     "chars": 19462
+    }
+   ],
+   "body_packet_sha256": "",
+   "sampling": {
+    "temperature": 0.15,
+    "max_tokens": 512,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    },
+    "think": false,
+    "options": {
+     "temperature": 0.15,
+     "num_predict": 512
+    }
+   },
+   "started_at_wall": "2026-09-02T02:24:31.361368+00:00",
+   "ended_at_wall": "2026-09-02T02:24:33.960460+00:00",
+   "started_at_mono": 9612.394006709,
+   "ended_at_mono": 9614.993079504,
+   "server_prompt_ms": 2242,
+   "raw_output_sha256": "283e91eb85d58ffc2ad922884b644c41b54140660f6d1fda3c403d543eedd839",
+   "postprocessed_output_sha256": "283e91eb85d58ffc2ad922884b644c41b54140660f6d1fda3c403d543eedd839",
+   "output_transformation": "",
+   "output_chars": 4,
+   "parent_pass_ids": [],
+   "parent_evidence": [],
+   "descendants": []
+  },
+  {
+   "schema_version": "inference_pass.v1",
+   "pass_id": "ip_5c1ddd12f1a0403a",
+   "runtime_instance_id": "104cfd4a0450",
+   "episode_id": "update:259480300",
+   "episode_kind": "owner_turn",
+   "purpose": "owner_recall",
+   "priority": 100,
+   "backend": "llamacpp",
+   "coverage_scope": "gateway_governed",
+   "model_requested": "qwen36-35b-sft",
+   "model_served": "qwen38-27b",
+   "gateway_input_sha256": "7e2ed6b94f6195a22d045330f6428b059bed79529e6a8da72d7f09b6c2893ad5",
+   "sanitized_input_sha256": "7e2ed6b94f6195a22d045330f6428b059bed79529e6a8da72d7f09b6c2893ad5",
+   "wire_input_sha256": "cc5740101ee5b07c04bcd70be250f231fda48f7c6f5eecaf559fab1113663cf7",
+   "input_transformation": "openai_chat_payload",
+   "input_components": [
+    {
+     "label": "msg0:system",
+     "sha256": "f38a022322155779a92cc8aa3908bba4b1351036270906710db7e9a253bb2118",
+     "chars": 15690
+    },
+    {
+     "label": "msg1:user",
+     "sha256": "583fc1be5529dc1c21667ce18a8c4656f17e6cf7e5dc51e1c581f5a83a894534",
+     "chars": 210
+    }
+   ],
+   "body_packet_sha256": "",
+   "sampling": {
+    "temperature": 0.7,
+    "max_tokens": 4096,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    },
+    "think": false,
+    "options": {
+     "temperature": 0.7,
+     "num_predict": 4096
+    }
+   },
+   "started_at_wall": "2026-09-02T02:24:37.130241+00:00",
+   "ended_at_wall": "2026-09-02T02:24:40.378141+00:00",
+   "started_at_mono": 9618.162876084,
+   "ended_at_mono": 9621.410757929,
+   "server_prompt_ms": 1796,
+   "raw_output_sha256": "d54422f2eabee4cc9f959b2a596279dcd1e351651427bd6e436bdeb4a6438496",
+   "postprocessed_output_sha256": "d54422f2eabee4cc9f959b2a596279dcd1e351651427bd6e436bdeb4a6438496",
+   "output_transformation": "",
+   "output_chars": 294,
+   "parent_pass_ids": [],
+   "parent_evidence": [],
+   "descendants": []
+  }
+ ],
+ "prompt_delivery_receipts": [
+  {
+   "renderer": "lean",
+   "disposition": "declined_incomplete_delivery",
+   "complete": false,
+   "selected_count": 16,
+   "delivered_count": 2,
+   "prompt_sha256": "7a00b05fc3bb30af5f68b2b319b06ba6d5b92052bc522c56c2a0f4de9448d5a8"
+  },
+  {
+   "renderer": "focused",
+   "disposition": "used",
+   "complete": true,
+   "selected_count": 16,
+   "delivered_count": 16,
+   "prompt_sha256": "f38a022322155779a92cc8aa3908bba4b1351036270906710db7e9a253bb2118"
+  }
+ ],
+ "_note": "user text and reply excluded; hashes and ids only"
+}

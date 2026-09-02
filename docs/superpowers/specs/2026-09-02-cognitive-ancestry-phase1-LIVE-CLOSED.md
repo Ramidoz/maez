@@ -1,4 +1,4 @@
-# Cognitive Ancestry Phase 1 — inference-pass lineage, PRE-REGISTERED
+# Cognitive Ancestry Phase 1 — inference lineage LIVE CLOSED
 
 **Authorized 2026-09-02. Instrumentation only. Written before any code.**
 
@@ -254,3 +254,43 @@ passes share no artifact.
 This is the recorder's live evidence. It is **not** the pre-registered witness:
 that requires a natural **owner-turn** trace carrying `inference_passes`, on
 which all ten falsifiers are graded together. Watcher armed.
+
+
+---
+
+# Live witness — 2026-09-02 02:24:33 UTC, trace `3262cadc029d5606c56e69d9` — ALL TEN HOLD
+
+A natural owner turn (13-char message, `replied`, 0 tool calls). Two passes in
+one owner episode: planner `owner_reply` (4 chars out) then synthesis
+`owner_recall` (294 chars out), both `model_served=qwen38-27b` ≠
+`model_requested=qwen36-35b-sft`, both `coverage_scope=gateway_governed`.
+
+| # | falsifier | verdict | evidence |
+|---|---|---|---|
+| 1 | pass without stable id | **holds** | both `ip_…`, 19 chars, immutable |
+| 2 | hash not reproducible from its artifact | **holds** | all five named hashes 64-hex; and see F7 — an independent receipt reproduces the system-component hash |
+| 3 | wire ≠ hashed without a recorded transformation | **holds** | gateway == sanitized (`openai_chat_payload`); raw == postprocessed (`""`) — no divergence, no claim |
+| 4 | parent edge without artifact dependency | **holds** | no edges; the planner's 4-char output never entered synthesis input, so none was invented |
+| 5 | real dependency omitted | **holds — vacuously** | 0 tool calls this turn; descendants-by-artifact-flow was **not exercised live** (proven offline) |
+| 6 | model identity from config | **holds** | served from the server's chunks, differs from the config label on both passes |
+| 7 | receipts and ancestry disagree | **holds — strongly** | focused renderer's `prompt_delivery_receipt.prompt_sha256` **==** the synthesis pass's `msg0:system` component sha256; trace copy == canonical rows |
+| 8 | one model-visible byte or scheduling decision changed | **holds — offline** | stub + real-seam SSE replay: same purpose, same reply, messages untouched, flag on vs off; no scheduling anomaly on the live turn |
+| 9 | owner and autonomous passes indistinguishable | **holds** | both `episode_kind=owner_turn`, one episode id, disjoint from every autonomous episode in the sink |
+| 10 | known bypass silently counted | **holds** | scope declared on every pass; bypasses enumerated in `KNOWN_BYPASSES` and the census |
+
+## Closure
+
+> **Cognitive ancestry Phase 1 — inference lineage LIVE CLOSED:**
+> gateway-governed inference passes have immutable causal identities and
+> reproducible input/output ancestry.
+> **Semantic explanation, recognition, recall over ancestry, and cognitive
+> self-understanding remain unimplemented.**
+
+Two limits stated so the closure cannot be read as more than it earned: F5 was
+satisfied vacuously (no tool call on the witness turn — the descendant link is
+proven offline only), and F8's live half is absence of anomaly, its proof being
+the offline byte-identity tests. Neither widens or narrows the claim above.
+
+Evidence frozen at
+`docs/superpowers/witness/evidence/cognitive-ancestry-phase1-witness-2026-09-02/`
+— hashes and ids only, no user text.
