@@ -12269,9 +12269,9 @@ class MaezDaemon:
                 )
                 self._watchdog_last_cycle_start = cycle_start
                 try:
-                    from core.body.runtime_presence import heartbeat as _rp_beat
-
-                    _rp_beat()
+                    _rp_handle = getattr(self, "_runtime_handle", None)
+                    if _rp_handle is not None:
+                        _rp_handle.heartbeat()
                 except Exception:
                     pass
                 try:
@@ -13221,10 +13221,14 @@ class MaezDaemon:
         # stable while you were gone" — the substrate could measure the
         # OWNER's absence and had no way to represent its own.
         try:
-            from core.body.runtime_presence import open_runtime as _open_runtime
+            from core.body.runtime_presence import begin_runtime_instance
 
-            _open_runtime()
+            # The daemon HOLDS its identity for its whole life. It is never
+            # re-derived from the shared state file: a probe that minted its
+            # own instance once made this process heartbeat a stranger's id.
+            self._runtime_handle = begin_runtime_instance()
         except Exception:
+            self._runtime_handle = None
             logger.debug("runtime presence open skipped", exc_info=True)
 
         self.running = True
@@ -13695,9 +13699,9 @@ class MaezDaemon:
         # meaningful: without it the next instance reports a bounded
         # interval with an unknown start rather than inventing one.
         try:
-            from core.body.runtime_presence import mark_clean_shutdown as _rp_stop
-
-            _rp_stop()
+            _rp_handle = getattr(self, "_runtime_handle", None)
+            if _rp_handle is not None:
+                _rp_handle.mark_clean_shutdown()
         except Exception:
             pass
         self._remove_pid()

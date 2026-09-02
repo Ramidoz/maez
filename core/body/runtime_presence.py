@@ -257,6 +257,7 @@ def begin_instance(*, now: datetime | None = None, state_path=None) -> RuntimeCo
 
     _write_state(path, {
         "instance_id": instance_id,
+        "owner_pid": os.getpid(),
         "started_at": moment.isoformat(),
         "last_seen_alive": moment.isoformat(),
         # Deliberately absent until a graceful stop writes it.
@@ -286,12 +287,40 @@ def inspect_state(*, state_path=None) -> dict:
     return dict(_read_state(_state_path(state_path)))
 
 
-def heartbeat(*, now: datetime | None = None, state_path=None) -> None:
-    """Record that this instance was alive at this moment. Never raises."""
+def heartbeat(
+    *, instance_id: str | None = None, now: datetime | None = None, state_path=None
+) -> None:
+    """Record that THIS instance was alive. Never raises.
+
+    THE DEFECT (self-inflicted twice, 2026-09-02)
+
+        This used to update whatever identity happened to be current in the
+        shared state file. A throwaway probe that called the lifecycle
+        WRITER minted its own instance, and the living daemon then
+        heartbeated the probe's id — a running process woke up believing it
+        was a different runtime.
+
+        Runtime identity was stored in mutable shared state instead of
+        being held by the runtime that owns it.
+
+    So the caller carries its identity. A mismatch is LOUD and writes
+    nothing: the persisted record belongs to someone else, and quietly
+    stamping it is how the corruption spread.
+    """
     try:
         path = _state_path(state_path)
         state = _read_state(path)
         if not state or state.get("__unreadable__"):
+            return
+        mine = str(instance_id or "")
+        persisted = str(state.get("instance_id") or "")
+        if mine and persisted and mine != persisted:
+            logger.error(
+                "runtime_presence heartbeat REFUSED: this runtime is %s but the "
+                "persisted current instance is %s (owner_pid=%s). Not stamping "
+                "another runtime's record.",
+                mine, persisted, state.get("owner_pid"),
+            )
             return
         state["last_seen_alive"] = _now(now).isoformat()
         state.pop("clean_shutdown_at", None)
@@ -300,12 +329,22 @@ def heartbeat(*, now: datetime | None = None, state_path=None) -> None:
         logger.debug("runtime presence heartbeat skipped", exc_info=True)
 
 
-def mark_clean_shutdown(*, now: datetime | None = None, state_path=None) -> None:
-    """Pin an exact stop time. Absence of this marker is meaningful."""
+def mark_clean_shutdown(
+    *, instance_id: str | None = None, now: datetime | None = None, state_path=None
+) -> None:
+    """Pin an exact stop time for THIS instance. Absence is meaningful."""
     try:
         path = _state_path(state_path)
         state = _read_state(path)
         if not state or state.get("__unreadable__"):
+            return
+        mine = str(instance_id or "")
+        persisted = str(state.get("instance_id") or "")
+        if mine and persisted and mine != persisted:
+            logger.error(
+                "runtime_presence clean-shutdown REFUSED: this runtime is %s but "
+                "the persisted current instance is %s", mine, persisted,
+            )
             return
         stamp = _now(now).isoformat()
         state["clean_shutdown_at"] = stamp
@@ -367,6 +406,101 @@ class OwnerGapContinuity:
         return asdict(self)
 
 
+BOUNDARY_INVALIDATED = "lifecycle_boundary_invalidated"
+CORRECTION_INSTRUMENT_WRITER = "instrumentation_called_lifecycle_writer"
+
+
+def invalidate_lifecycle_boundary(
+    *,
+    target_instance_id: str,
+    effective_instance_id: str,
+    correction_reason: str,
+    evidence: dict,
+    now: datetime | None = None,
+    state_path=None,
+    history_path=None,
+) -> bool:
+    """Record that a persisted boundary was never a lived runtime break.
+
+    APPEND-ONLY MEANS CORRECTABLE, NOT IMMUTABLE INTERPRETATION. The
+    original `instance_start` stays exactly as written — the probe really
+    did happen and the record of it is not deleted. What this adds is the
+    later evidence that it was not a runtime boundary, so the fold stops
+    counting it as one.
+
+    It also restores the persisted CURRENT identity to the runtime that
+    actually kept running, because leaving the live daemon heartbeating a
+    dead probe's id is the corruption, not just the miscount.
+    """
+    try:
+        hpath = _history_path(history_path)
+        records = read_boundaries(history_path=hpath)
+        origin = next(
+            (
+                r for r in records
+                if r.get("event") == "instance_start"
+                and r.get("instance_id") == effective_instance_id
+            ),
+            None,
+        )
+        if origin is None:
+            logger.error(
+                "lifecycle correction refused: no instance_start recorded for "
+                "effective instance %s", effective_instance_id,
+            )
+            return False
+        _append_boundary(
+            {
+                "schema_version": HISTORY_SCHEMA,
+                "event": BOUNDARY_INVALIDATED,
+                "target_instance_id": str(target_instance_id),
+                "effective_instance_id": str(effective_instance_id),
+                "correction_reason": str(correction_reason),
+                "continuity_effect": "no_runtime_break",
+                "evidence": dict(evidence or {}),
+                "recorded_at": _now(now).isoformat(),
+            },
+            history_path=hpath,
+        )
+        spath = _state_path(state_path)
+        state = _read_state(spath)
+        if str(state.get("instance_id") or "") == str(target_instance_id):
+            _write_state(spath, {
+                "instance_id": effective_instance_id,
+                "owner_pid": evidence.get("effective_owner_pid"),
+                "started_at": origin.get("started_at", ""),
+                "last_seen_alive": _now(now).isoformat(),
+                "previous": origin,
+            })
+            logger.info(
+                "runtime_presence identity restored to %s (was %s)",
+                effective_instance_id, target_instance_id,
+            )
+        return True
+    except Exception:
+        logger.exception("lifecycle boundary correction failed")
+        return False
+
+
+def _invalidations(records) -> tuple[set, bool]:
+    """Instances later proven not to be runtime boundaries.
+
+    Returns (ids, readable). A malformed correction degrades coverage to
+    unknown rather than being silently ignored — an unreadable correction
+    is not permission to keep the original interpretation.
+    """
+    ids, readable = set(), True
+    for r in records:
+        if r.get("event") != BOUNDARY_INVALIDATED:
+            continue
+        target = r.get("target_instance_id")
+        if not target or not r.get("effective_instance_id") or not r.get("correction_reason"):
+            readable = False
+            continue
+        ids.add(str(target))
+    return ids, readable
+
+
 def summarize_since(
     since, *, now: datetime | None = None, history_path=None
 ) -> OwnerGapContinuity:
@@ -374,9 +508,12 @@ def summarize_since(
     anchor = _parse(since) if isinstance(since, str) else since
     if anchor is None:
         return OwnerGapContinuity(since="", anchor_available=False)
+    all_records = read_boundaries(history_path=history_path)
+    invalidated, corrections_readable = _invalidations(all_records)
     records = [
-        r for r in read_boundaries(history_path=history_path)
+        r for r in all_records
         if r.get("event") == "instance_start"
+        and str(r.get("instance_id") or "") not in invalidated
     ]
     # Coverage is INCOMPLETE unless the history reaches back past the
     # anchor — otherwise boundaries may have happened that were never
@@ -414,7 +551,11 @@ def summarize_since(
 
     longest = max(durations, key=lambda d: d[0]) if durations else (None, False)
     recent = durations[-1] if durations else (None, False)
-    if not covers_anchor:
+    if not corrections_readable:
+        # A correction we cannot validate leaves the interval's true shape
+        # unknown. Never silently fall back to the uncorrected reading.
+        coverage = "unknown"
+    elif not covers_anchor:
         coverage = "incomplete"
     elif unknown_start:
         coverage = "bounded"
@@ -542,21 +683,97 @@ def describe(continuity: RuntimeContinuity | None) -> str:
 _CURRENT: RuntimeContinuity | None = None
 
 
-def open_runtime(*, now: datetime | None = None, state_path=None) -> RuntimeContinuity | None:
-    """Called once at daemon startup. Gated off by default; never raises."""
+def _pid_alive(pid) -> bool:
+    """True when the pid names a live process.
+
+    PermissionError means the process EXISTS and is simply not ours to
+    signal — reading that as "dead" would let a probe displace a runtime
+    owned by another user, which is the failure this guard exists to stop.
+    """
+    try:
+        os.kill(int(pid), 0)
+    except PermissionError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class RuntimeHandle:
+    """The identity a running process HOLDS, rather than looks up.
+
+    `open_runtime()` stood here until 2026-09-02. Its name advertised a
+    reader while it called the lifecycle writer, and an inspection probe
+    used it twice — the second time after a read-only door already
+    existed, and after an AST audit that searched for direct `_write_state`
+    calls and never followed the call through `begin_instance`.
+
+    Naming and static discipline both failed. Ownership is the protection
+    that does not depend on either.
+    """
+
+    instance_id: str
+    started_at: str
+    pid: int
+    continuity: RuntimeContinuity
+
+    def heartbeat(self, *, now: datetime | None = None, state_path=None) -> None:
+        heartbeat(instance_id=self.instance_id, now=now, state_path=state_path)
+
+    def mark_clean_shutdown(self, *, now=None, state_path=None) -> None:
+        mark_clean_shutdown(
+            instance_id=self.instance_id, now=now, state_path=state_path
+        )
+
+
+def begin_runtime_instance(
+    *, now: datetime | None = None, state_path=None, force: bool = False
+) -> RuntimeHandle | None:
+    """Open THIS process's runtime instance. Refuses to steal a live one.
+
+    If the persisted current instance is owned by a DIFFERENT pid that is
+    still alive, this returns None rather than minting a new identity. A
+    probe cannot take the running daemon's place, which is exactly what
+    happened on 2026-09-02 at 20:49:29.
+
+    Known limit: pid liveness cannot distinguish a reused pid. Recorded
+    rather than papered over.
+    """
     global _CURRENT
     if not enabled():
         return None
     try:
-        _CURRENT = begin_instance(now=now, state_path=state_path)
+        path = _state_path(state_path)
+        existing = _read_state(path)
+        owner = existing.get("owner_pid")
+        if (
+            not force
+            and owner is not None
+            and int(owner) != os.getpid()
+            and _pid_alive(owner)
+        ):
+            logger.error(
+                "runtime_presence REFUSED to open an instance: pid %s already "
+                "owns instance %s and is alive. Use inspect_state() to observe.",
+                owner, existing.get("instance_id"),
+            )
+            return None
+        continuity = begin_instance(now=now, state_path=state_path)
+        _CURRENT = continuity
         logger.info(
-            "runtime_presence instance=%s classification=%s continuity_break=%s "
-            "shutdown_time_known=%s offline_exact_s=%s offline_upper_bound_s=%s",
-            _CURRENT.instance_id, _CURRENT.classification,
-            _CURRENT.continuity_break, _CURRENT.shutdown_time_known,
-            _CURRENT.offline_seconds_exact, _CURRENT.offline_seconds_upper_bound,
+            "runtime_presence instance=%s pid=%s classification=%s "
+            "continuity_break=%s offline_exact_s=%s offline_upper_bound_s=%s",
+            continuity.instance_id, os.getpid(), continuity.classification,
+            continuity.continuity_break, continuity.offline_seconds_exact,
+            continuity.offline_seconds_upper_bound,
         )
-        return _CURRENT
+        return RuntimeHandle(
+            instance_id=continuity.instance_id,
+            started_at=continuity.started_at,
+            pid=os.getpid(),
+            continuity=continuity,
+        )
     except Exception:  # pragma: no cover
         logger.debug("runtime presence open skipped", exc_info=True)
         return None

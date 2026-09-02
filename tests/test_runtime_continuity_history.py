@@ -231,3 +231,93 @@ class NonInterferenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnershipAndSupersession(unittest.TestCase):
+    """Runtime identity is HELD by the runtime that owns it.
+
+    THE DEFECT (self-inflicted twice, 2026-09-02)
+
+        A throwaway probe called the lifecycle writer, minted its own
+        instance, and the living daemon then heartbeated the probe's id —
+        a running process woke up believing it was a different runtime.
+        Identity lived in mutable shared state instead of being held by
+        its owner.
+    """
+
+    def test_a_live_owner_cannot_be_displaced(self):
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {rp.FLAG: "1"}, clear=False), \
+                tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "runtime_presence.json"
+            first = rp.begin_runtime_instance(state_path=state)
+            self.assertIsNotNone(first)
+            # Pretend a DIFFERENT live process owns it (pid 1 is always up).
+            data = json.loads(state.read_text())
+            data["owner_pid"] = 1
+            state.write_text(json.dumps(data))
+            self.assertIsNone(
+                rp.begin_runtime_instance(state_path=state),
+                "a second process must not steal a live runtime's identity",
+            )
+            self.assertEqual(
+                json.loads(state.read_text())["instance_id"], first.instance_id,
+                "the refused open must not have rewritten the record",
+            )
+
+    def test_heartbeat_refuses_to_stamp_another_runtimes_record(self):
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {rp.FLAG: "1"}, clear=False), \
+                tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "runtime_presence.json"
+            handle = rp.begin_runtime_instance(state_path=state)
+            before = json.loads(state.read_text())["last_seen_alive"]
+            rp.heartbeat(instance_id="someone_else", state_path=state)
+            self.assertEqual(
+                json.loads(state.read_text())["last_seen_alive"], before,
+                "a foreign id must not advance this record",
+            )
+            handle.heartbeat(state_path=state)
+            self.assertNotEqual(
+                json.loads(state.read_text())["last_seen_alive"], before,
+                "the true owner still heartbeats normally",
+            )
+
+    def test_a_superseded_boundary_is_preserved_but_uncounted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "runtime_boundaries.jsonl"
+            rows = [
+                {"event": "instance_start", "instance_id": "real1",
+                 "started_at": "2026-09-02T10:00:00+00:00", "continuity_break": False},
+                {"event": "instance_start", "instance_id": "probe",
+                 "started_at": "2026-09-02T12:00:00+00:00", "continuity_break": True,
+                 "offline_seconds_exact": None, "offline_seconds_upper_bound": 9.0},
+                {"event": "lifecycle_boundary_invalidated",
+                 "target_instance_id": "probe", "effective_instance_id": "real1",
+                 "correction_reason": rp.CORRECTION_INSTRUMENT_WRITER,
+                 "continuity_effect": "no_runtime_break", "evidence": {"pid": 1}},
+            ]
+            hist.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            s = rp.summarize_since("2026-09-02T11:00:00+00:00", history_path=hist)
+            self.assertEqual(s.continuity_breaks, 0, "the probe was not a break")
+            self.assertEqual(s.instances_started, 0)
+            # and the original event is still on disk, untouched
+            raw = hist.read_text()
+            self.assertIn('"instance_id": "probe"', raw)
+            self.assertIn("lifecycle_boundary_invalidated", raw)
+
+    def test_an_unreadable_correction_degrades_coverage_to_unknown(self):
+        """Never silently fall back to the uncorrected reading."""
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "runtime_boundaries.jsonl"
+            hist.write_text("\n".join(json.dumps(r) for r in [
+                {"event": "instance_start", "instance_id": "a",
+                 "started_at": "2026-09-02T10:00:00+00:00", "continuity_break": False},
+                {"event": "lifecycle_boundary_invalidated"},  # malformed
+            ]) + "\n")
+            s = rp.summarize_since("2026-09-02T09:00:00+00:00", history_path=hist)
+        self.assertEqual(s.coverage, "unknown")

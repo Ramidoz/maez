@@ -267,14 +267,20 @@ class BothPartsOfCognitionReceiveIt(unittest.TestCase):
         ]
         self.assertEqual(len(calls), 1, "one source, or the two parts can diverge")
 
-    def test_startup_opens_the_instance_and_shutdown_marks_it(self):
-        self.assertIn("_open_runtime()", self.SRC)
-        self.assertIn("_rp_stop()", self.SRC)
-        self.assertIn("_rp_beat()", self.SRC)
-        # the clean marker is written on the graceful ladder, beside the
-        # existing shutdown file
+    def test_startup_holds_a_handle_and_shutdown_marks_it(self):
+        """2026-09-02: the daemon HOLDS its identity for its whole life.
+
+        It used to call module-level heartbeat()/mark_clean_shutdown(),
+        which re-derived "who am I" from the shared state file — the exact
+        route by which a probe made this process stamp a stranger's id.
+        """
+        self.assertIn("begin_runtime_instance()", self.SRC)
+        self.assertIn("self._runtime_handle", self.SRC)
+        self.assertIn("_rp_handle.heartbeat()", self.SRC)
+        self.assertIn("_rp_handle.mark_clean_shutdown()", self.SRC)
+        self.assertNotIn("_open_runtime", self.SRC)
         i = self.SRC.index("SHUTDOWN_FILE.write_text")
-        self.assertIn("_rp_stop()", self.SRC[i:i + 600])
+        self.assertIn("_rp_handle.mark_clean_shutdown()", self.SRC[i:i + 900])
 
 
 class GatedAndNonDestructive(unittest.TestCase):
@@ -284,7 +290,7 @@ class GatedAndNonDestructive(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(rp.FLAG, None)
             self.assertEqual(rp.current_block(), "")
-            self.assertIsNone(rp.open_runtime())
+            self.assertIsNone(rp.begin_runtime_instance())
 
     def test_the_organ_writes_only_its_own_state_file(self):
         src = Path("core/body/runtime_presence.py").read_text()
@@ -313,14 +319,62 @@ class InspectionCannotMutate(unittest.TestCase):
             self.assertEqual(rp.inspect_state(state_path=path)["instance_id"],
                              c.instance_id)
 
-    def test_only_three_functions_write_state(self):
+    # Every function that can reach lifecycle mutation, transitively.
+    # `open_runtime` contained no _write_state call and reached one through
+    # begin_instance; a direct-call audit called it read-only and I used it
+    # to "verify" the organ — twice. The set is pinned by REACHABILITY now.
+    PINNED_WRITERS = {
+        "begin_instance",
+        "heartbeat",
+        "mark_clean_shutdown",
+        # typed recovery path: records a supersession and restores the
+        # persisted identity to the runtime that actually kept running.
+        "invalidate_lifecycle_boundary",
+        # the owning opener; reaches begin_instance by design
+        "begin_runtime_instance",
+    }
+
+    def test_no_function_reaches_state_mutation_unless_pinned(self):
+        """Follows CALLS, not just direct _write_state references."""
         import ast
+
         tree = ast.parse(Path("core/body/runtime_presence.py").read_text())
-        writers = set()
-        for fn in [n for n in ast.walk(tree)
-                   if isinstance(n, ast.FunctionDef)]:
-            for node in ast.walk(fn):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                        and node.func.id == "_write_state"):
-                    writers.add(fn.name)
-        self.assertEqual(writers, {"begin_instance", "heartbeat", "mark_clean_shutdown"})
+        # Union callees per NAME: RuntimeHandle.heartbeat and the module
+        # function share a name, and keying by name alone let the method
+        # shadow the real writer — the same shallowness that started this.
+        calls: dict[str, set] = {}
+        for n in ast.walk(tree):
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            callees = {
+                (getattr(c.func, "id", None) or getattr(c.func, "attr", None))
+                for c in ast.walk(n) if isinstance(c, ast.Call)
+            }
+            calls.setdefault(n.name, set()).update(callees)
+        fns = set(calls)
+        # transitive closure: who can reach a mutator through any call chain
+        mutators = {"_write_state"}
+        changed = True
+        while changed:
+            changed = False
+            for name, callees in calls.items():
+                if name in mutators:
+                    continue
+                if callees & mutators:
+                    mutators.add(name)
+                    changed = True
+        # the primitive itself is the mutation, not a caller of it
+        reachers = {m for m in mutators if m in fns} - {"_write_state"}
+        self.assertEqual(
+            reachers, self.PINNED_WRITERS,
+            "a function can now reach lifecycle mutation without being "
+            f"pinned as a writer: {sorted(reachers - self.PINNED_WRITERS)}",
+        )
+
+    def test_the_public_reader_cannot_reach_mutation(self):
+        """The door an inspector is supposed to use."""
+        self.assertNotIn("inspect_state", self.PINNED_WRITERS)
+        self.assertNotIn("read_boundaries", self.PINNED_WRITERS)
+        self.assertNotIn("summarize_since", self.PINNED_WRITERS)
+        self.assertNotIn("describe", self.PINNED_WRITERS)
+        self.assertNotIn("temporal_packet", self.PINNED_WRITERS)

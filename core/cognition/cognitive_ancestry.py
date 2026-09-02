@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import contextlib
 import json
 import logging
 import uuid
@@ -215,6 +216,7 @@ class InferencePass:
     # one. Empty means the producer declared nothing — unattributed and
     # visible, never inferred from sampling or prompt length.
     producer_id: str = ""
+    declared_components: tuple = ()
     parent_pass_ids: tuple = ()
     parent_evidence: tuple = ()
     # Tool/action descendants by stable id; filled by the producer that
@@ -226,11 +228,109 @@ class InferencePass:
         d = asdict(self)
         d["input_components"] = [asdict(c) if not isinstance(c, dict) else c
                                  for c in self.input_components]
+        d["declared_components"] = [asdict(c) if not isinstance(c, dict) else c
+                                    for c in self.declared_components]
         d["parent_evidence"] = [asdict(e) if not isinstance(e, dict) else e
                                 for e in self.parent_evidence]
         d["parent_pass_ids"] = list(self.parent_pass_ids)
         d["descendants"] = list(self.descendants)
         return d
+
+
+@dataclass(frozen=True)
+class DeclaredComponent:
+    """A named artifact a producer says it embedded — proven by ADDRESS.
+
+    THE SCAR THIS AVOIDS (support-gate Attempt 1, 2026-09-01)
+
+        Span offsets were recorded against the MARKED frame while the
+        spans were read against the DELIVERED text. Both frames contained
+        the substring, so "present" looked like proof and the coordinates
+        pointed at the wrong bytes.
+
+    So substring presence is not accepted as evidence here. The claim is
+    made only when the packet occurs EXACTLY ONCE in exactly one message
+    and the recovered slice equals the packet byte for byte:
+
+        message[start:end] == packet
+
+    Zero occurrences -> the stage did not receive it.
+    More than one    -> ambiguous; the component is REFUSED, not guessed.
+
+    A refusal is recorded rather than omitted, so "declared but
+    unverifiable" stays distinguishable from "never declared".
+    """
+
+    label: str
+    sha256: str
+    chars: int
+    verified: bool
+    reason: str = ""
+    message_index: int = -1
+    message_role: str = ""
+    message_sha256: str = ""
+    start: int = -1
+    end: int = -1
+    occurrences: int = 0
+
+
+_DECLARED_ARTIFACTS: contextvars.ContextVar[dict] = contextvars.ContextVar(
+    "maez_declared_artifacts", default={}
+)
+
+
+@contextlib.contextmanager
+def with_declared_artifacts(artifacts: dict):
+    """Scope named artifacts whose presence on the wire must be proven."""
+    token = _DECLARED_ARTIFACTS.set(dict(artifacts or {}))
+    try:
+        yield
+    finally:
+        _DECLARED_ARTIFACTS.reset(token)
+
+
+def _verify_declared(messages) -> tuple:
+    """Frame-address every declared artifact against the real messages."""
+    declared = _DECLARED_ARTIFACTS.get() or {}
+    if not declared:
+        return ()
+    out = []
+    for label, text in declared.items():
+        payload = str(text or "")
+        if not payload:
+            continue
+        hits = []
+        for i, m in enumerate(messages or []):
+            if not isinstance(m, dict):
+                continue
+            content = str(m.get("content") or "")
+            start = content.find(payload)
+            while start != -1:
+                hits.append((i, m.get("role", "?"), content, start))
+                start = content.find(payload, start + 1)
+        common = dict(
+            label=str(label),
+            sha256=sha256_hex(payload),
+            chars=len(payload),
+            occurrences=len(hits),
+        )
+        if len(hits) != 1:
+            out.append(DeclaredComponent(
+                **common, verified=False,
+                reason="absent" if not hits else "ambiguous_multiple_occurrences",
+            ))
+            continue
+        idx, role, content, start = hits[0]
+        end = start + len(payload)
+        if content[start:end] != payload:  # pragma: no cover - belt and braces
+            out.append(DeclaredComponent(
+                **common, verified=False, reason="slice_mismatch"))
+            continue
+        out.append(DeclaredComponent(
+            **common, verified=True, message_index=idx, message_role=str(role),
+            message_sha256=sha256_hex(content), start=start, end=end,
+        ))
+    return tuple(out)
 
 
 def _components_from_messages(messages) -> tuple:
@@ -314,6 +414,7 @@ def record_pass(
         ep = current_episode()
         prior = _EPISODE_PASSES.get()
         components = _components_from_messages(messages)
+        declared = _verify_declared(messages)
         gw_hash = sha256_hex(canonical_json(messages))
         san_hash = sha256_hex(canonical_json(sanitized_messages))
         raw_hash = sha256_hex(raw_output)
@@ -336,6 +437,7 @@ def record_pass(
             wire_input_sha256=str(wire_input_sha256 or ""),
             input_transformation=str(input_transformation or ""),
             input_components=components,
+            declared_components=declared,
             body_packet_sha256=str(body_packet_sha256 or ""),
             sampling=dict(sampling or {}),
             started_at_wall=started_at_wall,
