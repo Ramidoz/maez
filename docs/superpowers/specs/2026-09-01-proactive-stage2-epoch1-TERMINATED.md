@@ -1,4 +1,20 @@
-# Proactive Stage 2 — batch boundary, PRE-REGISTERED before activation
+> **EPOCH 1 TERMINATED 2026-09-01, incomplete.**
+>
+> Reason: a live runtime-continuity defect required a **model-visible** substrate
+> repair. Adding proprioceptive evidence changes the anatomy the proactive mouth
+> is being characterized under, and one batch must not span two anatomies.
+>
+> State at termination, **uninterpreted**: 5 post-baseline attempts, 0
+> `decision=speak`. These counts are **not** a finding, not a rate, and are not
+> pooled with any future epoch. Nothing was read.
+>
+> A fresh epoch begins only after runtime-presence continuity is built,
+> activated, and its own witness obtained.
+>
+> **Experimental cleanliness does not justify knowingly leaving false causal
+> anatomy live.**
+
+# Proactive Stage 2 — epoch 1 TERMINATED before completion
 
 Instrumentation `97c0afb`. Batch boundary fixed **before any event is
 collected**, so the set cannot be chosen after seeing the data.
