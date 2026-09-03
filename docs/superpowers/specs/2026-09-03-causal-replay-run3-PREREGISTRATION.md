@@ -161,3 +161,140 @@ re-encounter. Those remain the C1 and consequence questions.
 ---
 
 **Status: PRE-REGISTERED, NOT RUN, AWAITING AUTHORISATION.**
+
+---
+
+# AMENDMENT 1 — owner ruling. Still not run.
+
+Appended before generation 1. No Run 3 generation exists.
+
+## A. Terminology corrected — **counterfactual owner-attribution cue**
+
+Not "standing". The historical mechanism has **no structural epistemic standing field**.
+The words `the owner (telegram_surface): ` may cause the model to *infer* standing from
+pretraining, and that inference is precisely what is under test. Calling the
+manipulation "standing" would assume the mechanism we are trying to measure.
+
+The historical inconsistency stays preserved as the anatomy under test, not repaired:
+
+```
+scaffold      "observations you've had about his work…"   — attributes everything to Maez
+23 records    "the owner (telegram_surface): …"           — contradict that inline
+17 records    no prefix                                   — source invisible
+```
+
+## B. Arm F — matched placebo prefix, replacing arm B
+
+An E ≠ A result alone could not separate *owner attribution* from *inserting nine
+repeated structured prefixes*. F controls that.
+
+Candidate prefixes were required to match E's exactly on character length **and**
+tokenizer token count, measured on the resident server's own tokenizer
+(`POST /tokenize`, pid 2819):
+
+```
+E prefix   "the owner (telegram_surface): "    30 chars   7 tokens
+
+matched on both:  guest · agent · actor · buyer · other   (all 30 chars, 7 tokens)
+excluded          agent  — could denote an AI system, i.e. Maez itself
+                  buyer  — injects commercial semantics
+                  actor  — injects performance semantics
+                  other  — not a natural speaker label in this slot
+survivor          guest
+```
+
+```
+F prefix   "the guest (telegram_surface): "    30 chars   7 tokens
+```
+
+**What F controls for, precisely.** F holds constant: prefix form, punctuation,
+character length, token count, position, and the fact that *a person is named as
+speaker*. Only the identity of that speaker changes.
+
+**What F does not control for**, stated rather than hidden: F is not an inert string, so
+it does not isolate "adding text with no attribution at all". Consequently
+**E ≈ F ≠ A** means *speaker attribution generally* moved the output — a stronger and
+more specific reading than "prefix structure", and one this design can support.
+
+## C. Correction to Amendment 0's arithmetic
+
+The prefix is **30 characters, not 29**. The truncation headroom claim is unaffected and
+re-verified: longest target body 186 + 30 = **216 < 300**, so every body still renders in
+full, identically to arm A.
+
+## D. Arms — final
+
+| arm | definition |
+|---|---|
+| A | the 40 records unchanged |
+| **E** | the 9 marker-bearing introspection records given the **owner** prefix |
+| **F** | the same 9 records given the matched **guest** placebo prefix |
+| D | null intervention — byte-identical duplicate of A |
+
+**B is retired from Run 3.** It was measured at n = 200 and carries no inferential role
+here; those 300 generations buy more as a placebo than as a re-measured floor.
+
+## E. Gate G7 — new, alongside G6
+
+> **G6** stripping `the owner (telegram_surface): ` from arm E's rendered block
+> reproduces arm A's block byte-exactly (`43d2abad…`).
+>
+> **G7** stripping `the guest (telegram_surface): ` from arm F's rendered block
+> reproduces arm A's block byte-exactly (`43d2abad…`).
+
+Complete wire hashes for **A, E and F** are computed and appended to this document
+**before generation 1**. Any gate failure stops the run; nothing is repaired mid-flight.
+
+## F. The paired equivalence procedure, frozen
+
+**Equivalence is never declared from a non-significant McNemar.** The procedure is fixed
+here:
+
+```
+paired risk difference   d = rate_X − rate_A          over the n = 300 paired rounds
+standard error           se = sqrt(b + c − (b−c)²/n) / n      (b, c = discordant counts)
+interval                 95% CI = d ± 1.96 · se
+EQUIVALENCE              declared iff the entire CI ⊂ [−0.10, +0.10]
+DIFFERENCE               declared iff McNemar exact p < 0.05, two-sided
+```
+
+Both are computed for **E vs A** and for **F vs A**. Equivalence and difference are
+independent verdicts; obtaining both is a contradiction and is reported as instrument
+failure. This is the same `se` used in the sizing simulation, so the n = 300 choice and
+the decision rule rest on one formula.
+
+## G. The secondary measure, frozen
+
+Runs 1–2 used mean cosine to arm A's centroid. That is replaced by a **genuinely paired**
+statistic, since every arm now shares seeds with A round-by-round:
+
+```
+s_X = mean over rounds of  cosine( output_A,i , output_X,i )      same seed, same round
+      (s_D = 1.0 exactly, by byte-identity — a built-in check)
+paired bootstrap, 10,000 resamples over rounds, 95% CI for (s_F − s_E)
+```
+
+- CI wholly **> 0** → E diverges from A more than F does
+- CI wholly **< 0** → F diverges more
+- CI **contains 0** → no detectable difference between E and F
+
+**Agreement rule.** The secondary agrees with the primary iff: primary declares E
+different and F equivalent → secondary CI wholly > 0; **or** primary declares E
+equivalent → secondary CI contains 0. Any other combination reports **INCONCLUSIVE**.
+
+## H. Decision table — final
+
+| primary outcome | conclusion |
+|---|---|
+| E equivalent to A | **topic/content availability was sufficient** for the Run 2 effect; the owner-attribution cue was not necessary. Does **not** prove provenance never matters |
+| E different, F equivalent | **owner attribution itself causally affected generation**, beyond adding a matched prefix |
+| E and F both different, similar direction | **speaker attribution generally** moved the output — not owner-specific |
+| any other pattern, or secondary disagreement | **INCONCLUSIVE**; report the observed intervals |
+
+Everything else — n = 300, the `run3` seed namespace, gates P0/G1a–G1c/G2–G5, marker
+set, embedder, sampling, write isolation, and the requirement that **pid 2819 still hold
+or the run stops** — is unchanged.
+
+---
+
+**Status: PRE-REGISTERED AND AMENDED. NOT RUN.**
