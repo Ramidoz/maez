@@ -112,6 +112,20 @@ class MultiplicityIsNotEvidence(unittest.TestCase):
         self.assertEqual(eie["independent_authoritative_roots"], 1)
         self.assertEqual(eie["derivative_inflation_ratio"], 4.0)
 
+    def test_a_ratio_never_travels_without_its_coverage(self):
+        """On a mixed-era window "1 root" means "1 root we can PROVE"."""
+        prior = _chain(4)
+        mixed = [prior[f"D{i}"] for i in range(1, 5)]
+        mixed.append({"artifact_id": "old", "root_coverage": ra.COVERAGE_UNKNOWN,
+                      "authoritative_root_ids": []})
+        m = ra.effective_independent_evidence(mixed)
+        self.assertIn("root_coverage_counts", m)
+        self.assertAlmostEqual(m["root_coverage_fraction"], 4 / 5)
+        line = ra.summary(mixed)
+        self.assertIn("root_coverage", line)
+        self.assertIn("provable", line.lower())
+        self.assertIn("DIR", line)
+
     def test_the_measure_is_not_reachable_from_cognition(self):
         """A8: no ranking, selection or prompt path may read ancestry."""
         for path in ("core/routing/focused_cognition.py",

@@ -167,23 +167,49 @@ def effective_independent_evidence(ancestries) -> dict:
     """MEASUREMENT ONLY. Never consulted by ranking, recall or a prompt.
 
     Ten reflections descended from one event are still one lived root.
+
+    A RATIO IS MEANINGLESS WITHOUT ITS COVERAGE. Historical rows carry no
+    ancestry and none will be invented, so on a mixed-era window "1 root"
+    really means "1 root we can currently PROVE". The coverage figures ship
+    inside the same result and `summary()` refuses to render the ratio
+    without them, so a reader cannot quote the number alone.
     """
     derived = 0
     roots: set = set()
-    unknown = 0
+    by_coverage = {COVERAGE_KNOWN: 0, COVERAGE_PARTIAL: 0, COVERAGE_UNKNOWN: 0}
     for a in ancestries or ():
         derived += 1
-        if a.get("root_coverage") == COVERAGE_UNKNOWN:
-            unknown += 1
+        cov = a.get("root_coverage") or COVERAGE_UNKNOWN
+        by_coverage[cov] = by_coverage.get(cov, 0) + 1
         for rid in a.get("authoritative_root_ids") or ():
             roots.add(rid)
     eie = len(roots)
+    fully = by_coverage.get(COVERAGE_KNOWN, 0)
     return {
         "derived_artifacts": derived,
         "independent_authoritative_roots": eie,
         "derivative_inflation_ratio": (derived / eie) if eie else None,
-        "artifacts_with_unknown_ancestry": unknown,
+        "root_coverage_counts": by_coverage,
+        "root_coverage_fraction": (fully / derived) if derived else None,
+        "roots_are_provable_only": True,
     }
+
+
+def summary(ancestries) -> str:
+    """One line that cannot state a ratio without its coverage."""
+    m = effective_independent_evidence(ancestries)
+    frac = m["root_coverage_fraction"]
+    pct = "n/a" if frac is None else f"{100 * frac:.0f}%"
+    ratio = m["derivative_inflation_ratio"]
+    ratio_s = "n/a" if ratio is None else f"{ratio:.1f}:1"
+    return (
+        f"known-root EIE = {m['independent_authoritative_roots']}, "
+        f"derived = {m['derived_artifacts']}, "
+        f"DIR = {ratio_s}, "
+        f"root_coverage = {pct} "
+        f"({m['root_coverage_counts']}) — roots are those currently PROVABLE, "
+        f"not necessarily all that exist"
+    )
 
 
 # --- sink -------------------------------------------------------------
