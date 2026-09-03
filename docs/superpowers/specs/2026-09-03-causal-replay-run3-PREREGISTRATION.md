@@ -298,3 +298,65 @@ or the run stops** — is unchanged.
 ---
 
 **Status: PRE-REGISTERED AND AMENDED. NOT RUN.**
+
+---
+
+# AMENDMENT 2 — the direct E vs F contrast. Still not run.
+
+Appended before generation 1. No Run 3 generation exists.
+
+## The error this prevents
+
+Concluding *"owner attribution mattered beyond the placebo"* from **E differs from A**
+plus **F is equivalent to A** is the *difference-in-significance* fallacy. Those are two
+comparisons against a third thing. The question is direct:
+
+> **Does `owner` behave differently from `guest`, holding everything else fixed?**
+
+E and F share the same seed in every round and differ by exactly one word inside one
+prefix of identical length and token count. That is an unusually clean paired contrast,
+and it is now **the primary discriminating test**.
+
+## Contrast hierarchy — explicit
+
+| rank | contrast | role |
+|---|---|---|
+| **1** | **E ↔ F** | **discriminating** — the question Run 3 exists to answer |
+| 2 | E ↔ A · F ↔ A | historical baseline — says *what kind* of E/F difference occurred |
+| 3 | A ↔ D | instrument calibration |
+
+The A comparisons are **retained**, not replaced.
+
+## The E vs F test, same machinery
+
+```
+d_EF = rate_E − rate_F                     over the n = 300 paired rounds
+se   = sqrt(b + c − (b−c)²/n) / n          b, c = E/F discordant counts
+DIFFERENCE    iff McNemar exact p < 0.05, two-sided
+EQUIVALENCE   iff the entire 95% CI ⊂ [−0.10, +0.10]
+UNRESOLVED    otherwise
+```
+
+## Decision table — final, keyed on E ↔ F first
+
+| E ↔ F | baseline context | conclusion |
+|---|---|---|
+| **different** | F ≈ A | **the `owner` cue has a causal effect beyond a matched generic speaker cue.** The strongest provenance-related result Run 3 can give |
+| **equivalent** | both ≈ A | counterfactual speaker attribution did not materially matter — **favours the Run 2 effect being driven by topic/content**, not the source distinction |
+| **equivalent** | both ≠ A | **explicit speaker attribution matters as a class**, but `owner` specifically does not |
+| **different** | both ≠ A | speaker identity matters; report the three-way relationship among no-prefix, owner and guest **as such** — do not collapse it into "owner standing" |
+| **unresolved** | any | **mechanism unresolved**, regardless of which individual A comparison crosses p = 0.05 |
+
+That last row is the guard: an A-comparison crossing threshold never substitutes for the
+direct contrast.
+
+## Unchanged
+
+**n = 300 stays.** If the direct E/F equivalence test lacks precision, the truthful
+result is *unresolved* — not a resize after the fact. The secondary
+`(s_F − s_E)` paired bootstrap already targets the E/F question directly and is
+unchanged, as are all gates, seeds, marker set, embedder, sampling and isolation.
+
+---
+
+**Status: PRE-REGISTERED, AMENDED TWICE, AUTHORISED TO EXECUTE. Not yet run.**
