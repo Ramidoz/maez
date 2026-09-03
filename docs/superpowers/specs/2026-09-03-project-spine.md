@@ -53,6 +53,11 @@ In parallel, **Subscribed Body v0, shadow-only**: Linux events → append-only e
 → machine topology → deterministic refold / hash witness. No cognition, no narration,
 no actuation.
 
+**2026-09-03: this is now on the BIRTH PATH**, not only parallel research — see
+`2026-09-03-minimum-body-gate.md`. Birth now requires a minimum digital sensorium
+alongside the O1 governance gate, and Subscribed Body v0 is the first candidate to
+satisfy it. Scope is unchanged; only its standing is.
+
 ## Milestone 3 — revision ancestry
 
 Append-only, plural, no deletion, no `truth=false`, revisions may disagree. Two
