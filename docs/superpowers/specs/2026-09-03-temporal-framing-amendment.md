@@ -1,4 +1,4 @@
-# Focused recall temporal framing — pre-registration (amendment)
+# Focused recall temporal framing — LIVE CLOSED
 
 Amends `2026-09-02-focused-recall-temporal-address.md`, which closed LIVE and then
 exposed this while being graded. Registered BEFORE the change.
@@ -51,3 +51,33 @@ Then Stage-2 Epoch 7 from zero.
 The consecutive-greeting echo stays open as a candidate self-echo instance. No
 anti-greeting rule, and no attempt to prove the anchor mechanism yet. It does not block
 Epoch 7.
+
+
+---
+
+## LIVE WITNESS — SATISFIED
+
+Natural owner turn 2026-09-03T13:02:02Z, trace `b9f7abd7b21e`
+(*"Hey sorry Maez. I actually came back from the gym and fell asleep"*). Eleven dated
+memory items, every one carrying both frames:
+
+```
+E8  local_date=2026-08-31  elapsed='59h 24m'   secs=213843
+E7  local_date=2026-09-02  elapsed='23h 14m'   secs=83675
+E6  local_date=2026-09-03  elapsed='5h 22m'    secs=19350
+E4  local_date=2026-08-29  elapsed='5 days'    secs=478919
+```
+
+**E8 is the case this exists for.** Under the old rendering it read
+`date: 2026-08-31 · age: 2 days ago`, composable into a wrong today. It now reads 59h
+24m — a duration that cannot be mistaken for a calendar position.
+
+**E7 is the sharper one.** 23h 14m elapsed, but the previous calendar day. Those two
+facts genuinely disagree in appearance and are both true; only labelling them
+separately keeps that from becoming a contradiction the model has to resolve by
+guessing.
+
+Nine sub-72h items, zero rendered as floored days.
+
+> **Focused recall temporal framing — LIVE CLOSED.** Calendar location and elapsed age
+> are both explicit and cannot masquerade as the same temporal coordinate.

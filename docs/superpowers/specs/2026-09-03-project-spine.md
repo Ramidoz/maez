@@ -21,7 +21,7 @@ BODY   subscribed events → topology → prediction → later actuation
 Close only what is already open. Nothing new.
 
 - **A9** forward root ancestry: one natural proactive opinion + one natural dream
-- **F7** temporal framing: one natural owner turn
+- ~~**F7** temporal framing~~ — **CLOSED** 2026-09-03, trace `b9f7abd7b21e`
 - **Support-gate Attempt 2** if it fires naturally
 
 **Admission rule for new investigations:** only false history, false authorship, or a
@@ -91,6 +91,8 @@ Recorded because they are real, deferred because they are not the spine.
 | finding | status |
 |---|---|
 | consecutive identical greeting | candidate self-echo; model output confirmed, anchor mechanism unproven (`6381742`) |
+| stale episode beats current state | 2026-09-03: owner said "going to chill", asked "what are you going to do?", Maez answered from the closed *tidying* thread. Same family as the workout-thread revival; aperture side already graded D. Logged, deferred |
+| question-asking habit re-drifts after correction | adapted immediately, drifted back, adapted again on reminder. Preference retention is exactly what replay/C1 should test, not a hand-written rule |
 | dialogue anchors carry no source-row provenance | blocks testing self-echo from the record at all |
 | triple proactive repeat | candidate self-echo; regeneration proven, causality open (`1a55969`) |
 | `sys_prompt` assembled every owner turn, delivered to no model | architectural, untouched by design (`9b267f8`) |

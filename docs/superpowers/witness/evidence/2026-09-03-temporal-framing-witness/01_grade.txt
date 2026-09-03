@@ -1,0 +1,15 @@
+turn 2026-09-03T13:02:02Z trace=b9f7abd7b21e
+  user: 'Hey sorry Maez. I actually came back from the gym and fell a'
+  dated memory items: 11
+
+F7 — both frames present and distinct
+  [PASS] every dated item carries elapsed_seconds
+  [PASS] every dated item carries a local_date
+  [PASS] sub-72h items render in hours, not floored days — 9 short items, offenders []
+      E4 local_date=2026-08-29 elapsed='5 days' secs=478919.541625
+      E5 local_date=2026-09-02 elapsed='13h 7m' secs=47235.297443
+      E6 local_date=2026-09-03 elapsed='5h 22m' secs=19350.851309
+      E7 local_date=2026-09-02 elapsed='23h 14m' secs=83675.397006
+      E8 local_date=2026-08-31 elapsed='59h 24m' secs=213843.81031
+
+VERDICT: TEMPORAL FRAMING SATISFIED
