@@ -20,6 +20,19 @@ Not "Maez knows what is running." Mirroring the camera nerve:
 > whether any were dropped, and refold a contiguous interval into a topology without
 > inventing continuity.**
 
+## The events are the machine's own
+
+Native, typed, already emitted by the system — no model anywhere near them:
+
+```
+process started · file changed · socket opened · service stopped
+device appeared · window changed
+```
+
+These are the machine's native sensory data. They are recorded as typed events and
+folded into topology. **No LLM and no semantic model belongs in this path at all** —
+unlike vision, where a nonsemantic encoder eventually earns a place as retina.
+
 ## Shape
 
 ```

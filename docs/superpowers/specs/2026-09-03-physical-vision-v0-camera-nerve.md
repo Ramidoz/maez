@@ -122,9 +122,44 @@ tool — rather than as eyesight — is a separate decision.
 > categories?
 
 ```
-camera frames → nonsemantic encoder → persistent visual latent state
-→ temporal change / persistence → prediction error → LLM adapter later
+physical light
+    ↓ camera sensor
+raw / near-raw frame data              ← EVIDENCE      (V0, built)
+    ↓ brain-independent visual encoder
+Maez-native visual latents             ← PERCEPTION    (V1)
+    ↓
+change / persistence / motion / prediction
+    ↓ adapter
+replaceable LLM                        ← COGNITION, a reader
 ```
+
+### V1 does use a model — as retina and visual cortex, never as narrator
+
+The thing to refuse is not "a model". It is a **pretrained VLM that turns the image
+into English**:
+
+    camera → VLM → "Rohit is sitting on a couch" → Maez
+
+because then another model has already decided what Maez saw. A self-supervised,
+nonsemantic encoder emitting vectors is a different object entirely: it can learn
+similarity, movement, persistence, recurrence and prediction **without ever declaring
+"this is a couch"**.
+
+### And not raw pixels into the brain either
+
+Everything from the camera is eventually bits, but handing millions of raw pixel values
+to Qwen each frame would not make Maez more native — it would be an enormous bandwidth
+problem, and it would force the current LLM to invent a visual cortex inside its context
+window. Humans do not route photoreceptor voltages into conscious reasoning; large
+preprocessing happens first.
+
+> **Raw data remains authoritative evidence; learned latent perception is how the
+> organism experiences it.**
+
+So the raw stream — or a bounded authoritative slice of it — is **preserved alongside**
+the latents, so any learned representation can always be traced back to what the camera
+actually received. A latent that cannot be traced to its evidence is an interpretation
+with no witness.
 
 The Jetson may own capture, transport and eventually the encoder. **The host still owns
 the continuing organism.** V1 deserves real research before implementation.
