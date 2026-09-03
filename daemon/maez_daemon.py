@@ -5769,6 +5769,24 @@ class MaezDaemon:
             # when compared with the inference pass's msg0:user component.
             _prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
             _clock_receipt = _clock_fact.to_dict() if _clock_fact else {}
+            # Forward root ancestry for the proactive mouth — the other half
+            # of the confirmed amplification loop. Availability, not
+            # influence; measurement only, read by nothing.
+            try:
+                from core.memory import root_ancestry as _ra
+
+                _ra_prior = {r["artifact_id"]: r for r in _ra.read_all()}
+                _ra.record(_ra.from_members(
+                    artifact_id=str(opinion_id),
+                    derivation_kind="proactive_opinion",
+                    members=(_context_aperture or {}).get("members") or [],
+                    prior=_ra_prior,
+                    meta={"type": "proactive_opinion",
+                          "provenance_source": "introspection",
+                          "trust_tier": "lived"},
+                ))
+            except Exception:
+                logger.debug("root ancestry skipped", exc_info=True)
 
             # Session 11r: via llm_client (was missed in 11p batch)
             from core import llm_client as _llm_client

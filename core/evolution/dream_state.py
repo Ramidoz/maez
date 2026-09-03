@@ -622,6 +622,38 @@ class DreamState:
         except Exception:  # a receipt must never break a dream cycle
             logger.debug("dream input ancestry skipped", exc_info=True)
 
+        # Forward root ancestry. Records WHERE this proposal could have come
+        # from — the exact inputs the producer witnessed, and the transitive
+        # authoritative roots behind them. An edge means availability, never
+        # that a parent influenced the semantics or supported the conclusion.
+        # Measurement only: nothing here is read by selection or ranking.
+        try:
+            from core.memory import root_ancestry as _ra
+
+            _members = [
+                {
+                    "source_id": (recent.get("ids") or [None] * len(docs))[i],
+                    "source_type": (md or {}).get("type"),
+                    "provenance_source": (md or {}).get("provenance_source"),
+                    "trust_tier": (md or {}).get("trust_tier"),
+                }
+                for i, md in enumerate(recent.get("metadatas") or [{}] * len(docs))
+            ]
+            _prior = {
+                r["artifact_id"]: r for r in _ra.read_all()
+            }
+            _ra.record(_ra.from_members(
+                artifact_id=str(prop_id),
+                derivation_kind="dream_proposal",
+                members=_members,
+                prior=_prior,
+                meta={"type": "dream_proposal",
+                      "provenance_source": "introspection",
+                      "trust_tier": "lived"},
+            ))
+        except Exception:
+            logger.debug("root ancestry skipped", exc_info=True)
+
         # 7. Send to private Telegram bot.
         # Wrap command hints in backticks so Telegram MarkdownV2
         # renders the underscores literally instead of converting
