@@ -191,9 +191,17 @@ class UserProfileStore:
             results = self.conversations.query(
                 query_texts=[query], n_results=min(limit, count),
                 where={'user_id': str(user_id)},
-                include=['documents'],
+                # 2026-09-03: metadatas fetched so the render seam can state
+                # what kind of record each memory is. Selection and ordering
+                # are unchanged — this adds a returned field, nothing else.
+                include=['documents', 'metadatas'],
             )
-            return results['documents'][0] if results['documents'] else []
+            docs = results['documents'][0] if results.get('documents') else []
+            metas = results['metadatas'][0] if results.get('metadatas') else []
+            return [
+                {"content": d, "metadata": metas[i] if i < len(metas) else None}
+                for i, d in enumerate(docs)
+            ]
         except Exception:
             return []
 
@@ -296,8 +304,20 @@ class MaezPublicBot:
 
         memory_section = ""
         if relevant_memories:
-            memory_section = ("\n\n[WHAT YOU REMEMBER ABOUT THIS PERSON]\n" +
-                              "\n".join(f"- {m}" for m in relevant_memories[:5]))
+            # 2026-09-03. Second content-only render seam found by the
+            # memory census. Same rule as the dream prompt: a record states
+            # what kind of record it is, with stored values only.
+            from memory.memory_manager import render_memory_records
+
+            memory_section = (
+                "\n\n[MEMORY RECORDS ABOUT THIS PERSON]\n"
+                + render_memory_records(
+                    [m.get("content") if isinstance(m, dict) else m
+                     for m in relevant_memories[:5]],
+                    [m.get("metadata") if isinstance(m, dict) else None
+                     for m in relevant_memories[:5]],
+                )
+            )
 
         return f"""You are Maez — a persistent, thoughtful presence. Not a chatbot. Not an assistant.
 You have a real personality: direct, curious, occasionally dry, genuinely interested in people.

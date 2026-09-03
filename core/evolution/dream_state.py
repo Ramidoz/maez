@@ -472,11 +472,25 @@ class DreamState:
             return None
 
         # 2. Build dream prompt
-        joined = "\n".join(f"- {d[:300]}" for d in docs)
+        #
+        # 2026-09-03. This rendered bare content under the framing
+        # "observations you've had about his work", so Maez's own durable
+        # inferences about the owner's body arrived labelled as observation
+        # OF the owner. Across one 12h44m silence that turned nine
+        # descendants of a single lived root into nine apparent supports.
+        #
+        # Each record now states what kind of record it is, using the
+        # values as stored. Nothing is filtered and nothing is reordered —
+        # membership and order are exactly what they were.
+        from memory.memory_manager import render_memory_records
+
+        joined = render_memory_records(docs, recent.get("metadatas"))
         prompt = (
             "You are entering a quiet reflective state. the owner is away from his desk.\n\n"
-            "Review these recent observations you've had about his work, his system, "
-            "his patterns:\n\n"
+            "Review these recent memory records. Each line states what kind of record "
+            "it is: some are things the owner said, some are your own earlier "
+            "inferences or utterances, some are external material, and some carry no "
+            "recorded provenance at all.\n\n"
             f"{joined}\n\n"
             "What's a PATTERN you notice across multiple observations that NONE of\n"
             "the individual ones named? Not a single event — a trajectory, a rhythm,\n"

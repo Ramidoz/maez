@@ -1380,6 +1380,56 @@ def _humanize_age(raw_ts, now: datetime) -> str:
     return "long ago"
 
 
+def epistemic_label(meta: dict | None) -> str:
+    """What KIND of record this is — stored values only, no interpretation.
+
+    THE DEFECT (confirmed 2026-09-03, dreams #137-141)
+
+        Across 12h44m of owner silence Maez's own inferences became durable
+        rows, were fed back as dream input, and elaborated into a story
+        about the owner's body. Nothing marked them: `trust_tier` reads
+        `lived` for BOTH an owner utterance and Maez's own speculation, and
+        the dream prompt rendered bare content under the framing
+        "observations you've had about his work".
+
+        Nine apparent supports, one lived root.
+
+    So each record says what it is. The values are the STORED ones — no
+    gloss like "(Maez's own)", because a renderer that interprets is a
+    renderer that can be wrong. Absent metadata renders `unknown`: 73.5%
+    of the archive carries no provenance at all, and inventing one would
+    be the same upgrade-by-encounter this exists to stop.
+    """
+    meta = meta or {}
+    def _v(key: str) -> str:
+        value = str(meta.get(key) or "").strip()
+        return value or "unknown"
+    return (
+        f"type={_v('type')} "
+        f"provenance={_v('provenance_source')} "
+        f"trust={_v('trust_tier')}"
+    )
+
+
+def render_memory_records(
+    documents, metadatas=None, *, limit_chars: int = 300
+) -> str:
+    """Canonical model-visible rendering of stored memory records.
+
+    One implementation, so a new consumer cannot quietly render content
+    without its epistemic type. Order and membership are untouched — this
+    filters nothing and reranks nothing.
+    """
+    docs = list(documents or [])
+    metas = list(metadatas or [])
+    lines = []
+    for index, doc in enumerate(docs):
+        meta = metas[index] if index < len(metas) else None
+        body = str(doc or "")[:limit_chars]
+        lines.append(f"- [{epistemic_label(meta)}] {body}")
+    return "\n".join(lines)
+
+
 def _elapsed_phrase(seconds: float) -> str:
     """Duration since, never a calendar position.
 
