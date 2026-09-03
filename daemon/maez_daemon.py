@@ -14658,7 +14658,11 @@ def _arm_live_witness_sinks() -> None:
     from core.infra import paths as _paths
     from core.learning.pre_planner_recognition import set_live_sink
 
-    set_live_sink(_P(_paths.logs_dir()) / "pre_planner_recognition.jsonl")
+    _sink = _P(_paths.logs_dir()) / "pre_planner_recognition.jsonl"
+    set_live_sink(_sink)
+    # Observable, because log silence is not dormancy and a silently
+    # disarmed witness is worse than a contaminated one.
+    logger.info("live witness sink armed: c1b_pre_planner -> %s", _sink)
 
 
 def main():
