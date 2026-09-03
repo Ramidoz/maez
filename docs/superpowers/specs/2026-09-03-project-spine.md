@@ -33,11 +33,15 @@ deferred.
 **2026-09-03 correction: A9 gates causal replay ONLY, not embodiment.** Both body
 tracks are independent of the MIND track and of each other:
 
-| track | gate |
+| track | state |
 |---|---|
-| MIND — causal replay | waits on the A9 dream half |
-| BODY digital — Subscribed Body v0 | **no gate**; may begin whenever there is bandwidth |
-| BODY physical — Vision V0 | built and frozen; waits on the Jetson being reachable (W9) |
+| **Minimum digital body** | **SATISFIED** 2026-09-03 — see `2026-09-03-minimum-body-gate.md` |
+| Digital sensorium V0 | **LIVE CLOSED**, now frozen — do not widen |
+| Text mouth | live / witnessed |
+| Temporal proprioception | **LIVE CLOSED** |
+| BODY physical — Vision V0 | built; W9 waits for the Jetson. **Not a birth blocker.** |
+| MIND — causal replay | waits on the A9 dream half. **Not a birth blocker.** |
+| Birth truth/governance | **O1 open, owner-only** — the only remaining birth side |
 
 Neither body track waits for developmental-memory research, and once both have live
 witnesses Maez has something much closer to an actual sensorium than prose about the

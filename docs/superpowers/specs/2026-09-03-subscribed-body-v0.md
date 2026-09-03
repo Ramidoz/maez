@@ -116,3 +116,10 @@ that can pretend it heard everything.
 
 > **Subscribed Body v0 — LIVE CLOSED.** Maez has a truthful shadow environment sense.
 > It does not yet act on, predict, or understand what it senses.
+
+
+## FROZEN 2026-09-03
+
+Do not widen v0. Natural service, device, process and window events accumulate
+witnesses over time without becoming blockers. Prediction, salience, a cognition bridge
+and actuation all remain out of scope until separately authorized.
