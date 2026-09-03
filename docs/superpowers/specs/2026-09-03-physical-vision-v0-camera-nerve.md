@@ -81,3 +81,55 @@ Both are shadow-only and neither is a MIND-track dependency.
 
 Stop after the V0 live witness. V1 — what Maez's native visual latent should actually
 be — is designed only afterward.
+
+
+---
+
+## Status 2026-09-03 — V0 code FROZEN, W9 open
+
+W1–W8 pass (13 tests, `eb3fa6d`). **W9 is the only remaining claim** and will not be
+closed by simulation:
+
+> a real camera interval traverses Jetson → host with truthful frame identity, clocks,
+> gaps, segment boundaries and transport receipts.
+
+When the device is reachable: one ordinary short capture, 30–60 seconds, camera pointed
+wherever it naturally is. **Not a staged test scene** — a test scene would prove the
+nerve works on a scene, which is not the claim.
+
+Grade W9 on transport anatomy only: real frames produced · Jetson segment id created ·
+host received the exact sequence · content hashes reconcile · monotonic/wall clocks and
+the measured offset survive · any drops appear as gaps · disconnect/reconnect creates a
+new segment · **no label or caption crossed** · nothing reached cognition or memory.
+
+Then:
+
+> **Physical Vision V0 — LIVE CLOSED.** Maez has a truthful shadow visual nerve. It
+> does not yet understand what it sees.
+
+## Ruling: `post_label()` stays completely separate
+
+The old edge path is **not** merged into V0. It is a semantic/narrative sensor; V0 is
+the beginning of native sight. Whether `post_label()` survives later as an optional
+tool — rather than as eyesight — is a separate decision.
+
+## The next vision problem is not object detection
+
+**Vision V1** is:
+
+> How do we turn temporally continuous visual data into a brain-independent sensorium
+> that preserves change, persistence and recurrence without hardcoding human object
+> categories?
+
+```
+camera frames → nonsemantic encoder → persistent visual latent state
+→ temporal change / persistence → prediction error → LLM adapter later
+```
+
+The Jetson may own capture, transport and eventually the encoder. **The host still owns
+the continuing organism.** V1 deserves real research before implementation.
+
+## The principle V0 earned
+
+> **A sensory gap is an experience of missing input, not permission to fabricate
+> continuity.**

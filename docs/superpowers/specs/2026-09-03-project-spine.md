@@ -30,6 +30,19 @@ deferred.
 
 ## Milestone 2 — causal replay (next major work) + Subscribed Body v0 (parallel)
 
+**2026-09-03 correction: A9 gates causal replay ONLY, not embodiment.** Both body
+tracks are independent of the MIND track and of each other:
+
+| track | gate |
+|---|---|
+| MIND — causal replay | waits on the A9 dream half |
+| BODY digital — Subscribed Body v0 | **no gate**; may begin whenever there is bandwidth |
+| BODY physical — Vision V0 | built and frozen; waits on the Jetson being reachable (W9) |
+
+Neither body track waits for developmental-memory research, and once both have live
+witnesses Maez has something much closer to an actual sensorium than prose about the
+world.
+
 The first genuinely new measurement. Frozen overnight sleep/boba case, four arms:
 
 | arm | input |
