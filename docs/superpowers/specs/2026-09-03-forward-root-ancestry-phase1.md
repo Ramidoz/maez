@@ -1,4 +1,4 @@
-# Forward root ancestry, Phase 1 — pre-registration
+# Forward root ancestry, Phase 1 — LIVE CLOSED
 
 Authorized 2026-09-03 after the render seam landed (`d221126`). Forward-only.
 **Measurement structure, not a cognition change.**
@@ -84,3 +84,44 @@ producer in this commit; the schema extends producer-by-producer once these prov
 Subscribed Body v0 starts only **after** this lands — two new provenance-producing
 systems must not change at once. It then runs in parallel with Step 3 (causal replay),
 since both stay shadow-only.
+
+
+---
+
+## LIVE WITNESS — SATISFIED, both producers
+
+**Proactive** — `9775cd29349941db`, the natural 11:28 check-in:
+
+```
+parents 20   roots 9   coverage partial
+roots by type: telegram_exchange × 9
+11 of the 20 parents were proactive_opinion or reasoning — none became a root
+```
+
+**Dream** — proposal `143`:
+
+```
+parents 40   roots 29   coverage partial
+roots by type: telegram_exchange × 29
+parents: telegram_exchange 29 · proactive_opinion 9 · reasoning 2
+11 derived parents — none became a root
+```
+
+R2 is the rule that mattered on real data, twice. Every root in both records is an
+owner-bearing exchange; not one of the twenty-two derived parents was promoted to an
+authoritative root. That Maez inferred remains an authoritative fact; the **content** of
+those inferences never became independent evidence.
+
+Coverage is `partial` in both, correctly: those derived parents predate ancestry
+recording, so their own roots are unknown and the record says so rather than claiming
+`known`.
+
+> **Forward Root Ancestry Phase 1 — LIVE CLOSED for the witnessed producers.** New
+> derived artifacts preserve mechanically established input ancestry and transitive
+> authoritative roots without converting multiplicity into independent evidence.
+> **Semantic influence remains unproven** — that is what causal replay is for.
+
+## Next
+
+Milestone 2, MIND track: causal replay on the frozen overnight amplification case.
+Producer coverage is **not** widened; the schema extends producer-by-producer later.
