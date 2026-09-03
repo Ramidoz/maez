@@ -159,3 +159,112 @@ seam move is reported as delivery · evaluation cases are chosen after seeing no
 ---
 
 **Status: PRE-REGISTERED. NOT IMPLEMENTED. Awaiting authorisation.**
+
+---
+
+# AMENDMENT 1 — the frozen evaluation case set. No recognizer has run.
+
+Appended before any C1 code exists. Case identities are published here so the set cannot
+be adjusted after seeing nominations.
+
+```
+CASE-SET sha256   073f72253aff14acbad428fc1f1f8b1340628d155337d3b6587f3ab7e795c108
+cases             78   (39 owner_back_reference · 39 held_out_future)
+file              docs/superpowers/witness/evidence/2026-09-03-c1-caseset/frozen_cases.json
+```
+
+## A. `thread_id` ruling — the source does not exist, and is struck
+
+Audited before use, as instructed. **The raw store has no `thread_id`, `conversation_id`
+or episode field at all.** Its metadata keys are:
+
+```
+chroma:document · cycle · timestamp · type · wing · cpu_pct · gpu_pct · gpu_temp
+ram_pct · snapshot_json · day_of_week · time_of_day · focus_level · screen_activity
+next_event · cog_labels · cog_primary · cog_score · cog_topic · cog_topics
+rohit_present · memory_phase
+```
+
+So the question was never whether thread membership was semantically assigned — **there
+is no thread membership.** *Structural thread link is struck from the ground-truth
+sources.*
+
+Worth recording while there: `cog_topic`, `cog_topics`, `cog_labels`, `cog_primary` and
+`cog_score` **are** cognition-derived labels. They are exactly "another recognizer in
+disguise" and are **inadmissible as ground truth**, though a recognizer may use them as
+an input if it declares doing so.
+
+Surviving mechanically-independent fields: `timestamp` (a clock), `type` (assigned by the
+producer path), and exact string identity in document text.
+
+## B. Case construction — mechanical, published
+
+Distinctive token = `[A-Za-z]{5,}`, lowercased, not in a frozen 40-word stoplist, with
+**corpus document frequency between 2 and 8** (3,897 such tokens over 44,383 artifacts).
+
+| rule | cue | ground truth | label established |
+|---|---|---|---|
+| **owner_back_reference** | owner utterance *U* at *T* | artifacts strictly before *T* sharing a distinctive token with *U* | at cue time |
+| **held_out_future** | owner utterance *U* at *T* | artifacts strictly before *T* sharing a distinctive token with the owner's **next** utterance *U′*, where that token is **absent from *U*** | by a later owner turn |
+
+Ground-truth set size is capped at 1–6 artifacts per case. Cases are **stratified evenly
+across the cue timeline**, not taken first-come — an earlier greedy pass produced a
+9-day cluster and was discarded before publication.
+
+**Matched control cue:** a different calendar day, strictly before the cue, no
+distinctive-token overlap with that case's ground truth, and **matched on time of day**
+(circular). Result: **62 distinct controls across 78 cases**, circular time-of-day
+|Δ| **median 155 s, p90 2,059 s, max 8,334 s**. An earlier pass reused a single control
+80 times and was likewise discarded before publication.
+
+```
+cue date range                2026-04-21 → 2026-09-02
+eligible corpus at cutoff     23,665 – 31,368 artifacts
+```
+
+## C. Temporal non-leakage — proven, not asserted
+
+| check | result |
+|---|---|
+| **L1** every ground-truth artifact is strictly **before** its cue | PASS |
+| **L2** every control cue is strictly **before** its cue | PASS |
+| **L3** every held-out label source is strictly **after** its cue | PASS |
+| **L4** the label source is never inside the candidate ground truth | PASS |
+| **L5** `corpus_cutoff == cue_ts` for every case | PASS |
+
+Each case records `cue_id · cue_ts · cue_sha · corpus_cutoff · label_source_id ·
+label_known_at_cue_time · gt_ids · gt_sha · gt_ts · control_cue_id · control_cue_sha ·
+control_cue_ts`.
+
+> **A future owner turn may serve as the label for an earlier case. It may never enter
+> the recognizer's candidate state.** For all 39 `held_out_future` cases the label source
+> lies strictly after the cue and outside the candidate set, and the recognizer's corpus
+> is truncated at `corpus_cutoff`. The future labels the past; it never helps retrieve it.
+
+A per-run gate will re-assert L1–L5 plus *no candidate offered to any recognizer has
+`ts >= corpus_cutoff`*, and stop the run rather than repair around a failure.
+
+## D. Known bias, kept prominent
+
+> **C1's first benchmark measures explicit, independently grounded reminding. It does not
+> yet prove the subtle associative evocation we ultimately care about.**
+
+Both rules key on exact rare-token identity, which by construction favours lexical and
+dense recognizers. `owner_back_reference` shares its token with the cue itself and is the
+**easy floor**; `held_out_future` deliberately excludes the token from the cue and is the
+harder half. Neither can score evocation that leaves no lexical trace. This is a
+trustworthy floor before the genuinely difficult cases — not the phenomenon itself.
+
+## E. Result language, fixed now
+
+At most:
+
+> *under this frozen evaluation set, recognizer X discriminated true cues from matched
+> controls better than dense retrieval.*
+
+Never:
+
+> *this is how Maez remembers.*
+
+**C1 is a bakeoff for a recognition organ, not a referendum on the architecture of
+memory.** No winner is promoted live merely because it wins the benchmark.
