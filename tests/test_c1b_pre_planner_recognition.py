@@ -1,0 +1,134 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+"""C1-b — recognition at the ACTUAL pre-planner percept.
+
+The claim is narrow and anatomical:
+
+    recognition can occur from the percept available BEFORE the action
+    planner begins cognition.
+
+It is NOT a claim that the nominated memory is correct, useful, subtle or
+causally influential. A poor nomination witnesses the seam as well as a good
+one. Nothing nominated may reach the planner or synthesis prompt.
+"""
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from core.learning.pre_planner_recognition import (
+    PRE_PLANNER_FLAG,
+    PerceptCandidate,
+    nominate_at_percept,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+SEAM = ROOT / "daemon/inbound_core.py"
+
+
+def _cands():
+    return [
+        PerceptCandidate(artifact_id="a" * 36, ts="2026-01-01T00:00:00+00:00",
+                         text="boba tea and the gym"),
+        PerceptCandidate(artifact_id="b" * 36, ts="2026-02-01T00:00:00+00:00",
+                         text="unrelated material"),
+    ]
+
+
+def _call(**kw):
+    args = dict(percept_text="thinking about boba again",
+                percept_trace_id="trace-1", cutoff="2026-03-01T00:00:00+00:00",
+                candidates=_cands(), enabled=True)
+    args.update(kw)
+    return nominate_at_percept(**args)
+
+
+# ---------------- the receipt ----------------
+
+def test_the_receipt_records_the_stage_as_the_pre_planner_percept(tmp_path):
+    r = _call(sink_path=tmp_path / "r.jsonl")
+    assert r["enumerated_at_stage"] == "pre_planner_percept"
+
+
+def test_the_receipt_carries_identity_hash_cutoff_and_coverage(tmp_path):
+    r = _call(sink_path=tmp_path / "r.jsonl")
+    for k in ("percept_trace_id", "percept_text_sha256", "corpus_cutoff",
+              "recognizer", "nominations", "coverage", "candidate_count"):
+        assert k in r, f"receipt missing {k}"
+    assert len(r["percept_text_sha256"]) == 64
+
+
+def test_the_receipt_never_contains_the_percept_text_or_candidate_text(tmp_path):
+    r = _call(sink_path=tmp_path / "r.jsonl")
+    blob = json.dumps(r)
+    assert "thinking about boba again" not in blob
+    assert "boba tea and the gym" not in blob
+    for n in r["nominations"]:
+        assert set(n) == {"artifact_id", "score", "rank", "has_revision_ancestry"}
+
+
+def test_nominated_ids_are_full_never_abbreviated(tmp_path):
+    r = _call(sink_path=tmp_path / "r.jsonl")
+    for n in r["nominations"]:
+        assert len(n["artifact_id"]) == 36 and "…" not in n["artifact_id"]
+
+
+# ---------------- the boundaries ----------------
+
+def test_a_candidate_at_or_after_the_cutoff_makes_the_pass_refuse(tmp_path):
+    future = _cands() + [PerceptCandidate(artifact_id="c" * 36,
+                                          ts="2026-06-01T00:00:00+00:00", text="later")]
+    r = _call(candidates=future, sink_path=tmp_path / "r.jsonl")
+    assert r["coverage"] == "refused_leakage"
+    assert r["nominations"] == []
+
+
+def test_the_pass_is_flag_gated_and_silent_when_off(tmp_path):
+    assert _call(enabled=False, sink_path=tmp_path / "r.jsonl") is None
+
+
+def test_the_pass_never_raises_into_the_turn(tmp_path):
+    r = _call(candidates=None, sink_path=tmp_path / "r.jsonl")
+    assert r is not None and r["coverage"] in {"failed", "complete", "refused_leakage"}
+
+
+def test_an_empty_store_witnesses_the_seam_honestly(tmp_path):
+    r = _call(candidates=[], sink_path=tmp_path / "r.jsonl")
+    assert r["candidate_count"] == 0 and r["nominations"] == []
+    assert r["coverage"] == "complete"
+
+
+# ---------------- the seam itself ----------------
+
+def _seam_func():
+    tree = ast.parse(SEAM.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            src = ast.dump(node)
+            if "nominate_at_percept" in src and "run_brain_loop" in src:
+                return node
+    return None
+
+
+def test_recognition_runs_before_the_planner_in_the_same_function():
+    fn = _seam_func()
+    assert fn is not None, "no function contains both the nomination and the planner"
+    nom = min(n.lineno for n in ast.walk(fn)
+              if isinstance(n, ast.Name) and n.id == "nominate_at_percept")
+    plan = min(n.lineno for n in ast.walk(fn)
+               if isinstance(n, ast.Attribute) and n.attr == "run_brain_loop")
+    assert nom < plan, f"recognition at line {nom} must precede the planner at {plan}"
+
+
+def test_no_nomination_result_is_passed_into_the_planner():
+    """The seam may RUN recognition; it may not FEED it to cognition."""
+    fn = _seam_func()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "run_brain_loop":
+            dumped = ast.dump(node)
+            for banned in ("_c1b", "nomination", "nominate_at_percept"):
+                assert banned not in dumped, f"{banned} reaches the planner call"

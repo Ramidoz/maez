@@ -1091,6 +1091,54 @@ async def run_inbound_turn(
                     _temporal_packet, _temporal_receipt = _tp(_tp_anchor)
                 except Exception:
                     logger.debug("temporal packet unavailable", exc_info=True)
+
+                # C1-b — recognition at the ACTUAL pre-planner percept.
+                #
+                # C0 ran this same search DOWNSTREAM of the finalised reply
+                # and said so in its own receipt, so it could never show that
+                # a search preceded cognition. This runs it here, before the
+                # planner below, and stamps the stage honestly.
+                #
+                # SHADOW ONLY. It nominates identities and feeds NOTHING to
+                # run_brain_loop: exhaustive search is not exhaustive
+                # exposure, and a nomination reaching the prompt would make
+                # this a delivery experiment nobody authorised.
+                try:
+                    from pathlib import Path as _C1BPath
+                    from datetime import datetime as _c1b_dt, timezone as _c1b_tz
+
+                    from core.infra import paths as _c1b_paths
+                    from core.learning.pre_planner_recognition import (
+                        PerceptCandidate,
+                        enabled_by_env,
+                        nominate_at_percept,
+                    )
+                    from core.learning.recovery_aperture import (
+                        _CANDIDATE_LOG as _C1B_LOG,
+                        _read_candidate_store as _c1b_read,
+                    )
+
+                    if enabled_by_env():
+                        _c1b_rows, _c1b_known = _c1b_read(
+                            _C1BPath(_c1b_paths.logs_dir()) / _C1B_LOG
+                        )
+                        nominate_at_percept(
+                            percept_text=text,
+                            percept_trace_id=str(getattr(turn, "trace_id", "") or ""),
+                            cutoff=_c1b_dt.now(_c1b_tz.utc).isoformat(),
+                            candidates=[
+                                PerceptCandidate(
+                                    artifact_id=str(_r.get("candidate_id") or ""),
+                                    ts=str(_r.get("nominated_at") or ""),
+                                    text=str(_r.get("detail") or ""),
+                                )
+                                for _r in (_c1b_rows or [])
+                            ],
+                            enabled=True,
+                        )
+                except Exception:
+                    logger.debug("pre-planner recognition skipped", exc_info=True)
+
                 with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.brain_loop_dispatch"):
                     _result = await loop.run_in_executor(
                         get_shared_executor(),

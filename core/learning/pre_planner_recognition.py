@@ -1,0 +1,134 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+"""C1-b — recognition at the actual pre-planner percept.
+
+    Can recognition occur from the percept available BEFORE the action
+    planner begins cognition?
+
+That is the entire claim. Not whether the nominated memory is correct,
+useful, subtle or causally influential — a poor nomination witnesses the
+seam exactly as well as a good one.
+
+C0 enumerated the same population DOWNSTREAM of the finalised reply, and
+said so in its own receipt rather than letting a reader assume a
+pre-cognition search had occurred. This moves that search to the real seam
+and stamps the stage honestly.
+
+    exhaustive SEARCH != exhaustive EXPOSURE
+
+Nothing nominated here reaches the planner or synthesis prompt. The receipt
+carries identities, scores and hashes; it never carries the percept text or
+candidate text, because both already have their own authoritative life
+records and duplicating them would make a later owner deletion incomplete.
+
+Pre-registered at docs/superpowers/specs/2026-09-03-c1-recognition-PREREGISTRATION.md.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+logger = logging.getLogger("maez")
+
+PRE_PLANNER_FLAG = "MAEZ_C1B_PRE_PLANNER_RECOGNITION"
+_SINK_NAME = "pre_planner_recognition.jsonl"
+_TOK = re.compile(r"[A-Za-z]{5,}")
+_STOP = frozenset("""about above after again against because before being below between
+both could during each further having their there these those through under until where
+which while would should shall might really thing things actually maybe still""".split())
+
+
+@dataclass(frozen=True)
+class PerceptCandidate:
+    artifact_id: str
+    ts: str
+    text: str = ""          # scored here; never leaves in a receipt
+
+
+def _toks(text: str) -> set:
+    return {t.lower() for t in _TOK.findall(text or "") if t.lower() not in _STOP}
+
+
+def _sink(sink_path=None) -> Path:
+    if sink_path is not None:
+        return Path(sink_path)
+    from core.infra import paths as _paths
+    return Path(_paths.logs_dir()) / _SINK_NAME
+
+
+def enabled_by_env() -> bool:
+    return os.environ.get(PRE_PLANNER_FLAG, "").strip() in {"1", "true", "TRUE", "yes"}
+
+
+def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
+                        candidates, enabled: bool, recognizer: str = "R-lex",
+                        top_k: int = 5, revised_ids=None, sink_path=None):
+    """Shadow recognition at the pre-planner seam. Returns a receipt or None.
+
+    Never raises into the turn: every failure becomes an honest coverage
+    state on the receipt instead of an exception.
+    """
+    if not enabled:
+        return None
+    receipt = {
+        "enumerated_at_stage": "pre_planner_percept",
+        "percept_trace_id": str(percept_trace_id or ""),
+        "percept_text_sha256": hashlib.sha256((percept_text or "").encode()).hexdigest(),
+        "corpus_cutoff": str(cutoff or ""),
+        "recognizer": recognizer,
+        "candidate_count": 0,
+        "nominations": [],
+        "coverage": "failed",
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        cands = list(candidates or [])
+        receipt["candidate_count"] = len(cands)
+        # The future may LABEL a case; it may never enter the candidate state.
+        # A leaking pool is refused, not quietly filtered — silently dropping
+        # the offending rows would let a broken boundary look like a clean run.
+        if any((c.ts or "") >= (cutoff or "") for c in cands):
+            receipt["coverage"] = "refused_leakage"
+            _write(receipt, sink_path)
+            return receipt
+        revised = set(revised_ids or ())
+        cue = _toks(percept_text)
+        df = {}
+        for c in cands:
+            for w in _toks(c.text):
+                df[w] = df.get(w, 0) + 1
+        n = max(1, len(cands))
+        scored = []
+        for c in cands:
+            ct = _toks(c.text)
+            s = sum(math.log(n / (1 + df.get(w, 0))) for w in (cue & ct))
+            scored.append((s, c))
+        scored.sort(key=lambda kv: (-kv[0], kv[1].artifact_id))
+        receipt["nominations"] = [
+            {"artifact_id": c.artifact_id, "score": float(s), "rank": i + 1,
+             "has_revision_ancestry": c.artifact_id in revised}
+            for i, (s, c) in enumerate(scored[:top_k])
+        ]
+        receipt["coverage"] = "complete"
+    except Exception:
+        logger.debug("pre-planner recognition skipped", exc_info=True)
+        receipt["coverage"] = "failed"
+    _write(receipt, sink_path)
+    return receipt
+
+
+def _write(receipt: dict, sink_path=None) -> None:
+    try:
+        p = _sink(sink_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as h:
+            h.write(json.dumps(receipt, sort_keys=True) + "\n")
+    except Exception:  # pragma: no cover - a receipt must never break a turn
+        logger.debug("pre-planner receipt unwritable", exc_info=True)
