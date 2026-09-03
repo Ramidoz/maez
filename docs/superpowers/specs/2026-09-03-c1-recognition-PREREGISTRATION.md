@@ -268,3 +268,65 @@ Never:
 
 **C1 is a bakeoff for a recognition organ, not a referendum on the architecture of
 memory.** No winner is promoted live merely because it wins the benchmark.
+
+---
+
+# AMENDMENT 2 — reporting rules. Frozen before the first recognizer runs.
+
+No case-set change, no architecture change. Analysis hygiene only.
+
+## R-A. Strata are reported separately, always beside the pooled number
+
+The two rules measure materially different difficulty. A recognizer must not look good
+overall by dominating the lexical easy half while doing nothing on the hard half.
+
+```
+owner_back_reference    real hit · control hit · Δ
+held_out_future         real hit · control hit · Δ        <- never buried
+pooled                  real hit · control hit · Δ
+```
+
+`held_out_future` is printed **adjacent to** pooled in every report, never in a footnote.
+
+## R-B. "X beat dense retrieval" requires a corrected paired test
+
+With seven mechanisms, one can lead by noise. Raw scores for all seven are always shown;
+this rule constrains only the stronger claim.
+
+```
+statistic     Δ_X − Δ_dense , paired per case
+interval      paired bootstrap, 10,000 resamples over cases, 95% CI
+correction    Holm–Bonferroni across the 6 non-dense recognizers, per stratum
+claim         "X beat dense retrieval" ONLY if the corrected interval excludes 0
+otherwise     reported as "not separated from dense retrieval at this n"
+```
+
+A recognizer with the largest observed Δ but an interval covering 0 is reported as
+**leading, not separated**.
+
+## Preserved unchanged
+
+Corpus ends at the cue · future owner turns label cases but never enter recognition ·
+`cog_*` may be a **declared** recognizer input but never truth · Maez-native nomination
+competes with no privileged standing · C1-a is corpus recognition · C1-b proves the same
+search can occur from the real pre-planner percept · **no candidate text reaches any
+model** · moving the seam is not delivery · `has_revision_ancestry` is recorded, not
+rendered · R10 waits for the delivery milestone.
+
+**No recognizer is selected or activated live on this benchmark.**
+
+## An anatomical fact worth preserving, not a defect finding
+
+> Maez currently has **no durable structural notion of a conversational thread** in the
+> raw life record.
+
+Not fixed during C1. It may matter later for episodic reconstruction. Recorded as
+anatomy, not as a defect.
+
+## What this milestone can establish
+
+> **Some mechanism can discriminate when an old experience should be nominated from when
+> a matched cue should not evoke it.**
+
+Not *"Maez remembered."* That word becomes justified only after nomination crosses into
+cognition and we prove what follows.
