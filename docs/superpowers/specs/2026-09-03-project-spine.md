@@ -153,13 +153,41 @@ append-only revision ancestry → C1 recognition → actual candidate delivery
 Which eventually yields the experiment that can meaningfully compare Maez against
 ordinary RAG / agent memory systems.
 
-## Milestone 3 — revision ancestry
+## Milestone 3 — CLOSED 2026-09-03
+
+> **Append-Only Revision Ancestry — STRUCTURALLY CLOSED / NATURAL WITNESS OPEN.**
+
+R1–R9 green (`8cd67e7`, 25 tests, TDD). The live witness is **open on purpose**: a
+natural owner correction exists and its identity was recovered read-only, but no
+producer holds the authority or interface to nominate a relation, and the substrate may
+not invent one.
+
+> The substrate can *represent* a revision. It cannot *decide* that one historical
+> statement contradicts another.
+
+**No revision-nomination surface will be built merely to close the witness.** When such
+a producer becomes naturally necessary, it gets its own boundary. Building it now would
+be manufacturing machinery for the test rather than for Maez.
+
+**Why this unblocked C1** — not "we need a revision in the database", but:
+
+> when recognition eventually evokes a historically revised artifact, the architecture
+> must be *capable* of carrying its revision history instead of presenting the old claim
+> as pristine.
+
+That capability now exists, so **R10 becomes a C1 delivery invariant**.
+
+Pre-existing test-suite drift (80 failures, 71 of them one stale `FakeMemory` double)
+stays backlog under the admission rule. Old test debt does not stop the spine.
+
+## Milestone 3 — original scope (superseded by the closure above)
 
 Append-only, plural, no deletion, no `truth=false`, revisions may disagree. Two
 orthogonal axes (`relation_to_target`, `revision_origin`) — designed in
 `2026-09-03-epistemic-provenance-at-the-render-seam.md`.
 
 Must exist **before C1**, so recognition cannot re-evoke discredited claims as pristine.
+**Satisfied 2026-09-03.**
 
 ## Milestone 4 — C1, recognition
 
