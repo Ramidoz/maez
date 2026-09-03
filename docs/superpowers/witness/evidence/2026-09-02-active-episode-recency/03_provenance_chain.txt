@@ -1,0 +1,33 @@
+CHAIN, per link, for the 16 memory items on trace 96bea37c0f8f
+
+1. store timestamp / temporal metadata
+   WITNESSED  rows carry `timestamp` in chroma metadata (daily-* ids even encode a date)
+
+2. recall -> row metadata
+   WITNESSED (code)  memory_manager._tag_temporal_rows() attaches
+     temporal_match_method / temporal_match_label / date_confirmed
+   and it is called ONLY on the temporal-match path, which requires an
+   AbsoluteRecallWindow -- i.e. a DATE CUE in the owner's question.
+
+3. row -> RecallItem.temporal_provenance
+   WITNESSED (code)  core/brain/brain_loop.py:269-275
+     method = meta.get("temporal_match_method")
+     temporal_provenance = None
+     if method: temporal_provenance = {...}
+   -> no temporal match  =>  temporal_provenance is None
+
+   and line 287:
+     text = sanitize_prompt_text(str(row.get("content")))
+   -> the item TEXT is the bare chunk. No <RECALLED age=... date=...> envelope.
+
+4. RecallItem -> EvidenceItem -> renderer v2
+   WITNESSED (code)  focused_cognition.py:1583 passes it straight through;
+     _temporal_date_label(None) -> "(none)"
+     _temporal_provenance_label(None) -> "none"
+   -> rendered line: [E#] . date: (none) . provenance: none . source: ... . authority: ...
+
+RECONSTRUCTED, not witnessed: that temporal_provenance was in fact None on
+this specific turn. The receipt records item identity and source_type but not
+the provenance field, so the runtime value is not preserved. The owner's
+question was "What's up?" -- no date cue -- so link 2 could not have fired.
+

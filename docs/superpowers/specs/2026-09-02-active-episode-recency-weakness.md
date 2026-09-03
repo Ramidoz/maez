@@ -1,4 +1,4 @@
-# Active-episode recency weighting weakness — OBSERVED
+# Active-episode recency weighting weakness — OBSERVED; aperture side GRADED **D**
 
 Frozen 2026-09-02. **Nothing changed. Not interpreted, not repaired.**
 Turns `96bea37c0f8f` (21:19:04Z, "What's up?") and `1ca24cc0c2d4` (21:20:11Z,
@@ -46,19 +46,62 @@ systemd EnvironmentFile: invisible in `config/.env` and absent from my shell, pr
 in `/proc/<pid>/environ`. Caught by re-evaluating under the daemon's own environment.
 The scar already existed; the instrument still had to be pointed at the right process.
 
-## The unresolved link
+## The link, now traced: **D — ABSENT AT SOURCE**
 
-Whether those date fields were **populated or `(none)`** for the gym items is not
-established. `_temporal_date_label` returns `"(none)"` when an item carries no
-`temporal_provenance`, and provenance flows in from the recall path's raw tuples, which
-this trace does not retain. So the discriminator the owner named —
+The date field existed and was empty. `temporal_provenance` is populated in exactly one
+place:
 
-> if the working set clearly marked the gym memories as old and Maez still treated them
-> as current, that is cognition; if it did not carry usable recency, that is an aperture
-> problem
+```python
+# core/brain/brain_loop.py:269
+method = meta.get("temporal_match_method")
+temporal_provenance = None
+if method:
+    temporal_provenance = {...}
+```
 
-— **cannot be answered from the current record.** A date field existing is not evidence
-that a date was in it. Recorded as an open question rather than guessed either way.
+and `temporal_match_method` is attached only by `memory_manager._tag_temporal_rows()`,
+which runs only on the **temporal-match** path — the one that needs an
+`AbsoluteRecallWindow`, i.e. a **date cue in the owner's question**. "What's up?" has no
+date cue, so the tag was never applied, so provenance was `None`, so renderer-v2 emitted
+`date: (none) · provenance: none` for every memory item.
+
+And the item's text is the bare chunk:
+
+```python
+# core/brain/brain_loop.py:287
+text = sanitize_prompt_text(str(row.get("content") or ""))
+```
+
+no age, no timestamp.
+
+### The protection exists, on the other path
+
+`memory_manager.format_for_prompt_with_receipt` wraps every chunk in a `<RECALLED
+tier=… age="2 hours ago" date=… />` envelope, and its docstring says why:
+
+> so the model cannot mistake prior material for present observation
+
+That envelope is built for the legacy megaprompt recall block. **It does not reach the
+focused path** — which is the live path on 24 of 24 owner turns. The organism has a
+defence against exactly this failure, wired to a route that no longer runs.
+
+### So: did Maez see "this gym memory is old"?
+
+**No.** On an ordinary question with no date cue, the focused working set carries
+memory content with no age, no timestamp, and an explicitly empty date field. The next
+repair belongs in **memory anatomy**, not cognition.
+
+Cognition's contribution is not therefore zero — nothing forced it to assert currency
+about undated material — but the aperture gave it nothing to weigh.
+
+### Witnessed vs reconstructed
+
+**Witnessed:** the 16 item identities and source types (frozen receipt); renderer v2
+live in the daemon's environ; the code of all four links.
+**Reconstructed:** that `temporal_provenance` was `None` on this specific turn. The
+receipt preserves item identity but not the provenance field, so the runtime value is
+gone. The inference rests on the absence of a date cue in "What's up?"; it is not a
+preserved runtime artifact and is marked as such.
 
 ## Also observed, and not a defect
 
