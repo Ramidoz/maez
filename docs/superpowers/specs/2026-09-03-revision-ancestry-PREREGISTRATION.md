@@ -192,3 +192,79 @@ responsibility.
 ---
 
 **Status: PRE-REGISTERED. NOT IMPLEMENTED. Awaiting authorisation.**
+
+---
+
+# IMPLEMENTED 2026-09-03 — R1–R9 structurally closed, live witness honestly OPEN
+
+`core/memory/revision_ancestry.py` · `tests/test_revision_ancestry.py` · **25 tests
+green**, written before the module existed and watched to fail with
+`ModuleNotFoundError` for the right reason.
+
+| gate | result |
+|---|---|
+| R1 target immutability | PASS — target byte-identical after append |
+| R2 causal identity | PASS — `8716d12c`, `8716d12c…`, `8716d12c...` and `""` all rejected; short hashes rejected |
+| R3 plurality | PASS — the sink's first line is byte-identical after a second revision |
+| R4 disagreement survives | PASS — `contradicts` and `qualifies` coexist on one target; no resolution key exists |
+| R5 basis ancestry | PASS — missing basis renders `resolved=False`, never similarity-matched; non-parallel arrays rejected |
+| R6 axis independence | PASS — both fixture directions, **plus an AST check** that no assignment derives either axis from the other |
+| R7 non-resolving aperture | PASS — envelope keys are exactly `artifact · revisions · bases · coverage` |
+| R8 no cognition | PASS — AST import audit; no `llm_client`, `brain_gateway`, `memory_manager`, `chromadb`, `focused_cognition`, `brain_loop`, `salience`; no rank/score/promote/adopt/believe-shaped function |
+| R9 missing identity fails honestly | PASS — unknown target sets `target_resolved=False`, never silently authoritative |
+| **R10 C1 inheritance** | **recorded as a future blocking invariant. Not implemented.** |
+
+Also proven: `revision_id` is deterministic over the canonical body, the sink is one
+JSON object per line, and **a revision event may itself be targeted by a later
+revision** — so the revision system cannot become a hidden oracle.
+
+## The live witness is NOT closed, and that is the correct outcome
+
+The organic owner correction exists and its identity was recovered read-only:
+
+```
+basis candidate   8716d12c-9ba2-4988-b526-140000e42773
+                  sha256 174080ebf3cc693b01d7a54bbe815da124a137556fca6f8952929b33376a05a4
+                  383 chars
+```
+
+Self-authored overnight artifacts, ids and hashes recovered read-only so a future actor
+need not repeat the archaeology. **No relation between them is asserted by anyone:**
+
+```
+89524a37-9c99-427e-9e16-9f268d043555   b487bfeb2757a0e5…
+d7fce67a-26b3-43d8-a59b-1044dfc7e5ba   e05770cef76265f1…
+a50db45d-ea18-4221-b80d-4c48a7c38d6c   a394f4eda3fa6adb…
+43daab54-4352-4493-9d00-063dd52c06e4   8d9d30f29d509e96…
+```
+
+> **No existing producer can truthfully make the nomination under current authority.**
+
+The permitted actors are the owner through an explicit surface action, a defect-finding
+path with a human- or agent-authored finding, or Maez's own `self_retraction`. **None of
+those surfaces exists** — this milestone built the anatomy, not the nomination path. For
+me to select the target and the relation would be the substrate inventing the judgment,
+which is the exact boundary the pre-registration forbids.
+
+So the structural portion closes and **natural closure stays open**. Nothing was
+manufactured and Maez's lived history was not altered to close a gate.
+
+The owner's correction is **not** a replacement memory: it remains one historical
+artifact, the earlier Maez statements remain others, and a revision event would only ever
+link their later epistemic relationship.
+
+## Floor, attributed rather than assumed
+
+The `ancestry|memory|dream|provenance` selection shows **80 pre-existing failures**,
+identical with this milestone's test file excluded, and this change adds only two new
+files touching nothing existing. 71 of the 80 are one stale test double —
+`'FakeMemory' object has no attribute 'format_for_prompt_with_receipt'` — drifted behind
+the production interface. **Logged to the backlog, not chased**; it predates this work
+and the admission rule does not admit it.
+
+## Not built
+
+No truth field of any kind. No overwrite, delete or suppression. No merged corrected
+answer. No contradiction classifier, similarity inference or model call. No ranking,
+promotion, belief update or identity adoption. No C1, recognition, delivery or
+consequence.
