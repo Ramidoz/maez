@@ -1,4 +1,4 @@
-# Focused recall temporal address — pre-registration
+# Focused recall temporal address — LIVE CLOSED
 
 Authorized 2026-09-02 after the recency aperture graded **D — absent at source**
 (`96a5fbc`). Checks registered BEFORE implementation.
@@ -73,3 +73,53 @@ remains open and is now testable.
 Epoch 6 terminated uninterpreted and unpooled (0 attempts, 0 speaks). Owner-turn
 replies become future context for proactive cognition, so collecting across both
 anatomies would mix conditions. A fresh epoch arms only after M10 is witnessed.
+
+
+---
+
+## LIVE WITNESS — SATISFIED
+
+Natural owner turn 2026-09-03T00:17:34Z (19:17 CDT), trace `5618ca31d269`, owner:
+*"Hey, what's up?"* — **no date cue**, which is the whole point.
+
+14 memory items delivered. **Every one carries a temporal address:**
+
+```
+known      11        permanent   3        unknown   0
+E4  memory_evidence  date=2026-08-31  age='3 days ago'
+E5  memory_evidence  date=2026-09-02  age='10 hours ago'
+E15 memory_context   date=2026-07-08  age='8 weeks ago'
+E16 memory_context   date=2026-07-14  age='7 weeks ago'
+```
+
+No `memory_time` carries match metadata, so the two axes stayed separate on an
+ordinary retrieval.
+
+Before this, every one of those items reached cognition with an empty date field.
+`E16 · 7 weeks ago` is exactly the kind of item that surfaced as if it were today's
+plan.
+
+> **Focused recall temporal address — LIVE CLOSED.** Ordinary recalled evidence carries
+> its own known/unknown temporal location independent of whether the query itself
+> contains a date cue.
+
+**Not closed by this:** whether Maez weighs old against current correctly. That is now
+testable for the first time.
+
+## A representation risk found while grading, not a check failure
+
+`local_date` is a **local calendar day**; `age_at_current_turn` is **elapsed time from
+the instant**. Both individually true, but they can read oddly together:
+
+```
+E6  recorded_at=2026-09-01T01:33Z   date=2026-08-31   age='1 day ago'
+```
+
+01:33 UTC is 20:33 CDT on Aug 31, so the local date is genuinely the 31st, and the
+elapsed time is genuinely about a day. A reader could still compose them into "Aug 31
+was 1 day ago, so today is Sep 1."
+
+No registered check covers frame consistency and none is falsified. Recorded for the
+owner to rule on rather than patched on my own judgement — mixing calendar-day and
+elapsed-time frames in one line is exactly the sort of thing that should be decided
+deliberately.

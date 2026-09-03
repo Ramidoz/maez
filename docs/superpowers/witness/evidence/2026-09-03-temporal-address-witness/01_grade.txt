@@ -1,0 +1,22 @@
+turn 2026-09-03T00:17:34Z trace=5618ca31d269
+  user: 'Hey, what’s up?'
+  memory items delivered: 14
+
+M10 — every memory item carries a temporal address
+  [PASS] no memory item lacks memory_time — []
+  [PASS] every coverage is explicit — []
+
+  coverage breakdown:
+    known      11
+    permanent  3
+    unknown    0
+  [PASS] at least one item has a real date — 11 dated
+      E4 memory_evidence  date=2026-08-31 age='3 days ago'
+      E5 memory_evidence  date=2026-09-02 age='10 hours ago'
+      E6 memory_evidence  date=2026-08-31 age='1 day ago'
+      E7 memory_evidence  date=2026-08-31 age='2 days ago'
+
+  no match provenance on an ordinary retrieval
+  [PASS] memory_time carries no match metadata — []
+
+VERDICT: TEMPORAL ADDRESS SATISFIED
