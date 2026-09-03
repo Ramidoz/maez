@@ -307,6 +307,9 @@ class EvidenceItem:
     text: str
     durable_id: str
     temporal_provenance: dict | None = None
+    # WHEN this evidence happened. Orthogonal to temporal_provenance (WHY it
+    # matched a temporal query) and never derived from it.
+    memory_time: dict | None = None
     origin_trust: str | None = None
     origin_provenance: str | None = None
 
@@ -354,6 +357,33 @@ def _temporal_date_label(temporal_provenance: dict | None) -> str:
     return match.group(0) if match else "(none)"
 
 
+def _memory_date_label(item) -> str:
+    """WHEN this evidence happened — never why it was retrieved.
+
+    Falls back to the date-cue provenance only when the item carries no
+    temporal address of its own, so a date-cued retrieval loses nothing.
+    Absence renders "unknown" explicitly: an empty date field let a
+    weeks-old memory read as undated, which is how a gym thread from
+    August surfaced as if it were today's plan.
+    """
+    mt = getattr(item, "memory_time", None) or {}
+    coverage = str(mt.get("coverage") or "")
+    if coverage == "permanent":
+        return "standing fact (no event date)"
+    if coverage == "known" and mt.get("local_date"):
+        return str(mt["local_date"])
+    legacy = _temporal_date_label(getattr(item, "temporal_provenance", None))
+    if legacy and legacy != "(none)":
+        return legacy
+    return "unknown"
+
+
+def _memory_age_label(item) -> str:
+    mt = getattr(item, "memory_time", None) or {}
+    age = str(mt.get("age_at_current_turn") or "")
+    return age or "unknown"
+
+
 def _temporal_provenance_label(temporal_provenance: dict | None) -> str:
     if not temporal_provenance:
         return "none"
@@ -393,8 +423,9 @@ def _render_evidence_lines_contained(
     if version == "v2":
         lines = [
             (
-                f"[{item.local_label}] · date: {_temporal_date_label(item.temporal_provenance)} "
-                f"· provenance: {_temporal_provenance_label(item.temporal_provenance)} "
+                f"[{item.local_label}] · date: {_memory_date_label(item)} "
+                f"· age: {_memory_age_label(item)} "
+                f"· match: {_temporal_provenance_label(item.temporal_provenance)} "
                 f"· source: {item.source_type} · authority: {_authority_label(item.source_type)}"
                 f"{_origin_trust_segment(item.origin_trust)}"
                 f"{_self_web_claim_segment(item.origin_provenance)}\n"
@@ -1240,12 +1271,14 @@ def _memory_items_with_provenance(body: str) -> list[tuple[str, dict | None]]:
 
 
 def _ranked_items_for_state(
-    raw_items: list[tuple[str, str, str | None, dict | None, str | None, str | None]],
+    raw_items: list[tuple[str, str, str | None, dict | None, str | None, str | None, dict | None]],
     dialogue_state: DialogueContinuityState,
     date_cue: bool = False,
-) -> list[tuple[str, str, str | None, dict | None, str | None, str | None]]:
-    def rank(item: tuple[str, str, str | None, dict | None, str | None, str | None]) -> int:
-        source_type, _text, _durable_id, temporal_provenance, _origin_trust, _origin_prov = item
+) -> list[tuple[str, str, str | None, dict | None, str | None, str | None, dict | None]]:
+    def rank(item: tuple) -> int:
+        # NOTE: memory_time is deliberately NOT unpacked. Temporal ADDRESS
+        # must not become a ranking signal — no "prefer recent".
+        source_type, _text, _durable_id, temporal_provenance = item[:4]
         if date_cue:
             if (
                 source_type in ("memory_context", "memory_evidence")
@@ -1557,7 +1590,7 @@ def assemble_working_set(
     ):
         return None
 
-    raw_items: list[tuple[str, str, str | None, dict | None, str | None, str | None]] = []
+    raw_items: list[tuple[str, str, str | None, dict | None, str | None, str | None, dict | None]] = []
     if dialogue_authoritative:
         if anchor_flag_on:
             for marker, body in _split_blocks(transcript or ""):
@@ -1565,12 +1598,12 @@ def assemble_working_set(
                 if source_type != "fresh_evidence":
                     continue
                 for item_text in _atomic_items(body):
-                    raw_items.append((source_type, item_text, None, None, None, None))
+                    raw_items.append((source_type, item_text, None, None, None, None, None))
 
             web_context = web_context or ""
             if web_context.strip() and _WEB_NO_RESULTS not in web_context:
                 for item_text in _atomic_items(web_context):
-                    raw_items.append(("web_context", item_text, None, None, None, None))
+                    raw_items.append(("web_context", item_text, None, None, None, None, None))
     else:
         if structured_recall_items is not None:
             for item in structured_recall_items:
@@ -1584,6 +1617,7 @@ def assemble_working_set(
                 temporal_provenance = getattr(item, "temporal_provenance", None)
                 origin_trust = getattr(item, "trust_tier", None)
                 origin_provenance = getattr(item, "provenance_source", None)
+                memory_time = getattr(item, "memory_time", None)
                 raw_items.append(
                     (
                         source_type,
@@ -1592,6 +1626,7 @@ def assemble_working_set(
                         temporal_provenance,
                         origin_trust,
                         origin_provenance,
+                        memory_time,
                     )
                 )
             for marker, body in _split_blocks(transcript or ""):
@@ -1599,21 +1634,21 @@ def assemble_working_set(
                 if source_type in ("memory_context", "memory_evidence"):
                     continue
                 for item_text in _atomic_items(body):
-                    raw_items.append((source_type, item_text, None, None, None, None))
+                    raw_items.append((source_type, item_text, None, None, None, None, None))
         else:
             for marker, body in _split_blocks(transcript or ""):
                 source_type = _SOURCE_TYPE[marker]
                 if source_type in ("memory_context", "memory_evidence"):
                     for item_text, provenance in _memory_items_with_provenance(body):
-                        raw_items.append((source_type, item_text, None, provenance, None, None))
+                        raw_items.append((source_type, item_text, None, provenance, None, None, None))
                 else:
                     for item_text in _atomic_items(body):
-                        raw_items.append((source_type, item_text, None, None, None, None))
+                        raw_items.append((source_type, item_text, None, None, None, None, None))
 
         web_context = web_context or ""
         if web_context.strip() and _WEB_NO_RESULTS not in web_context:
             for item_text in _atomic_items(web_context):
-                raw_items.append(("web_context", item_text, None, None, None, None))
+                raw_items.append(("web_context", item_text, None, None, None, None, None))
 
     for anchor in anchors:
         raw_items.append((
@@ -1623,18 +1658,20 @@ def assemble_working_set(
             None,
             anchor.origin_trust,
             anchor.origin_provenance,
+            None,
         ))
 
     if date_cue:
         has_confirmed = any(
             provenance and provenance.get("confirmed")
-            for _source_type, _text, _durable_id, provenance, _origin_trust, _origin_prov in raw_items
+            for provenance in (r[3] for r in raw_items)
         )
         if not has_confirmed:
             raw_items.append(
                 (
                     "temporal_recall_status",
                     "No dated memory matched the explicit date cue in the question.",
+                    None,
                     None,
                     None,
                     None,
@@ -1667,6 +1704,7 @@ def assemble_working_set(
             text=text,
             durable_id=durable_id or _content_hash(text),
             temporal_provenance=temporal_provenance,
+            memory_time=memory_time,
             origin_trust=origin_trust,
             origin_provenance=origin_provenance,
         )
@@ -1677,6 +1715,7 @@ def assemble_working_set(
             temporal_provenance,
             origin_trust,
             origin_provenance,
+            memory_time,
         ) in enumerate(raw_items)
     ]
     render_version = _citation_render_version()

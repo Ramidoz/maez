@@ -260,11 +260,17 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
     """
     from core.dispatcher.layer1 import RecallItem
 
-    rows: list[dict] = []
+    from datetime import datetime as _dt_cls, timezone as _tz
+    from memory.memory_manager import memory_time_for_row as _memory_time
+
+    # Tier is known HERE and nowhere downstream, so the temporal address is
+    # attached at the only point that still has it.
+    rows: list[tuple[str, dict]] = []
     for tier in ("core", "daily", "raw"):
-        rows.extend((partition or {}).get(tier, []) or [])
+        rows.extend((tier, r) for r in ((partition or {}).get(tier, []) or []))
+    _now = _dt_cls.now(_tz.utc)
     items = []
-    for row in rows:
+    for tier, row in rows:
         meta = row.get("metadata") or {}
         method = meta.get("temporal_match_method")
         temporal_provenance = None
@@ -291,6 +297,10 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
                 source_type=role_source_type,
                 durable_id=str(row.get("id") or "") or None,
                 temporal_provenance=temporal_provenance,
+                # WHEN it happened. Independent of any date cue, and
+                # computed by the same humanizers the legacy <RECALLED>
+                # envelope uses — one age calculator, not two.
+                memory_time=_memory_time(row, tier=tier, now=_now),
                 trust_tier=meta.get("trust_tier"),
                 provenance_source=meta.get("provenance_source"),
             )

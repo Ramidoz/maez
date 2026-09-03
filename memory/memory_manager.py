@@ -1380,6 +1380,90 @@ def _humanize_age(raw_ts, now: datetime) -> str:
     return "long ago"
 
 
+def memory_time_for_row(row: dict, *, tier: str, now: datetime | None = None) -> dict:
+    """WHEN this memory happened. Canonical, single implementation.
+
+    THE DEFECT (graded 2026-09-02, trace 96bea37c0f8f)
+
+        `temporal_provenance` answers WHY a memory matched a temporal
+        query, and is populated only by `_tag_temporal_rows()` on a
+        date-cued retrieval. The focused path — the live path on 24 of 24
+        owner turns — therefore delivered memory content with no age, no
+        timestamp and an empty date field on every ordinary question.
+        Maez revived a weeks-old gym thread as if current and could not
+        have known otherwise.
+
+        Meanwhile `format_for_prompt_with_receipt` wraps every chunk in a
+        <RECALLED age=... date=.../> envelope precisely "so the model
+        cannot mistake prior material for present observation" — a
+        defence wired to a route that no longer runs.
+
+    So the MECHANISM is reused, not the dead prompt path: the same
+    `_humanize_age` / `_humanize_daily_age` the envelope uses. Focused
+    cognition gets no age calculator of its own.
+
+        When a memory happened and why it was retrieved are different
+        provenance axes.
+
+    `coverage` is explicit: "known", "permanent" (core tier holds no
+    timestamp by design), or "unknown". An absent timestamp is never a
+    guessed date and never an empty field.
+    """
+    moment = now or datetime.now(timezone.utc)
+    meta = (row or {}).get("metadata") or {}
+    if tier == "core":
+        # Core memories are standing facts, not events on a timeline.
+        return {
+            "recorded_at": "",
+            "local_date": "",
+            "age_at_current_turn": "permanent",
+            "coverage": "permanent",
+        }
+    if tier == "daily":
+        date_value = str(meta.get("date") or "")[:10]
+        if not date_value or date_value == "unknown":
+            return {
+                "recorded_at": "", "local_date": "",
+                "age_at_current_turn": "unknown", "coverage": "unknown",
+            }
+        return {
+            "recorded_at": date_value,
+            "local_date": date_value,
+            "age_at_current_turn": _humanize_daily_age(date_value, moment),
+            "coverage": "known",
+        }
+    raw_ts = meta.get("timestamp")
+    if raw_ts in (None, "", "unknown"):
+        return {
+            "recorded_at": "", "local_date": "",
+            "age_at_current_turn": "unknown", "coverage": "unknown",
+        }
+    age = _humanize_age(raw_ts, moment)
+    local_date = ""
+    try:
+        parsed = raw_ts
+        if isinstance(raw_ts, str):
+            parsed = datetime.fromisoformat(raw_ts)
+        elif isinstance(raw_ts, (int, float)):
+            parsed = datetime.fromtimestamp(float(raw_ts), timezone.utc)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        local_date = parsed.astimezone().strftime("%Y-%m-%d")
+    except (ValueError, TypeError, OSError, AttributeError):
+        local_date = ""
+    if age == "earlier" and not local_date:
+        return {
+            "recorded_at": "", "local_date": "",
+            "age_at_current_turn": "unknown", "coverage": "unknown",
+        }
+    return {
+        "recorded_at": str(raw_ts),
+        "local_date": local_date,
+        "age_at_current_turn": age,
+        "coverage": "known",
+    }
+
+
 def _humanize_daily_age(date_str: str, now: datetime) -> str:
     """Convert a YYYY-MM-DD daily-summary date into age-relative
     language. 'today', 'yesterday', 'N days ago', 'N weeks ago'."""

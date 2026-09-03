@@ -103,6 +103,9 @@ class ItemDelivery:
     # wrapper) is captured by the component hashes, not here.
     content_sha256: str
     undelivered_reason: str | None
+    # The exact temporal metadata this item carried into the prompt, so the
+    # claim is checkable from the record instead of recomputed later.
+    memory_time: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,7 @@ def build_receipt(
             item_id=item_id,
             id_basis=basis,
             local_label=getattr(item, "local_label", None),
+            memory_time=getattr(item, "memory_time", None),
             source_type=getattr(item, "source_type", "") or "",
             selected=True,
             delivered=True,
@@ -183,6 +187,7 @@ def build_receipt(
             item_id=item_id,
             id_basis=basis,
             local_label=getattr(item, "local_label", None),
+            memory_time=getattr(item, "memory_time", None),
             source_type=getattr(item, "source_type", "") or "",
             selected=True,
             delivered=False,

@@ -66,6 +66,10 @@ class RecallItem:
     source_type: str
     durable_id: str | None = None
     temporal_provenance: dict | None = None
+    # WHEN this memory happened — orthogonal to temporal_provenance,
+    # which says WHY it matched a temporal query. Present whenever the
+    # row has a trustworthy timestamp, date cue or not.
+    memory_time: dict | None = None
     trust_tier: str | None = None
     provenance_source: str | None = None
 
