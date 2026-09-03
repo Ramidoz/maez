@@ -1,0 +1,3 @@
+run_at_utc=2026-09-03T14:55:57Z
+head=ac8263ad259f87d9d2b0f2b37ae52485dd82aa41
+scope=read-only measurement; nothing altered
