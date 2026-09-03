@@ -379,6 +379,12 @@ def _memory_date_label(item) -> str:
 
 
 def _memory_age_label(item) -> str:
+    """ELAPSED duration, rendered under its own label.
+
+    Calendar position and elapsed age are different coordinates. Rendered
+    as a bare `date` / `age` pair they composed into a single wrong
+    timeline: "Aug 31 was 1 day ago, so today is Sep 1."
+    """
     mt = getattr(item, "memory_time", None) or {}
     age = str(mt.get("age_at_current_turn") or "")
     return age or "unknown"
@@ -423,8 +429,8 @@ def _render_evidence_lines_contained(
     if version == "v2":
         lines = [
             (
-                f"[{item.local_label}] · date: {_memory_date_label(item)} "
-                f"· age: {_memory_age_label(item)} "
+                f"[{item.local_label}] · local_date: {_memory_date_label(item)} "
+                f"· elapsed: {_memory_age_label(item)} "
                 f"· match: {_temporal_provenance_label(item.temporal_provenance)} "
                 f"· source: {item.source_type} · authority: {_authority_label(item.source_type)}"
                 f"{_origin_trust_segment(item.origin_trust)}"

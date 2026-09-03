@@ -201,5 +201,63 @@ class RenderedTruthfully(unittest.TestCase):
         self.assertIn("memory_time", ItemDelivery.__dataclass_fields__)
 
 
+class FramesAreDistinct(unittest.TestCase):
+    """F1-F4: calendar position and elapsed duration cannot merge."""
+
+    def test_f1_the_rendered_line_labels_both_frames(self):
+        src = Path("core/routing/focused_cognition.py").read_text(encoding="utf-8")
+        self.assertIn("local_date: {", src)
+        self.assertIn("elapsed: {", src)
+        self.assertNotIn(
+            '· date: {', src,
+            "a bare `date` label lets a calendar day read as a coordinate",
+        )
+        self.assertNotIn('· age: {', src)
+
+    def test_f2_short_spans_render_in_hours_not_floored_days(self):
+        from memory.memory_manager import _elapsed_phrase, memory_time_for_row
+
+        # the exact incident row: 2026-09-01T01:33Z seen on 2026-09-03T00:17Z
+        mt = memory_time_for_row(
+            {"metadata": {"timestamp": "2026-09-01T01:33:40+00:00"}},
+            tier="raw", now=datetime(2026, 9, 3, 0, 17, tzinfo=timezone.utc),
+        )
+        self.assertEqual(mt["local_date"], "2026-08-31")
+        self.assertIn("h", mt["age_at_current_turn"])
+        self.assertNotEqual(mt["age_at_current_turn"], "1 day ago")
+        self.assertEqual(_elapsed_phrase(164640), "45h 44m")
+
+    def test_f3_long_spans_may_be_coarse(self):
+        from memory.memory_manager import _elapsed_phrase
+
+        self.assertEqual(_elapsed_phrase(700000), "8 days")
+        self.assertEqual(_elapsed_phrase(4000000), "6 weeks")
+
+    def test_f4_elapsed_seconds_is_carried_for_checking(self):
+        from memory.memory_manager import memory_time_for_row
+
+        mt = memory_time_for_row(
+            {"metadata": {"timestamp": "2026-09-01T01:33:40+00:00"}},
+            tier="raw", now=datetime(2026, 9, 3, 0, 17, tzinfo=timezone.utc),
+        )
+        self.assertIsInstance(mt["elapsed_seconds"], float)
+        self.assertGreater(mt["elapsed_seconds"], 160000)
+
+    def test_f5_the_legacy_envelope_humanizer_is_untouched(self):
+        from memory.memory_manager import _humanize_age
+
+        now = datetime(2026, 9, 3, 0, 17, tzinfo=timezone.utc)
+        self.assertEqual(_humanize_age("2026-09-01T01:33:40+00:00", now), "1 day ago")
+
+    def test_permanent_and_unknown_state_their_frame_explicitly(self):
+        from memory.memory_manager import memory_time_for_row
+
+        now = datetime(2026, 9, 3, 0, 17, tzinfo=timezone.utc)
+        core = memory_time_for_row({"metadata": {}}, tier="core", now=now)
+        self.assertEqual(core["age_at_current_turn"], "not applicable")
+        unk = memory_time_for_row({"metadata": {}}, tier="raw", now=now)
+        self.assertEqual(unk["age_at_current_turn"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

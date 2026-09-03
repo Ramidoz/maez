@@ -1380,6 +1380,40 @@ def _humanize_age(raw_ts, now: datetime) -> str:
     return "long ago"
 
 
+def _elapsed_phrase(seconds: float) -> str:
+    """Duration since, never a calendar position.
+
+    THE AMBIGUITY THIS RESOLVES (2026-09-03)
+
+        A row recorded 2026-09-01T01:33Z rendered as
+            date: 2026-08-31 . age: "1 day ago"
+        Both true — 01:33 UTC is 20:33 CDT on Aug 31, and the elapsed
+        time really was about a day — but a calendar position and a
+        duration read as one coordinate compose into "Aug 31 was 1 day
+        ago, so today is Sep 1."
+
+    Short spans stay in hours rather than flooring to whole days, which
+    is where that collapse was easiest. `_humanize_age` is untouched: the
+    legacy <RECALLED> envelope keeps its own wording.
+    """
+    seconds = max(0.0, float(seconds))
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, rem_m = divmod(minutes, 60)
+    if hours < 72:
+        return f"{hours}h {rem_m}m" if rem_m else f"{hours}h"
+    days = hours // 24
+    if days < 14:
+        return f"{days} days"
+    weeks = days // 7
+    if weeks < 9:
+        return f"{weeks} weeks"
+    return f"{days // 30} months"
+
+
 def memory_time_for_row(row: dict, *, tier: str, now: datetime | None = None) -> dict:
     """WHEN this memory happened. Canonical, single implementation.
 
@@ -1416,29 +1450,41 @@ def memory_time_for_row(row: dict, *, tier: str, now: datetime | None = None) ->
         return {
             "recorded_at": "",
             "local_date": "",
-            "age_at_current_turn": "permanent",
+            "elapsed_seconds": None,
+            "age_at_current_turn": "not applicable",
             "coverage": "permanent",
         }
     if tier == "daily":
         date_value = str(meta.get("date") or "")[:10]
         if not date_value or date_value == "unknown":
             return {
-                "recorded_at": "", "local_date": "",
+                "recorded_at": "", "local_date": "", "elapsed_seconds": None,
                 "age_at_current_turn": "unknown", "coverage": "unknown",
             }
+        elapsed_s = None
+        try:
+            d = datetime.strptime(date_value, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            elapsed_s = max(0.0, (moment - d).total_seconds())
+        except (ValueError, TypeError):
+            elapsed_s = None
         return {
             "recorded_at": date_value,
             "local_date": date_value,
-            "age_at_current_turn": _humanize_daily_age(date_value, moment),
+            "elapsed_seconds": elapsed_s,
+            "age_at_current_turn": (
+                _elapsed_phrase(elapsed_s) if elapsed_s is not None
+                else _humanize_daily_age(date_value, moment)
+            ),
             "coverage": "known",
         }
     raw_ts = meta.get("timestamp")
     if raw_ts in (None, "", "unknown"):
         return {
-            "recorded_at": "", "local_date": "",
+            "recorded_at": "", "local_date": "", "elapsed_seconds": None,
             "age_at_current_turn": "unknown", "coverage": "unknown",
         }
     age = _humanize_age(raw_ts, moment)
+    elapsed_s = None
     local_date = ""
     try:
         parsed = raw_ts
@@ -1449,17 +1495,21 @@ def memory_time_for_row(row: dict, *, tier: str, now: datetime | None = None) ->
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         local_date = parsed.astimezone().strftime("%Y-%m-%d")
+        elapsed_s = max(0.0, (moment - parsed).total_seconds())
     except (ValueError, TypeError, OSError, AttributeError):
         local_date = ""
     if age == "earlier" and not local_date:
         return {
-            "recorded_at": "", "local_date": "",
+            "recorded_at": "", "local_date": "", "elapsed_seconds": None,
             "age_at_current_turn": "unknown", "coverage": "unknown",
         }
     return {
         "recorded_at": str(raw_ts),
         "local_date": local_date,
-        "age_at_current_turn": age,
+        "elapsed_seconds": elapsed_s,
+        "age_at_current_turn": (
+            _elapsed_phrase(elapsed_s) if elapsed_s is not None else age
+        ),
         "coverage": "known",
     }
 
