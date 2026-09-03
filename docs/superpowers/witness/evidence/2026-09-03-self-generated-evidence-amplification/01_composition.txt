@@ -1,0 +1,13 @@
+ dream generated         self-authored  of  composition
+  # 137 2026-09-03T03:59             6  40  {'telegram_exchange': 32, 'proactive_opinion': 4, 'reasoning': 2, 'reddit_post': 2}
+  # 138 2026-09-03T05:00             6  40  {'telegram_exchange': 32, 'proactive_opinion': 4, 'reasoning': 2, 'reddit_post': 2}
+  # 139 2026-09-03T08:01             8  40  {'telegram_exchange': 30, 'proactive_opinion': 6, 'reasoning': 2, 'reddit_post': 2}
+  # 140 2026-09-03T10:01            12  40  {'telegram_exchange': 26, 'proactive_opinion': 9, 'reasoning': 3, 'reddit_post': 2}
+  # 141 2026-09-03T11:01            13  40  {'proactive_opinion': 10, 'reasoning': 3, 'telegram_exchange': 25, 'reddit_post': 2}
+
+trust_tier / provenance on dream #141:
+   23x  telegram_exchange    trust=lived          provenance=user_utterance
+   10x  proactive_opinion    trust=lived          provenance=introspection
+    3x  reasoning            trust=self_observed  provenance=introspection
+    2x  telegram_exchange    trust=untrusted      provenance=self_web_claim
+    2x  reddit_post          trust=untrusted      provenance=external_web
