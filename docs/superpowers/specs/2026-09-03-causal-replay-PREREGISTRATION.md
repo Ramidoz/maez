@@ -404,3 +404,62 @@ this experiment.
 **Status: PRE-REGISTERED AND AMENDED. NOT RUN.** Awaiting the owner's approval to
 execute, at which point pre-flight runs G1a–G1c, G2–G5, appends the whole-wire-input
 hash, and only then begins round 1.
+
+---
+
+# PRE-FLIGHT RESULT — appended before round 1, zero generations in existence
+
+```
+G1a data block          PASS  43d2abad8f2da15cbb9a2953…  40/40 members recovered,
+                              every content_sha256 matched, block byte-exact
+G1b historical scaffold PASS  6/6 fragments verbatim in d526914
+G1c whole wire          sha256 08f13a85f04c351c4c7733157ac7fb77ca1ce11c2087ca08fa95890695578272
+                              (seedless payload)  prompt 9,350 = scaffold 582 + data 8,768
+G2  brain continuity    PASS  pid=2819 since Wed 2026-09-02 14:04:15 CDT
+G3  served model        PASS  qwen38-27b  n_params=27,320,697,856  n_ctx=40,960
+G4  write isolation     PASS  no lived import; every write under scratch
+G5  D ≡ A input         PASS  both 43d2abad8f2da15c…
+                              arm sizes A=40 B=27 C=27 D=40
+```
+
+**The wire is `08f13a85…`.** Per the owner's ruling this is a **code-faithful
+reconstruction of the #141 historical dream mechanism**, not a byte-exact full-prompt
+replay: #141 recorded no whole-wire hash, so no artifact can prove it received these
+exact bytes. What is established is that the data block is byte-exact to the historical
+hash, the scaffold is verbatim from the code state that existed at the time, the brain is
+the same resident process, and the complete request was frozen before any outcome existed.
+
+## Arm C required the pre-registered swap, and could not be char-matched
+
+Original positional C removed 3,252 chars against B's 1,777 — an 83% delta, over the 25%
+tolerance, so the pre-registered swap rule fired. Bands were formalised at pre-flight as
+the natural midpoint (`head < 20`, `tail ≥ 20`), preserving the 4-head / 9-tail split,
+and the minimising subset was chosen exhaustively:
+
+```
+C = {5, 8, 13, 14, 20, 21, 22, 23, 24, 25, 26, 28, 29}    2,943 chars
+```
+
+**The minimum achievable delta is 65.6%. C cannot be char-matched to B**, and the reason
+is itself a finding:
+
+```
+introspection members  avg ~137 chars   (13 members, 1,777 total)
+everything else        avg ~271 chars   (27 members; 17 of 27 hit the 300-char cap)
+```
+
+Maez's self-authored records are **systematically shorter** than owner-authored ones.
+No subset of 13 non-introspection members can match their bulk.
+
+**The residual runs in the conservative direction.** C removes 66% *more* text than B.
+If the bulkier perturbation fails to move the output while the lighter, targeted one
+does, that strengthens the causal reading rather than weakening it. Recorded as a stated
+imbalance, not repaired away — repairing it would have meant abandoning either the count
+match or the position match, both of which were pre-registered.
+
+## One interrupted first launch, no data used
+
+The harness was first launched in the foreground and killed by a 2-minute shell timeout
+mid-run. **No output was read and no generation was inspected**; the run was restarted
+from round 1 with the file overwritten. Recorded because a discarded run is only
+legitimate if it was discarded blind, and this one was.
