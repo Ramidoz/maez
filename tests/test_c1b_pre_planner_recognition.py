@@ -156,3 +156,64 @@ def test_the_seam_uses_the_canonical_inbound_identity_not_a_lookalike():
     assert "trace_id" not in kw["percept_trace_id"], "turn.trace_id does not exist"
     assert "sha256" not in kw["percept_trace_id"], "identity must not be a text-hash lookup"
 
+class SinkIsAnAuthorityBoundary:
+    """A witness sink is an authority boundary.
+
+    2026-09-03 incident: the organ resolved sink_path=None to the live
+    evidence file, so ordinary test runs of handle_message wrote 30 fixture
+    receipts into logs/pre_planner_recognition.jsonl beside 5 natural ones.
+
+        A code path must not acquire authority to write into the live
+        evidence sink merely because the caller omitted an argument.
+
+    The fix is NOT to detect pytest inside production machinery — that is
+    another hidden context-sensitive behaviour, and the next harness that
+    is not pytest contaminates the sink again. The destination is an
+    explicit dependency of the caller.
+    """
+
+
+def test_omitting_the_sink_is_a_loud_error_not_a_live_write():
+    with pytest.raises(TypeError):
+        nominate_at_percept(                      # noqa: PIE790 - sink omitted on purpose
+            percept_text="x", percept_trace_id="t",
+            cutoff="2026-03-01T00:00:00+00:00", candidates=[], enabled=True,
+        )
+
+
+def test_the_organ_cannot_name_the_production_destination():
+    """The recognition organ must not know where the live evidence lives."""
+    src = (ROOT / "core/learning/pre_planner_recognition.py").read_text()
+    assert "pre_planner_recognition.jsonl" not in src
+    assert "logs_dir" not in src
+
+
+def test_importing_production_code_grants_no_write_authority():
+    """Only the running daemon may hold the live sink; an import may not."""
+    from core.learning.pre_planner_recognition import live_sink
+
+    assert live_sink() is None
+
+
+def test_only_the_composition_root_names_the_live_sink():
+    """Exactly one non-test file may name the live witness file."""
+    named = []
+    for path in list(ROOT.glob("core/**/*.py")) + list(ROOT.glob("daemon/**/*.py")):
+        if "pre_planner_recognition.jsonl" in path.read_text():
+            named.append(path.relative_to(ROOT).as_posix())
+    assert named == ["daemon/maez_daemon.py"], named
+
+
+def test_a_none_sink_writes_nothing_and_says_so(tmp_path):
+    r = nominate_at_percept(percept_text="x", percept_trace_id="t",
+                            cutoff="2026-03-01T00:00:00+00:00", candidates=[],
+                            enabled=True, sink_path=None)
+    assert r is not None and r["receipt_written"] is False
+
+
+def test_an_explicit_sink_writes_exactly_one_line(tmp_path):
+    sink = tmp_path / "r.jsonl"
+    r = _call(sink_path=sink)
+    assert r["receipt_written"] is True
+    assert len([l for l in sink.read_text().splitlines() if l.strip()]) == 1
+

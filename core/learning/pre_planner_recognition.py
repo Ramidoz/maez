@@ -38,7 +38,24 @@ from pathlib import Path
 logger = logging.getLogger("maez")
 
 PRE_PLANNER_FLAG = "MAEZ_C1B_PRE_PLANNER_RECOGNITION"
-_SINK_NAME = "pre_planner_recognition.jsonl"
+
+# The live witness destination is INJECTED by the real daemon at startup and
+# is None everywhere else. Importing this module — or the daemon — grants no
+# write authority over the evidence sink; only actually starting the daemon
+# does. That is why this is not a computed default and not a pytest check:
+# a harness that merely imports production code must not be able to write
+# natural-looking receipts beside natural ones.
+_LIVE_SINK = None
+
+
+def set_live_sink(path) -> None:
+    """Called once by the daemon's own startup. Never by a library import."""
+    global _LIVE_SINK
+    _LIVE_SINK = path
+
+
+def live_sink():
+    return _LIVE_SINK
 _TOK = re.compile(r"[A-Za-z]{5,}")
 _STOP = frozenset("""about above after again against because before being below between
 both could during each further having their there these those through under until where
@@ -56,21 +73,21 @@ def _toks(text: str) -> set:
     return {t.lower() for t in _TOK.findall(text or "") if t.lower() not in _STOP}
 
 
-def _sink(sink_path=None) -> Path:
-    if sink_path is not None:
-        return Path(sink_path)
-    from core.infra import paths as _paths
-    return Path(_paths.logs_dir()) / _SINK_NAME
-
-
 def enabled_by_env() -> bool:
     return os.environ.get(PRE_PLANNER_FLAG, "").strip() in {"1", "true", "TRUE", "yes"}
 
 
 def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
-                        candidates, enabled: bool, recognizer: str = "R-lex",
-                        top_k: int = 5, revised_ids=None, sink_path=None):
+                        candidates, enabled: bool, sink_path, recognizer: str = "R-lex",
+                        top_k: int = 5, revised_ids=None):
     """Shadow recognition at the pre-planner seam. Returns a receipt or None.
+
+    ``sink_path`` is a REQUIRED dependency, not a convenience default. A
+    witness sink is an authority boundary: omitting it used to resolve to
+    the live evidence file, so ordinary test runs of the inbound path wrote
+    fixture receipts beside natural ones. A code path must not acquire
+    authority to write into the live evidence sink by leaving out an
+    argument. ``None`` means write nowhere, and the receipt says so.
 
     Never raises into the turn: every failure becomes an honest coverage
     state on the receipt instead of an exception.
@@ -86,6 +103,7 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         "candidate_count": 0,
         "nominations": [],
         "coverage": "failed",
+        "receipt_written": False,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -96,7 +114,7 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         # the offending rows would let a broken boundary look like a clean run.
         if any((c.ts or "") >= (cutoff or "") for c in cands):
             receipt["coverage"] = "refused_leakage"
-            _write(receipt, sink_path)
+            receipt["receipt_written"] = _write(receipt, sink_path)
             return receipt
         revised = set(revised_ids or ())
         cue = _toks(percept_text)
@@ -120,15 +138,20 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
     except Exception:
         logger.debug("pre-planner recognition skipped", exc_info=True)
         receipt["coverage"] = "failed"
-    _write(receipt, sink_path)
+    receipt["receipt_written"] = _write(receipt, sink_path)
     return receipt
 
 
-def _write(receipt: dict, sink_path=None) -> None:
+def _write(receipt: dict, sink_path) -> bool:
+    """Write only where the caller explicitly said. None means nowhere."""
+    if sink_path is None:
+        return False
     try:
-        p = _sink(sink_path)
+        p = Path(sink_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as h:
             h.write(json.dumps(receipt, sort_keys=True) + "\n")
+        return True
     except Exception:  # pragma: no cover - a receipt must never break a turn
         logger.debug("pre-planner receipt unwritable", exc_info=True)
+        return False

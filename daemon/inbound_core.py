@@ -1111,6 +1111,7 @@ async def run_inbound_turn(
                     from core.learning.pre_planner_recognition import (
                         PerceptCandidate,
                         enabled_by_env,
+                        live_sink,
                         nominate_at_percept,
                     )
                     from core.learning.recovery_aperture import (
@@ -1139,6 +1140,11 @@ async def run_inbound_turn(
                                 for _r in (_c1b_rows or [])
                             ],
                             enabled=True,
+                            # Whatever the running daemon injected at
+                            # startup, and None in every other process. The
+                            # seam names no destination, so importing it
+                            # confers no authority over the evidence.
+                            sink_path=live_sink(),
                         )
                 except Exception:
                     logger.debug("pre-planner recognition skipped", exc_info=True)

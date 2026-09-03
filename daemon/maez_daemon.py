@@ -14644,7 +14644,25 @@ def daemonize():
     sys.stderr = open(os.devnull, "w")
 
 
+def _arm_live_witness_sinks() -> None:
+    """Grant the live evidence sink to THIS process, which is the daemon.
+
+    2026-09-03 incident: the C1-b organ resolved an omitted sink to the live
+    witness file, so ordinary test runs wrote fixture receipts beside
+    natural ones. A witness sink is an authority boundary; its destination
+    must be explicit, not a convenient default. Only starting the daemon
+    grants it — importing production code does not.
+    """
+    from pathlib import Path as _P
+
+    from core.infra import paths as _paths
+    from core.learning.pre_planner_recognition import set_live_sink
+
+    set_live_sink(_P(_paths.logs_dir()) / "pre_planner_recognition.jsonl")
+
+
 def main():
+    _arm_live_witness_sinks()
     if _CREDENTIAL_BOOTSTRAP_ERROR is not None:
         raise SystemExit(f"credential bootstrap failed: {_CREDENTIAL_BOOTSTRAP_ERROR}")
     try:
