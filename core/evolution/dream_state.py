@@ -618,6 +618,7 @@ class DreamState:
                 rendered_input=joined,
                 output_proposal=insight,
                 window_requested=DREAM_MEMORY_WINDOW,
+                model_served=str(getattr(response, "model_served", "") or ""),
             ))
         except Exception:  # a receipt must never break a dream cycle
             logger.debug("dream input ancestry skipped", exc_info=True)

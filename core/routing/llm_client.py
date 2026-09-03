@@ -198,6 +198,13 @@ class _LlmResponse:
     finish_reason: Optional[str] = None
     backend: Optional[str] = None
     thinking_suppressed: Optional[bool] = None
+    # 2026-09-03. What the RESPONDING SERVER says it is, taken from the
+    # response itself — not the model name we asked for. Requesting a
+    # stale alias returns the served model here, so this is the only
+    # honest answer to "which brain produced this". None when the
+    # backend does not say; consumers must render that as unknown and
+    # must never substitute the configured label.
+    model_served: Optional[str] = None
     # 2026-09-02 cognitive ancestry. Identity of the gateway-governed
     # inference pass that produced this response, "" when ancestry is
     # off or the call bypassed the gateway. Lets the producer that
@@ -644,6 +651,7 @@ def _chat_openai_compat(
         finish_reason=finish_reason,
         backend=backend_label,
         thinking_suppressed=_thinking_suppressed(think=think, options=options),
+        model_served=(str(getattr(completion, "model", "") or "") or None),
     )
 
 

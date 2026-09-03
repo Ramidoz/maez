@@ -76,6 +76,8 @@ class InputMember:
 class DreamInputAncestry:
     proposal_id: str
     generation_time: str
+    # The CONFIGURED label. Kept because it records what the config
+    # believed; it is not evidence of which model answered.
     brain_identity: str
     input_member_count: int
     members: tuple = ()
@@ -88,6 +90,12 @@ class DreamInputAncestry:
     # Declared coverage: how many of the window's memories are described
     # above. Equal counts mean the ancestry is complete for this dream.
     window_requested: int = 0
+    # 2026-09-03. What the responding server said it was. Empty means
+    # unknown — never backfilled from brain_identity. Dreams #136-#143
+    # recorded brain_identity=qwen36-27b while a continuously resident
+    # Qwen3.8 server actually answered; those records stay as written
+    # and this field is why later ones cannot repeat the error.
+    model_served: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -107,6 +115,7 @@ def build(
     output_proposal: str,
     window_requested: int = 0,
     rendered_chars_per_doc: int = 300,
+    model_served: str = "",
 ) -> DreamInputAncestry:
     docs = list(documents or [])
     id_list = list(ids or [])
@@ -136,6 +145,7 @@ def build(
         output_proposal_sha256=sha256_hex(output_proposal),
         output_proposal_chars=len(output_proposal or ""),
         window_requested=int(window_requested or 0),
+        model_served=str(model_served or ""),
     )
 
 
@@ -156,11 +166,12 @@ def record(ancestry: DreamInputAncestry) -> bool:
             handle.write(json.dumps(ancestry.to_dict(), sort_keys=True) + "\n")
         logger.info(
             "dream_input_ancestry proposal_id=%s members=%d requested=%d "
-            "rendered_input_sha256=%s rendered_chars=%d output_sha256=%s brain=%s",
+            "rendered_input_sha256=%s rendered_chars=%d output_sha256=%s "
+            "brain_configured=%s model_served=%s",
             ancestry.proposal_id, ancestry.input_member_count,
             ancestry.window_requested, ancestry.rendered_input_sha256[:16],
             ancestry.rendered_input_chars, ancestry.output_proposal_sha256[:16],
-            ancestry.brain_identity,
+            ancestry.brain_identity, ancestry.model_served or "unknown",
         )
         return True
     except Exception:  # pragma: no cover - must never break a dream cycle
