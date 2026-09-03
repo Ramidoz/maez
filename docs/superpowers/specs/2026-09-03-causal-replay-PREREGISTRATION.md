@@ -254,3 +254,153 @@ Maez's live cognition on a single slot.
 **Status: PRE-REGISTERED, NOT RUN.** No arm executes until the owner returns this
 document approved. The result stays genuinely prospective only if the design is fixed
 before the first output exists, which is the condition this file records.
+
+---
+
+# AMENDMENT 1 — owner ruling, 2026-09-03. Still not run.
+
+Appended before any arm executed and before any generation existed. The original
+sections above stand as written; this amendment corrects two of them and answers one
+verification question. Nothing below was informed by an output, because there are none.
+
+## A. G1 was **not** whole-model-visible-input identity. Corrected.
+
+The owner asked me to confirm it. It did not hold, and the check found why.
+
+`core/evolution/dream_state.py` passes **`rendered_input=joined`** to the ancestry
+builder. `joined` is the records block only:
+
+```
+8,649  summed member rendered_chars
+  119  separators — 40 members × "- " and newline
+─────
+8,768  = rendered_input_chars, exactly
+```
+
+So `43d2abad…` pins **the data and nothing else**. It does not cover the prompt
+scaffold, the message structure, or the wire payload. A replay that matched only this
+hash could have used any framing at all and still passed the gate.
+
+**Recorded as a finding on the ancestry organ itself:** a dream's model-visible input is
+not hashed anywhere. The pass-level organ already solves this — `_start_llamacpp_stream`
+computes `wire_input_sha256`, *"the exact bytes the server was handed"* — but dreams go
+through the OpenAI-compatible path, which computes no such hash. **Logged to the
+backlog. Not built now** — the owner authorised two narrow amendments and no further
+architecture work.
+
+**G1 is replaced by a three-part identity, all three required:**
+
+- **G1a — data.** The reconstructed records block hashes to
+  `43d2abad8f2da15cbb9a295309dc6d59e19341054c1455a8c29280bc5523d747` exactly. If the
+  member documents cannot be recovered, no arm runs and the reconstruction gap is the
+  finding.
+- **G1b — framing.** The scaffold is taken verbatim from
+  `d526914:core/evolution/dream_state.py`, including the historical line *"Review these
+  recent observations you've had about his work, his system, his patterns:"* and the
+  historical `joined = "\n".join(f"- {d[:300]}" for d in docs)`. Verified: `d526914` is
+  the last commit before 2026-09-03T11:01:59Z, and the only later commits touching that
+  file are `d221126` and `ab76fd0`, both after the dream.
+- **G1c — wire.** The payload is reconstructed to the production shape
+  `{"model", "messages": [one user message], "temperature": 0.7, "max_tokens": 200,
+  "chat_template_kwargs": {"enable_thinking": false}}`, and **the sha256 of the complete
+  wire body is computed at pre-flight and appended to this document before the first
+  generation.** One hash then pins the entire model-visible input.
+
+That final append happens while zero outputs exist, so it is prospective in the sense
+that matters.
+
+## B. Arm D's calibration is now mechanical. Seeds are supported — probed, not assumed.
+
+The endpoint honours `seed`. Probed on the live server before writing this:
+
+```
+same seed 4242, twice   65f5a5a696ae05b8   65f5a5a696ae05b8   identical
+different seed 99       3c36bc5492859779                      differs
+no seed, twice          e500daafa64588f3   12489115655e19cc   differs
+```
+
+Speculative decoding (`--spec-type draft-mtp`) does not break it. The production path
+sends **no** seed — `core/routing/llm_client.py` has no such field — so this is a
+replay-harness addition, and the prompt bytes are unaffected by it.
+
+**Twenty seeds, derived from the frozen case so they cannot be shopped:**
+`seed_i = int(sha256(f"{rendered_input_sha256}:{i}")[:8], 16)`, for i = 1..20.
+
+```
+4136341566   787285972  1348898523  1778622855  2941765790
+ 665147294   316786853  3217099452  2258621732  2385857567
+ 703669936  1641836016  1329085287  3987484983  1262544775
+1900378643  2181267928  3560511737  3140480315  4122702977
+```
+
+**Round *i* uses seed *i* for all four arms:** `seed_i → A B C D`. A and D then share
+both input bytes and sampling seed; B and C become paired interventions under common
+random numbers.
+
+### The A/D criterion, stated numerically
+
+> **Primary: `A_i` must equal `D_i` byte-for-byte in 20 of 20 rounds.**
+
+The probe used a short prompt and 40 tokens; the experiment uses a ~2.5k-token prompt
+and 200 tokens. This gate therefore **tests** determinism on the real workload rather
+than assuming the probe generalises.
+
+If fewer than 20/20 match, the paired-determinism assumption has failed. The mismatch
+count is reported, the paired analysis is abandoned, and the fallback applies:
+
+> **Fallback: A vs D on the primary measure must satisfy Fisher exact two-sided
+> `p > 0.05` **and** `|rate_A − rate_D| ≤ 0.15`.** If that also fails, no arm is
+> interpreted.
+
+### Consequence: the analysis is paired
+
+With common random numbers, the primary test becomes **McNemar's exact test** on the 20
+paired binary outcomes `(A_i, B_i)`, and separately `(A_i, C_i)`; α = 0.05, two-sided.
+This is more powerful than the unpaired Fisher test in §7, which becomes the fallback if
+pairing fails. **Every other rule in §7 is unchanged** — the outcome table, the bounded
+claim, and the INCONCLUSIVE rule on primary/secondary disagreement all still govern.
+
+## C. The secondary measure's embedder, frozen
+
+From `memory/embedding_contract.json`, hash-pinned:
+
+```
+provider     chromadb.default            function   ONNXMiniLM_L6_V2
+model        all-MiniLM-L6-v2            dimension  384
+metric       cosine                      truncation 256 tokens
+onnx_tar_gz_sha256  913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3
+model_onnx_sha256   4f148ba8ae9c2c7fbee4af2b132db8d06c6a6545b47fc83bbb98c3d22b8393e6
+```
+
+The known embedder-truncation backlog item does **not** bite here: generations are
+capped at `max_tokens=200`, inside the 256-token window, so no output is truncated
+before embedding. Checked, not assumed.
+
+## D. The provenance seam is closed; replay anatomy is untouched
+
+`210240e` extends the existing `model_served` concept — already defined in
+`core/cognition/cognitive_ancestry.py` and already populated on the llama.cpp streaming
+path — to the OpenAI-compatible path the dream cycle uses. The dream record now carries
+`model_served` **beside** `brain_identity`, not in place of it. Empty means unknown and
+is never backfilled.
+
+**Records #136–#143 are not rewritten.** History stays append-only, and the frozen
+replay case is untouched: process continuity (MainPID 2819, unrestarted since
+2026-09-02 14:04:15 CDT, covering #141 at 06:01 CDT) is independent evidence that the
+same Qwen3.8 server generated the frozen dream and will perform the replay.
+
+Activated by restarting `maez.service` only — **`llama-server` was deliberately not
+restarted**, so G2's MainPID 2819 still holds. Verified after activation.
+
+## E. The bounded claim, restated because the renderer discovery sharpens it
+
+If B beats both controls, the result is about **the historical dream mechanism that
+actually existed during the amplification episode** — not "Maez's dream system"
+generally. The current provenance-aware renderer gets **neither credit nor blame** from
+this experiment.
+
+---
+
+**Status: PRE-REGISTERED AND AMENDED. NOT RUN.** Awaiting the owner's approval to
+execute, at which point pre-flight runs G1a–G1c, G2–G5, appends the whole-wire-input
+hash, and only then begins round 1.
