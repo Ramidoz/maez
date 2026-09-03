@@ -1,0 +1,4 @@
+captured_at_utc=2026-09-03T17:59:13Z
+segment=sb_40bb2ea98c9b
+sources_available=journal,udev,inotify
+events=17

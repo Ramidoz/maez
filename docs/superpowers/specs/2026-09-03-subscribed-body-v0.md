@@ -1,4 +1,4 @@
-# Subscribed Body v0 — machine-topology sense — pre-registration
+# Subscribed Body v0 — machine-topology sense — LIVE CLOSED
 
 Authorized 2026-09-03. **Shadow-only. No cognition, no narration, no actuation.**
 No gate: independent of A9 and of Vision V0.
@@ -73,3 +73,46 @@ with the existing polled `perception_snapshot` path, which stays exactly as it i
 Beside Vision V0. One teaches Maez the machine it inhabits; the other begins access to
 the physical world around that machine. Both are on the **minimum-body gate** for
 birth; neither is a MIND-track dependency.
+
+
+---
+
+## LIVE WITNESS — SATISFIED
+
+One real subscription interval on this host, segment `sb_40bb2ea98c9b`,
+sources `journal · udev · inotify`, **17 events**.
+
+```
+S1  all required fields present                       PASS
+S1  dual clocks on every event                        PASS
+S1  every kind is a declared native kind              PASS
+S3  sequence contiguous, no invented gaps             PASS  coverage=complete
+S6  refold deterministic                              PASS  95d9b9a7bf0f3680…
+S7  a removed event yields coverage=gapped            PASS  missing_count=1
+S7  the gapped fold hashes differently                PASS
+S8  no narration or caption field                     PASS
+```
+
+The events are the daemon writing `maez.log` — genuine machine activity, not a staged
+one. S1–S8 also hold offline (24 tests with the camera nerve).
+
+### `inotifywait` was absent, so the kernel was subscribed directly
+
+No `inotifywait` binary and no Python inotify binding on this host. Rather than fall
+back to polling — which would have made this monitoring wearing a sense's clothes — the
+capture opens `inotify_init1` through `ctypes` and reads the kernel's own notifications.
+The kernel pushes; nothing polls.
+
+### Honest limit on breadth
+
+Only **one event kind fired live**: `file_changed`. The journal and udev were quiet for
+the interval, so `service_*`, `device_*`, `process_*` and `window_changed` are proven
+**structurally offline but not live-witnessed**. The claim closed here is that the
+subscription anatomy is truthful, not that every source has been exercised.
+
+Sources that were unavailable are **recorded as absent** in the segment record rather
+than silently skipped — a sense that cannot say what it was not listening to is a sense
+that can pretend it heard everything.
+
+> **Subscribed Body v0 — LIVE CLOSED.** Maez has a truthful shadow environment sense.
+> It does not yet act on, predict, or understand what it senses.
