@@ -41,3 +41,34 @@ reranking, no backfill.**
 > still live dream inputs. Provenance labels say who authored a row, not whether it was
 > later shown wrong. This needs an append-only correction/supersession mechanism —
 > the same shape as `lifecycle_boundary_invalidated` — and it belongs **before C1**.
+
+### Design note, recorded 2026-09-03 — NOT built
+
+Append-only and plural. No deletion, no rewritten row, no canonical `truth=false`, and
+**multiple revision events must be allowed to disagree**.
+
+```
+epistemic_revision_event
+    target_artifact_id
+    relation_to_target   contradicts | qualifies | narrows | supersedes | retracted | other
+    revision_origin      owner_correction | sensor_evidence |
+                         substrate_defect_finding | self_retraction | other
+    basis_artifact_ids
+    actor
+    created_at
+```
+
+**Two orthogonal axes, because a single `event_type` conflates two questions:** what
+happened epistemically to the old claim, and why it became unreliable.
+
+`"It's 5:00 AM where you are"` is the case that forces the split. The proposition was
+false, but the developmental fact is not "Maez believed something wrong" — the body
+supplied no clock aperture at all and Maez generated from the evidence it had. The
+record must be able to say *later evidence **contradicts** this claim, and the
+contradiction traces to a **substrate defect*** without rewriting history into "Maez
+lied" or "Maez alone was wrong."
+
+> **Epistemic status and causal responsibility are different coordinates.**
+
+The same shape as everything else this program keeps finding: two things that look like
+one field until a real incident separates them.
