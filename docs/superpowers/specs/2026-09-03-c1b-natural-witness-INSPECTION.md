@@ -97,3 +97,46 @@ Whether that satisfies Attempt 2 is the owner's ruling.
 
 Maez's Astra claims and the quality of the C1 nominations. Both are separate questions
 from what this exchange structurally witnessed.
+
+---
+
+## C1-b witness-sink contamination — REMEDIATED / LIVE VERIFIED
+
+`e9c5295` + arming visibility. **42 fixture receipts had entered the live sink beside 5
+natural ones**, because the organ resolved an omitted `sink_path` to the live evidence
+file and ordinary test runs exercise the real inbound path.
+
+**The first fix was convincing and wrong.** Requiring `sink_path` and having
+`inbound_core` name the file still let the selection add 10 rows: importing
+`daemon.maez_daemon` runs `load_ordinary_config_for_process()` at import, arming the flag
+inside the test process, and the composition root itself runs during integration tests.
+The row count settled what the architecture argument could not.
+
+```
+module import   →  no witness authority
+daemon main()   →  _arm_live_witness_sinks()  →  explicit live sink  →  runtime may write
+```
+
+> **Importing production code grants no authority to write evidence. Starting the actual
+> Maez runtime explicitly grants that authority.**
+
+Verified by measurement, not design review: the exact contaminating selection now leaves
+the sink at **47 → 47**, its 23 failures identical and pre-existing. Arming is observable
+(`live witness sink armed: c1b_pre_planner → …`), confirmed on a real restart — because a
+witness that silently fails to arm produces **missing evidence while appearing healthy**.
+
+`logs/witness_quarantine.jsonl` classifies all 47 receipts by the sha256 of their exact
+JSONL line, plus an appended amendment recording that hash-only classification misreads
+**in both directions** and must never become a general proof of runtime origin. Nothing
+deleted, nothing rewritten, no field retrofitted.
+
+## Standing
+
+| | |
+|---|---|
+| **C1-a** | explicit recognition floor demonstrated |
+| **C1-b** | anatomy repaired, armed, sink integrity restored — **live closure awaits one natural post-repair owner turn** |
+| **Support-gate Attempt 2** | instrumentation repaired — **awaits one natural post-repair intervention** |
+| the five natural receipts | historical evidence; **cannot be upgraded retroactively** |
+
+No cue will be manufactured for either.
