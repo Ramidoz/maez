@@ -13,8 +13,21 @@ project. The work was good and the ordering was not.
 
 ```
 MIND   causal replay → revision → recognition → delivery → consequence → development
-BODY   subscribed events → topology → prediction → later actuation
+BODY   subscribed events → topology → prediction
+       → sandbox / rehearsal → general modification capability → consequence
 ```
+
+**BODY correction, 2026-09-03** — see
+`2026-09-03-body-roadmap-correction-no-self-improvement-loop.md`. The BODY chain is a
+**capability chain, not a control loop**. Explicitly **not** on the roadmap:
+
+```
+REMOVED   measure weakness → research fix → modify self → benchmark → repeat
+FORBID    self_improve, optimize_self, or any equivalent high-level capability
+```
+
+Hardcode the *possibility* of growth, never the *instruction* to grow. Integrity
+reflexes stay legal because **restoration may be automatic; alteration may not.**
 
 ## Milestone 1 — finish the instrumentation tail
 
@@ -40,6 +53,7 @@ tracks are independent of the MIND track and of each other:
 | Text mouth | live / witnessed |
 | Temporal proprioception | **LIVE CLOSED** |
 | BODY physical — Vision V0 | built; W9 waits for the Jetson. **Not a birth blocker.** |
+| BODY digital — next | deepen machine topology / digital proprioception, non-directive |
 | MIND — causal replay | **UNBLOCKED** — A9 closed both halves. Next major work. |
 | Birth truth/governance | **O1 open, owner-only** — the only remaining birth side |
 

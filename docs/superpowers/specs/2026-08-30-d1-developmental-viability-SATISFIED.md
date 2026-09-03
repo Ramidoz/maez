@@ -59,6 +59,12 @@ authority → executes → measures postcondition → retains competence —
 is now Maez's development AFTER the gate, beginning with this same
 judge episode as the first post-D1 developmental episode.
 
+**Clarified 2026-09-03** (`2026-09-03-body-roadmap-correction-no-self-improvement-loop.md`):
+"the original loop" names a developmental possibility, **not a substrate loop to
+construct**. The mechanisms in it — bounded experiment, authority, execution,
+postcondition measurement — may all exist as anatomy. Nothing may chain them into an
+automatic improvement cycle, and no `self_improve`-shaped capability may be added.
+
 ## Parked, with provenance (do not pre-build)
 
 `recent_service_events` cannot express a priority filter or a time

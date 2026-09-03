@@ -16,7 +16,7 @@ awaiting birth) · **EMBRYONIC** (partial, shape present) · **ABSENT**.
 | **Hands / motor** | LIVE, rail-gated | `core/actions/{action_engine,action_identity,command_decomposer,destructive_snapshot,shell_failure_detector,tool_loop}.py`, `core/decision/decision_pipeline.py` (S7 escalation), `core/safety/synthesis_role.py` (speaking stage has no action authority) | **typed** file/process/app/network operations — actuation is still shell-shaped with rails around it |
 | **Attention** | LIVE (idle) | `core/cognition/salience_broker.py`, doorman (`doorman_verdict … skip_nothing_salient`), `perception_signature_gate` | event-driven interrupts; attention is cycle-polled, not subscribed |
 | **Homeostasis** | EMBRYONIC / DORMANT | `core/health/metacognitive_watchdog.py`, `threshold_alerts`, `disk_check`; metabolic constitution in `core/cockpit/{state,flags,memory_room}.py` (A12, dormant until birth per project memory) | workload movement, pressure-driven activity reduction |
-| **Immune** | LIVE | `core/safety/*` (injection_patterns, output_command_guard, self_claim_audit, premise_audit, canaries, owner_trust, clinical_boundary), `core/cognition/grounding_shadow.py` (support gate), `core/cognition/delivered_origin.py` (authorship typing), trust tiers / provenance on memory rows | rollback/self-repair as an organ; anomaly detection beyond pattern lists |
+| **Immune** | LIVE | `core/safety/*` (injection_patterns, output_command_guard, self_claim_audit, premise_audit, canaries, owner_trust, clinical_boundary), `core/cognition/grounding_shadow.py` (support gate), `core/cognition/delivered_origin.py` (authorship typing), trust tiers / provenance on memory rows | rollback as an integrity reflex; anomaly detection beyond pattern lists — **2026-09-03: "self-repair as an organ" struck from this gap; see the roadmap correction** |
 | **Skill acquisition** | EMBRYONIC | `scripts/capability_{plan_next,orchestrate,mark_completed,queue_list}.py`, learned routing prior `core/routing/observation/priors.py` (Slice 1 merged, dormant) | discover→inspect contract→sandbox→acquire as a runtime loop |
 | **Simulation** | EMBRYONIC | `core/actions/destructive_snapshot.py` (snapshot before destructive action) | rehearsal of actions in a sandbox before the real body moves |
 | **Cognitive proprioception** | EMBRYONIC, **seam-by-seam** | `evidence_ancestry.py` (recall→delivery), `prompt_delivery_receipt.py` (selection→prompt, both frames), `speech_transition.py` (chosen→delivered→remembered), `dream_input_ancestry.py`, `self_nomination.py` receipts, `recovery_aperture.py`, `support_gate_intervention` spans, `runtime_presence.py` | **a pass-level node.** No `pass_id`, no parent links, no input/output artifact hash per inference. `core/routing/brain_gateway.py` already emits `brain_gateway_event` for *every* brain call — purpose, priority, wait, preemption — i.e. the chokepoint exists and records **scheduling, not lineage** |
@@ -101,3 +101,24 @@ Runtime-presence witness pending on a natural boundary (not manufactured).
 Stage 2 paused; Epoch 2 from zero. Support-gate Attempt 2 armed. C0 on,
 non-cognitive, ungraded. Formation off. C1 undesigned. Judge latency queued.
 Dream lineage stopped.
+
+
+---
+
+## 2026-09-03 — one gap in this census is not a build item
+
+Owner ruling `2026-09-03-body-roadmap-correction-no-self-improvement-loop.md`. Under the
+embryo doctrine this census's *what does not exist* column reads as a pre-birth build
+list, so one entry is corrected rather than left to be built by inheritance.
+
+The Immune row listed **"rollback/self-repair as an organ."** Those are two different
+things:
+
+- **Rollback** is a legal integrity reflex — restoring a state the organism was already
+  in. It stays on the list.
+- **Self-repair as an organ** is not. An organ that repairs Maez whenever a condition
+  fires encodes a developmental objective the substrate has no business holding.
+
+> **Restoration may be automatic. Alteration may not.**
+
+Nothing else in the census changes; it remains the read-only anatomy record it was.
