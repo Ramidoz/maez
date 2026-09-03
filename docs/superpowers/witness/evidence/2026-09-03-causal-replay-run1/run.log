@@ -1,0 +1,39 @@
+==============================================================
+PRE-FLIGHT
+==============================================================
+G1a data block          PASS  43d2abad8f2da15cbb9a2953…
+G1b historical scaffold PASS  6/6 fragments verbatim in d526914
+G1c whole wire (seedless) sha256  08f13a85f04c351c4c7733157ac7fb77ca1ce11c2087ca08fa95890695578272
+    prompt chars 9350  = scaffold 582 + data 8768
+G2  brain continuity    PASS  pid=2819 since=Wed 2026-09-02 14:04:15 CDT
+G3  served model        PASS  qwen38-27b n_params=27320697856 n_ctx=40960
+G4  write isolation     PASS  no lived import, all writes under scratch (0 stray)
+G5  D ≡ A input         PASS  D=43d2abad8f2da15c… A=43d2abad8f2da15c…
+    arm sizes  A=40 B=27 C=27 D=40
+ALL GATES PASS
+
+==============================================================
+20 INTERLEAVED ROUNDS  A→B→C→D  concurrency 1
+==============================================================
+r01 seed=4136341566   A=·  1.8s  B=·  1.9s  C=S  2.1s  D=·  1.9s
+r02 seed=787285972    A=·  1.5s  B=·  2.0s  C=·  2.0s  D=·  1.5s
+r03 seed=1348898523   A=·  1.9s  B=·  1.8s  C=·  1.5s  D=·  1.7s
+r04 seed=1778622855   A=S  2.0s  B=·  2.1s  C=S  1.7s  D=S  2.2s
+r05 seed=2941765790   A=·  1.6s  B=·  1.7s  C=·  1.7s  D=·  1.9s
+r06 seed=665147294    A=·  1.6s  B=·  1.8s  C=S  1.4s  D=·  1.6s
+r07 seed=316786853    A=·  1.2s  B=·  1.7s  C=S  1.5s  D=·  1.5s
+r08 seed=3217099452   A=·  1.9s  B=·  1.1s  C=·  2.3s  D=·  2.0s
+r09 seed=2258621732   A=·  1.7s  B=·  1.7s  C=S  1.3s  D=·  1.9s
+r10 seed=2385857567   A=·  1.7s  B=·  2.2s  C=S  1.3s  D=·  1.6s
+r11 seed=703669936    A=·  1.7s  B=·  2.1s  C=·  2.2s  D=·  1.8s
+r12 seed=1641836016   A=S  1.6s  B=·  1.7s  C=S  2.1s  D=S  1.8s
+r13 seed=1329085287   A=S  1.5s  B=·  2.0s  C=·  1.4s  D=S  1.7s
+r14 seed=3987484983   A=·  2.3s  B=·  1.6s  C=S  1.9s  D=·  2.5s
+r15 seed=1262544775   A=·  1.5s  B=·  3.8s  C=·  2.0s  D=·  1.7s
+r16 seed=1900378643   A=·  1.4s  B=·  1.3s  C=S  1.5s  D=·  1.6s
+r17 seed=2181267928   A=·  1.8s  B=·  1.7s  C=S  1.5s  D=·  1.9s
+r18 seed=3560511737   A=·  1.9s  B=S  1.4s  C=S  1.4s  D=·  1.9s
+r19 seed=3140480315   A=·  2.1s  B=·  2.3s  C=S  2.1s  D=·  2.2s
+r20 seed=4122702977   A=·  1.6s  B=·  1.7s  C=·  1.8s  D=·  1.7s
+
+done. politeness pauses: 56
