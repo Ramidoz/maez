@@ -105,3 +105,23 @@ out none of them and confirmed none of them.
 **Not claimed, in any form:** that Maez believed, learned from, or credited these
 records; that provenance never matters; that the current repaired renderer behaves this
 way.
+
+---
+
+## CLOSED 2026-09-03 — owner ruling
+
+No rerun, no resize, no further cue. Milestone 2 closes as
+**LIVE / EXPERIMENTALLY CLOSED**, mechanism attribution unresolved and **not required
+for closure**.
+
+> **Run 2 proved that history can matter. Run 3 declined to tell us why. The project now
+> moves from influence toward development.**
+
+Had only the baseline comparison been examined — owner cue vs A at p = 0.0063 — the
+write-up would plausibly have read *"Maez/Qwen treats owner-attributed information
+differently."* The comparison that actually answers that question, owner vs guest, gives
++3.67pp with a CI from −4.19 to +11.52 and p = 0.41. The secondary moves in the opposite
+ordering, so no metric can be selected to rescue the story either.
+
+**No Run 4.** Further archaeology on this incident is out of scope; the next work is
+revision ancestry → C1 → delivery → consequence → re-encounter.

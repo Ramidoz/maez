@@ -62,7 +62,7 @@ tracks are independent of the MIND track and of each other:
 | Temporal proprioception | **LIVE CLOSED** |
 | BODY physical — Vision V0 | built; W9 waits for the Jetson. **Not a birth blocker.** |
 | BODY digital — next | deepen machine topology / digital proprioception, non-directive |
-| MIND — causal replay | **UNBLOCKED** — A9 closed both halves. Next major work. |
+| MIND — causal replay | **LIVE / EXPERIMENTALLY CLOSED** 2026-09-03 — see below |
 | Birth truth/governance | **O1 open, owner-only** — the only remaining birth side |
 
 Neither body track waits for developmental-memory research, and once both have live
@@ -96,6 +96,62 @@ no actuation.
 `2026-09-03-minimum-body-gate.md`. Birth now requires a minimum digital sensorium
 alongside the O1 governance gate, and Subscribed Body v0 is the first candidate to
 satisfy it. Scope is unchanged; only its standing is.
+
+## Milestone 2 — CLOSED 2026-09-03
+
+> **MIND — Causal Replay: LIVE / EXPERIMENTALLY CLOSED.**
+>
+> Historical stored material has been demonstrated to causally alter subsequent
+> cognition under a witnessed mechanism.
+>
+> **Mechanism attribution remains unresolved and is not required for closure.**
+>
+> This does not establish belief, learning, consequence-based development, or the
+> behaviour of the current repaired renderer.
+
+Three runs, in order:
+
+| run | outcome |
+|---|---|
+| **1** | **matching failure.** The control accidentally changed the context's composition. No causal conclusion |
+| **2** | **successful causal experiment.** Removing those historical descendants took the measured rate 36% → 1.5%, while composition-preserving generic thinning did not move it |
+| **3** | **mechanism discrimination failed.** Owner vs guest cue: +3.67pp, CI [−4.19, +11.52], p = 0.41. Unresolved, and the secondary disagrees in ordering |
+
+**Established:** those pieces of Maez's historical record causally affected a later
+cognitive generation under that historical dream mechanism.
+
+**Still open:** topic availability · apparent authorship · evidential interpretation ·
+repetition/support · interactions among them.
+
+**Not demonstrated, in any form:** belief · learning · confirmation bias · general
+self-amplification.
+
+> **Run 2 proved that history can matter. Run 3 declined to tell us why. The project now
+> moves from influence toward development.**
+
+**No Run 4.** Further archaeology on this incident — new speaker labels, larger n, more
+cues — is explicitly out of scope. The bridge that was needed is built:
+
+> **Maez's stored past is capable of participating causally in its future computation.**
+
+## The next question, and why it is the bigger one
+
+Not *"why exactly did Qwen talk about sleep?"* but:
+
+> **Can something that happens to Maez acquire a consequence, and when a subtly related
+> situation occurs later, can that lived consequence change what Maez does without us
+> programming the lesson?**
+
+That is the transition from ordinary memory influence toward the developmental-memory
+claim. Route, per the standing spine:
+
+```
+append-only revision ancestry → C1 recognition → actual candidate delivery
+  → consequence → later re-encounter
+```
+
+Which eventually yields the experiment that can meaningfully compare Maez against
+ordinary RAG / agent memory systems.
 
 ## Milestone 3 — revision ancestry
 
