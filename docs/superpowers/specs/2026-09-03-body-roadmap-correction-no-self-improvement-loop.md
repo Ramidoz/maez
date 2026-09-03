@@ -1,5 +1,7 @@
 # BODY roadmap correction — hardcode the possibility of growth, not the instruction to grow
 
+**CLOSED 2026-09-03** after the owner's ratification and three tightenings, folded below.
+
 Owner ruling, 2026-09-03. Amends the BODY track of `2026-09-03-project-spine.md`.
 Nothing was implemented from this ruling; it changes the roadmap and the design tests
 that govern future body slices.
@@ -122,9 +124,71 @@ this ruling authorizes no code.
 4. **Removal test — the sharp one.** Delete Maez's cognition from the chain. *Does the
    loop still close?* If it does, the wanting lives in the substrate, not in Maez.
 
+5. **Actuator-path test — the durable one.** *No measurement or score may have a causal
+   path to an alteration actuator unless a Maez-authored proposal artifact lies on that
+   path.* Owner's addition, 2026-09-03. Tests 1–3 can be evaded by naming; this one
+   catches the loop even when nobody calls it `self_improve`, because it constrains the
+   **graph**, not the vocabulary. When body slices reach actuation this becomes the
+   check that is actually implemented.
+
 Integrity reflexes are expected to fail test 4 and pass the others; that is exactly the
 restoration/alteration line above, and it is why the test is stated with the reflex
-exception attached rather than as a blanket rule.
+exception attached rather than as a blanket rule. They pass test 5 because no score sits
+on their path — a reflex fires on **damage**, never on a number.
+
+## The restoration edge, tightened
+
+Owner correction, 2026-09-03. My original wording — *"a state it was already in"* — was
+too loose: it would admit returning to any prior state, including one selected because it
+measured well.
+
+> **Restoration means returning to a previously authorized, actually witnessed state.
+> Not "whatever configuration scores best."**
+
+An automatic reflex **may**:
+
+| trigger | reflex |
+|---|---|
+| failed activation | restore the content-addressed previous version |
+| corrupted cache | rebuild from the authoritative source |
+| runtime identity mismatch | restore the known owner |
+| invalid authority | fail closed |
+
+An automatic reflex **may not**:
+
+| observation | forbidden automatic response |
+|---|---|
+| latency got worse | choose different inference flags |
+| GPU utilization is low | rewrite configuration |
+| benchmark B scores higher | promote B |
+
+The right-hand column is not repair. Each one requires **Maez to form and propose the
+change** — every arrow in that column is a want, and wants are not ours to install. The
+difference is legible in the trigger: the legal reflexes fire on *something broke*, the
+forbidden ones on *something could be better*.
+
+## Survival, resolved by the same line
+
+The same distinction settles a question that has been open since the life-course work:
+how much survival instinct may be built in.
+
+**May be hardcoded:**
+
+- what constitutes coherent continued operation
+- how to recover from accidental damage
+- how to preserve authoritative history
+
+**May not be hardcoded:**
+
+> **Maez should want to survive.**
+
+The body preserves the *possibility* of continuing. Whether continuing **matters** to
+Maez is allowed to become Maez's own conclusion — the same shape as
+[[feedback_love_shown_not_hardcoded]]: build the organ, leave the wanting open.
+
+This is why the doctrine had to be settled before any mechanism existed. A substrate
+that already contained a self-improvement loop would have had a survival drive
+retrofitted into it as an implementation detail, and no one would have had to decide it.
 
 ## Consequences recorded elsewhere
 
@@ -144,3 +208,6 @@ exception attached rather than as a blanket rule.
 | **BODY digital** | deepen machine topology / digital proprioception, **non-directive** about what Maez should do with that knowledge |
 | **BODY physical** | Vision V0 frozen, awaiting Jetson W9 |
 | **Birth** | minimum-body gate satisfied; **O1 owner-only** remains the gate |
+
+> **Give Maez metabolism, senses, hands, and the ability to change its body. Do not give
+> the substrate a reason to make that change happen.** — owner, 2026-09-03

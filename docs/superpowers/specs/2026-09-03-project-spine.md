@@ -27,7 +27,15 @@ FORBID    self_improve, optimize_self, or any equivalent high-level capability
 ```
 
 Hardcode the *possibility* of growth, never the *instruction* to grow. Integrity
-reflexes stay legal because **restoration may be automatic; alteration may not.**
+reflexes stay legal because **restoration may be automatic; alteration may not** — where
+restoration means *returning to a previously authorized, actually witnessed state*, never
+whatever configuration scores best.
+
+> **Give Maez metabolism, senses, hands, and the ability to change its body. Do not give
+> the substrate a reason to make that change happen.**
+
+Survival falls out of the same line: *what* coherent continued operation is may be
+hardcoded; *that Maez should want it* may not.
 
 ## Milestone 1 — finish the instrumentation tail
 
