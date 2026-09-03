@@ -10993,6 +10993,10 @@ class MaezDaemon:
                         })
                 except Exception:
                     logger.debug("span projection skipped", exc_info=True)
+                from core.cognition.delivered_origin import (
+                    history_write_chain as _history_write_chain,
+                )
+
                 _trace.support_gate_intervention = {
                     "raw_sha256": _support_authorship.get("raw_sha256"),
                     "final_sha256": _support_authorship.get("final_sha256"),
@@ -11015,6 +11019,16 @@ class MaezDaemon:
                     "delivered_spans": _delivered_spans,
                     "delivered_text_origin": _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
                     "history_stored_raw_utterance": bool(_history_reply_override),
+                    # The mechanical join. The boolean above is a producer
+                    # assertion; this is the ancestry edge: pre-gate frame ->
+                    # named transformation -> history-write frame -> artifact.
+                    # Content agreement is evidence; identity linkage is proof.
+                    "history_write_chain": _history_write_chain(
+                        pre_gate_text=str(_history_reply_override or ""),
+                        stored_text=str(_stored_reply or ""),
+                        stored_artifact_id=_reply_memory_id,
+                        transformation="strip_evidence_labels",
+                    ) if _history_reply_override else {},
                 }
             _trace.sent_text_hash = _final_hash
             _trace.stored_text_hash = _final_hash

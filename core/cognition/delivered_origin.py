@@ -245,3 +245,40 @@ def resolve_origin(
     # declared is None -> a legacy row written before typing existed.
     # Identity found nothing substrate-authored, so it is Maez's words.
     return ORIGIN_MODEL_OUTPUT
+
+
+def history_write_chain(*, pre_gate_text: str, stored_text: str,
+                        stored_artifact_id, transformation: str) -> dict:
+    """Join the pre-gate frame to what history actually stored.
+
+    2026-09-03. A natural support-gate intervention recorded
+    ``history_stored_raw_utterance=true`` while the stored row hashed to
+    something other than the trace's raw frame. Nothing was wrong — the
+    bytes differ because ``strip_evidence_labels`` runs between them — but
+    a producer's boolean plus consistent-looking text is not ancestry.
+
+        Content agreement is evidence.
+        Identity linkage is proof of ancestry.
+        Do not substitute one for the other.
+
+    So the transformation is NAMED and both frames are hashed, giving a
+    mechanical chain rather than an assertion:
+
+        pre_gate frame -> transformation -> history-write frame -> artifact
+
+    Byte equality between two semantically different frames is not
+    demanded; a chain connecting them is.
+    """
+    import hashlib
+
+    pre = hashlib.sha256((pre_gate_text or "").encode("utf-8")).hexdigest()
+    post = hashlib.sha256((stored_text or "").encode("utf-8")).hexdigest()
+    return {
+        "pre_gate_frame_sha256": pre,
+        "transformation": str(transformation or ""),
+        "history_write_frame_sha256": post,
+        # Empty when storage returned nothing. Never invented, because an
+        # invented id would be a fabricated ancestry edge.
+        "stored_artifact_id": str(stored_artifact_id or ""),
+        "bytes_changed": pre != post,
+    }

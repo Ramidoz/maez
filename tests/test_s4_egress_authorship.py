@@ -121,3 +121,57 @@ class SubstrateEgressOriginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SupportGateHistoryJoin(unittest.TestCase):
+    """The pre-gate frame must be MECHANICALLY joined to what history stored.
+
+    2026-09-03: a natural support-gate intervention produced
+    history_stored_raw_utterance=true, but the stored row hashed to b5bccf54
+    while the trace's raw frame was 59371c91. Content inspection was
+    consistent; nothing joined them. Content agreement is evidence; identity
+    linkage is proof of ancestry.
+
+    The legitimate transformation between those frames is
+    strip_evidence_labels, and it must be NAMED rather than left as an
+    unexplained byte difference.
+    """
+
+    def test_the_chain_names_every_frame_and_the_transformation(self):
+        from core.cognition.delivered_origin import history_write_chain
+
+        chain = history_write_chain(
+            pre_gate_text="Maez said this [E1]",
+            stored_text="Maez said this",
+            stored_artifact_id="abc-123",
+            transformation="strip_evidence_labels",
+        )
+        self.assertEqual(
+            set(chain),
+            {"pre_gate_frame_sha256", "transformation", "history_write_frame_sha256",
+             "stored_artifact_id", "bytes_changed"},
+        )
+        self.assertEqual(len(chain["pre_gate_frame_sha256"]), 64)
+        self.assertEqual(len(chain["history_write_frame_sha256"]), 64)
+        self.assertTrue(chain["bytes_changed"])
+        self.assertEqual(chain["transformation"], "strip_evidence_labels")
+
+    def test_an_identity_transformation_is_recorded_as_unchanged(self):
+        from core.cognition.delivered_origin import history_write_chain
+
+        chain = history_write_chain(
+            pre_gate_text="same", stored_text="same",
+            stored_artifact_id="x", transformation="strip_evidence_labels",
+        )
+        self.assertFalse(chain["bytes_changed"])
+        self.assertEqual(chain["pre_gate_frame_sha256"],
+                         chain["history_write_frame_sha256"])
+
+    def test_a_missing_stored_artifact_id_is_empty_never_invented(self):
+        from core.cognition.delivered_origin import history_write_chain
+
+        chain = history_write_chain(
+            pre_gate_text="a", stored_text="a", stored_artifact_id=None,
+            transformation="strip_evidence_labels",
+        )
+        self.assertEqual(chain["stored_artifact_id"], "")

@@ -132,3 +132,27 @@ def test_no_nomination_result_is_passed_into_the_planner():
             dumped = ast.dump(node)
             for banned in ("_c1b", "nomination", "nominate_at_percept"):
                 assert banned not in dumped, f"{banned} reaches the planner call"
+
+def test_the_seam_uses_the_canonical_inbound_identity_not_a_lookalike():
+    """The receipt must carry event_identity — the inbound turn's own id.
+
+    2026-09-03: the first wiring read getattr(turn, "trace_id", ""), which does
+    not exist on that object, so five natural receipts recorded an empty id and
+    could only be joined to their turns by percept hash. Content agreement is
+    evidence; identity linkage is proof of ancestry.
+    """
+    fn = _seam_func()
+    call = None
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "nominate_at_percept":
+            call = node
+    assert call is not None
+    kw = {k.arg: ast.dump(k.value) for k in call.keywords}
+    assert "percept_trace_id" in kw
+    assert "event_identity" in kw["percept_trace_id"], (
+        "the receipt must carry the canonical event_identity"
+    )
+    assert "trace_id" not in kw["percept_trace_id"], "turn.trace_id does not exist"
+    assert "sha256" not in kw["percept_trace_id"], "identity must not be a text-hash lookup"
+

@@ -1124,7 +1124,11 @@ async def run_inbound_turn(
                         )
                         nominate_at_percept(
                             percept_text=text,
-                            percept_trace_id=str(getattr(turn, "trace_id", "") or ""),
+                            # The canonical inbound identity, not a lookalike and
+                            # not a text-hash lookup. The first wiring reached for
+                            # turn.trace_id, which does not exist on that object,
+                            # so five natural receipts carried an empty id.
+                            percept_trace_id=str(event_identity or ""),
                             cutoff=_c1b_dt.now(_c1b_tz.utc).isoformat(),
                             candidates=[
                                 PerceptCandidate(
