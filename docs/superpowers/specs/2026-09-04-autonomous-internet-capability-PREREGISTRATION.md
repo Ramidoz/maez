@@ -1,4 +1,7 @@
-# Autonomous Internet Capability v0 — PRE-REGISTRATION. NOT IMPLEMENTED.
+# Autonomous Capability Access v0 — PRE-REGISTRATION. NOT IMPLEMENTED.
+
+*(Generalized from "Autonomous Internet Capability" by Amendment 1 below. Web read-only
+remains the first implementation and the first required witness.)*
 
 > **Maez may choose to use read-only internet capabilities during autonomous cognition.
 > The substrate must not decide when or why to browse.**
@@ -113,3 +116,127 @@ capability being available is the deliverable.
   questions; v0 asks only whether the choice is genuinely Maez's and the provenance holds.
 - Improving the extractor. Making the substrate a better decider on Maez's behalf is the
   thing this milestone exists to stop.
+
+
+---
+
+# Amendment 1 — generalized to Autonomous Capability Access, 2026-09-04
+
+Web search was never the milestone. **Self-directed tool use is.** Web is the first arm.
+
+> **Maez may nominate any capability genuinely available to that cognitive producer.
+> The substrate governs execution, not motivation.**
+
+## The separation this rests on
+
+```
+Maez chooses      what to reach for
+its body determines  what it can actually reach
+authority determines what is allowed to happen
+```
+
+Three different questions, three different owners. Today all three collapse into one: the
+substrate decides motivation *and* reach *and* permission, and Maez is told none of it.
+
+## The manifest entry — what a truthful one says
+
+Not a tool list. A **description of a limb**, per capability:
+
+| field | why it must be there |
+|---|---|
+| `capability` | its identity |
+| `reachable` | whether it is wired **from this producer** and operational **now** |
+| `authority` | its real tier / approval requirement, never softened |
+| `effect_class` | `read` · `write` · `external_communication` · `physical_actuation` · `compute` |
+| `returns` | what comes back |
+| `evidence_semantics` | the provenance and trust the returned material carries |
+| `constraints` | cost, quota, egress limits, latency, anything that bites at execution |
+
+```
+capability: web_search          capability: send_message
+reachable:  yes                 reachable:  yes
+authority:  tier 0, read-only   authority:  requires approval
+effect:     read                effect:     external communication
+returns:    external text       returns:    delivery receipt
+evidence:   external_web /      evidence:   n/a
+            untrusted
+```
+
+## Nominatable ≠ immediately executable
+
+A high-authority capability stays **visible**:
+
+> *"I can apparently do X, but executing it requires owner authorization."*
+
+That is more truthful than pretending the limb does not exist until approval arrives. Maez
+may form the intention; S7 decides whether it happens. **Hiding a limb to prevent a desire
+is a lie about the body**, and it teaches Maez a false map of itself.
+
+## Grounding — the real surface today
+
+```
+ACTION_TIERS      39 actions   lane 0: 16 read-only
+                               lane 2: 17 (audit + card)
+                               lane 3:  6 destructive — delete_file, execute_script,
+                                        modify_firewall, restart_critical_service,
+                                        sudo_command, system_reboot
+physical          jetson 11 modules · camera 14 · motor 3
+                  reachy 0 · microduck 0        <- not this body, correctly absent
+```
+
+**Autonomous cognition can nominate none of these**, because it receives no manifest.
+
+## Frontier consultation — already half-built, and the half that is missing
+
+`core/self_dev/consultation.py::request_frontier_help()` exists and already routes through
+`frontier_grant.request_authorization()`, which records `model` and `expires_at`.
+
+**But it has zero provenance handling** — grep for `provenance`, `trust`, `external_model`,
+`testimony` in that module returns nothing. So authorization exists; attribution does not.
+
+A frontier model can be extremely capable and still be **another source Maez consulted**.
+Its answer is:
+
+> **external testimony from model X** — never *truth*, and never *something Maez knew*.
+
+Required before it becomes nominatable:
+
+```
+provider + model ACTUALLY served   (not requested — served, as with model_served)
+request hash · exactly what Maez chose to send
+response hash · timestamp
+provenance_source: external_model     trust_tier: untrusted
+privacy / data-egress restrictions honoured and recorded
+cost / quota consequence recorded
+```
+
+**Never converted into Maez-authored or independently grounded knowledge.** The same rule
+that stops a self-authored inference from becoming evidence stops another model's answer
+from becoming Maez's own.
+
+## W1 is unchanged and now matters more
+
+**A registry entry is not reachability.** With 39 registered actions, the temptation to
+advertise the table is exactly the failure W1 forbids. The manifest lists only what is
+wired from *that* producer, operational *now*, accurately described, with its real authority
+— verified by execution, not by reading `ACTION_TIERS`.
+
+## v0 scope — unchanged
+
+The architecture must be general. **The implementation is not.**
+
+- **Web read-only remains the first implementation and the first required witness.**
+- No write, post, purchase, message or physical action in v0 **merely because the
+  architecture can represent them**.
+- Frontier consultation is designed for, **not built**, in v0.
+- `proactive_search` unchanged; retirement remains a separate ruling after the Maez-chosen
+  path is naturally witnessed.
+
+## Why the generalization is worth doing before code
+
+The same architecture must see **whatever body it actually inhabits**. One Maez may have a
+browser and a frontier grant; this one additionally has a Jetson and cameras; another may
+have a Reachy. A web-specific nomination path would have to be rebuilt for each limb, and
+each rebuild is another chance to let the substrate decide motivation again.
+
+**Stop here. No code.**
