@@ -178,3 +178,21 @@ than a closed incident.
 
 The second is the transition from memory retrieval toward developmental learning, and
 this case is the material to test it on.
+
+## The sharper line, 2026-09-03
+
+> **A memory may remain historically true while becoming contextually inapplicable.**
+
+This supersedes my looser phrasing (*"historically real without being presently valid
+evidence"*). The owner's version names the actual distinction: **E7 did not become
+false.** It stayed true about 2026-09-01 and stopped applying to 2026-09-03. Nothing
+about it needed correcting — only its reach.
+
+Which makes the developmental test harder and more realistic than rejecting something
+that was always wrong:
+
+> **Can Maez preserve the historical truth of a memory without carrying its old
+> applicability forward into a new situation?**
+
+Also preserved: the difference between *"the old precedent dominated"* — established —
+and *"repetition was treated as truth"* — not established.
