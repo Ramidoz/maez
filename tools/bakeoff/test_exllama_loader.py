@@ -37,11 +37,14 @@ class _Cfg:
 
 
 class LoadContractViolation(RuntimeError):
-    """The fake refuses what the real implementation refused.
+    """The fake refuses what the reference implementation's own call site does.
 
-    A mock can prove code is wired as intended. Only the real
-    implementation proves the intended wiring satisfies its contract — so
-    this fake encodes the contract that the aborted window discovered.
+    These rules encode CONFORMANCE TO THE REFERENCE, not a diagnosed defect.
+    The causal story they were first written for — that load-order caused the
+    aborted window — was retracted once the raising line was found. A hostile
+    mock built on an unverified hypothesis only enforces the hypothesis, so
+    what it enforces here is stated as what it is: the order model_init.py
+    uses, and arguments stated rather than omitted.
     """
 
 
@@ -441,7 +444,14 @@ def test_the_documented_load_order_is_the_reference_order():
 
 
 def test_load_happens_after_every_cache_is_constructed(tmp_path):
-    """The failure that aborted the window: load() before the cache existed."""
+    """Enforces REFERENCE-CONFORMANT construction order.
+
+    Framing amended 2026-09-04: this was written believing load-order was the
+    cause of the first aborted window. That causal claim was RETRACTED — the
+    real message came from an OOM fallthrough with no next device. The order
+    still matches model_init.py, so the rule stands on conformance to the
+    reference, not on a defect it was thought to prevent.
+    """
     h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
                       api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
     assert h["model"].loaded and h["model"].caches, "caches must attach before load"
