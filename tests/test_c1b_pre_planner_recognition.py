@@ -204,16 +204,51 @@ def test_only_the_composition_root_names_the_live_sink():
     assert named == ["daemon/maez_daemon.py"], named
 
 
-def test_a_none_sink_writes_nothing_and_says_so(tmp_path):
+def test_a_none_sink_writes_nothing(tmp_path):
     r = nominate_at_percept(percept_text="x", percept_trace_id="t",
                             cutoff="2026-03-01T00:00:00+00:00", candidates=[],
                             enabled=True, sink_path=None)
-    assert r is not None and r["receipt_written"] is False
+    assert r is not None
 
 
 def test_an_explicit_sink_writes_exactly_one_line(tmp_path):
     sink = tmp_path / "r.jsonl"
-    r = _call(sink_path=sink)
-    assert r["receipt_written"] is True
+    _call(sink_path=sink)
     assert len([l for l in sink.read_text().splitlines() if l.strip()]) == 1
+
+
+def test_the_durable_receipt_makes_no_claim_about_its_own_persistence(tmp_path):
+    """A record cannot truthfully attest to the success of the write that
+    creates it.
+
+    2026-09-03: receipt["receipt_written"] = _write(receipt, ...) serialized
+    the dict BEFORE assigning the result, so every durable row said
+    receipt_written=false while demonstrably existing. Persistence is proved
+    by the write artifact, never by a pre-write assertion inside itself.
+    """
+    sink = tmp_path / "r.jsonl"
+    _call(sink_path=sink)
+    stored = json.loads(sink.read_text().splitlines()[0])
+    for banned in ("receipt_written", "persisted", "write_ok", "stored"):
+        assert banned not in stored, f"{banned} is a self-referential persistence claim"
+
+
+def test_write_reports_persistence_out_of_band_with_the_line_hash(tmp_path):
+    import hashlib
+
+    from core.learning.pre_planner_recognition import _write
+
+    sink = tmp_path / "r.jsonl"
+    result = _write({"a": 1}, sink)
+    assert set(result) == {"persisted", "line_sha256", "sink"}
+    assert result["persisted"] is True
+    line = sink.read_text().splitlines()[0]
+    assert result["line_sha256"] == hashlib.sha256(line.encode()).hexdigest()
+
+
+def test_write_to_no_sink_reports_not_persisted_and_no_hash():
+    from core.learning.pre_planner_recognition import _write
+
+    result = _write({"a": 1}, None)
+    assert result["persisted"] is False and result["line_sha256"] == ""
 

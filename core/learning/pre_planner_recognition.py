@@ -103,7 +103,6 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         "candidate_count": 0,
         "nominations": [],
         "coverage": "failed",
-        "receipt_written": False,
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -114,7 +113,7 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         # the offending rows would let a broken boundary look like a clean run.
         if any((c.ts or "") >= (cutoff or "") for c in cands):
             receipt["coverage"] = "refused_leakage"
-            receipt["receipt_written"] = _write(receipt, sink_path)
+            _log_write(_write(receipt, sink_path))
             return receipt
         revised = set(revised_ids or ())
         cue = _toks(percept_text)
@@ -138,20 +137,38 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
     except Exception:
         logger.debug("pre-planner recognition skipped", exc_info=True)
         receipt["coverage"] = "failed"
-    receipt["receipt_written"] = _write(receipt, sink_path)
+    _log_write(_write(receipt, sink_path))
     return receipt
 
 
-def _write(receipt: dict, sink_path) -> bool:
-    """Write only where the caller explicitly said. None means nowhere."""
+def _write(receipt: dict, sink_path) -> dict:
+    """Append the receipt and report persistence OUT OF BAND.
+
+    A record cannot truthfully attest to the success of the write that
+    creates that same record: serialising a "persisted" field necessarily
+    happens before the append that would make it true. The durable receipt
+    therefore claims nothing about its own storage, and persistence is
+    proved by the write artifact — the line and its hash — or by a later
+    acknowledgement referencing that hash.
+
+    Returns ``{persisted, line_sha256, sink}``. None means write nowhere.
+    """
     if sink_path is None:
-        return False
+        return {"persisted": False, "line_sha256": "", "sink": ""}
+    line = json.dumps(receipt, sort_keys=True)
     try:
         p = Path(sink_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as h:
-            h.write(json.dumps(receipt, sort_keys=True) + "\n")
-        return True
+            h.write(line + "\n")
+        return {"persisted": True,
+                "line_sha256": hashlib.sha256(line.encode("utf-8")).hexdigest(),
+                "sink": str(p)}
     except Exception:  # pragma: no cover - a receipt must never break a turn
         logger.debug("pre-planner receipt unwritable", exc_info=True)
-        return False
+        return {"persisted": False, "line_sha256": "", "sink": str(sink_path)}
+
+
+def _log_write(result: dict) -> None:
+    if result.get("persisted"):
+        logger.debug("c1b receipt persisted line=%s", result.get("line_sha256", "")[:16])
