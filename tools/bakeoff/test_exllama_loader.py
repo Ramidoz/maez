@@ -161,7 +161,11 @@ class _Api:
         self.Tokenizer = type("Tokenizer", (), {"from_config": staticmethod(_Tok)})
         self.Generator = _Gen
         self.Job = lambda **kw: dict(kw)
-        self.Sampler = type("Sampler", (), {"Greedy": staticmethod(lambda: "greedy")})
+        # MIRRORS REALITY (verified in all three builds): the root exposes a
+        # base `Sampler` class that has NO `.Greedy`. The old fake invented
+        # `Sampler.Greedy`, which made the silent-omission branch unreachable
+        # in tests while production always took it.
+        self.Sampler = type("Sampler", (), {})
         self.cache_layers = {"fp16": "L_fp16", "fp8": "L_fp8", "quant": "L_quant"}
         if nvfp4:
             self.cache_layers["nvfp4"] = "L_nvfp4"
@@ -368,11 +372,16 @@ def test_a_missing_draft_directory_aborts_rather_than_running_without_it(tmp_pat
 
 # ---------------- generation: bytes, seed, accounting, timing ----------------
 
-def _backend(tmp_path, lane="B1", api=None):
+class _FakeGreedy:
+    """Stands in for exllamav3.generator.sampler.GreedySampler."""
+
+
+def _backend(tmp_path, lane="B1", api=None, sampler_factory=_FakeGreedy):
     api = api or _Api()
     ld = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
                        api=api, target_dir=tmp_path, draft_dir=tmp_path)
-    return make_backend(ld.load(lane, 40960), plan=ld.plan, api=api), api
+    return make_backend(ld.load(lane, 40960), plan=ld.plan, api=api,
+                        sampler_factory=sampler_factory), api
 
 
 def test_the_prompt_reaches_the_tokenizer_byte_identical(tmp_path):
@@ -606,3 +615,72 @@ def test_counting_works_on_tensors_and_lists_alike():
     assert _count(torch.zeros(5, dtype=torch.long)) == 5
     assert _count([1, 2, 3]) == 3
     assert _count(None) == 0
+
+
+# ---------------- greedy is mandatory, never optional ----------------
+
+def test_the_root_fake_has_no_greedy_attribute_just_like_the_real_one():
+    """The old fake invented Sampler.Greedy and hid the production branch."""
+    assert hasattr(_Api(), "Sampler")
+    assert not hasattr(_Api().Sampler, "Greedy")
+
+
+def test_every_job_receives_an_explicit_greedy_sampler(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+               clock=FakeClock())
+    job = b.last_job
+    assert "sampler" in job and isinstance(job["sampler"], _FakeGreedy)
+    assert job["seed"] == L.SEED, "the frozen seed is recorded on every job"
+
+
+def test_a_missing_sampler_factory_fails_the_lane_rather_than_omitting_it(tmp_path):
+    from tools.bakeoff.exllama_loader import ExllamaBackend, SamplerUnavailable
+    api = _Api()
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=api, target_dir=tmp_path)
+    with pytest.raises(SamplerUnavailable):
+        ExllamaBackend(ld.load("B1", 40960), plan=ld.plan, api=api, sampler_factory=None)
+
+
+def test_a_sampler_that_will_not_construct_fails_loudly_at_backend_build(tmp_path):
+    from tools.bakeoff.exllama_loader import SamplerUnavailable
+
+    def boom():
+        raise ImportError("no such sampler in this build")
+    with pytest.raises(SamplerUnavailable) as e:
+        _backend(tmp_path, sampler_factory=boom)
+    assert "will not construct" in str(e.value)
+
+
+def test_the_real_resolver_names_the_real_path_and_never_falls_back():
+    """AST over the resolver body — its docstring explains the old getattr bug,
+    and prose describing a landmine is not the landmine."""
+    import ast, inspect
+    from tools.bakeoff.exllama_loader import resolve_greedy_sampler
+
+    fn = ast.parse(inspect.getsource(resolve_greedy_sampler).lstrip()).body[0]
+    imports = [n for n in ast.walk(fn) if isinstance(n, ast.ImportFrom)]
+    assert any(n.module == "exllamav3.generator.sampler"
+               and any(a.name == "GreedySampler" for a in n.names) for n in imports)
+    calls = {getattr(n.func, "attr", getattr(n.func, "id", ""))
+             for n in ast.walk(fn) if isinstance(n, ast.Call)}
+    assert "getattr" not in calls, "an explicit import, not a capability lookup"
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Return):
+            assert not (isinstance(n.value, ast.Constant) and n.value.value is None), \
+                "there is no legal no-sampler path"
+
+
+def test_no_job_is_ever_constructed_without_a_sampler_argument():
+    """AST invariant over the harness: sampler= is not optional anywhere."""
+    import ast
+    for name in ("exllama_loader.py", "backends.py", "run.py", "bench.py"):
+        tree = ast.parse((ROOT / "tools/bakeoff" / name).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                label = getattr(fn, "attr", getattr(fn, "id", ""))
+                if label == "Job":
+                    kws = {k.arg for k in node.keywords}
+                    assert "sampler" in kws, f"{name}: Job() without sampler="

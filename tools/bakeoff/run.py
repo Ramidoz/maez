@@ -175,7 +175,8 @@ def _cache_layers(api) -> dict:
     return found
 
 
-def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None) -> dict:
+def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None,
+                 sampler_factory=None) -> dict:
     """Default runner. Lane A over its production transport; the rest in process."""
     if resolve_lane(lane)["transport"] == "http":
         backend = _http_backend(lane)
@@ -186,7 +187,8 @@ def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None) -> d
 
     loader = exllama if exllama is not None else _default_exllama_loader(lane, spec)
     with LaneSession(lane, spec.context_size, loader=loader) as handle:
-        backend = make_backend(handle, plan=loader.plan, api=loader.api)
+        backend = make_backend(handle, plan=loader.plan, api=loader.api,
+                               sampler_factory=sampler_factory)
         return run_lane(spec, backend, PROMPTS, clock=RealClock(),
                         vram_reader=read_vram_mib, excluded=excluded)
 

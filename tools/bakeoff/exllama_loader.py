@@ -94,6 +94,37 @@ MAX_BATCH_SIZE = 1
 _REFERENCE_DEFAULT_DRAFT_SIZE = 4
 
 
+class SamplerUnavailable(Exception):
+    """The frozen greedy sampler could not be obtained, so the lane fails.
+
+    Greedy sampling is part of the protocol, not a nicety. There is no legal
+    "no sampler" path: a capability lookup that silently omits a
+    protocol-mandated argument is just an unrecorded default.
+    """
+
+
+def resolve_greedy_sampler():
+    """The real class, by its real path. No getattr, no fallback.
+
+    VERIFIED 2026-09-04 in all three environments (upstream 1.4.2, upstream
+    1.4.6, Mia 1.4.2 fork): `exllamav3.generator.sampler.GreedySampler`
+    exists and constructs an `ArgmaxSampler`, and `Job` accepts `sampler=`
+    and `seed=`.
+
+    The previous code asked for `exllamav3.Sampler.Greedy`. Reproduced
+    directly: `exllamav3.Sampler` DOES exist — it is the base class — but has
+    no `.Greedy`, so the guard evaluated to an empty kwargs dict and every
+    generation ran under the library default.
+    """
+    try:
+        from exllamav3.generator.sampler import GreedySampler
+    except Exception as exc:                       # noqa: BLE001 - fail loudly
+        raise SamplerUnavailable(
+            f"the frozen greedy sampler is unavailable in this build: {exc}"
+        ) from exc
+    return GreedySampler
+
+
 class ModeUnavailable(Exception):
     """A requested draft or cache mode is not available in this build.
 
@@ -312,7 +343,7 @@ class ExllamaLoader:
 class ExllamaBackend:
     """One lane's generation path. Constructed once, reused across samples."""
 
-    def __init__(self, handle, *, plan: LoadPlan, api, timeout_s=900):
+    def __init__(self, handle, *, plan: LoadPlan, api, sampler_factory, timeout_s=900):
         self.handle = handle
         self.plan = plan
         self.api = api
@@ -320,15 +351,24 @@ class ExllamaBackend:
         self.generator = handle["generator"]
         self.timeout_s = timeout_s
         self.last_job = None
+        # Required, never defaulted. Constructed once here so a lane fails
+        # before it can produce a single un-gated measurement.
+        if sampler_factory is None:
+            raise SamplerUnavailable("no sampler factory supplied; greedy is mandatory")
+        self.sampler_factory = sampler_factory
+        try:
+            self.sampler_factory()
+        except Exception as exc:                   # noqa: BLE001
+            raise SamplerUnavailable(f"greedy sampler will not construct: {exc}") from exc
 
     def generate(self, *, prompt, max_tokens, seed, context_size, clock):
         ids = self.tokenizer.encode(prompt, add_bos=True)
         prompt_tokens = _count(ids[0]) if _count(ids) else None
 
-        sampler_cls = getattr(self.api, "Sampler", None)
-        greedy = getattr(sampler_cls, "Greedy", None) if sampler_cls else None
+        # Unconditional. seed is recorded even though argmax should not
+        # depend on it, so the frozen value stays visible in every job.
         job = self.api.Job(input_ids=ids, max_new_tokens=max_tokens, seed=seed,
-                           **({"sampler": greedy()} if greedy else {}))
+                           sampler=self.sampler_factory())
         self.last_job = job
 
         start = clock.now()
@@ -359,5 +399,9 @@ class ExllamaBackend:
         }
 
 
-def make_backend(handle, *, plan: LoadPlan, api, timeout_s=900) -> ExllamaBackend:
-    return ExllamaBackend(handle, plan=plan, api=api, timeout_s=timeout_s)
+def make_backend(handle, *, plan: LoadPlan, api, sampler_factory=None,
+                 timeout_s=900) -> ExllamaBackend:
+    """`sampler_factory` defaults to the REAL greedy class, never to omission."""
+    factory = sampler_factory if sampler_factory is not None else resolve_greedy_sampler()
+    return ExllamaBackend(handle, plan=plan, api=api, sampler_factory=factory,
+                          timeout_s=timeout_s)
