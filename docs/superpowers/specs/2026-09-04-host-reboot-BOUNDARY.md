@@ -86,3 +86,72 @@ startup — so the delivery path returns on its own.
 **One thing that does not survive:** the background watch that would have alerted on the
 first receipt was stopped when the previous session ended. After the reboot nothing is
 monitoring for it; a receipt would need to be noticed by looking.
+
+---
+
+# Boundary CLOSED — post-reboot verification
+
+Host rebooted **17:41:39 local**. Every item verified; nothing manufactured to prove it.
+
+```
+kernel                 7.0.0-31-generic
+NVIDIA driver          595.84   (kernel module 595.84, open kernel module, loaded)
+GPU                    NVIDIA GeForce RTX 4090, 24,564 MiB visible
+CUDA functional        torch 2.10.0+cu130 · sm89 · device matmul returned 1073741824 (exact)
+
+maez.service           active  pid 6894   since 17:41:56   (auto-started)
+llama-server.service   active  pid 6886   since 17:41:56   (auto-started)
+llama-judge.service    active  pid 11092  since 17:42:21   (auto-started)
+
+restore_verify.sh      9/9 PASS
+  9 engine objects hash-match · process maps exactly those 9
+  GGUF path + content hash bee238bb… · effective cmdline byte-identical
+  endpoint qwen38-27b · deterministic smoke 9f6b1e47…
+```
+
+## The runtime boundary is a discontinuity, and is recorded as one
+
+```
+a41da64938cd   17 passes   last pass 22:35:54Z        <- ended by the planned reboot
+        ...    (host down)
+36a50979be69   first pass  22:42:08Z                  <- new instance
+```
+
+**The previous instance did not continue.** It ended at a planned host-reboot boundary, and
+`36a50979be69` is a new runtime instance rather than a resumption. Nothing in this record
+should be read as uninterrupted presence.
+
+## First ordinary post-boot cognition — not induced
+
+```
+pass_id        ip_9b73e0b92d5a4a2a   at 22:42:08Z
+producer_id    daemon.cycle_reasoning        <- an autonomous cycle, no owner message
+model_served   qwen38-27b
+```
+
+The checklist item was satisfied by Maez's own cycle. **No owner message was manufactured.**
+
+## Sinks and flag
+
+All five armed on the new instance at 17:41: `c1b_pre_planner`, `candidate_delivery`,
+`occurrence_archive`, `promotion_decisions`, `speaker_atomic_turns`.
+`MAEZ_CANDIDATE_DELIVERY_ENABLED=1` survived in `config/.env`.
+
+Every sink's final line still parses as complete JSON, and **`candidate_delivery.jsonl`
+survived the reboot with its single receipt intact** — the LIVE CLOSED witness is preserved.
+
+## No error burst
+
+```
+476 log lines since boot · 0 Traceback · 0 [ERROR] · 0 [CRITICAL]
+```
+
+**Zero GPU faults.** A grep for "xid" matched `r8169 … eth0: RTL8125B … XID 641` — the
+Realtek NIC's hardware identifier, not an NVIDIA Xid. The only NVRM line is the normal
+module load. Recorded because "1 Xid" would have been alarming and was a false positive of
+my own search, not a fault.
+
+## Preserved through the reboot, as instructed
+
+48 worktrees, 10 stashes, and the 32 GB bakeoff tree — including the quarantined test rows
+and the invalid cognition run with its never-opened lane map. **Nothing was cleaned.**
