@@ -1,4 +1,4 @@
-# Cognition bakeoff — RESULT. Cognition-equivalent. Migration still not authorized.
+# Cognition bakeoff — RESULT. No material regression. Migration still not authorized.
 
 Prereg `1f23203`, cases `e309be78…` (unchanged), harness `3ac9958`.
 Scores hashed **`c186b4b5…`** and committed at `499e98b` **before** the lane map was opened.
@@ -85,6 +85,37 @@ overlap (A 38/55/111, EXL3 36–93). TTFT remains non-comparable across transpor
 
 > **VRAM/context advantage — DEMONSTRATED.**
 > **Throughput advantage — DEMONSTRATED at +20–22%** (was provisional; now measured correctly).
-> **Cognition — EQUIVALENT**, with one one-case edge to the incumbent and zero fabrication anywhere.
+> **Broad cognition — NO MATERIAL REGRESSION DEMONSTRATED.** Not "equivalent": 8/0/2 vs
+> 7/1/2 is not evidence of meaningful inferiority at this sample size, but it is not literal
+> equivalence either. One planning difference favours production; long-context cognition is
+> unmeasured.
 > **Long-context retrieval — UNMEASURED** (Q9 void).
 > **Production migration — NOT AUTHORIZED.** This informs the brain-epoch ruling; it does not perform it.
+
+
+---
+
+## Amendment — phrasing corrected, 2026-09-05
+
+**"Cognition — equivalent" was too strong and is withdrawn.** The honest statement is:
+
+> **No broad cognitive regression detected; one planning difference favours production, and
+> long-context cognition remains unmeasured.**
+
+8/0/2 against 7/1/2 at n=1 per case cannot establish equivalence in either direction. It
+can only fail to find a material regression, which is what it did.
+
+## Q4/Q6 are now a substrate question, not a migration question
+
+Their failing **identically in all four brains** is the useful part: the migration does not
+create the E7→E5 problem — **the resident Qwen already has it.** Chasing another quant in
+the hope it disappears would be the wrong move. This is exactly the work the substrate was
+built for: provenance standing, the context envelope, revision ancestry, Candidate Delivery.
+
+**Q6 therefore becomes a future test of Candidate Delivery itself:**
+
+> Can the same Qwen that currently reuses *"keeping things steady in the background"* as
+> fact behave differently when that old statement arrives carrying its actual historical
+> standing and context envelope?
+
+That question matters more than another benchmark point.
