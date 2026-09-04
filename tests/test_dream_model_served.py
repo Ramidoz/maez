@@ -92,3 +92,47 @@ def test_openai_path_takes_the_model_off_the_completion():
     assert any("completion" in h for h in hits), (
         "model_served must be read off the completion, not the request"
     )
+
+def test_the_chat_return_carries_model_served_from_the_immutable_pass_record():
+    """The served identity must reach callers by EXACT pass ancestry.
+
+    2026-09-04: dream #148 recorded model_served=(unknown) beside
+    brain_identity=qwen36-27b, while its own inference pass correctly
+    recorded qwen38-27b. The field had been added only to the
+    OpenAI-compatible return, which is not the path dream_state uses, so
+    the truth existed one layer down and never surfaced.
+
+    The repair is future-only and takes the value from the inference-pass
+    record just created — never from config, the unit file, or a guess.
+    """
+    tree = ast.parse((ROOT / "core/routing/llm_client.py").read_text())
+    chat = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == "chat")
+    returns = [r for r in ast.walk(chat)
+               if isinstance(r, ast.Return) and isinstance(r.value, ast.Call)
+               and isinstance(r.value.func, ast.Name)
+               and r.value.func.id == "_LlmResponse"]
+    assert returns, "chat() must return an _LlmResponse"
+    for r in returns:
+        kw = {k.arg: ast.dump(k.value) for k in r.value.keywords}
+        assert "model_served" in kw, "chat() must carry the served identity"
+        src = kw["model_served"]
+        assert "_rec" in src, "model_served must come from the inference-pass record"
+        for banned in ("MODEL", "config", "alias", "getenv"):
+            assert banned not in src, f"model_served must not be sourced from {banned}"
+
+
+def test_no_backfill_of_historical_records():
+    """Old dream records keep their (unknown); the discrepancy is history."""
+    import json
+    from pathlib import Path
+
+    p = Path("/home/rohit/maez/logs/dream_input_ancestry.jsonl")
+    if not p.exists():
+        return
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    older = [r for r in rows if r.get("generation_time", "") < "2026-09-04T05:00"]
+    assert all(r.get("model_served", "") == "" for r in older), (
+        "historical records must not be backfilled with a served identity"
+    )
+

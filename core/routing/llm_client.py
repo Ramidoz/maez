@@ -930,6 +930,7 @@ def chat(
     # below READS what this call already produced; nothing here alters
     # messages, the reply, or scheduling. Off by default.
     _pass_id = ""
+    _rec = None
     try:
         from core.cognition import cognitive_ancestry as _anc
 
@@ -984,6 +985,14 @@ def chat(
         message=_LlmMessage(content=reply, thinking=None),
         server_prompt_ms=server_prompt_ms,
         pass_id=_pass_id,
+        # The served identity, taken from the immutable inference-pass
+        # record this call just created and joined by that exact pass_id.
+        # Never from config, the unit file, or an alias: dream #148
+        # recorded model_served=(unknown) beside brain_identity=qwen36-27b
+        # while its own pass correctly held qwen38-27b, because the field
+        # was added only to a return this path never takes.
+        model_served=(getattr(_rec, "model_served", None) or None)
+        if _rec is not None else None,
     )
 
 
