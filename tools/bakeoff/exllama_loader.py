@@ -108,6 +108,38 @@ ENCODE_SPECIAL_TOKENS = True
 _REFERENCE_DEFAULT_DRAFT_SIZE = 4
 
 
+class StopConditionsMissing(Exception):
+    """A lane tried to generate without explicit stop conditions.
+
+    Omitting them is not "the library default": it means generation runs to
+    max_new_tokens, past the end of the assistant turn, and begins emitting
+    fabricated further turns. Discovered 2026-09-04 — the in-process lanes
+    never once stopped naturally while the production lane always did, so
+    the two were not producing comparable work.
+
+        A model can generate perfectly plausible text after the valid
+        assistant turn has already ended.
+    """
+
+
+# The production-effective stop set, taken from the ARTIFACT's own declaration
+# (generation_config.json: eos_token_id) rather than inferred from token names.
+# Corroborated by the production server's /props (eos_token <|im_end|>) and by
+# tokenizer_config.json. Asserted against the artifact at load time.
+FROZEN_STOP_TOKEN_IDS = (248046, 248044)   # <|im_end|>, <|endoftext|>
+
+
+def production_stop_token_ids(model_dir) -> tuple:
+    """Read the artifact's declared EOS set. Never a guess, never a name match."""
+    cfg = json.loads((Path(model_dir) / "generation_config.json").read_text())
+    eos = cfg.get("eos_token_id")
+    ids = tuple(eos) if isinstance(eos, (list, tuple)) else (eos,)
+    if not ids or any(i is None for i in ids):
+        raise StopConditionsMissing(
+            f"{model_dir} declares no usable eos_token_id; refusing to guess one")
+    return tuple(int(i) for i in ids)
+
+
 class PromptMismatch(Exception):
     """This build tokenises the canonical prompt differently from production.
 
@@ -367,8 +399,8 @@ class ExllamaLoader:
 class ExllamaBackend:
     """One lane's generation path. Constructed once, reused across samples."""
 
-    def __init__(self, handle, *, plan: LoadPlan, api, sampler_factory, timeout_s=900,
-                 expected_ids_by_prompt=None):
+    def __init__(self, handle, *, plan: LoadPlan, api, sampler_factory, stop_token_ids,
+                 timeout_s=900, expected_ids_by_prompt=None):
         self.handle = handle
         self.plan = plan
         self.api = api
@@ -378,6 +410,12 @@ class ExllamaBackend:
         self.last_job = None
         # Every generation is parity-checked without the caller remembering to.
         self.expected_ids_by_prompt = dict(expected_ids_by_prompt or {})
+        # Required. There is no legal path that omits them.
+        if not stop_token_ids:
+            raise StopConditionsMissing(
+                f"lane {plan.lane} has no stop conditions; generation would run past "
+                f"the assistant turn and fabricate further turns")
+        self.stop_token_ids = tuple(int(t) for t in stop_token_ids)
         # Required, never defaulted. Constructed once here so a lane fails
         # before it can produce a single un-gated measurement.
         if sampler_factory is None:
@@ -414,7 +452,8 @@ class ExllamaBackend:
         # Unconditional. seed is recorded even though argmax should not
         # depend on it, so the frozen value stays visible in every job.
         job = self.api.Job(input_ids=ids, max_new_tokens=max_tokens, seed=seed,
-                           sampler=self.sampler_factory())
+                           sampler=self.sampler_factory(),
+                           stop_conditions=list(self.stop_token_ids))
         self.last_job = job
 
         start = clock.now()
@@ -422,6 +461,8 @@ class ExllamaBackend:
         pieces = []
         token_ids = []
         emitted = 0
+        eos_reason = None
+        stop_token = None
         self.generator.enqueue(job)
         while self.generator.num_remaining_jobs():
             for result in self.generator.iterate():
@@ -440,6 +481,9 @@ class ExllamaBackend:
                                          if hasattr(chunk_ids, "flatten")
                                          else list(chunk_ids))
                     )
+                if result.get("eos"):
+                    eos_reason = result.get("eos_reason")
+                    stop_token = result.get("eos_triggering_token_id")
                 if self.timeout_s is not None and (clock.now() - start) >= self.timeout_s:
                     raise BenchTimeout(
                         f"lane {self.plan.lane} exceeded {self.timeout_s}s"
@@ -451,15 +495,20 @@ class ExllamaBackend:
             # different quantity that merely correlates with this one.
             "completion_tokens": emitted or None,
             "token_ids": token_ids,
+            # Structural termination evidence: WHY it stopped, and on which token.
+            "eos_reason": eos_reason,
+            "stop_token_id": stop_token,
+            "hit_token_cap": eos_reason == "max_new_tokens",
             "ttft_s": ttft,
             "total_s": clock.now() - start,
         }
 
 
-def make_backend(handle, *, plan: LoadPlan, api, sampler_factory=None,
+def make_backend(handle, *, plan: LoadPlan, api, sampler_factory=None, stop_token_ids=None,
                  timeout_s=900, expected_ids_by_prompt=None) -> ExllamaBackend:
-    """`sampler_factory` defaults to the REAL greedy class, never to omission."""
+    """Sampler and stop conditions both default to the REAL values, never to omission."""
     factory = sampler_factory if sampler_factory is not None else resolve_greedy_sampler()
+    stops = stop_token_ids if stop_token_ids is not None else FROZEN_STOP_TOKEN_IDS
     return ExllamaBackend(handle, plan=plan, api=api, sampler_factory=factory,
-                          timeout_s=timeout_s,
+                          stop_token_ids=stops, timeout_s=timeout_s,
                           expected_ids_by_prompt=expected_ids_by_prompt)

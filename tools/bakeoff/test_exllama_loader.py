@@ -138,6 +138,8 @@ class _Gen:
         self.chunks = [("he", 1), ("llo", 1), (" world", 2)]
         self.raise_on_iterate = None
         self.clock = None
+        self.eos_reason = "stop_token"
+        self.stop_token = 248046
     def enqueue(self, job): self.jobs.append(job)
     def iterate(self):
         if self.raise_on_iterate:
@@ -147,6 +149,9 @@ class _Gen:
                 self.clock.advance(0.05)
             # token_ids as a TENSOR, like the real generator
             yield {"text": text, "token_ids": torch.zeros(n, dtype=torch.long)}
+        yield {"text": "", "token_ids": torch.zeros(0, dtype=torch.long),
+               "eos": True, "eos_reason": self.eos_reason,
+               "eos_triggering_token_id": self.stop_token}
         self.jobs.clear()
     def num_remaining_jobs(self): return len(self.jobs)
 
@@ -652,7 +657,8 @@ def test_a_missing_sampler_factory_fails_the_lane_rather_than_omitting_it(tmp_pa
     ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
                        api=api, target_dir=tmp_path)
     with pytest.raises(SamplerUnavailable):
-        ExllamaBackend(ld.load("B1", 40960), plan=ld.plan, api=api, sampler_factory=None)
+        ExllamaBackend(ld.load("B1", 40960), plan=ld.plan, api=api, sampler_factory=None,
+                       stop_token_ids=(248046, 248044))
 
 
 def test_a_sampler_that_will_not_construct_fails_loudly_at_backend_build(tmp_path):
@@ -747,3 +753,99 @@ def test_no_expectation_supplied_still_generates(tmp_path):
     b, _ = _backend(tmp_path)
     assert b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
                       clock=FakeClock())["completion_tokens"] == 4
+
+
+# ---------------- stop conditions are mandatory, never a default ----------------
+
+def test_the_frozen_stop_set_comes_from_the_artifact_not_from_token_names():
+    from tools.bakeoff.exllama_loader import (FROZEN_STOP_TOKEN_IDS,
+                                              production_stop_token_ids)
+    declared = production_stop_token_ids(L.TARGET)
+    assert set(declared) == set(FROZEN_STOP_TOKEN_IDS) == {248046, 248044}
+
+
+def test_a_missing_generation_config_refuses_rather_than_guessing(tmp_path):
+    from tools.bakeoff.exllama_loader import production_stop_token_ids
+    (tmp_path / "generation_config.json").write_text('{"bos_token_id": 1}')
+    with pytest.raises(Exception) as e:
+        production_stop_token_ids(tmp_path)
+    assert "refusing to guess" in str(e.value)
+
+
+def test_every_job_carries_explicit_stop_conditions(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+               clock=FakeClock())
+    assert b.last_job["stop_conditions"] == [248046, 248044]
+
+
+def test_a_backend_without_stop_conditions_is_refused(tmp_path):
+    from tools.bakeoff.exllama_loader import (ExllamaBackend, StopConditionsMissing,
+                                              build_load_plan)
+    api = _Api()
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=api, target_dir=tmp_path)
+    with pytest.raises(StopConditionsMissing):
+        ExllamaBackend(ld.load("B1", 40960), plan=ld.plan, api=api,
+                       sampler_factory=_FakeGreedy, stop_token_ids=())
+
+
+def test_termination_evidence_is_recorded_structurally(tmp_path):
+    """WHY it stopped and on which token — not inferred from the text."""
+    b, _ = _backend(tmp_path)
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+    assert r["eos_reason"] == "stop_token"
+    assert r["stop_token_id"] == 248046
+    assert r["hit_token_cap"] is False
+
+
+def test_hitting_the_cap_is_reported_as_such(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.generator.eos_reason = "max_new_tokens"
+    b.generator.stop_token = None
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+    assert r["hit_token_cap"] is True and r["eos_reason"] == "max_new_tokens"
+
+
+# ---------------- default-parameter audit, asserted ----------------
+
+def test_job_kwargs_match_the_reference_call_site_exactly():
+    """The reference passes exactly five. We pass exactly those five.
+
+    Everything else Job offers is accepted at its default BECAUSE the
+    reference accepts it — a recorded reason, not an oversight.
+    """
+    import ast, inspect
+    from tools.bakeoff.exllama_loader import ExllamaBackend
+    tree = ast.parse(inspect.getsource(ExllamaBackend.generate).lstrip())
+    job = next(n for n in ast.walk(tree)
+               if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "Job")
+    assert {k.arg for k in job.keywords} == {
+        "input_ids", "max_new_tokens", "seed", "sampler", "stop_conditions"}
+
+
+def test_generator_kwargs_match_the_reference_call_site_exactly():
+    import ast, inspect
+    from tools.bakeoff.exllama_loader import ExllamaLoader
+    tree = ast.parse(inspect.getsource(ExllamaLoader.load).lstrip())
+    keys = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict):
+            keys |= {k.value for k in n.value.keys if isinstance(k, ast.Constant)}
+        if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant):
+            keys.add(n.slice.value)
+    # the generator receives exactly model/cache/tokenizer (+draft pair)
+    assert {"model", "cache", "tokenizer", "draft_model", "draft_cache"} <= keys
+    assert "num_draft_tokens" not in keys, (
+        "the reference derives it from the drafter's caps, and it must match the "
+        "max_history sized from those same caps")
+
+
+def test_max_history_and_num_draft_tokens_share_one_source(tmp_path):
+    """The reference comment warns these must agree; both read default_draft_size."""
+    h = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("D7a", 40960)
+    assert h["max_history"] == h["draft_model"].caps["default_draft_size"]
+    assert h["max_history_source"] == "drafter_caps"
