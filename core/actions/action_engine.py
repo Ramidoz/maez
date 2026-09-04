@@ -329,6 +329,7 @@ ACTION_TIERS = {
     'web_search': 0, 'fetch_url': 0, 'convert_currency': 0, 'quote_stock': 0,
     'read_file': 0, 'search_files': 0, 'query_system': 0,
     'runtime_observe': 0,
+    'occurrence_interval_report': 0,
     'lookup_proposal': 0,
     # Self-development evidence gathering (D1 seam 2). Lane 0 because the
     # action MUTATES NOTHING — it reads repository material and may open an
@@ -858,6 +859,7 @@ class ActionEngine:
     _READ_ONLY_ACTIONS = frozenset({
         "read_file", "search_files", "web_search", "quote_stock",
         "runtime_observe",
+        "occurrence_interval_report",
         "promote_to_core_memory",
         "update_baseline",
     })
@@ -1916,6 +1918,29 @@ class ActionEngine:
         options.pop("reason", None)
         options.pop("reasoning", None)
         return _observe(operation, target, **options)
+
+    def occurrence_interval_report(self, since: str, until: str, reasoning: str,
+                                   **options) -> ActionResult:
+        """Tier 0: read-only report of which cognition passes occurred."""
+        return self._execute_action(
+            "occurrence_interval_report",
+            {"since": since, "until": until},
+            reasoning,
+            tier=0,
+        )
+
+    def _do_occurrence_interval_report(self, since: str = "", until: str = "",
+                                       **options) -> str:
+        """Delegate to the typed organ.
+
+        Metadata only. The organ never reads archived cognition text, so
+        this path cannot leak it however it is called.
+        """
+        from core.actions.occurrence_report import (
+            occurrence_interval_report as _report,
+        )
+
+        return _report(since=since, until=until)
 
     def search_files(self, pattern: str, directory: str, reasoning: str,
                      offset: int = 0, limit: int = 20) -> ActionResult:

@@ -1872,6 +1872,18 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
    boundary for a bounded external consultation, which opens an owner
    approval card. It never spends anything on its own.
    Example: {"reason":"the owner asked whether one of my modules needs another test"}
+12. occurrence_interval_report {"since":"<ISO-8601>","until":"<ISO-8601>","reason":"<why>"}
+   A record of which cognition passes occurred between two timestamps.
+   Read-only: it starts, stops and changes nothing. Returns counts and,
+   per pass, the pass id, start time, producer, output length, whether
+   the generated text was preserved (recoverable / unrecoverable), and
+   the promotion decision with its reason where one was recorded. A pass
+   with no recorded decision reads `unknown`, which means no decision was
+   recorded — not that it was refused.
+   It does NOT return the generated text of any pass.
+   Coverage began when occurrence recording started; an interval before
+   that reports so rather than reading as empty.
+
 11. runtime_observe {"operation":"<one of below>","target":"<name or pid>","reason":"<why>"}
    Look at your own running body. Read-only: it starts, stops and changes
    nothing. Operations:
@@ -2520,6 +2532,7 @@ def run_brain_loop(
         # Self-development (D1 seam 2) — non-mutating evidence gathering.
         'self_dev.propose_tests',
         'runtime_observe',
+        'occurrence_interval_report',
         # Legacy aliases — delegate to run_shell / write_any_file internally
         'run_readonly_command', 'run_safe_command',
         'write_file', 'append_to_file', 'git_commit',
