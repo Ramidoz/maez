@@ -40,13 +40,22 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
+from core.cognition.speaker_segments import segment_envelope as _segment_projection
+
 UNKNOWN = "unknown"
 UNRESOLVED = "unresolved"
 
-# Provenance classes whose material may stand as an authoritative root.
-# Self-authored inference never qualifies, however often it is retrieved.
-_ROOTABLE_PROVENANCE = frozenset({"user_utterance"})
-_SELF_AUTHORED = frozenset({"introspection", "self_observed", "self_web_claim"})
+# ANCESTRY STANDING. Origin classes that could have been an independent
+# causal input to a later derivation. Untrusted external material qualifies:
+# the world really did say it, and a derivation really could have taken it.
+# Maez deriving does not qualify, however often it is retrieved.
+_INDEPENDENT_ORIGIN = frozenset({"user_utterance", "external_web", "tool_observation"})
+
+# EPISTEMIC STANDING. Read by a separate computation over separate inputs,
+# because "this really happened" and "this may stand as evidence for what it
+# says" are different claims and the old code derived one from the other.
+_GROUNDING_TRUST = frozenset({"lived", "covenant", "observed"})
+_GROUNDING_AUTHORSHIP = frozenset({"owner", "external"})
 
 _MIN_ID_CHARS = 16
 _ELISION = ("…", "...")
@@ -117,6 +126,35 @@ def build_context_envelope(*, produced_at: str, producer: str, co_present_ids=()
     ).to_dict()
 
 
+def _ancestry_independence(*, provenance_source: str,
+                           whole_row_standing_permitted: bool) -> bool:
+    """Could this material have been an independent causal input?
+
+    Origin class only. An unresolved container may not borrow independence
+    from a half it merely contains.
+    """
+    if not whole_row_standing_permitted:
+        return False
+    return str(provenance_source or "") in _INDEPENDENT_ORIGIN
+
+
+def _epistemic_standing(*, trust_tier: str, occurrence_only: bool,
+                        content_authorship: str,
+                        whole_row_standing_permitted: bool) -> bool:
+    """May its content stand as evidence for what it says?
+
+    Untrusted material may still be a causal source; it is never
+    independently trustworthy evidence merely because someone carried it.
+    Archived occurrence is a record that something was generated, never
+    support for its claim. Unknown authorship fails closed.
+    """
+    if not whole_row_standing_permitted or occurrence_only:
+        return False
+    if str(content_authorship or "") not in _GROUNDING_AUTHORSHIP:
+        return False
+    return str(trust_tier or "") in _GROUNDING_TRUST
+
+
 @dataclass(frozen=True)
 class DeliveredCandidate:
     artifact_id: str
@@ -131,6 +169,10 @@ class DeliveredCandidate:
     promotion_status: str
     promotion_reasons: tuple
     occurrence_only: bool
+    content_authorship: str
+    authorship: str
+    segment_coverage: str
+    segments: tuple
     original_context_envelope: dict
     delivery_reason: str
     may_be_authoritative_root: bool
@@ -141,6 +183,7 @@ class DeliveredCandidate:
         d["authoritative_root_ids"] = list(self.authoritative_root_ids)
         d["revision_envelope"] = [dict(r) for r in self.revision_envelope]
         d["promotion_reasons"] = list(self.promotion_reasons)
+        d["segments"] = [dict(x) for x in self.segments]
         return d
 
 
@@ -151,7 +194,9 @@ def build_delivered_candidate(*, artifact_id: str, content_sha256: str,
                               has_revision_ancestry: bool = False,
                               revision_envelope=(), promotion_status: str = UNKNOWN,
                               promotion_reasons=(), occurrence_only: bool = False,
-                              context_envelope=None, delivery_reason: str = "") -> dict:
+                              context_envelope=None, delivery_reason: str = "",
+                              source_type: str = "", content_authorship: str = UNKNOWN,
+                              segment_envelope=None) -> dict:
     """Assemble the envelope a candidate must carry, or refuse to deliver it."""
     aid = _require_full_id(artifact_id, "artifact_id")
     revisions = tuple(dict(r) for r in (revision_envelope or ()))
@@ -166,9 +211,13 @@ def build_delivered_candidate(*, artifact_id: str, content_sha256: str,
         )
 
     prov = _or_unknown(provenance_source)
-    # Self-authored material may be delivered. It may never be an
-    # authoritative root, however often it is retrieved.
-    rootable = prov in _ROOTABLE_PROVENANCE and prov not in _SELF_AUTHORED
+
+    # A container is not an author. Where a structural source has not proved
+    # the boundary between voices, the row travels as mixed authorship with
+    # unknown coverage and receives no whole-row verdict in either coordinate.
+    seg = dict(segment_envelope or _segment_projection(
+        artifact_id=aid, source_type=source_type))
+    permitted = bool(seg.get("whole_row_standing_permitted"))
 
     return DeliveredCandidate(
         artifact_id=aid,
@@ -183,12 +232,18 @@ def build_delivered_candidate(*, artifact_id: str, content_sha256: str,
         promotion_status=_or_unknown(promotion_status),
         promotion_reasons=tuple(promotion_reasons or ()),
         occurrence_only=bool(occurrence_only),
+        content_authorship=_or_unknown(content_authorship),
+        authorship=str(seg.get("authorship") or UNKNOWN),
+        segment_coverage=str(seg.get("segment_coverage") or UNKNOWN),
+        segments=tuple(dict(x) for x in (seg.get("segments") or ())),
         original_context_envelope=dict(context_envelope or {}),
         delivery_reason=_or_unknown(delivery_reason),
-        may_be_authoritative_root=rootable,
-        # Archived occurrence is a record that something was generated. It is
-        # never independently grounded evidence for what it says.
-        is_independently_grounded_evidence=(not occurrence_only) and rootable,
+        may_be_authoritative_root=_ancestry_independence(
+            provenance_source=prov, whole_row_standing_permitted=permitted),
+        is_independently_grounded_evidence=_epistemic_standing(
+            trust_tier=_or_unknown(trust_tier), occurrence_only=bool(occurrence_only),
+            content_authorship=_or_unknown(content_authorship),
+            whole_row_standing_permitted=permitted),
     ).to_dict()
 
 

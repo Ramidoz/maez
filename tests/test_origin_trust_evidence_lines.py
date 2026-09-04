@@ -76,10 +76,29 @@ class OriginTrustRenderTests(unittest.TestCase):
     def test_none_is_omitted_silently(self):
         self.assertEqual(self._segment(None), "")
 
-    def test_unknown_value_is_omitted_and_warned_never_leaked(self):
+    def test_unknown_value_is_warned_and_never_leaked(self):
+        """G-S9: an unrecognised tier is still ANNOUNCED, never silently dropped."""
         with self.assertLogs("maez.focused", level="WARNING"):
             seg = self._segment("banana")
-        self.assertEqual(seg, "")
+        self.assertEqual(seg, " \u00b7 origin trust: unknown")
+        self.assertNotIn("banana", seg)
+
+    def test_gs9_an_explicit_unknown_survives_the_model_visible_renderer(self):
+        """A delivery envelope always emits a value; "unknown" is a value."""
+        self.assertEqual(self._segment("unknown"), " \u00b7 origin trust: unknown")
+
+    def test_gs9_none_stays_silent_so_flag_off_output_is_byte_identical(self):
+        """Nothing declared is not the same statement as declared-unknown."""
+        self.assertEqual(self._segment(None), "")
+
+    def test_gs9_explicit_unknown_reaches_the_rendered_evidence_line(self):
+        from core.routing.focused_cognition import EvidenceItem, _render_evidence_lines
+
+        item = EvidenceItem(local_label="E1", source_type="memory_evidence",
+                            text="a delivered candidate", durable_id="d1",
+                            origin_trust="unknown")
+        lines = "\n".join(_render_evidence_lines([item], render_version="v1"))
+        self.assertIn("origin trust: unknown", lines)
 
     def test_render_appends_segment_for_observed_and_omits_for_none(self):
         from core.routing.focused_cognition import EvidenceItem, _render_evidence_lines

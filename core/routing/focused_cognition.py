@@ -86,6 +86,8 @@ _ORIGIN_TRUST_LABEL: dict[str, str] = {
     "observed": "observed/tool",
     "self_observed": "self-observed",
     "untrusted": "untrusted",
+    # G-S9: a delivery envelope always emits a value, and "unknown" is one.
+    "unknown": "unknown",
 }
 _FRESH_SOURCE_TYPES: tuple[str, ...] = ("fresh_evidence", "web_context")
 
@@ -319,16 +321,27 @@ def _authority_label(source_type: str) -> str:
 
 
 def _origin_trust_segment(origin_trust: str | None) -> str:
-    """Render a known origin trust tier, omitting unknown values fail-closed."""
+    """Render a DECLARED origin trust tier. Explicit unknown survives.
+
+    G-S9. `unknown` is a value, not an absence: a delivery envelope emits it
+    deliberately, and collapsing it to an empty annotation would make "we do
+    not know what this is" look identical to "there is nothing to say" — the
+    last inch where the honesty an envelope preserves could be lost.
+
+    `None` means nothing was declared at all. That is the pre-feature
+    contract and stays silent, so flag-off output remains byte-identical.
+
+    An unrecognised value is announced as unknown and never leaked verbatim.
+    """
     if origin_trust is None:
         return ""
     label = _ORIGIN_TRUST_LABEL.get(origin_trust)
     if label is None:
         logger.warning(
-            "focused_cognition: unknown origin trust_tier %r — omitted from render",
+            "focused_cognition: unrecognised origin trust_tier %r — rendered as unknown",
             origin_trust,
         )
-        return ""
+        label = "unknown"
     return f" · origin trust: {label}"
 
 

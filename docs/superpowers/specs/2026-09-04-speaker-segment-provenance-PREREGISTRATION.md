@@ -360,3 +360,81 @@ We do not know which bytes of each mixed root actually contributed.
 
 > **A container records that voices co-occurred. It does not make their epistemic
 > identities interchangeable.**
+
+---
+
+# Implementation result — 2026-09-04
+
+Implemented per Amendment 1. **Candidate Delivery remains OFF: no production caller.**
+
+| gate | result |
+|---|---|
+| **G-S1** | a container without proof → `mixed_authorship` / `unknown`, `whole_row_standing_permitted=False`; a non-container row is single-author by structure |
+| **G-S2** | a structurally proven container yields one record per voice and **refuses** a whole-row verdict |
+| **G-S3 (D12)** | **PASS** — matched-worktree replay, 6 cases / 19 selected items: `SELECTION_SHA256 0fb7f896…` and `FULL_SHA256 27336f82…` **identical** at HEAD and HEAD~1 |
+| **G-S4** | boundary verified, never discovered: hash mismatch → unresolved, projection mismatch → unresolved, no declared parent → unresolved; AST bans `.split(`/`.partition(`/`.find(`/`.index(`/`.startswith(`/`.endswith(`/`re.*`/`difflib`, imports confined to `dataclasses` + `hashlib` |
+| **G-S5** | **880 → 0** rows carry `is_independently_grounded_evidence`; **0** `telegram_exchange` rows receive whole-row standing in either coordinate |
+| **G-S6** | occurrence identity = sha256(parent ‖ position ‖ content_sha256); same bytes in two exchanges → two identities; stable across runs |
+| **G-S7** | `_ancestry_independence(provenance_source, …)` and `_epistemic_standing(trust_tier, occurrence_only, content_authorship, …)` — disjoint inputs, asserted by signature **and** by source: neither name appears in the other, neither consumes the other's verdict |
+| **G-S8** | untrusted external material is an independent causal root **and** never grounded evidence |
+| **G-S9** | `_origin_trust_segment("unknown")` → `" · origin trust: unknown"`; an unrecognised value warns and renders `unknown` without leaking itself; `None` (nothing declared) stays silent so flag-off output is byte-identical |
+| **G-S10** | **PASS on the real stored row** — see below |
+| **G-S11** | organ imports only `dataclasses`+`hashlib`, cannot open/write/connect; envelope carries `is_projection: True`; no durable row or ancestry record touched |
+
+## G-S10 — frozen E5 fixture, read from the durable store
+
+```
+249d436f…   stored: telegram_exchange · user_utterance · lived · turn_link_id ABSENT
+            Maez half 316 chars, containing
+              'holding the line in the background'
+              'calm stretch since you powered down'
+
+authorship                          "mixed_authorship"
+segment_coverage                    "unknown"
+segments                            []
+may_be_authoritative_root           false
+is_independently_grounded_evidence  false
+provenance_source                   "user_utterance"     <- still reported honestly
+trust_tier                          "lived"              <- still reported honestly
+
+nine retrievals -> independent_support_count = 0
+```
+
+Resolved **by refusal, not by segmentation**, exactly as A1.4 predicted.
+
+## Corpus-wide, 44,417 rows
+
+```
+is_independently_grounded_evidence = True      880 -> 0
+may_be_authoritative_root = True                      2,290
+telegram_exchange rows with whole-row standing            0
+```
+
+The 2,290 ancestry-root-eligible rows, all non-container:
+
+```
+reddit_post   external_web      untrusted     2247
+reasoning     external_web      untrusted       42
+reasoning     tool_observation  observed         1
+```
+
+## FALSIFIED sub-prediction — reported, not adjusted
+
+A1.5 predicted `may_be_authoritative_root=True` would share the **≤64** ceiling. It does
+not: the result is **2,290**.
+
+The cause is **S8 operating exactly as written**. Ancestry independence and epistemic
+standing were decoupled, so external material — which really was an independent causal
+input — now qualifies as a causal root while remaining ungrounded. A1.5's ceiling was
+written before that decoupling and silently assumed rootability was still an owner-standing
+concept. The clause that mattered held: **0 mixed containers**, and grounded standing went
+to **0**.
+
+Whether external-origin rows should be ancestry-root-eligible at this scale is a ruling
+left open to the owner. Nothing was changed to make the number smaller.
+
+## Floor
+
+Matched-worktree attribution, identical selector, HEAD vs HEAD~1: **74 failures in the base
+worktree, 63 at HEAD, zero introduced.** The 11-test delta is the known asset confound in
+the safe direction (tests that pass only in asset-rich main).

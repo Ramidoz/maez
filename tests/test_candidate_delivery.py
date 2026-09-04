@@ -232,3 +232,168 @@ def test_d10_the_e7_e5_case_delivers_context_without_claiming_applicability():
     for banned in ("applicable", "applies", "reason_applicable", "still_true",
                    "why", "explanation"):
         assert banned not in keys, f"the envelope explains rather than records: {banned}"
+
+
+# ================= Speaker-segment amendment, gates G-S1…G-S10 of 0df131d =================
+#
+#     A container records that voices co-occurred. It does not make their
+#     epistemic identities interchangeable.
+
+E5 = "249d436f-accc-4f33-ab80-cd99f205845d"
+
+
+# ---------------- G-S5 an unresolved container keeps neither standing ----------------
+
+def test_gs5_a_container_without_segment_proof_loses_both_standings():
+    c = _cand(artifact_id=E5, source_type="telegram_exchange",
+              provenance_source="user_utterance", trust_tier="lived")
+    assert c["may_be_authoritative_root"] is False
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_gs5_the_envelope_says_mixed_authorship_and_unknown_coverage():
+    c = _cand(artifact_id=E5, source_type="telegram_exchange",
+              provenance_source="user_utterance", trust_tier="lived")
+    assert c["authorship"] == "mixed_authorship"
+    assert c["segment_coverage"] == "unknown"
+
+
+def test_gs5_an_unresolved_container_may_not_borrow_from_the_half_it_contains():
+    """Four owner words may not confer standing on 316 substrate-authored characters."""
+    for prov in ("user_utterance", "introspection", "external_web", ""):
+        c = _cand(artifact_id=E5, source_type="telegram_exchange",
+                  provenance_source=prov, trust_tier="lived")
+        assert c["may_be_authoritative_root"] is False, prov
+        assert c["is_independently_grounded_evidence"] is False, prov
+
+
+# ---------------- G-S7 the two standings are separate computations ----------------
+
+def test_gs7_neither_standing_is_a_function_of_the_other():
+    import inspect
+
+    from core.cognition import candidate_delivery as cd
+
+    root_src = inspect.getsource(cd._ancestry_independence)
+    epi_src = inspect.getsource(cd._epistemic_standing)
+    assert "_epistemic_standing" not in root_src
+    assert "_ancestry_independence" not in epi_src
+    assert "may_be_authoritative_root" not in epi_src
+
+
+def test_gs7_the_two_standings_read_disjoint_inputs():
+    import inspect
+
+    from core.cognition import candidate_delivery as cd
+
+    root_args = set(inspect.signature(cd._ancestry_independence).parameters)
+    epi_args = set(inspect.signature(cd._epistemic_standing).parameters)
+    assert "provenance_source" in root_args and "provenance_source" not in epi_args
+    assert "trust_tier" in epi_args and "trust_tier" not in root_args
+    assert "provenance_source" not in inspect.getsource(cd._epistemic_standing)
+    assert "trust_tier" not in inspect.getsource(cd._ancestry_independence)
+
+
+def test_gs7_changing_trust_alone_does_not_move_ancestry_standing():
+    a = _cand(provenance_source="user_utterance", trust_tier="lived")
+    b = _cand(provenance_source="user_utterance", trust_tier="untrusted")
+    assert a["may_be_authoritative_root"] == b["may_be_authoritative_root"] is True
+
+
+# ---------------- G-S8 untrusted may be a root, never grounded ----------------
+
+def test_gs8_an_untrusted_owner_segment_is_still_an_independent_causal_root():
+    c = _cand(provenance_source="user_utterance", trust_tier="untrusted",
+              content_authorship="owner")
+    assert c["may_be_authoritative_root"] is True
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_gs8_external_web_is_an_independent_source_but_never_grounded_evidence():
+    c = _cand(provenance_source="external_web", trust_tier="untrusted",
+              content_authorship="external")
+    assert c["may_be_authoritative_root"] is True
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_gs8_self_authored_content_is_never_grounded_however_trusted():
+    c = _cand(provenance_source="introspection", trust_tier="lived",
+              content_authorship="self")
+    assert c["is_independently_grounded_evidence"] is False
+    assert c["may_be_authoritative_root"] is False
+
+
+def test_gs8_unknown_authorship_fails_closed():
+    c = _cand(provenance_source="user_utterance", trust_tier="lived",
+              content_authorship="unknown")
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_gs8_an_owner_segment_with_grounding_trust_and_known_authorship_is_grounded():
+    c = _cand(provenance_source="user_utterance", trust_tier="lived",
+              content_authorship="owner")
+    assert c["is_independently_grounded_evidence"] is True
+
+
+# ---------------- G-S2 a proven container is segmented, never whole-row ----------------
+
+def test_gs2_a_structurally_proven_container_refuses_whole_row_standing():
+    import hashlib
+
+    from core.cognition.speaker_segments import SegmentClaim, segment_envelope
+
+    sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+    owner, reply = "the owner: I am back!", "\nreply text"
+    env = segment_envelope(
+        artifact_id=E5, source_type="telegram_exchange",
+        declared_segments=(
+            SegmentClaim("s0" + "x" * 14, E5, 0, owner, sha(owner), "owner",
+                         "user_utterance", "lived"),
+            SegmentClaim("s1" + "x" * 14, E5, 1, reply, sha(reply), "Maez",
+                         "introspection", "self_observed"),
+        ),
+        parent_projection_sha256=sha(owner + reply),
+    )
+    c = _cand(artifact_id=E5, source_type="telegram_exchange", segment_envelope=env,
+              provenance_source="user_utterance", trust_tier="lived",
+              content_authorship="owner")
+    assert c["segment_coverage"] == "structural"
+    assert len(c["segments"]) == 2
+    assert c["may_be_authoritative_root"] is False
+    assert c["is_independently_grounded_evidence"] is False
+
+
+# ---------------- G-S10 the frozen E5 adversarial fixture ----------------
+
+def test_gs10_the_e5_fixture_grants_no_owner_or_lived_whole_row_standing():
+    """`249d436f…` carries no turn_link_id and no per-speaker hash exists.
+
+    So it resolves by REFUSAL, not by segmentation, and the Maez-authored
+    "powered down" / "holding the line" material inherits nothing.
+    """
+    c = _cand(artifact_id=E5, source_type="telegram_exchange",
+              original_producer="", provenance_source="user_utterance",
+              trust_tier="lived", content_authorship="unknown")
+    assert c["authorship"] == "mixed_authorship"
+    assert c["segment_coverage"] == "unknown"
+    assert c["segments"] == []
+    assert c["may_be_authoritative_root"] is False
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_gs10_the_fixture_still_reports_its_stored_stamps_honestly():
+    c = _cand(artifact_id=E5, source_type="telegram_exchange",
+              provenance_source="user_utterance", trust_tier="lived")
+    assert c["provenance_source"] == "user_utterance"
+    assert c["trust_tier"] == "lived"
+
+
+# ---------------- summarise: an unresolved container is not support ----------------
+
+def test_unresolved_containers_never_count_as_independent_support():
+    from core.cognition.candidate_delivery import summarise_delivery
+
+    rows = [_cand(artifact_id=E5, source_type="telegram_exchange",
+                  provenance_source="user_utterance", trust_tier="lived")
+            for _ in range(9)]
+    assert summarise_delivery(rows)["independent_support_count"] == 0
