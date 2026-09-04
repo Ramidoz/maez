@@ -693,3 +693,34 @@ def test_generation_returns_the_actual_token_id_sequence(tmp_path):
                    clock=FakeClock())
     assert r["token_ids"] == [0, 0, 0, 0], "1 + 1 + 2 ids, flattened, as ints"
     assert len(r["token_ids"]) == r["completion_tokens"]
+
+
+# ---------------- the canonical prompt must survive tokenisation ----------------
+
+def test_add_bos_is_the_measured_value_not_a_default():
+    from tools.bakeoff.exllama_loader import ADD_BOS
+    assert ADD_BOS is False, "measured against the production tokenizer, not chosen"
+
+
+def test_a_lane_that_tokenises_the_canonical_prompt_differently_is_refused(tmp_path):
+    from tools.bakeoff.exllama_loader import PromptMismatch
+    b, _ = _backend(tmp_path)
+    b.tokenizer.encode = lambda t, **kw: torch.tensor([[9, 9, 9, 9]])
+    with pytest.raises(PromptMismatch) as e:
+        b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock(), expected_token_ids=[1, 2, 3])
+    assert "canonical prompt" in str(e.value)
+
+
+def test_matching_token_ids_pass_through_untouched(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.tokenizer.encode = lambda t, **kw: torch.tensor([[5, 6, 7]])
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock(), expected_token_ids=[5, 6, 7])
+    assert r["completion_tokens"] == 4
+
+
+def test_no_expectation_supplied_still_generates(tmp_path):
+    b, _ = _backend(tmp_path)
+    assert b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                      clock=FakeClock())["completion_tokens"] == 4

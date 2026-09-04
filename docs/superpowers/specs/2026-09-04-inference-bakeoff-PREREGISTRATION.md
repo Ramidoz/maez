@@ -249,3 +249,79 @@ pin.
 Verified by import-only inspection, no instantiation: upstream 1.4.2/1.4.6 expose
 `fp16, quant`; the fork exposes `fp16, fp8, nvfp4, quant`. FP8/NVFP4 are fork-only, so C3 is
 only expressible in the fork lane — as designed.
+
+---
+
+# Amendment 3 — canonical model-visible prompt, 2026-09-04
+
+**Still NOT BENCHMARKED.** Every lane must receive the *same model-visible input*, or the
+comparison measures prompt format as much as engine.
+
+## The authority is the production renderer
+
+The canonical prompt is whatever **the running production llama.cpp server** renders for the
+frozen chat message — obtained from its own `/apply-template`, not from any package's copy
+of `chat_template.jinja`.
+
+**Effective production configuration, measured rather than assumed** (`llm_client`):
+
+```
+PRIMARY_CHAT_KWARGS = {}                       # nothing configured
+planner   (think=False) -> {"enable_thinking": False}
+synthesis (think=None)  -> {}                  # template default
+```
+
+Production uses **two different template configurations by stage**. The protocol freezes the
+**planner** configuration — `{"enable_thinking": False}` — because tool selection is a frozen
+metric and it matches what Lane A already used. Recorded, not inferred.
+
+Frozen artifacts: `docs/superpowers/witness/evidence/2026-09-04-canonical-prompts/`.
+
+```
+prompt 1  rendered 106 B  sha c78e682c5641…  22 production tokens
+prompt 2  rendered 128 B  sha ee1e7dd9e320…  23
+prompt 3  rendered 133 B  sha 8219a03643bc…  26
+
+<|im_start|>user\nIn one sentence, what is a hash join?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+```
+
+Every ExLlama lane consumes **those exact bytes**. No lane calls its own chat template.
+
+## BOS: decided by measurement
+
+`add_bos=True` was wrong. Against the production tokenizer on the canonical bytes:
+
+```
+                add_bos=True     add_bos=False
+B1 upstream 1.4.2   23 ids ✗        22 ids ✓ IDENTICAL to production
+C  fork 1.4.2       23 ids ✗        22 ids ✓ IDENTICAL to production
+B2 upstream 1.4.6   37 ids ✗        36 ids ✗ differs from index 0
+```
+
+`ADD_BOS = False` is now a measured constant, and `generate()` takes
+`expected_token_ids`, raising `PromptMismatch` when a build's encoding differs — so a lane
+that would answer a different question **fails instead of producing a number**.
+
+## B2 is BLOCKED — a new, independently measured finding
+
+Upstream **1.4.6 does not recognise the chat special tokens** for this model:
+
+```
+<|im_start|>   production & 1.4.2:  1 token  [248045]
+               upstream 1.4.6:      6 tokens [27, 91, 316, 4747, 91, 29]   i.e. < | im _start | >
+```
+
+Hence 22 → 36 ids for identical bytes. B1 and the fork run the **same harness code** and
+match production exactly, so this is not a harness defect.
+
+**This is not the earlier claim resurrected.** That one — the tensor-truthiness error — was
+mine and stays withdrawn. This is a different property, measured directly with two controls.
+
+Per the frozen rule, **B2 does not benchmark until this is understood.** B1, C1, C2, C3 are
+unaffected.
+
+## Not in scope
+
+“How good is EXL3 using its own recommended serving stack out of the box?” is a legitimate
+but **separate** question. It may not contaminate this one, whose subject is replacing the
+inference stack while preserving what the brain sees.

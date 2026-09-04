@@ -1,0 +1,124 @@
+[
+ {
+  "prompt": "In one sentence, what is a hash join?",
+  "prompt_sha256": "2d487eb31c634e773e351fdade6108de7e53b3ade7ad08bf4ed9f7bcfd2b55b6",
+  "message_json_sha256": "292052279dbf7c9c05c17f747d036b2e39ff080a213f8a80d4ab291bc331bd83",
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  },
+  "rendered": "<|im_start|>user\nIn one sentence, what is a hash join?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+  "rendered_sha256": "c78e682c56419e67c9aa0ed77a0d83ffcbe6950a689ab64a882486391988035a",
+  "rendered_bytes": 106,
+  "prod_token_ids": [
+   248045,
+   846,
+   198,
+   623,
+   799,
+   11316,
+   11,
+   1092,
+   369,
+   264,
+   5010,
+   4973,
+   30,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   271,
+   248069,
+   271
+  ],
+  "prod_token_count": 22,
+  "apply_template_keys": [
+   "prompt"
+  ]
+ },
+ {
+  "prompt": "List three failure modes of speculative decoding. Be terse.",
+  "prompt_sha256": "c6efd88a2791742b4a3003b807e6ed90eb820dd82c91eb56c62e901262e88070",
+  "message_json_sha256": "69624ee1d9c6588ee71f0fd087d06ab3ba215a7660c8434bc2ffc0c3cbdb29b3",
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  },
+  "rendered": "<|im_start|>user\nList three failure modes of speculative decoding. Be terse.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+  "rendered_sha256": "ee1e7dd9e320fbe26f1fc749a228be119c29ab7b0659d03966bae95682ec491e",
+  "rendered_bytes": 128,
+  "prod_token_ids": [
+   248045,
+   846,
+   198,
+   826,
+   2250,
+   7652,
+   19174,
+   314,
+   63520,
+   45543,
+   13,
+   2732,
+   48834,
+   13,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   271,
+   248069,
+   271
+  ],
+  "prod_token_count": 23,
+  "apply_template_keys": [
+   "prompt"
+  ]
+ },
+ {
+  "prompt": "Explain why a KV cache grows with context length. Two sentences.",
+  "prompt_sha256": "dc9ac12ed6b03e80804728270947c60841efcde8daef1e89b92f240fb3be2bd0",
+  "message_json_sha256": "ebf0d90fb78bc3af0b4623982a80b36d0d8430b0e8effdaf8d82283231317784",
+  "chat_template_kwargs": {
+   "enable_thinking": false
+  },
+  "rendered": "<|im_start|>user\nExplain why a KV cache grows with context length. Two sentences.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+  "rendered_sha256": "8219a03643bced9b67236d6fe517a6eb5263b78a255cae9103ad96006bbf4562",
+  "rendered_bytes": 133,
+  "prod_token_ids": [
+   248045,
+   846,
+   198,
+   814,
+   20139,
+   3069,
+   264,
+   81726,
+   6297,
+   26817,
+   440,
+   2193,
+   2984,
+   13,
+   8771,
+   22157,
+   13,
+   248046,
+   198,
+   248045,
+   74455,
+   198,
+   248068,
+   271,
+   248069,
+   271
+  ],
+  "prod_token_count": 26,
+  "apply_template_keys": [
+   "prompt"
+  ]
+ }
+]

@@ -88,10 +88,26 @@ AUTOSPLIT = None
 # So both are stated, everywhere, always.
 MAX_BATCH_SIZE = 1
 
+# MEASURED 2026-09-04 against the production llama.cpp tokenizer on the
+# canonical rendered prompt: add_bos=False reproduces production's id
+# sequence exactly (22 ids) in upstream 1.4.2 and the fork; add_bos=True
+# prepends one id production never sends.
+ADD_BOS = False
+
 # The reference's own fallback when a drafter reports no draft size. Used
 # only when the drafter genuinely has no `default_draft_size`, and the
 # envelope records which of the two happened.
 _REFERENCE_DEFAULT_DRAFT_SIZE = 4
+
+
+class PromptMismatch(Exception):
+    """This build tokenises the canonical prompt differently from production.
+
+    The experiment replaces the inference stack while preserving WHAT THE
+    BRAIN SEES. If a lane's tokenizer yields a different id sequence for the
+    identical rendered bytes, that lane is not answering the same question,
+    and any number it produces would compare prompts as much as engines.
+    """
 
 
 class SamplerUnavailable(Exception):
@@ -361,9 +377,25 @@ class ExllamaBackend:
         except Exception as exc:                   # noqa: BLE001
             raise SamplerUnavailable(f"greedy sampler will not construct: {exc}") from exc
 
-    def generate(self, *, prompt, max_tokens, seed, context_size, clock):
-        ids = self.tokenizer.encode(prompt, add_bos=True)
+    def generate(self, *, prompt, max_tokens, seed, context_size, clock,
+                 expected_token_ids=None):
+        # add_bos=False is MEASURED, not chosen: with add_bos=True this build
+        # prepends a token production never sends. Equality against the
+        # production tokenizer decided it.
+        ids = self.tokenizer.encode(prompt, add_bos=ADD_BOS)
         prompt_tokens = _count(ids[0]) if _count(ids) else None
+        if expected_token_ids is not None:
+            flat = ids.flatten().tolist() if hasattr(ids, "flatten") else list(ids)
+            got = [int(t) for t in flat]
+            want = [int(t) for t in expected_token_ids]
+            if got != want:
+                where = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b),
+                             min(len(got), len(want)))
+                raise PromptMismatch(
+                    f"lane {self.plan.lane} tokenised the canonical prompt to "
+                    f"{len(got)} ids where production gives {len(want)}; first "
+                    f"difference at index {where}"
+                )
 
         # Unconditional. seed is recorded even though argmax should not
         # depend on it, so the frozen value stays visible in every job.
