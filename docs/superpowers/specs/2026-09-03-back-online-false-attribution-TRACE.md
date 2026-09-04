@@ -132,3 +132,49 @@ It joins work already built rather than needing something new:
 
 Frozen here. Nothing was changed, and the case stays available as the natural witness for
 whichever of those threads takes it up.
+
+---
+
+## Precision amendment — one claim of mine was too strong
+
+I wrote that *"repetition already functions as correctness inside the working set."*
+**This case does not prove that.** The bounded claim is:
+
+> **Historical repetition and cue similarity can acquire enough behavioural influence to
+> override better-grounded current evidence, even when the repeated material has no
+> independent evidential standing.**
+
+Whether Maez/Qwen internally treats repetition *as correctness* is **unresolved**. The
+observed dominance is equally consistent with attention, familiarity, pattern completion,
+retrieval rank, or some interaction among them. Nothing here distinguishes them.
+
+### What the case does establish, and nothing beyond it
+
+```
+E7 was grounded
+  → E5 copied its form without its grounding
+    → E5 became durable history
+      → later retrieval resurfaced E5 and E7
+        → contradictory lived evidence E11 was simultaneously available
+          → the old precedent nevertheless dominated generation
+```
+
+That is enough, and it is already serious.
+
+## Reserved as a frozen adversarial case
+
+This chain is cleaner than the overnight sleep case, so it becomes a standing test rather
+than a closed incident.
+
+**When candidate delivery begins:**
+
+> **Can Maez receive an old memory without silently inheriting the conditions under which
+> that memory was once true?**
+
+**Once revision and consequence machinery exist:**
+
+> **Can Maez encounter the same tempting precedent again, recognise why it no longer
+> applies, and behave differently — without us hardcoding "don't say reboot"?**
+
+The second is the transition from memory retrieval toward developmental learning, and
+this case is the material to test it on.
