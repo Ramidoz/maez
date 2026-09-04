@@ -325,3 +325,56 @@ unaffected.
 “How good is EXL3 using its own recommended serving stack out of the box?” is a legitimate
 but **separate** question. It may not contaminate this one, whose subject is replacing the
 inference stack while preserving what the brain sees.
+
+
+---
+
+# Amendment 4 — tokenisation flags frozen; the B2 record corrected, 2026-09-04
+
+## RETRACTION
+
+**Retracted:** *"upstream 1.4.6 does not recognise this model's chat special tokens."*
+That sentence, written in Amendment 3 and its commit, is **wrong**.
+
+**Measured:** 1.4.6's in-process encode path **requires explicit special-token encoding**.
+Its special-token registry is identical to 1.4.2's (33 entries, `<|im_start|>` → `248045`),
+and the library's own comment explains the change: the flag *"maps to the backend's
+split-special-tokens mode, which encodes special-token strings in the input as plain text
+when the flag is False."* 1.4.2 behaved as if `True` regardless.
+
+This is the **second** time this session I attributed my own under-specified call site to
+1.4.6 — the first being the tensor-truthiness error, also mine, also retracted. The lane
+that surfaces a harness omission is not its cause.
+
+## Frozen for ALL ExLlama lanes
+
+```
+add_bos = False                  # measured: True prepends an id production never sends
+encode_special_tokens = True     # required by 1.4.6, no-op for 1.4.2
+```
+
+Verified after freezing — **all three builds match production exactly on all three
+canonical prompts**. Eligibility requires exact token-ID equality with the frozen production
+sequence; `PromptMismatch` raises before any number is produced. **B2 is eligible.**
+
+## Left unresolved, deliberately
+
+The earlier B1 prompt-repetition is **not explained**. Leading explanation: the spurious BOS
+from `add_bos=True`. Supporting pattern — #7 greedy + `add_bos=True` repeated; #8 greedy +
+`add_bos=False` normal on **both** raw and rendered input, which also rejects chat-templating
+as the cause. **Causality was not prospectively isolated**, and no further window will be
+spent isolating it:
+
+> We do not need to know why the wrong input behaved badly once we have proven exactly
+> what the correct input is.
+
+`add_bos=True` is forbidden because it produces the wrong token sequence, whether or not it
+caused the degeneration.
+
+## Five-lane gate — every item required
+
+```
+canonical rendered prompt hash · exact production token-ID parity · explicit ArgmaxSampler
+correct drafter and cache configuration · TWO same-prompt generations identical in token
+IDs and output bytes · clean unload, VRAM return, no Xid
+```

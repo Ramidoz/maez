@@ -697,9 +697,20 @@ def test_generation_returns_the_actual_token_id_sequence(tmp_path):
 
 # ---------------- the canonical prompt must survive tokenisation ----------------
 
-def test_add_bos_is_the_measured_value_not_a_default():
-    from tools.bakeoff.exllama_loader import ADD_BOS
+def test_tokenisation_flags_are_measured_values_not_defaults():
+    from tools.bakeoff.exllama_loader import ADD_BOS, ENCODE_SPECIAL_TOKENS
     assert ADD_BOS is False, "measured against the production tokenizer, not chosen"
+    assert ENCODE_SPECIAL_TOKENS is True, "required by 1.4.6, no-op for 1.4.2"
+
+
+def test_both_tokenisation_flags_are_passed_on_every_encode(tmp_path):
+    seen = {}
+    b, _ = _backend(tmp_path)
+    b.tokenizer.encode = lambda t, **kw: (seen.update(kw),
+                                          torch.ones((1, 3), dtype=torch.long))[1]
+    b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+               clock=FakeClock())
+    assert seen == {"add_bos": False, "encode_special_tokens": True}
 
 
 def test_a_lane_that_tokenises_the_canonical_prompt_differently_is_refused(tmp_path):

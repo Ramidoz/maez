@@ -94,6 +94,14 @@ MAX_BATCH_SIZE = 1
 # prepends one id production never sends.
 ADD_BOS = False
 
+# MEASURED 2026-09-04. 1.4.6 gave this flag real meaning — its own comment:
+# "the encode_special_tokens flag instead maps to the backend's
+# split-special-tokens mode, which encodes special-token strings in the input
+# as plain text when the flag is False". 1.4.2 behaved as if True regardless.
+# With it set, all three builds reproduce production's id sequence exactly, so
+# it is correct use of the public API rather than an accommodation for one lane.
+ENCODE_SPECIAL_TOKENS = True
+
 # The reference's own fallback when a drafter reports no draft size. Used
 # only when the drafter genuinely has no `default_draft_size`, and the
 # envelope records which of the two happened.
@@ -382,7 +390,8 @@ class ExllamaBackend:
         # add_bos=False is MEASURED, not chosen: with add_bos=True this build
         # prepends a token production never sends. Equality against the
         # production tokenizer decided it.
-        ids = self.tokenizer.encode(prompt, add_bos=ADD_BOS)
+        ids = self.tokenizer.encode(prompt, add_bos=ADD_BOS,
+                                    encode_special_tokens=ENCODE_SPECIAL_TOKENS)
         prompt_tokens = _count(ids[0]) if _count(ids) else None
         if expected_token_ids is not None:
             flat = ids.flatten().tolist() if hasattr(ids, "flatten") else list(ids)
