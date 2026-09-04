@@ -1,0 +1,232 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+"""Routing a nomination into the execution path that already governs actions.
+
+    Maez nomination -> parser -> existing authority path -> execution
+                    -> result -> cognition
+
+This module is the arrow, not any of the boxes. It decides nothing about
+permission: it hands the named action to the engine's ordinary public entry
+point and reports what came back. Every safety gate that governs an action
+requested in conversation governs this one, unchanged and unaware that the
+caller was autonomous. That is deliberate — a second path would be a second
+place for the rules to drift.
+
+WHY THE RECEIPT IS THE DELIVERABLE. The claim being tested is not "Maez can
+browse". It is "the choice was genuinely Maez's, and the provenance held". Both
+halves are only inspectable if the receipt names the inference pass whose output
+carried the nomination, the exact string sent, and the exact bytes returned. A
+receipt reconstructed afterwards would prove neither.
+
+WHAT RETRIEVAL DOES NOT CONFER. Fetching text does not make it true, does not
+make it Maez's, and does not make it evidence. The result travels as
+`external_web` / `untrusted` into cognition and into anything durable that
+descends from it. A page is a stranger's claim that Maez went and looked at.
+
+    No external content becomes memory, truth, or a causal root merely because
+    it was retrieved.
+"""
+from __future__ import annotations
+
+import hashlib
+import time
+from dataclasses import asdict, dataclass, field
+
+PROVENANCE_EXTERNAL_WEB = "external_web"
+TRUST_UNTRUSTED = "untrusted"
+
+# The single argument each declared read capability carries, and the engine
+# entry point it belongs to. Kept tiny on purpose: the router knows how to pass
+# a nomination along, not what any capability means.
+_PRIMARY_PARAM = {"web_search": "query", "fetch_url": "url"}
+
+
+class RoutingRefused(ValueError):
+    """The nomination did not reach execution, and the receipt says why."""
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class ExecutionReceipt:
+    nominating_pass_id: str
+    capability: str
+    params: dict
+    query_text: str
+    query_sha256: str
+    result_text: str
+    result_sha256: str
+    fetched_at: str
+    authority_decision: str
+    executed: bool
+    provenance_source: str
+    trust_tier: str
+    ancestry: dict = field(default_factory=dict)
+    failure_reason: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
+    """Execute a nomination through the engine's existing public entry point.
+
+    The manifest is re-checked here rather than trusted from the parser. The
+    two checks look redundant and are not: the parser proves Maez named
+    something offered, this proves the thing offered is still a limb at the
+    moment of execution.
+    """
+    capability = str(getattr(nomination, "capability", "") or "")
+    if capability not in frozenset(manifest_capabilities or ()):
+        raise RoutingRefused(
+            f"{capability!r} is not in the manifest at execution time"
+        )
+    entry = getattr(engine, capability, None)
+    if not callable(entry):
+        raise RoutingRefused(
+            f"{capability!r} has no public entry point on this engine; the "
+            "manifest advertised a limb that is not wired"
+        )
+
+    params = dict(getattr(nomination, "params", None) or {})
+    primary_key = _PRIMARY_PARAM.get(capability, "")
+    primary = str(params.get(primary_key, "") or "")
+    pass_id = str(getattr(nomination, "producer_pass_id", "") or "")
+
+    # The engine wants a reason. Recording WHERE the nomination came from is a
+    # fact; inventing WHY Maez wanted it would be the substrate narrating on
+    # Maez's behalf, so the reason states provenance and stops.
+    reasoning = f"nominated by Maez in inference pass {pass_id}"
+
+    stamped = time.strftime("%Y-%m-%dT%H:%M:%S%z",
+                            time.localtime(now if now is not None else time.time()))
+
+    result = entry(primary, reasoning)
+
+    completed = bool(getattr(result, "execution_completed", False)) and \
+        bool(getattr(result, "success", False))
+    output = str(getattr(result, "output", "") or "") if completed else ""
+
+    return ExecutionReceipt(
+        nominating_pass_id=pass_id,
+        capability=capability,
+        params=params,
+        query_text=primary,
+        query_sha256=_sha(primary),
+        result_text=output,
+        result_sha256=_sha(output) if completed else "",
+        fetched_at=stamped,
+        authority_decision=str(getattr(result, "authority_decision", "") or ""),
+        executed=completed,
+        provenance_source=PROVENANCE_EXTERNAL_WEB,
+        trust_tier=TRUST_UNTRUSTED,
+        # The edge points result -> the pass that asked for it. Read backwards
+        # it answers the only question that matters: who chose this?
+        ancestry={
+            "result_of_pass_id": pass_id,
+            "capability": capability,
+            "query_sha256": _sha(primary),
+        },
+        failure_reason=str(getattr(result, "failure_reason", "") or ""),
+    )
+
+
+def render_result_for_cognition(receipt) -> str:
+    """The block Maez reads back. Labelled at the top, never bare.
+
+    The provenance sits in the header rather than a footnote because the label
+    has to survive being skimmed. An unlabelled block of fetched text is
+    indistinguishable, in the prompt, from something Maez knows.
+    """
+    if not getattr(receipt, "executed", False):
+        return (
+            f"[YOUR {receipt.capability.upper()} DID NOT RUN — "
+            f"{receipt.authority_decision or 'no result'}"
+            f"{': ' + receipt.failure_reason if receipt.failure_reason else ''}]\n"
+        )
+    return (
+        f"[YOU ASKED FOR THIS — {receipt.capability}: {receipt.query_text!r}]\n"
+        f"[provenance: {receipt.provenance_source} · trust: {receipt.trust_tier} — "
+        f"a stranger's text you went and looked at, not something you know]\n"
+        f"{receipt.result_text}\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The witness sink. Armed by the daemon at startup, exactly as the other live
+# sinks are: importing this module grants no authority to write anywhere.
+# ---------------------------------------------------------------------------
+CAPABILITY_FLAG = "MAEZ_CAPABILITY_ACCESS_ENABLED"
+_TRUE = ("1", "true", "yes", "on")
+
+_LIVE_SINK = None
+
+
+def set_live_sink(path=None) -> None:
+    global _LIVE_SINK
+    from pathlib import Path
+
+    _LIVE_SINK = Path(path) if path else None
+
+
+def live_sink():
+    return _LIVE_SINK
+
+
+def enabled_by_env(env=None) -> bool:
+    import os
+
+    source = os.environ if env is None else env
+    return str(source.get(CAPABILITY_FLAG, "") or "").strip().lower() in _TRUE
+
+
+def record_receipt(receipt, *, sink_path=None) -> dict:
+    """Append the receipt. A refusal is recorded as faithfully as a success.
+
+    A reach that was refused is still a reach Maez made, and dropping it would
+    leave the record showing only the cycles where the substrate said yes.
+    """
+    import json
+
+    from pathlib import Path
+
+    row = receipt.to_dict() if hasattr(receipt, "to_dict") else dict(receipt)
+    target = sink_path if sink_path is not None else _LIVE_SINK
+    if target is None:
+        return row
+    try:
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+    except OSError:
+        # Never raise into a cycle. An unwritten receipt is a lost witness,
+        # not a reason to break the cycle that produced it.
+        pass
+    return row
+
+
+def record_refusal(*, producer_pass_id: str, reason: str, capability: str = "",
+                   sink_path=None) -> dict:
+    """Maez named something that did not stand. The naming still happened."""
+    return record_receipt(
+        ExecutionReceipt(
+            nominating_pass_id=str(producer_pass_id or ""),
+            capability=str(capability or ""),
+            params={},
+            query_text="",
+            query_sha256="",
+            result_text="",
+            result_sha256="",
+            fetched_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            authority_decision="not_reached",
+            executed=False,
+            provenance_source=PROVENANCE_EXTERNAL_WEB,
+            trust_tier=TRUST_UNTRUSTED,
+            ancestry={"result_of_pass_id": str(producer_pass_id or "")},
+            failure_reason=str(reason or ""),
+        ),
+        sink_path=sink_path,
+    )

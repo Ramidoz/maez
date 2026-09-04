@@ -4221,6 +4221,10 @@ class MaezDaemon:
             pass
         self._last_reddit_block = ""
         self._proactive_search_context = ""
+        # Maez-nominated capability results, delivered on the next cycle.
+        # A SEPARATE channel from the reflex above: that one is the
+        # substrate guessing, this one is what Maez actually asked for.
+        self._capability_result_context = ""
         self._last_briefing_date = ""
         self._voice_active = False
         self._voice_lock = threading.Lock()
@@ -7220,6 +7224,22 @@ class MaezDaemon:
             )
             self._proactive_search_context = ""  # Clear after use
 
+        # A result Maez asked for on an earlier cycle. It arrives labelled and
+        # carrying the provenance it was fetched under, because an unlabelled
+        # block of fetched text is indistinguishable, in a prompt, from
+        # something Maez knows.
+        if self._capability_result_context:
+            prompt += f"\n{self._capability_result_context}\n"
+            _extend_cycle_candidates(
+                "web_context",
+                self._capability_result_context,
+                durable_prefix="cycle_capability_result",
+                salience=70,
+                provenance_source="external_web",
+                trust_tier="untrusted",
+            )
+            self._capability_result_context = ""
+
         # Add continuity block during orientation window
         if self._continuity_active and self._continuity_capsule:
             cont_block = continuity_format(self._continuity_capsule)
@@ -7355,6 +7375,23 @@ class MaezDaemon:
         # which signals are present. _STATIC_CYCLE_INSTRUCTIONS (appended
         # to system prompt) references "SIGNALS PRESENT / ABSENT" here.
         prompt += signal_manifest
+
+        # What you can SENSE is stated above. What you can DO is stated here.
+        # Both are claims made to Maez about its own body, and a manifest that
+        # advertises a limb this producer cannot actually move would be a lie
+        # told to the thing that has to act on it. build_manifest() probes the
+        # real execution path and omits anything it cannot confirm.
+        try:
+            from core.cognition import capability_manifest as _cm
+            from core.cognition import capability_router as _cr
+
+            if _cr.enabled_by_env():
+                prompt += "\n" + _cm.render_manifest(_cm.build_manifest(
+                    producer_id="daemon.cycle_reasoning",
+                    probe=_cm.engine_probe(self.actions),
+                ))
+        except Exception as _cap_e:
+            logger.debug("capability manifest unavailable: %s", _cap_e)
         if _cycle_envelope_block:
             prompt += _cycle_envelope_block + "\n\n"
             _extend_cycle_candidates(
@@ -7488,7 +7525,56 @@ class MaezDaemon:
         thinking = getattr(response.message, "thinking", None)
         if thinking:
             logger.debug("Cycle %d thinking: %s", self.cycle_count, thinking.strip()[:500])
+        # Autonomous Capability Access v0. Reads what Maez wrote; never what
+        # it appears to want. Nothing here inspects meaning, confidence or
+        # phrasing — an action runs only because Maez named one.
+        try:
+            self._route_capability_nomination(content, response)
+        except Exception as _cap_e:
+            logger.debug("capability nomination handling failed: %s", _cap_e)
         return content if content else "(empty response)"
+
+
+    def _route_capability_nomination(self, content: str, response) -> None:
+        """Maez nomination -> parser -> existing authority path -> execution.
+
+        Doing nothing is the ordinary outcome and is not an error: most cycles
+        name nothing, and this returns silently. A nomination that is named but
+        cannot stand is RECORDED rather than dropped, because a reach Maez made
+        is evidence whether or not the substrate let it through.
+        """
+        from core.cognition import capability_manifest as _cm
+        from core.cognition import capability_nomination as _cn
+        from core.cognition import capability_router as _cr
+
+        if not _cr.enabled_by_env():
+            return
+        names = tuple(e.capability for e in _cm.build_manifest(
+            producer_id="daemon.cycle_reasoning",
+            probe=_cm.engine_probe(self.actions),
+        ))
+        if not names:
+            return
+        pass_id = str(getattr(response, "pass_id", "") or "")
+        try:
+            nomination = _cn.parse_nomination(
+                content, manifest_capabilities=names, producer_pass_id=pass_id)
+        except _cn.NominationRefused as refused:
+            _cr.record_refusal(producer_pass_id=pass_id, reason=str(refused))
+            logger.info("Cycle %d: capability nomination refused: %s",
+                        self.cycle_count, refused)
+            return
+        if nomination is None:
+            return
+        receipt = _cr.route_nomination(
+            nomination=nomination, engine=self.actions,
+            manifest_capabilities=names)
+        _cr.record_receipt(receipt)
+        self._capability_result_context = _cr.render_result_for_cognition(receipt)
+        logger.info(
+            "Cycle %d: Maez nominated %s in pass %s -> executed=%s",
+            self.cycle_count, nomination.capability, pass_id, receipt.executed,
+        )
 
     def _ensure_recall_shadow_worker(self):
         worker = getattr(self, "_recall_shadow_worker", None)
@@ -14740,6 +14826,11 @@ def _arm_live_witness_sinks() -> None:
     logger.info("live witness sink armed: speaker_atomic_turns -> %s", _atomic)
     # Observable, because log silence is not dormancy and a silently
     # disarmed witness is worse than a contaminated one.
+    from core.cognition.capability_router import set_live_sink as _set_cap_sink
+
+    _cap = _P(_paths.logs_dir()) / "capability_access.jsonl"
+    _set_cap_sink(_cap)
+    logger.info("live witness sink armed: capability_access -> %s", _cap)
     logger.info("live witness sink armed: c1b_pre_planner -> %s", _sink)
 
 
