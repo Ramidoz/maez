@@ -36,6 +36,20 @@ def _ctx(**kw):
     return build_context_envelope(**args)
 
 
+def _proven(text: str = "the owner (telegram_surface): I am back!"):
+    """A single-voice segment whose boundary a structural source has proved."""
+    import hashlib
+
+    from core.cognition.speaker_segments import SegmentClaim, segment_envelope
+
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    return segment_envelope(
+        artifact_id=AID, source_type="telegram_exchange",
+        declared_segments=(SegmentClaim("seg0" + "x" * 14, AID, 0, text, sha, "owner",
+                                        "user_utterance", "lived"),),
+        parent_projection_sha256=sha)
+
+
 def _cand(**kw):
     args = dict(artifact_id=AID, content_sha256=SHA, original_producer="Maez",
                 provenance_source="introspection", trust_tier="lived",
@@ -109,12 +123,20 @@ def test_d4_an_occurrence_candidate_may_never_claim_grounding():
 
 def test_d5_a_self_authored_candidate_is_not_an_authoritative_root():
     c = _cand(original_producer="Maez", provenance_source="introspection")
-    assert c["may_be_authoritative_root"] is False
+    assert c["may_be_causal_root"] is False
 
 
-def test_d5_an_owner_utterance_may_be_a_root():
-    c = _cand(original_producer="owner", provenance_source="user_utterance")
-    assert c["may_be_authoritative_root"] is True
+def test_d5_an_owner_utterance_is_a_causal_root_once_its_segment_is_established():
+    """Owner-ruled 2026-09-04: eligibility needs a source-origin ARTIFACT.
+
+    An unresolved exchange container is not one; a structurally proven
+    owner segment inside it is.
+    """
+    assert _cand(source_type="telegram_exchange", original_producer="owner",
+                 provenance_source="user_utterance")["may_be_causal_root"] is False
+    c = _cand(source_type="telegram_exchange", original_producer="owner",
+              provenance_source="user_utterance", segment_envelope=_proven())
+    assert c["may_be_causal_root"] is True
 
 
 # ---------------- D6 repetition confers nothing ----------------
@@ -227,7 +249,7 @@ def test_d10_the_e7_e5_case_delivers_context_without_claiming_applicability():
     assert ctx["still_current"] == "unknown"
     assert ctx["referent"] == "unresolved"
     assert ctx["co_present_ids"] == [["windows-session-turn", "c" * 64]]
-    assert e7["may_be_authoritative_root"] is False
+    assert e7["may_be_causal_root"] is False
     keys = set(e7) | set(ctx)
     for banned in ("applicable", "applies", "reason_applicable", "still_true",
                    "why", "explanation"):
@@ -247,7 +269,7 @@ E5 = "249d436f-accc-4f33-ab80-cd99f205845d"
 def test_gs5_a_container_without_segment_proof_loses_both_standings():
     c = _cand(artifact_id=E5, source_type="telegram_exchange",
               provenance_source="user_utterance", trust_tier="lived")
-    assert c["may_be_authoritative_root"] is False
+    assert c["may_be_causal_root"] is False
     assert c["is_independently_grounded_evidence"] is False
 
 
@@ -263,7 +285,7 @@ def test_gs5_an_unresolved_container_may_not_borrow_from_the_half_it_contains():
     for prov in ("user_utterance", "introspection", "external_web", ""):
         c = _cand(artifact_id=E5, source_type="telegram_exchange",
                   provenance_source=prov, trust_tier="lived")
-        assert c["may_be_authoritative_root"] is False, prov
+        assert c["may_be_causal_root"] is False, prov
         assert c["is_independently_grounded_evidence"] is False, prov
 
 
@@ -274,11 +296,11 @@ def test_gs7_neither_standing_is_a_function_of_the_other():
 
     from core.cognition import candidate_delivery as cd
 
-    root_src = inspect.getsource(cd._ancestry_independence)
+    root_src = inspect.getsource(cd._causal_root_eligibility)
     epi_src = inspect.getsource(cd._epistemic_standing)
     assert "_epistemic_standing" not in root_src
     assert "_ancestry_independence" not in epi_src
-    assert "may_be_authoritative_root" not in epi_src
+    assert "may_be_causal_root" not in epi_src
 
 
 def test_gs7_the_two_standings_read_disjoint_inputs():
@@ -286,33 +308,34 @@ def test_gs7_the_two_standings_read_disjoint_inputs():
 
     from core.cognition import candidate_delivery as cd
 
-    root_args = set(inspect.signature(cd._ancestry_independence).parameters)
+    root_args = set(inspect.signature(cd._causal_root_eligibility).parameters)
     epi_args = set(inspect.signature(cd._epistemic_standing).parameters)
     assert "provenance_source" in root_args and "provenance_source" not in epi_args
     assert "trust_tier" in epi_args and "trust_tier" not in root_args
     assert "provenance_source" not in inspect.getsource(cd._epistemic_standing)
-    assert "trust_tier" not in inspect.getsource(cd._ancestry_independence)
+    assert "trust_tier" not in inspect.getsource(cd._causal_root_eligibility)
 
 
-def test_gs7_changing_trust_alone_does_not_move_ancestry_standing():
-    a = _cand(provenance_source="user_utterance", trust_tier="lived")
-    b = _cand(provenance_source="user_utterance", trust_tier="untrusted")
-    assert a["may_be_authoritative_root"] == b["may_be_authoritative_root"] is True
+def test_gs7_changing_trust_alone_does_not_move_causal_root_standing():
+    a = _cand(source_type="reddit_post", provenance_source="external_web", trust_tier="observed")
+    b = _cand(source_type="reddit_post", provenance_source="external_web", trust_tier="untrusted")
+    assert a["may_be_causal_root"] == b["may_be_causal_root"] is True
 
 
 # ---------------- G-S8 untrusted may be a root, never grounded ----------------
 
 def test_gs8_an_untrusted_owner_segment_is_still_an_independent_causal_root():
-    c = _cand(provenance_source="user_utterance", trust_tier="untrusted",
+    c = _cand(source_type="telegram_exchange", segment_envelope=_proven(),
+              provenance_source="user_utterance", trust_tier="untrusted",
               content_authorship="owner")
-    assert c["may_be_authoritative_root"] is True
+    assert c["may_be_causal_root"] is True
     assert c["is_independently_grounded_evidence"] is False
 
 
 def test_gs8_external_web_is_an_independent_source_but_never_grounded_evidence():
-    c = _cand(provenance_source="external_web", trust_tier="untrusted",
-              content_authorship="external")
-    assert c["may_be_authoritative_root"] is True
+    c = _cand(source_type="reddit_post", provenance_source="external_web",
+              trust_tier="untrusted", content_authorship="external")
+    assert c["may_be_causal_root"] is True
     assert c["is_independently_grounded_evidence"] is False
 
 
@@ -320,7 +343,7 @@ def test_gs8_self_authored_content_is_never_grounded_however_trusted():
     c = _cand(provenance_source="introspection", trust_tier="lived",
               content_authorship="self")
     assert c["is_independently_grounded_evidence"] is False
-    assert c["may_be_authoritative_root"] is False
+    assert c["may_be_causal_root"] is False
 
 
 def test_gs8_unknown_authorship_fails_closed():
@@ -359,7 +382,7 @@ def test_gs2_a_structurally_proven_container_refuses_whole_row_standing():
               content_authorship="owner")
     assert c["segment_coverage"] == "structural"
     assert len(c["segments"]) == 2
-    assert c["may_be_authoritative_root"] is False
+    assert c["may_be_causal_root"] is False
     assert c["is_independently_grounded_evidence"] is False
 
 
@@ -377,7 +400,7 @@ def test_gs10_the_e5_fixture_grants_no_owner_or_lived_whole_row_standing():
     assert c["authorship"] == "mixed_authorship"
     assert c["segment_coverage"] == "unknown"
     assert c["segments"] == []
-    assert c["may_be_authoritative_root"] is False
+    assert c["may_be_causal_root"] is False
     assert c["is_independently_grounded_evidence"] is False
 
 
@@ -397,3 +420,60 @@ def test_unresolved_containers_never_count_as_independent_support():
                   provenance_source="user_utterance", trust_tier="lived")
             for _ in range(9)]
     assert summarise_delivery(rows)["independent_support_count"] == 0
+
+
+# ============ causal-root origin check + naming, owner ruling 2026-09-04 ============
+#
+#     causal root  !=  independent evidence  !=  trusted content
+
+def test_the_prospective_verdict_is_named_causally_not_authoritatively():
+    c = _cand()
+    assert "may_be_causal_root" in c
+    assert "may_be_authoritative_root" not in c, (
+        "'authoritative' overstated it; the field says only that this could have been "
+        "an independent causal input")
+
+
+def test_the_historical_root_log_field_keeps_its_name():
+    """Historical root records are untouched, so their field name is untouched."""
+    assert "authoritative_root_ids" in _cand()
+
+
+def test_a_maez_derived_row_carrying_external_provenance_is_not_a_causal_root():
+    """`type=reasoning` with provenance external_web is a DESCENDANT, not a source."""
+    c = _cand(source_type="reasoning", provenance_source="external_web",
+              trust_tier="untrusted", content_authorship="external")
+    assert c["may_be_causal_root"] is False
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_a_source_origin_external_artifact_is_a_causal_root():
+    c = _cand(source_type="reddit_post", provenance_source="external_web",
+              trust_tier="untrusted", content_authorship="external")
+    assert c["may_be_causal_root"] is True
+    assert c["is_independently_grounded_evidence"] is False
+
+
+def test_no_derived_type_can_become_a_causal_root_on_any_provenance():
+    from core.memory.root_ancestry import DERIVED_TYPES
+
+    for derived in sorted(DERIVED_TYPES):
+        for prov in ("external_web", "user_utterance", "tool_observation"):
+            c = _cand(source_type=derived, provenance_source=prov, trust_tier="lived")
+            assert c["may_be_causal_root"] is False, f"{derived}/{prov}"
+
+
+def test_causal_root_is_established_by_source_origin_not_provenance_alone():
+    """The same provenance value decides differently by artifact origin."""
+    source = _cand(source_type="reddit_post", provenance_source="external_web")
+    derived = _cand(source_type="reasoning", provenance_source="external_web")
+    assert source["may_be_causal_root"] is True
+    assert derived["may_be_causal_root"] is False
+
+
+def test_the_three_standings_are_independent_of_one_another():
+    c = _cand(source_type="reddit_post", provenance_source="external_web",
+              trust_tier="untrusted", content_authorship="external")
+    assert c["may_be_causal_root"] is True, "it really was a source"
+    assert c["is_independently_grounded_evidence"] is False, "it is not grounded"
+    assert c["trust_tier"] == "untrusted", "and it is not trusted"

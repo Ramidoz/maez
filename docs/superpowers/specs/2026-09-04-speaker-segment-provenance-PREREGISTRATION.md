@@ -438,3 +438,59 @@ left open to the owner. Nothing was changed to make the number smaller.
 Matched-worktree attribution, identical selector, HEAD vs HEAD~1: **74 failures in the base
 worktree, 63 at HEAD, zero introduced.** The 11-test delta is the known asset confound in
 the safe direction (tests that pass only in asset-rich main).
+
+---
+
+# Amendment 2 — owner ruling on the falsified prediction, 2026-09-04
+
+**A1.5's falsified root ceiling: ACCEPTED, amended rather than "fixed."** External/untrusted
+artifacts may be independent causal ancestry roots while remaining epistemically ungrounded.
+The count was **not** forced back toward ≤64.
+
+## A2.1 — the prospective verdict is renamed
+
+```
+may_be_authoritative_root   ->   may_be_causal_root
+```
+
+"Authoritative" overstated it. The field says only that a later derivation could have taken
+this artifact, and that it did not come from Maez deriving.
+
+`authoritative_root_ids` **keeps its name**: it references the historical root log, and
+historical root records remain untouched.
+
+## A2.2 — causal-root eligibility is not granted by provenance alone
+
+A `type=reasoning` row stamped `external_web` is a Maez-derived **descendant** that carried
+external provenance forward. It is not the artifact the world produced. Eligibility now
+requires **two** mechanical conditions, neither sufficient alone:
+
+1. a source-origin artifact — `source_type ∈ LIVED_ROOT_TYPES` and `∉ DERIVED_TYPES`, read
+   from the ancestry organ's own frozen sets rather than a second list maintained here;
+2. an independent origin class — `provenance_source ∈ {user_utterance, external_web, tool_observation}`.
+
+Measured effect on the corpus:
+
+```
+may_be_causal_root                     2,290 -> 2,247
+  reddit_post   external_web untrusted  2247   (kept — a source-origin artifact)
+  reasoning     external_web untrusted     42   (WITHDRAWN — a derived descendant)
+  reasoning     tool_observation observed    1   (WITHDRAWN — a derived descendant)
+is_independently_grounded_evidence          0   (unchanged)
+```
+
+## A2.3 — the three standings stay separate
+
+> **causal root ≠ independent evidence ≠ trusted content.**
+
+Asserted on one artifact: `reddit_post` / `external_web` / `untrusted` is a causal root
+(**it really was a source**), is not independently grounded evidence, and is not trusted.
+
+## A2.4 — re-verification
+
+| | |
+|---|---|
+| **G-S10** | E5 `249d436f…` unchanged: `mixed_authorship` / `unknown`, 0 segments, `may_be_causal_root=False`, `is_independently_grounded_evidence=False`, nine retrievals → 0 support |
+| **D12** | `SELECTION_SHA256 0fb7f896…` / `FULL_SHA256 27336f82…` — **identical** to the frozen values |
+| **floor** | 63 on the affected surface, unchanged, **zero introduced** |
+| **delivery** | still **OFF** — no production caller |

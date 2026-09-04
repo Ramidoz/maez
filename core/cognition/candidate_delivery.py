@@ -41,14 +41,23 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 from core.cognition.speaker_segments import segment_envelope as _segment_projection
+from core.memory.root_ancestry import (
+    DERIVED_TYPES as _DERIVED_TYPES,
+    LIVED_ROOT_TYPES as _SOURCE_ORIGIN_TYPES,
+)
 
 UNKNOWN = "unknown"
 UNRESOLVED = "unresolved"
 
-# ANCESTRY STANDING. Origin classes that could have been an independent
-# causal input to a later derivation. Untrusted external material qualifies:
-# the world really did say it, and a derivation really could have taken it.
-# Maez deriving does not qualify, however often it is retrieved.
+# CAUSAL ROOT. Origin classes that could have been an independent causal
+# input to a later derivation. Untrusted external material qualifies: the
+# world really did say it, and a derivation really could have taken it.
+#
+# Provenance alone is NOT enough. A `type=reasoning` row stamped
+# external_web is a Maez-derived DESCENDANT that carried external
+# provenance forward — it is not the artifact the world produced. So
+# eligibility also requires a mechanically established source-origin
+# artifact, read from the ancestry organ's own frozen sets.
 _INDEPENDENT_ORIGIN = frozenset({"user_utterance", "external_web", "tool_observation"})
 
 # EPISTEMIC STANDING. Read by a separate computation over separate inputs,
@@ -126,14 +135,24 @@ def build_context_envelope(*, produced_at: str, producer: str, co_present_ids=()
     ).to_dict()
 
 
-def _ancestry_independence(*, provenance_source: str,
-                           whole_row_standing_permitted: bool) -> bool:
-    """Could this material have been an independent causal input?
+def _causal_root_eligibility(*, provenance_source: str, source_type: str,
+                             whole_row_standing_permitted: bool) -> bool:
+    """Could this artifact have been an independent causal input?
 
-    Origin class only. An unresolved container may not borrow independence
-    from a half it merely contains.
+    Not "was it authoritative" — only that a later derivation could have
+    taken it, and that it did not come from Maez deriving. Two mechanical
+    conditions, neither sufficient alone: the artifact must be a
+    source-origin kind, and its origin class must be independent. A
+    derived artifact never qualifies however its provenance is stamped,
+    and an unresolved container may not borrow eligibility from a half it
+    merely contains.
+
+        causal root != independent evidence != trusted content
     """
     if not whole_row_standing_permitted:
+        return False
+    kind = str(source_type or "")
+    if kind in _DERIVED_TYPES or kind not in _SOURCE_ORIGIN_TYPES:
         return False
     return str(provenance_source or "") in _INDEPENDENT_ORIGIN
 
@@ -175,7 +194,7 @@ class DeliveredCandidate:
     segments: tuple
     original_context_envelope: dict
     delivery_reason: str
-    may_be_authoritative_root: bool
+    may_be_causal_root: bool
     is_independently_grounded_evidence: bool
 
     def to_dict(self) -> dict:
@@ -238,8 +257,9 @@ def build_delivered_candidate(*, artifact_id: str, content_sha256: str,
         segments=tuple(dict(x) for x in (seg.get("segments") or ())),
         original_context_envelope=dict(context_envelope or {}),
         delivery_reason=_or_unknown(delivery_reason),
-        may_be_authoritative_root=_ancestry_independence(
-            provenance_source=prov, whole_row_standing_permitted=permitted),
+        may_be_causal_root=_causal_root_eligibility(
+            provenance_source=prov, source_type=source_type,
+            whole_row_standing_permitted=permitted),
         is_independently_grounded_evidence=_epistemic_standing(
             trust_tier=_or_unknown(trust_tier), occurrence_only=bool(occurrence_only),
             content_authorship=_or_unknown(content_authorship),
