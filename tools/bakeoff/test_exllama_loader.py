@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+import torch
+
 from tools.bakeoff import lanes as L
 from tools.bakeoff.bench import BenchTimeout, FakeClock
 from tools.bakeoff.exllama_loader import (
@@ -114,8 +116,17 @@ class _Cache:
 
 
 class _Tok:
+    """Returns a real TENSOR, as the library does.
+
+    The permissive version returned a plain list, where `if ids` is
+    harmless — so three codebases had to fail live to reveal a truthiness
+    landmine the mock had made invisible.
+    """
+
     def __init__(self, cfg): self.cfg = cfg
-    def encode(self, text, **kw): return [[1] * max(1, len(text) // 4)]
+
+    def encode(self, text, **kw):
+        return torch.ones((1, max(1, len(text) // 4)), dtype=torch.long)
 
 
 class _Gen:
@@ -134,7 +145,8 @@ class _Gen:
         for text, n in self.chunks:
             if self.clock is not None:
                 self.clock.advance(0.05)
-            yield {"text": text, "token_ids": [0] * n}
+            # token_ids as a TENSOR, like the real generator
+            yield {"text": text, "token_ids": torch.zeros(n, dtype=torch.long)}
         self.jobs.clear()
     def num_remaining_jobs(self): return len(self.jobs)
 
@@ -366,7 +378,8 @@ def _backend(tmp_path, lane="B1", api=None):
 def test_the_prompt_reaches_the_tokenizer_byte_identical(tmp_path):
     b, _ = _backend(tmp_path)
     seen = []
-    b.tokenizer.encode = lambda t, **kw: (seen.append(t), [[1, 2, 3]])[1]
+    b.tokenizer.encode = lambda t, **kw: (seen.append(t),
+                                          torch.ones((1, 3), dtype=torch.long))[1]
     b.generate(prompt="exact\tbytes\n", max_tokens=128, seed=L.SEED,
                context_size=40960, clock=FakeClock())
     assert seen == ["exact\tbytes\n"]
@@ -398,7 +411,7 @@ def test_ttft_is_the_first_chunk_and_precedes_total(tmp_path):
 
 def test_prompt_tokens_come_from_the_tokenizer(tmp_path):
     b, _ = _backend(tmp_path)
-    b.tokenizer.encode = lambda t, **kw: [[9] * 17]
+    b.tokenizer.encode = lambda t, **kw: torch.ones((1, 17), dtype=torch.long)
     r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
                    clock=FakeClock())
     assert r["prompt_tokens"] == 17
@@ -559,3 +572,37 @@ def test_omitting_either_multiplying_argument_is_refused(tmp_path):
             ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
                           api=api, target_dir=tmp_path).load("B1", 40960)
         assert missing in str(e.value)
+
+
+def test_token_containers_are_never_asked_to_be_truthy():
+    """`bool(tensor)` raises for >1 element; None-guards must not do it.
+
+    AST-based, not substring: prose describing the landmine is not the
+    landmine, and a text scan cannot tell them apart.
+    """
+    import ast
+
+    tree = ast.parse((ROOT / "tools/bakeoff/exllama_loader.py").read_text())
+    suspect = {"ids", "input_ids", "token_ids", "tokens", "output_ids"}
+    bad = []
+    for node in ast.walk(tree):
+        tests = []
+        if isinstance(node, (ast.If, ast.IfExp)):
+            tests = [node.test]
+        elif isinstance(node, ast.BoolOp):
+            tests = list(node.values)
+        for t in tests:
+            if isinstance(t, ast.Name) and t.id in suspect:
+                bad.append((t.id, getattr(t, "lineno", "?")))
+            if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) \
+                    and t.value.id in suspect:
+                bad.append((f"{t.value.id}[...]", getattr(t, "lineno", "?")))
+    assert not bad, f"token container used as a truth value: {bad}"
+
+
+def test_counting_works_on_tensors_and_lists_alike():
+    from tools.bakeoff.exllama_loader import _count
+    assert _count(torch.ones((1, 17), dtype=torch.long)) == 17
+    assert _count(torch.zeros(5, dtype=torch.long)) == 5
+    assert _count([1, 2, 3]) == 3
+    assert _count(None) == 0

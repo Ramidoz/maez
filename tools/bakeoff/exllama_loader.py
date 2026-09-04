@@ -33,6 +33,27 @@ from tools.bakeoff.bench import BenchTimeout
 
 _CHUNK = 1 << 20
 
+
+def _count(obj) -> int:
+    """Length of a token container without ever asking it to be truthy.
+
+    `bool(tensor)` raises for anything with more than one element, so
+    `if ids` / `x or ()` are landmines on a real tokenizer's output even
+    though they read as harmless None-guards. Discovered live: three
+    codebases produced the identical
+    "Boolean value of Tensor with more than one value is ambiguous"
+    because the fake tokenizer returned a plain list.
+    """
+    if obj is None:
+        return 0
+    shape = getattr(obj, "shape", None)
+    if shape is not None:
+        return int(shape[-1]) if len(shape) else 0
+    try:
+        return len(obj)
+    except TypeError:
+        return 0
+
 # The order the reference implementation uses, and the order the aborted
 # 2026-09-04 window proved is not optional. `Cache.__init__` ATTACHES itself
 # to the model; `load()` then plans the device split around what is attached.
@@ -302,7 +323,7 @@ class ExllamaBackend:
 
     def generate(self, *, prompt, max_tokens, seed, context_size, clock):
         ids = self.tokenizer.encode(prompt, add_bos=True)
-        prompt_tokens = len(ids[0]) if ids and hasattr(ids[0], "__len__") else None
+        prompt_tokens = _count(ids[0]) if _count(ids) else None
 
         sampler_cls = getattr(self.api, "Sampler", None)
         greedy = getattr(sampler_cls, "Greedy", None) if sampler_cls else None
@@ -322,7 +343,7 @@ class ExllamaBackend:
                     ttft = clock.now() - start
                 if text:
                     pieces.append(text)
-                emitted += len(result.get("token_ids") or ())
+                emitted += _count(result.get("token_ids"))
                 if self.timeout_s is not None and (clock.now() - start) >= self.timeout_s:
                     raise BenchTimeout(
                         f"lane {self.plan.lane} exceeded {self.timeout_s}s"
