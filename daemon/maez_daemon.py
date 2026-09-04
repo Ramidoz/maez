@@ -7076,6 +7076,8 @@ class MaezDaemon:
             *,
             durable_prefix: str,
             salience: int,
+            provenance_source: str = "",
+            trust_tier: str = "",
         ) -> None:
             _cycle_candidates.extend(
                 _cycle_packet.candidates_from_text(
@@ -7083,6 +7085,8 @@ class MaezDaemon:
                     text,
                     durable_prefix=durable_prefix,
                     salience=salience,
+                    provenance_source=provenance_source,
+                    trust_tier=trust_tier,
                 )
             )
 
@@ -7144,6 +7148,12 @@ class MaezDaemon:
                 self._last_reddit_block,
                 durable_prefix="cycle_reddit_context",
                 salience=50,
+                # Third-party posts: external to Maez and to the owner. Found
+                # by the same guard that caught the proactive-search site —
+                # the refusal is class-level, so a second bare call site
+                # could not survive it.
+                provenance_source="external_web",
+                trust_tier="untrusted",
             )
 
         # R3.5 (2026-05-04 symphony audit, S4 BLOCKER F7): consult
@@ -7202,6 +7212,11 @@ class MaezDaemon:
                 self._proactive_search_context,
                 durable_prefix="cycle_proactive_search",
                 salience=70,
+                # External to Maez and to the owner. Previously this entered
+                # bare and became a durable row of type=reasoning with no
+                # trust tier — indistinguishable from Maez's own thought.
+                provenance_source="external_web",
+                trust_tier="untrusted",
             )
             self._proactive_search_context = ""  # Clear after use
 

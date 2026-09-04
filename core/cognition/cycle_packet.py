@@ -42,12 +42,34 @@ _RECALLED_BLOCK_RE = re.compile(r"<RECALLED\b[^>]*>.*?</RECALLED>", re.DOTALL)
 _MAX_CANDIDATE_CHARS = 1200
 
 
+class ProvenanceRefused(ValueError):
+    """External material tried to enter cognition without declaring its origin.
+
+    2026-09-04: a snippet fetched by the proactive-search reflex reached the
+    model and became a durable row of type=reasoning with no trust tier and
+    no provenance source — indistinguishable from Maez's own thought. The
+    refusal is the class-level fix: web material cannot be CONSTRUCTED
+    without saying where it came from, so a future call site cannot
+    reintroduce the defect by omission.
+    """
+
+
+# Source types whose material is external to Maez and to the owner, and
+# which therefore may never enter without an explicit untrusted origin.
+_EXTERNAL_SOURCE_TYPES = frozenset({"web_context"})
+_EXTERNAL_TRUST = frozenset({"untrusted"})
+
+
 @dataclass(frozen=True)
 class CycleEvidenceCandidate:
     source_type: str
     text: str
     durable_id: str = ""
     temporal_provenance: dict | None = None
+    # WHERE this came from and how far it may be trusted. Empty for ordinary
+    # internal candidates; mandatory for external ones.
+    provenance_source: str = ""
+    trust_tier: str = ""
     salience: int = 0
 
 
@@ -79,6 +101,11 @@ def _to_item(candidate: CycleEvidenceCandidate, index: int) -> EvidenceItem:
         text=text,
         durable_id=candidate.durable_id or _content_hash(text),
         temporal_provenance=candidate.temporal_provenance,
+        # The seam where provenance was previously dropped. EvidenceItem and
+        # the renderer already understood origin_trust/origin_provenance;
+        # nothing populated them, so external material rendered bare.
+        origin_provenance=(candidate.provenance_source or None),
+        origin_trust=(candidate.trust_tier or None),
     )
 
 
@@ -118,7 +145,20 @@ def candidates_from_text(
     salience: int,
     temporal_provenance: dict | None = None,
     max_chars: int = _MAX_CANDIDATE_CHARS,
+    provenance_source: str = "",
+    trust_tier: str = "",
 ) -> list[CycleEvidenceCandidate]:
+    if source_type in _EXTERNAL_SOURCE_TYPES:
+        if not provenance_source:
+            raise ProvenanceRefused(
+                f"{source_type!r} material must declare provenance_source; "
+                "external evidence may not enter cognition bare"
+            )
+        if trust_tier not in _EXTERNAL_TRUST:
+            raise ProvenanceRefused(
+                f"{source_type!r} material may not claim trust_tier {trust_tier!r}; "
+                f"expected one of {sorted(_EXTERNAL_TRUST)}"
+            )
     return [
         CycleEvidenceCandidate(
             source_type=source_type,
@@ -126,6 +166,8 @@ def candidates_from_text(
             durable_id=f"{durable_prefix}:{index}:{_content_hash(chunk)}",
             temporal_provenance=temporal_provenance,
             salience=salience,
+            provenance_source=provenance_source,
+            trust_tier=trust_tier,
         )
         for index, chunk in enumerate(_chunk_text(text, max_chars=max_chars))
     ]
