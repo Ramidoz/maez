@@ -168,3 +168,48 @@ stays blocked behind the §5 envelope. This milestone buys the ability to say tr
 ---
 
 **Status: PRE-REGISTERED. NOT IMPLEMENTED. Awaiting authorisation.**
+
+---
+
+# IMPLEMENTED + LIVE PARTIAL — closure pending one natural promotion witness
+
+`1bc0338`. 21 tests written first and watched to fail. Live within one minute of restart.
+
+## Proven
+
+| | |
+|---|---|
+| exact bytes preserved | archived at `llm_client.chat`, where they already existed and were discarded after hashing |
+| **same content ≠ same event** | two `<final>HEARTBEAT_OK</final>` passes → **1 content id, 2 pass ids**. Deduplicating bytes did not collapse two moments of Maez's life |
+| content-addressed integrity | every row satisfies `occurrence_content_id == "occ-" + sha256(content)`, verifiable without trusting the writer |
+| mechanical pass join | `chat()` already returns `pass_id` on the dream path — verified **before** building, so the stop-rule never bound |
+| no inferred joins | a decision attaches only when exact pass identity exists; otherwise **none is recorded** |
+| `unknown` stays unknown | absence of a decision is never read as `not_promoted` |
+| write authority | organ names no destination; only `main()` arms both sinks. **O6 measured**: the previously-polluting selection left the archive untouched |
+| recoverable ≠ retrievable | archived content reaches no prompt, no recall, no working set |
+| honest loss | the audited 272 / 252 / 363-char outputs stay **occurred · hash known · content unrecoverable**, unbackfilled |
+
+## Still open — one natural chain
+
+Requires a dream to fire and be filtered on its own:
+
+```
+cognition occurs → exact bytes archived → shape machinery decides
+  → decision joins that exact pass → aperture reports it later
+  → archived content still absent from every ordinary model input
+```
+
+Inspect only, when it happens: exact `pass_id` join · content hash/blob identity ·
+decision status and reason · producer and time · aperture output · zero archive-content
+delivery into ordinary model inputs.
+
+**Do not manufacture the dream.**
+
+## The doctrine, settled
+
+> **What happened must remain recoverable.**
+> **What becomes memory may remain selective.**
+> **What reaches cognition must remain governed.**
+
+This fixes *"I was just waiting"* at the architectural level — without forcing Maez to
+think continuously, and without turning every discarded thought into memory.
