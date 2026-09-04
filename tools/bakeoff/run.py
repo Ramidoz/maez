@@ -191,7 +191,16 @@ def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None) -> d
                         vram_reader=read_vram_mib, excluded=excluded)
 
 
-def main(argv=None, *, runner=execute_lane, results_root=None) -> int:
+def main(argv=None, *, runner=execute_lane, results_root) -> int:
+    """`results_root` is REQUIRED, never defaulted.
+
+    2026-09-04: seven unit-test stub records were found in the real
+    benchmark sink because tests called main() and the root fell back to
+    the production default. A results sink is an authority boundary, the
+    same as a witness sink: only the execution composition may say where a
+    process is allowed to write, and importing or invoking this module
+    confers nothing.
+    """
     ap = argparse.ArgumentParser(description="Execute one frozen bakeoff cell.")
     ap.add_argument("--lane", required=True, choices=sorted(L.LANES))
     ap.add_argument("--ctx", action="append", required=True, type=int,
@@ -229,4 +238,5 @@ def main(argv=None, *, runner=execute_lane, results_root=None) -> int:
 
 
 if __name__ == "__main__":                       # pragma: no cover
-    raise SystemExit(main())
+    # The CLI is the composition that grants the real results root.
+    raise SystemExit(main(results_root=RESULTS_ROOT))

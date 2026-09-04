@@ -153,10 +153,9 @@ def test_a_failed_load_aborts_and_does_not_leave_a_dangling_unload():
 
 # ---------------- cold-context semantics ----------------
 
-def test_one_process_may_run_exactly_one_context_size():
+def test_one_process_may_run_exactly_one_context_size(tmp_path):
     with pytest.raises(ValueError):
-        main(["--lane", "B1", "--ctx", "40960", "--ctx", "81920", "--out", "128"],
-             runner=lambda **kw: {})
+        main(["--lane", "B1", "--ctx", "40960", "--ctx", "81920", "--out", "128"], runner=lambda **kw: {}, results_root=tmp_path)
 
 
 def test_the_cli_refuses_to_reuse_a_process_across_contexts():
@@ -168,11 +167,11 @@ def test_the_cli_refuses_to_reuse_a_process_across_contexts():
 
 # ---------------- timeout / abort propagation ----------------
 
-def test_a_timeout_inside_a_lane_propagates_as_abort_not_silence():
+def test_a_timeout_inside_a_lane_propagates_as_abort_not_silence(tmp_path):
     def runner(**kw):
         raise BenchTimeout("lane exceeded deadline")
     with pytest.raises(AbortRun):
-        main(["--lane", "B1", "--ctx", "40960", "--out", "128"], runner=runner)
+        main(["--lane", "B1", "--ctx", "40960", "--out", "128"], runner=runner, results_root=tmp_path)
 
 
 def test_an_abort_still_writes_whatever_was_gathered(tmp_path):
@@ -181,8 +180,7 @@ def test_an_abort_still_writes_whatever_was_gathered(tmp_path):
     def runner(**kw):
         raise AbortRun("gpu fault", partial=partial)
     with pytest.raises(AbortRun):
-        main(["--lane", "B1", "--ctx", "40960", "--out", "128", "--results", str(out)],
-             runner=runner, results_root=tmp_path)
+        main(["--lane", "B1", "--ctx", "40960", "--out", "128", "--results", str(out)], runner=runner, results_root=tmp_path)
     rows = [json.loads(l) for l in out.read_text().splitlines()]
     assert rows and rows[0]["status"] == STATUS_PARTIAL
     assert rows[0]["aborted"] is True
@@ -191,8 +189,7 @@ def test_an_abort_still_writes_whatever_was_gathered(tmp_path):
 def test_a_failed_lane_is_recorded_rather_than_discarded(tmp_path):
     out = tmp_path / "r.jsonl"
     rec = {"lane": "C3", "status": STATUS_FAILED, "measured_ok": 0, "samples": []}
-    main(["--lane", "C3", "--ctx", "40960", "--out", "128", "--results", str(out)],
-         runner=lambda **kw: rec, results_root=tmp_path)
+    main(["--lane", "C3", "--ctx", "40960", "--out", "128", "--results", str(out)], runner=lambda **kw: rec, results_root=tmp_path)
     assert json.loads(out.read_text().splitlines()[0])["status"] == STATUS_FAILED
 
 
@@ -204,10 +201,11 @@ def test_run_never_recomputes_statistics_over_warmups():
         assert leak not in src, "statistics belong to bench.run_lane, not to the CLI"
 
 
-def test_the_cli_passes_the_frozen_warmup_count_through_untouched():
+def test_the_cli_passes_the_frozen_warmup_count_through_untouched(tmp_path):
     seen = {}
     main(["--lane", "B1", "--ctx", "40960", "--out", "128"],
-         runner=lambda **kw: (seen.update(kw), {"lane": "B1", "status": "complete"})[1])
+         runner=lambda **kw: (seen.update(kw), {"lane": "B1", "status": "complete"})[1],
+         results_root=tmp_path)
     assert seen["spec"].warmups == L.WARMUPS and seen["spec"].measured == L.MEASURED
 
 
@@ -278,3 +276,12 @@ def test_launching_an_in_process_lane_from_the_wrong_interpreter_aborts():
         execute_lane(spec=build_spec("B1", context_size=40960, max_tokens=128,
                                      env_sha256="e", model_sha256="m"), lane="B1")
     assert "venv_b1" in str(e.value)
+
+
+def test_main_refuses_to_run_without_an_explicitly_granted_results_root():
+    """Authority to write the evidence sink comes from composition, not from a default."""
+    import inspect
+    from tools.bakeoff.run import main as _m
+    assert inspect.signature(_m).parameters["results_root"].default is inspect.Parameter.empty
+    with pytest.raises(TypeError):
+        _m(["--lane", "B1", "--ctx", "40960", "--out", "128"], runner=lambda **kw: {})

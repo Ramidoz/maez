@@ -33,6 +33,25 @@ from tools.bakeoff.bench import BenchTimeout
 
 _CHUNK = 1 << 20
 
+# The order the reference implementation uses, and the order the aborted
+# 2026-09-04 window proved is not optional. `Cache.__init__` ATTACHES itself
+# to the model; `load()` then plans the device split around what is attached.
+# Loading first therefore asks the planner to reserve for a cache it has
+# never been shown, which fails as "Insufficient VRAM in split for model and
+# cache" even with 22.7 GB free.
+#
+# The draft model is built before either cache because its
+# `caps["default_draft_size"]` sets max_history for BOTH, exactly as
+# model_init.py does.
+LOAD_ORDER = ("config", "model", "draft_model", "target_cache", "draft_cache",
+              "load_draft", "load_target", "tokenizer", "generator")
+
+# Autosplit. Stated rather than omitted: `use_per_device=None` means "plan it
+# for me", which is a decision, while leaving the argument out is a silence
+# the planner reads differently.
+AUTOSPLIT = None
+_MAX_BATCH_SIZE = 1
+
 
 class ModeUnavailable(Exception):
     """A requested draft or cache mode is not available in this build.
@@ -113,9 +132,10 @@ class ExllamaLoader:
     """Builds the real object graph, then tears it down completely."""
 
     def __init__(self, plan: LoadPlan, *, api, target_dir=None, draft_dir=None,
-                 empty_cache=None):
+                 empty_cache=None, use_per_device=AUTOSPLIT):
         self.plan = plan
         self.api = api
+        self.use_per_device = use_per_device
         self.target_dir = Path(target_dir) if target_dir else Path(plan.target_path)
         self.draft_dir = (Path(draft_dir) if draft_dir
                           else (Path(plan.draft_path) if plan.draft_path else None))
@@ -163,14 +183,12 @@ class ExllamaLoader:
                     )
 
     def load(self, lane: str, context_size: int) -> dict:
+        """Build in the reference order. Caches attach BEFORE the split is planned."""
         api, plan = self.api, self.plan
         cfg = api.Config.from_directory(str(self.target_dir))
         model = api.Model.from_config(cfg)
-        model.load()
 
-        tokenizer = api.Tokenizer.from_config(cfg)
-
-        # The drafter first: its capabilities set max_history for BOTH caches.
+        # 1. The drafter object first: its caps size max_history for both caches.
         draft_model = None
         if plan.draft_mode == "dflash2":
             if self.draft_dir is None or not self.draft_dir.is_dir():
@@ -185,22 +203,30 @@ class ExllamaLoader:
             # real draft model. Passing draft_model=None would run the lane
             # with no drafting at all while calling it an MTP lane.
             draft_model = api.Model.from_config(cfg, component=plan.draft_component)
-        if draft_model is not None:
-            draft_model.load()
 
         caps = getattr(draft_model, "caps", {}) or {}
         max_history = caps.get("default_draft_size", 4) if draft_model is not None else None
 
+        # 2. Caches, which attach themselves to their models.
         cache = self._build_cache(model, plan.cache, context_size,
                                   max_history=max_history)
         draft_cache = None
-        gen_kwargs = {"model": model, "cache": cache, "tokenizer": tokenizer}
         if draft_model is not None:
             draft_cache = self._build_cache(draft_model, plan.draft_cache, context_size,
                                             max_history=max_history)
+
+        # 3. Only now can the split be planned, and it is STATED.
+        load_kwargs = {"use_per_device": self.use_per_device,
+                       "max_batch_size": _MAX_BATCH_SIZE}
+        if draft_model is not None:
+            draft_model.load(**load_kwargs)
+        model.load(**load_kwargs)
+
+        tokenizer = api.Tokenizer.from_config(cfg)
+        gen_kwargs = {"model": model, "cache": cache, "tokenizer": tokenizer}
+        if draft_model is not None:
             gen_kwargs["draft_model"] = draft_model
             gen_kwargs["draft_cache"] = draft_cache
-
         generator = api.Generator(**gen_kwargs)
         return {"config": cfg, "model": model, "cache": cache, "tokenizer": tokenizer,
                 "generator": generator, "draft_model": draft_model,

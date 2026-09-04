@@ -16,6 +16,8 @@ import pytest
 from tools.bakeoff import lanes as L
 from tools.bakeoff.bench import BenchTimeout, FakeClock
 from tools.bakeoff.exllama_loader import (
+    AUTOSPLIT,
+    LOAD_ORDER,
     ExllamaLoader,
     LoadPlan,
     ModeUnavailable,
@@ -34,12 +36,43 @@ class _Cfg:
     def __init__(self, d): self.directory = d
 
 
+class LoadContractViolation(RuntimeError):
+    """The fake refuses what the real implementation refused.
+
+    A mock can prove code is wired as intended. Only the real
+    implementation proves the intended wiring satisfies its contract — so
+    this fake encodes the contract that the aborted window discovered.
+    """
+
+
 class _Model:
+    WEIGHT_GB = 14.2
+
     def __init__(self, cfg, component=None):
         self.cfg, self.component = cfg, component
         self.loaded = self.unloaded = False
+        self.load_kwargs = None
+        self.caches = []                      # Cache.__init__ attaches here
         self.caps = {"default_draft_size": 4}
-    def load(self): self.loaded = True
+
+    def load(self, **kw):
+        if "use_per_device" not in kw:
+            raise LoadContractViolation(
+                "load() must STATE use_per_device; omitting it is not the same as auto")
+        if not self.caches:
+            raise LoadContractViolation(
+                "load() called before any cache was constructed: the split cannot "
+                "reserve for a cache it has not been shown")
+        split = kw["use_per_device"]
+        if split is not None:
+            need = self.WEIGHT_GB + sum(c.gb for c in self.caches)
+            if sum(split) < need:
+                raise LoadContractViolation(
+                    f"Insufficient VRAM in split for model and cache: "
+                    f"{sum(split)} < {need}")
+        self.load_kwargs = kw
+        self.loaded = True
+
     def unload(self): self.unloaded = True
 
 
@@ -51,10 +84,17 @@ class _Layer:
 class _Cache:
     def __init__(self, model, max_num_tokens=None, layer_type=None, k_bits=None,
                  v_bits=None, **kw):
+        if layer_type is None:
+            raise LoadContractViolation(
+                "cache constructed with no layer_type: the real Cache would silently "
+                "default to fp16")
         self.model, self.max_num_tokens, self.layer_type, self.kw = \
             model, max_num_tokens, layer_type, kw
         self.k_bits, self.v_bits = k_bits, v_bits
         self.layers = {0: _Layer(k_bits, v_bits)}
+        bits = k_bits or (16 if layer_type == "L_fp16" else 4)
+        self.gb = max_num_tokens * bits * 2 / 8 / 1e9 * 12
+        model.caches.append(self)             # attach, as the real Cache does
 
 
 class _Tok:
@@ -65,6 +105,8 @@ class _Tok:
 class _Gen:
     def __init__(self, **kw):
         self.kw = kw
+        if not kw["model"].loaded:
+            raise LoadContractViolation("generator built on an unloaded model")
         self.jobs = []
         self.chunks = [("he", 1), ("llo", 1), (" world", 2)]
         self.raise_on_iterate = None
@@ -82,7 +124,7 @@ class _Gen:
 
 
 class _Api:
-    """Stands in for the exllamav3 module a venv exposes."""
+    """Stands in for the exllamav3 module, and refuses what it refuses."""
 
     def __init__(self, *, nvfp4=True):
         self.Config = type("Config", (), {"from_directory": staticmethod(lambda d: _Cfg(d))})
@@ -388,3 +430,55 @@ def test_the_loader_writes_nothing_anywhere():
                 assert modes, "an open() with no explicit mode defaults to text-read; be explicit"
                 for m in modes:
                     assert set(m) <= set("rb"), f"loader opened with mode {m!r}"
+
+
+# ---------------- the contract the aborted window discovered ----------------
+
+def test_the_documented_load_order_is_the_reference_order():
+    assert LOAD_ORDER == ("config", "model", "draft_model", "target_cache",
+                          "draft_cache", "load_draft", "load_target",
+                          "tokenizer", "generator")
+
+
+def test_load_happens_after_every_cache_is_constructed(tmp_path):
+    """The failure that aborted the window: load() before the cache existed."""
+    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    assert h["model"].loaded and h["model"].caches, "caches must attach before load"
+    assert h["draft_model"].loaded
+
+
+def test_load_states_use_per_device_rather_than_omitting_it(tmp_path):
+    h = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path).load("B1", 40960)
+    assert "use_per_device" in h["model"].load_kwargs
+    assert "use_per_device" in h["draft_model"].load_kwargs
+
+
+def test_a_split_too_small_for_model_plus_cache_is_refused(tmp_path):
+    plan = build_load_plan("B1", context_size=40960, max_tokens=128)
+    ld = ExllamaLoader(plan, api=_Api(), target_dir=tmp_path, use_per_device=[1.0])
+    with pytest.raises(LoadContractViolation) as e:
+        ld.load("B1", 40960)
+    assert "Insufficient VRAM in split" in str(e.value)
+
+
+def test_a_sufficient_explicit_split_is_accepted(tmp_path):
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=_Api(), target_dir=tmp_path, use_per_device=[23.0])
+    assert ld.load("B1", 40960)["model"].loaded
+
+
+def test_no_cache_is_ever_constructed_without_a_layer_type(tmp_path):
+    """The fake refuses layer_type=None because the real Cache would default to fp16."""
+    for lane in ("B1", "B2", "C1", "C2", "C3"):
+        h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
+                          api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
+        assert h["cache"].layer_type is not None
+        assert h["draft_cache"].layer_type is not None
+
+
+def test_the_generator_is_never_built_on_an_unloaded_model(tmp_path):
+    h = ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path).load("C1", 40960)
+    assert h["generator"].kw["model"].loaded is True
