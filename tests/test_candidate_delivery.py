@@ -477,3 +477,31 @@ def test_the_three_standings_are_independent_of_one_another():
     assert c["may_be_causal_root"] is True, "it really was a source"
     assert c["is_independently_grounded_evidence"] is False, "it is not grounded"
     assert c["trust_tier"] == "untrusted", "and it is not trusted"
+
+
+# ---- the identity floor rejects abbreviations, not short canonical ids ----
+#
+# Found at activation: the live candidate id `ic-6f026a7b8581` is 15 chars
+# and complete, but a flat 16-char floor called it an abbreviation and
+# refused every real candidate.
+
+def test_a_scheme_qualified_short_id_is_a_full_identity():
+    c = _cand(artifact_id="ic-6f026a7b8581")
+    assert c["artifact_id"] == "ic-6f026a7b8581"
+
+
+def test_a_truncated_bare_hex_id_is_still_refused():
+    for abbreviated in ("8716d12c", "8716d12c9ba2", "a" * 15):
+        with pytest.raises(DeliveryRefused):
+            _cand(artifact_id=abbreviated)
+
+
+def test_an_elided_id_is_refused_however_long():
+    for elided in ("ic-6f026a7b8581…", "8716d12c-9ba2-4988-b526-14000...", "abc…def"):
+        with pytest.raises(DeliveryRefused):
+            _cand(artifact_id=elided)
+
+
+def test_an_empty_identity_is_refused():
+    with pytest.raises(DeliveryRefused):
+        _cand(artifact_id="")

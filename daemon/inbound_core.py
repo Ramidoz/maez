@@ -1099,10 +1099,17 @@ async def run_inbound_turn(
                 # a search preceded cognition. This runs it here, before the
                 # planner below, and stamps the stage honestly.
                 #
-                # SHADOW ONLY. It nominates identities and feeds NOTHING to
-                # run_brain_loop: exhaustive search is not exhaustive
-                # exposure, and a nomination reaching the prompt would make
-                # this a delivery experiment nobody authorised.
+                # NOMINATION IS STILL SHADOW. C1 chooses the identity and
+                # feeds nothing by itself; exhaustive search is not
+                # exhaustive exposure.
+                #
+                # 2026-09-04: Candidate Delivery is authorised and wired
+                # BELOW this call, strictly downstream. It consumes the
+                # identity C1 already returned — it does not nominate, rank,
+                # score or search — and it carries only that artifact's
+                # recorded conditions. Which candidate is selected is
+                # unchanged; what accompanies it is not.
+                _delivery_packet = ""
                 try:
                     from pathlib import Path as _C1BPath
                     from datetime import datetime as _c1b_dt, timezone as _c1b_tz
@@ -1123,7 +1130,7 @@ async def run_inbound_turn(
                         _c1b_rows, _c1b_known = _c1b_read(
                             _C1BPath(_c1b_paths.logs_dir()) / _C1B_LOG
                         )
-                        nominate_at_percept(
+                        _c1b_receipt = nominate_at_percept(
                             percept_text=text,
                             # The canonical inbound identity, not a lookalike and
                             # not a text-hash lookup. The first wiring reached for
@@ -1146,6 +1153,32 @@ async def run_inbound_turn(
                             # confers no authority over the evidence.
                             sink_path=live_sink(),
                         )
+                        # Candidate Delivery. Strictly downstream: it consumes
+                        # the identity C1 just nominated, out of the very rows
+                        # C1 was given, and never nominates, ranks or searches.
+                        try:
+                            from core.cognition.delivery_seam import (
+                                deliver_nominated as _cd_deliver,
+                                enabled_by_env as _cd_enabled,
+                                live_sink as _cd_sink,
+                            )
+
+                            if _cd_enabled():
+                                _cd_out = _cd_deliver(
+                                    receipt=_c1b_receipt,
+                                    candidate_rows=_c1b_rows,
+                                    sink_path=_cd_sink(),
+                                )
+                                if _cd_out:
+                                    _delivery_packet = _cd_out["packet"]
+                                    logger.info(
+                                        "candidate_delivery outcome=%s id=%s chars=%d",
+                                        _cd_out["receipt"]["outcome"],
+                                        _cd_out["receipt"]["nominated_artifact_id"],
+                                        len(_delivery_packet),
+                                    )
+                        except Exception:
+                            logger.debug("candidate delivery skipped", exc_info=True)
                 except Exception:
                     logger.debug("pre-planner recognition skipped", exc_info=True)
 
@@ -1166,6 +1199,7 @@ async def run_inbound_turn(
                                 return_structured=True,
                                 action_referents=action_referents,
                                 temporal_packet=_temporal_packet,
+                                delivery_packet=_delivery_packet,
                             )
                         ),
                     )

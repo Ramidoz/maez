@@ -14727,6 +14727,12 @@ def _arm_live_witness_sinks() -> None:
     _set_occ_sinks(archive_path=_occ, decisions_path=_dec)
     logger.info("live witness sink armed: occurrence_archive -> %s", _occ)
     logger.info("live witness sink armed: promotion_decisions -> %s", _dec)
+    from core.cognition.delivery_seam import set_live_sink as _set_delivery_sink
+
+    _cd = _P(_paths.logs_dir()) / "candidate_delivery.jsonl"
+    _set_delivery_sink(_cd)
+    logger.info("live witness sink armed: candidate_delivery -> %s", _cd)
+
     from core.memory.speaker_atomic_turn import set_live_sink as _set_atomic_sink
 
     _atomic = _P(_paths.logs_dir()) / "speaker_atomic_turns.jsonl"

@@ -2395,6 +2395,7 @@ def run_brain_loop(
     return_structured: bool = False,
     action_referents: tuple = (),
     temporal_packet: str = "",
+    delivery_packet: str = "",
 ) -> "str | BrainLoopResult":
     """ReAct-style tool-use loop. Returns a transcript block to inject
     into the streaming reply prompt, or an empty string if no tools were
@@ -2922,9 +2923,12 @@ def run_brain_loop(
                 # the speaking part cannot hold different facts about the
                 # present. Not read here: two independent clock reads would
                 # be two facts, not one shared proprioception.
-                "content": (
-                    f"{_planner_system}\n\n{temporal_packet}"
-                    if temporal_packet else _planner_system
+                # Candidate Delivery adds WHAT ACCOMPANIES an already
+                # selected candidate. It never chose it, and it is kept in
+                # its own slot so ancestry can say which is which.
+                "content": "\n\n".join(
+                    part for part in (_planner_system, temporal_packet, delivery_packet)
+                    if part
                 ),
             },
             {"role": "user", "content": convo},
@@ -2940,10 +2944,14 @@ def run_brain_loop(
             # Declared, then PROVEN: record_pass frame-addresses the packet
             # in the real messages and records the component only on a
             # unique exact match. A declaration alone would be a claim.
-            with _declare(
-                {"temporal_proprioception": temporal_packet}
-                if temporal_packet else {}
-            ), _brain_purpose("owner_reply", producer="brain_loop.tool_planner"):
+            _declared = {}
+            if temporal_packet:
+                _declared["temporal_proprioception"] = temporal_packet
+            if delivery_packet:
+                _declared["candidate_delivery"] = delivery_packet
+            with _declare(_declared), _brain_purpose(
+                "owner_reply", producer="brain_loop.tool_planner"
+            ):
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,

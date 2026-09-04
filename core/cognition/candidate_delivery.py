@@ -66,7 +66,11 @@ _INDEPENDENT_ORIGIN = frozenset({"user_utterance", "external_web", "tool_observa
 _GROUNDING_TRUST = frozenset({"lived", "covenant", "observed"})
 _GROUNDING_AUTHORSHIP = frozenset({"owner", "external"})
 
-_MIN_ID_CHARS = 16
+# A BARE hex string has no witness that it is whole, so it must be long
+# enough that it cannot be a truncated display form of a longer id. A
+# scheme-qualified identity carries that witness in its own shape.
+_MIN_BARE_ID_CHARS = 16
+_HEXDIGITS = frozenset("0123456789abcdefABCDEF")
 _ELISION = ("…", "...")
 
 
@@ -80,8 +84,18 @@ class DeliveryRefused(ValueError):
 
 
 def _require_full_id(value: str, what: str) -> str:
+    """Reject an abbreviation. Do not reject a short complete identity.
+
+    Found at activation: the live candidate id `ic-6f026a7b8581` is fifteen
+    characters and entirely whole, but a flat length floor called it an
+    abbreviation and refused every real candidate. Length was only ever a
+    proxy for "this looks like part of a longer id", and it holds for a bare
+    hex string, which could be the first half of anything. A scheme-qualified
+    identity was minted whole by the substrate that issued it.
+    """
     v = str(value or "")
-    if not v or any(e in v for e in _ELISION) or len(v) < _MIN_ID_CHARS:
+    bare_and_short = all(c in _HEXDIGITS for c in v) and len(v) < _MIN_BARE_ID_CHARS
+    if not v or any(e in v for e in _ELISION) or bare_and_short:
         raise DeliveryRefused(
             f"{what} {value!r} is not a full identity; abbreviations are not ancestry"
         )
