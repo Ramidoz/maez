@@ -374,6 +374,7 @@ class ExllamaBackend:
         start = clock.now()
         ttft = None
         pieces = []
+        token_ids = []
         emitted = 0
         self.generator.enqueue(job)
         while self.generator.num_remaining_jobs():
@@ -383,7 +384,16 @@ class ExllamaBackend:
                     ttft = clock.now() - start
                 if text:
                     pieces.append(text)
-                emitted += _count(result.get("token_ids"))
+                chunk_ids = result.get("token_ids")
+                emitted += _count(chunk_ids)
+                if chunk_ids is not None:
+                    # Kept as plain ints: the determinism check compares the
+                    # ID SEQUENCE, which decoded text can hide.
+                    token_ids.extend(
+                        int(t) for t in (chunk_ids.flatten().tolist()
+                                         if hasattr(chunk_ids, "flatten")
+                                         else list(chunk_ids))
+                    )
                 if self.timeout_s is not None and (clock.now() - start) >= self.timeout_s:
                     raise BenchTimeout(
                         f"lane {self.plan.lane} exceeded {self.timeout_s}s"
@@ -394,6 +404,7 @@ class ExllamaBackend:
             # From the engine's own token ids. A decoded-text length is a
             # different quantity that merely correlates with this one.
             "completion_tokens": emitted or None,
+            "token_ids": token_ids,
             "ttft_s": ttft,
             "total_s": clock.now() - start,
         }

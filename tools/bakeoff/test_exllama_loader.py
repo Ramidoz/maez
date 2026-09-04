@@ -684,3 +684,12 @@ def test_no_job_is_ever_constructed_without_a_sampler_argument():
                 if label == "Job":
                     kws = {k.arg for k in node.keywords}
                     assert "sampler" in kws, f"{name}: Job() without sampler="
+
+
+def test_generation_returns_the_actual_token_id_sequence(tmp_path):
+    """Determinism must be checkable on IDs; decoded text can hide a difference."""
+    b, _ = _backend(tmp_path)
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+    assert r["token_ids"] == [0, 0, 0, 0], "1 + 1 + 2 ids, flattened, as ints"
+    assert len(r["token_ids"]) == r["completion_tokens"]
