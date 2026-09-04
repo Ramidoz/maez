@@ -174,7 +174,7 @@ class _Api:
 # ---------------- plan: only what lanes.py already holds ----------------
 
 def test_each_lane_plans_the_frozen_target():
-    for lane in ("B1", "B2", "C1", "C2", "C3"):
+    for lane in ("B1", "B2", "C1", "D7a", "C3"):
         p = build_load_plan(lane, context_size=40960, max_tokens=128)
         assert p.target_path == L.TARGET, "every ExLlama lane uses one target"
 
@@ -192,16 +192,17 @@ def test_c1_plans_the_fork_with_the_mtp_head_as_its_drafter():
     assert p.cache == L.KV_COMMON and p.draft_cache == L.KV_COMMON
 
 
-def test_c2_plans_the_identical_target_plus_the_frozen_dflash2_draft():
+def test_d7a_plans_the_identical_target_plus_the_frozen_dflash2_draft():
     c1 = build_load_plan("C1", context_size=40960, max_tokens=128)
-    c2 = build_load_plan("C2", context_size=40960, max_tokens=128)
-    assert c2.target_path == c1.target_path and c2.venv == c1.venv
-    assert c2.draft_mode == "dflash2" and c2.draft_path == L.DRAFT
-    assert c2.cache == L.KV_COMMON and c2.draft_cache == L.KV_COMMON
+    d = build_load_plan("D7a", context_size=40960, max_tokens=128)
+    assert d.target_path == c1.target_path and d.venv == c1.venv
+    assert d.draft_mode == "dflash2" and d.draft_path == L.DRAFT
+    assert d.cache == L.KV_COMMON, "target KV held constant against C1"
+    assert d.draft_cache == L.KV_FP16, "the draft cache is the deployable FP16"
 
 
 def test_c3_plans_dflash2_plus_the_frozen_nvfp4_cache():
-    c2 = build_load_plan("C2", context_size=40960, max_tokens=128)
+    c2 = build_load_plan("D7a", context_size=40960, max_tokens=128)
     c3 = build_load_plan("C3", context_size=40960, max_tokens=128)
     assert (c3.target_path, c3.draft_path, c3.draft_mode) == \
            (c2.target_path, c2.draft_path, c2.draft_mode)
@@ -303,12 +304,23 @@ def test_a_missing_nvfp4_layer_aborts_rather_than_falling_back(tmp_path):
 
 
 def test_every_comparison_lane_states_its_cache_and_never_inherits_one(tmp_path):
-    for lane in ("B1", "B2", "C1", "C2"):
+    """Each lane gets exactly the caches its definition names — no defaults.
+
+    The MTP lanes are quant 4/4 on both. D7a holds the TARGET at quant 4/4
+    (matching them, so C1 <-> D7a keeps target KV constant) while its draft
+    cache is FP16, which is the deployable value and the one that restored
+    determinism. C3 changes only the target to NVFP4.
+    """
+    expected = {"B1": ("L_quant", "L_quant"), "B2": ("L_quant", "L_quant"),
+                "C1": ("L_quant", "L_quant"), "D7a": ("L_quant", "L_fp16"),
+                "C3": ("L_nvfp4", "L_fp16")}
+    for lane, (tgt, drf) in expected.items():
         h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
                           api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
-        for which in ("cache", "draft_cache"):
-            assert h[which].layer_type == "L_quant", which
-            assert (h[which].k_bits, h[which].v_bits) == (4, 4), which
+        assert h["cache"].layer_type == tgt, f"{lane} target"
+        assert h["draft_cache"].layer_type == drf, f"{lane} draft"
+        if tgt == "L_quant":
+            assert (h["cache"].k_bits, h["cache"].v_bits) == (4, 4), lane
 
 
 def test_c3_holds_its_draft_cache_at_fp16_per_the_shipped_recipe(tmp_path):
@@ -345,8 +357,8 @@ def test_wrong_bit_widths_are_a_lane_failure(tmp_path):
 
 
 def test_c2_loads_a_second_model_for_the_draft(tmp_path):
-    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
-                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    h = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("D7a", 40960)
     assert h["draft_model"] is not None and h["draft_model"].loaded is True
     assert h["generator"].kw.get("draft_model") is h["draft_model"]
 
@@ -364,9 +376,9 @@ def test_mtp_lanes_build_a_real_draft_model_from_the_target_config(tmp_path):
 
 def test_a_missing_draft_directory_aborts_rather_than_running_without_it(tmp_path):
     with pytest.raises(ModeUnavailable) as e:
-        ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+        ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
                       api=_Api(), target_dir=tmp_path,
-                      draft_dir=tmp_path / "absent").load("C2", 40960)
+                      draft_dir=tmp_path / "absent").load("D7a", 40960)
     assert "dflash2" in str(e.value).lower() or "draft" in str(e.value).lower()
 
 
@@ -487,8 +499,8 @@ def test_load_happens_after_every_cache_is_constructed(tmp_path):
     still matches model_init.py, so the rule stands on conformance to the
     reference, not on a defect it was thought to prevent.
     """
-    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
-                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    h = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("D7a", 40960)
     assert h["model"].loaded and h["model"].caches, "caches must attach before load"
     assert h["draft_model"].loaded
 
@@ -516,7 +528,7 @@ def test_a_sufficient_explicit_split_is_accepted(tmp_path):
 
 def test_no_cache_is_ever_constructed_without_a_layer_type(tmp_path):
     """The fake refuses layer_type=None because the real Cache would default to fp16."""
-    for lane in ("B1", "B2", "C1", "C2", "C3"):
+    for lane in ("B1", "B2", "C1", "D7a", "C3"):
         h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
                           api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
         assert h["cache"].layer_type is not None
@@ -535,7 +547,7 @@ def test_every_cache_states_max_batch_size_of_one(tmp_path):
     """D6: max_batch_size=16 OOMed, =1 passed. It is stated, never inherited."""
     from tools.bakeoff.exllama_loader import MAX_BATCH_SIZE
     assert MAX_BATCH_SIZE == 1
-    for lane in ("B1", "B2", "C1", "C2", "C3"):
+    for lane in ("B1", "B2", "C1", "D7a", "C3"):
         h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
                           api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
         assert h["cache"].max_batch_size == 1, lane
@@ -546,8 +558,8 @@ def test_max_history_comes_from_the_actual_drafter_not_a_constant(tmp_path):
     """MTP and DFlash2 are different drafters and may report different sizes."""
     mtp = ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
                         api=_Api(), target_dir=tmp_path).load("C1", 40960)
-    dfl = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
-                        api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    dfl = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
+                        api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("D7a", 40960)
     assert mtp["max_history"] == 4 and mtp["max_history_source"] == "drafter_caps"
     assert dfl["max_history"] == 7 and dfl["max_history_source"] == "drafter_caps"
     assert mtp["max_history"] != dfl["max_history"], "not a global constant"
@@ -555,8 +567,8 @@ def test_max_history_comes_from_the_actual_drafter_not_a_constant(tmp_path):
 
 
 def test_both_caches_of_a_lane_share_that_drafters_history(tmp_path):
-    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
-                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    h = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("D7a", 40960)
     assert h["cache"].max_history == h["draft_cache"].max_history == 7
 
 

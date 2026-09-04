@@ -13,21 +13,23 @@ from tools.bakeoff.lanes import (
 
 
 def test_the_four_comparison_lanes_share_one_pinned_kv_cache():
-    for lane in ("B1", "B2", "C1", "C2"):
+    for lane in ("B1", "B2", "C1"):
         assert LANES[lane]["cache"] == KV_COMMON, lane
         assert LANES[lane]["draft_cache"] == KV_COMMON, lane
+    assert LANES["D7a"]["cache"] == KV_COMMON, "target KV matches the MTP lanes"
     assert KV_COMMON == {"mode": "quant", "k_bits": 4, "v_bits": 4}
 
 
 def test_no_comparison_lane_leaves_a_cache_to_a_default():
-    for lane in ("B1", "B2", "C1", "C2", "C3"):
+    for lane in ("B1", "B2", "C1", "D7a", "C3"):
         assert LANES[lane].get("cache") is not None, lane
         assert LANES[lane].get("draft_cache") is not None, lane
 
 
 def test_the_six_frozen_lanes_are_present():
-    assert set(LANES) == {"A", "B1", "B2", "C1", "C2", "C3"}
-    assert LANE_ORDER == ("A", "B1", "B2", "C1", "C2", "C3")
+    assert LANE_ORDER == ("A", "B1", "B2", "C1", "D7a", "C3")
+    assert set(LANES) == {"A", "B1", "B2", "C1", "C2", "C3", "D7a"}
+    assert "C2" not in LANE_ORDER, "retired, definition preserved as evidence"
 
 
 def test_the_frozen_constants_match_the_protocol():
@@ -41,27 +43,41 @@ def test_only_lane_a_reports_end_to_end_ttft():
     assert all(LANES[l]["ttft_is_end_to_end"] is False for l in ("B1", "B2", "C1", "C2", "C3"))
 
 
-def test_each_contrast_changes_exactly_one_thing():
-    assert LANES["B1"]["engine"] != LANES["C1"]["engine"]          # fork
-    assert LANES["B1"]["source_commit"] != LANES["B2"]["source_commit"]  # version
-    assert LANES["C1"]["venv"] == LANES["C2"]["venv"]              # same build
-    assert LANES["C1"]["draft"] != LANES["C2"]["draft"]            # only the drafter
-    assert LANES["C2"]["draft"] == LANES["C3"]["draft"]            # same drafter
-    assert LANES["C2"]["cache"] == LANES["C1"]["cache"]        # KV held constant
-    assert LANES["C3"]["cache"]["mode"] == "nvfp4"
-    assert set(CONTRASTS) == {("B1", "C1"), ("B1", "B2"), ("C1", "C2"), ("C2", "C3")}
+def test_each_contrast_holds_what_its_name_claims():
+    assert LANES["B1"]["engine"] != LANES["C1"]["engine"]                 # fork
+    assert LANES["B1"]["source_commit"] != LANES["B2"]["source_commit"]   # version
+    # C1 <-> D7a: target weights and TARGET KV held constant; the draft
+    # subsystems differ in both drafter and cache, and the name says so.
+    assert LANES["C1"]["venv"] == LANES["D7a"]["venv"]
+    assert LANES["C1"]["cache"] == LANES["D7a"]["cache"]
+    assert LANES["C1"]["draft"] != LANES["D7a"]["draft"]
+    assert LANES["C1"]["draft_cache"] != LANES["D7a"]["draft_cache"]
+    # D7a <-> C3: ONLY the target KV changes.
+    a, b = LANES["D7a"], LANES["C3"]
+    assert (a["draft"], a["draft_cache"], a["venv"], a["source_commit"]) == \
+           (b["draft"], b["draft_cache"], b["venv"], b["source_commit"])
+    assert a["cache"]["mode"] == "quant" and b["cache"]["mode"] == "nvfp4"
+    assert set(CONTRASTS) == {("B1", "C1"), ("B1", "B2"), ("C1", "D7a"), ("D7a", "C3")}
 
 
-def test_c1_and_c2_share_one_build_so_the_drafter_is_the_only_variable():
-    a, b = LANES["C1"], LANES["C2"]
+def test_a_disqualified_lane_cannot_be_planned():
+    from tools.bakeoff.lanes import DISQUALIFIED
+    assert "C2" in DISQUALIFIED and "nondeterministic" in DISQUALIFIED["C2"]
+    with pytest.raises(ValueError, match="disqualified"):
+        lane_spec_fields("C2", context_size=40960, max_tokens=128,
+                         env_sha256="e", model_sha256="m")
+
+
+def test_the_dflash2_lanes_share_one_build():
+    a, b = LANES["D7a"], LANES["C3"]
     assert (a["engine"], a["source_commit"], a["venv"]) == (b["engine"], b["source_commit"], b["venv"])
 
 
 def test_spec_fields_build_a_valid_lane_spec():
-    f = lane_spec_fields("C2", context_size=40960, max_tokens=128,
+    f = lane_spec_fields("D7a", context_size=40960, max_tokens=128,
                          env_sha256="e" * 64, model_sha256="m" * 64)
     spec = LaneSpec(**f)
-    assert spec.lane == "C2" and spec.seed == 20260904
+    assert spec.lane == "D7a" and spec.seed == 20260904
     assert spec.warmups == 3 and spec.measured == 20
 
 

@@ -60,7 +60,7 @@ def test_requested_context_and_output_must_be_frozen_values():
 
 
 def test_a_frozen_request_builds_the_protocol_spec():
-    s = build_spec("C2", context_size=81920, max_tokens=512,
+    s = build_spec("D7a", context_size=81920, max_tokens=512,
                    env_sha256="e" * 64, model_sha256="m" * 64)
     assert (s.seed, s.warmups, s.measured) == (L.SEED, L.WARMUPS, L.MEASURED)
     assert s.context_size == 81920 and s.max_tokens == 512
@@ -94,13 +94,13 @@ def test_b1_and_b2_use_different_interpreters_because_versions_differ():
 # ---------------- C2 draft / C3 nvfp4 requirements ----------------
 
 def test_c2_requires_the_frozen_dflash2_draft():
-    assert require_draft("C2") == L.DRAFT
+    assert require_draft("D7a") == L.DRAFT
     with pytest.raises(AbortRun):
         require_draft("C1")
 
 
 def test_c2_draft_path_is_the_frozen_one_not_an_argument():
-    assert require_draft("C2").endswith("Qwen3.8-27B-DFlash2-EXL3-5.0bpw")
+    assert require_draft("D7a").endswith("Qwen3.8-27B-DFlash2-EXL3-5.0bpw")
     assert require_draft("C3") == L.DRAFT
 
 
@@ -261,12 +261,12 @@ def test_an_in_process_lane_loads_runs_and_unloads(tmp_path):
     from tools.bakeoff.run import execute_lane
 
     api = _Api()
-    loader = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+    loader = ExllamaLoader(build_load_plan("D7a", context_size=40960, max_tokens=128),
                            api=api, target_dir=tmp_path, draft_dir=tmp_path)
-    rec = execute_lane(spec=build_spec("C2", context_size=40960, max_tokens=128,
+    rec = execute_lane(spec=build_spec("D7a", context_size=40960, max_tokens=128,
                                        env_sha256="e", model_sha256="m"),
-                       lane="C2", exllama=loader, sampler_factory=_FakeGreedy)
-    assert rec["lane"] == "C2" and rec["measured_count"] == L.MEASURED
+                       lane="D7a", exllama=loader, sampler_factory=_FakeGreedy)
+    assert rec["lane"] == "D7a" and rec["measured_count"] == L.MEASURED
     assert rec["samples"][0]["completion_tokens"] == 4
 
 

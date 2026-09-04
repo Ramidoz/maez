@@ -62,12 +62,26 @@ LANES = {
            "draft": "mtp", "draft_component": "mtp", "draft_path": None,
            "cache": KV_COMMON, "draft_cache": KV_COMMON,
            "isolates": "fork-only control"},
+    # DISQUALIFIED 2026-09-04. Two same-prompt generations under greedy, seed
+    # 20260904 and identical configuration produced different token IDs and
+    # different output bytes. Definition preserved as evidence; it may not run.
     "C2": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
            "transport": "in_process", "ttft_is_end_to_end": False,
            "source_commit": "63b32f0",
            "draft": "dflash2", "draft_component": None, "draft_path": DRAFT,
            "cache": KV_COMMON, "draft_cache": KV_COMMON,
-           "isolates": "DFlash2 effect"},
+           "disqualified": "nondeterministic under frozen greedy conditions "
+                           "with a quantized DFlash2 draft KV",
+           "isolates": "RETIRED — superseded by D7a"},
+    # Promoted from diagnostic after a 5/5 fresh-process deterministic witness
+    # under the final prompt, sampler and token conditions. One variable off
+    # C2: the draft cache is FP16, which is also the shipped recipe's value.
+    "D7a": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
+            "transport": "in_process", "ttft_is_end_to_end": False,
+            "source_commit": "63b32f0",
+            "draft": "dflash2", "draft_component": None, "draft_path": DRAFT,
+            "cache": KV_COMMON, "draft_cache": KV_FP16,
+            "isolates": "deterministic DFlash2 configuration"},
     "C3": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
            "transport": "in_process", "ttft_is_end_to_end": False,
            "source_commit": "63b32f0",
@@ -80,14 +94,23 @@ LANES = {
 # The order the window runs them in: production baseline first while the
 # machine is coldest and the comparison most defensible, then the controls
 # before the variants each is meant to explain.
-LANE_ORDER = ("A", "B1", "B2", "C1", "C2", "C3")
+LANE_ORDER = ("A", "B1", "B2", "C1", "D7a", "C3")
 
+# Each contrast is named for what it ACTUALLY holds constant, not for the
+# tidier claim. C1 vs D7a is not a pure drafter-architecture effect: the draft
+# subsystems necessarily differ in cache format too, because the matched-cache
+# DFlash2 configuration failed determinism and is not deployable.
 CONTRASTS = {
-    ("B1", "C1"): "fork effect",
-    ("B1", "B2"): "upstream version effect",
-    ("C1", "C2"): "DFlash2 effect",
-    ("C2", "C3"): "KV optimisation effect",
+    ("B1", "C1"): "fork effect at matched version and MTP",
+    ("B1", "B2"): "upstream 1.4.2 -> 1.4.6 effect",
+    ("C1", "D7a"): "MTP subsystem vs deterministic DFlash2 subsystem, "
+                   "target weights and target KV held constant",
+    ("D7a", "C3"): "target-KV effect under otherwise identical DFlash2 "
+                   "configuration: quant 4/4 vs NVFP4",
 }
+
+DISQUALIFIED = {name: cfg["disqualified"] for name, cfg in LANES.items()
+                if cfg.get("disqualified")}
 
 
 def lane_spec_fields(lane: str, *, context_size: int, max_tokens: int,
@@ -99,6 +122,8 @@ def lane_spec_fields(lane: str, *, context_size: int, max_tokens: int,
         raise ValueError(f"{context_size} is not a frozen context size {CONTEXT_SIZES}")
     if max_tokens not in OUTPUT_LIMITS:
         raise ValueError(f"{max_tokens} is not a frozen output limit {OUTPUT_LIMITS}")
+    if LANES[lane].get("disqualified"):
+        raise ValueError(f"lane {lane} is disqualified: {LANES[lane]['disqualified']}")
     cfg = LANES[lane]
     return {
         "lane": lane,

@@ -378,3 +378,59 @@ canonical rendered prompt hash · exact production token-ID parity · explicit A
 correct drafter and cache configuration · TWO same-prompt generations identical in token
 IDs and output bytes · clean unload, VRAM return, no Xid
 ```
+
+
+---
+
+# Amendment 5 — FINAL LANE TABLE, 2026-09-04
+
+## C2 — DISQUALIFIED, preserved as evidence
+
+Two same-prompt generations under greedy, seed 20260904 and identical configuration
+produced **different token IDs and different output bytes**. Its definition stays in the
+table and `lane_spec_fields` **refuses** to plan it. It is not repaired, not benchmarked,
+and produces no numbers.
+
+## D7a — promoted
+
+One variable off C2 — draft cache **FP16** instead of quant 4/4 — with a **5/5
+fresh-process deterministic witness** under the final prompt, sampler and token conditions.
+It converged on `93f27fba8b718c…` / `7f86bd1d592844…`, **exactly one of the two sequences
+C2 had been producing intermittently**. No further smoke window is required.
+
+    Established: the quantized draft cache is implicated.
+    NOT established: the mechanism.
+
+## The six frozen lanes
+
+| lane | configuration | question |
+|---|---|---|
+| **A** | production llama.cpp · UD-Q4_K_XL · MTP | current Maez baseline |
+| **B1** | upstream 1.4.2 · EXL3 · MTP · q4/4 target+draft | version-matched control |
+| **B2** | upstream 1.4.6 · EXL3 · MTP · q4/4 target+draft | upstream-version effect |
+| **C1** | Mia 1.4.2 · EXL3 · MTP · q4/4 target+draft | fork effect |
+| **D7a** | Mia · EXL3 · DFlash2 · **q4/4 target · FP16 draft** | deterministic DFlash2 |
+| **C3** | Mia · EXL3 · DFlash2 · **NVFP4 target · FP16 draft** | shipped optimised |
+
+## The contrasts, named for what they actually hold constant
+
+```
+B1 <-> C1    fork effect at matched version and MTP
+B1 <-> B2    upstream 1.4.2 -> 1.4.6 effect
+C1 <-> D7a   MTP subsystem vs deterministic DFlash2 subsystem,
+             target weights and target KV held constant
+D7a <-> C3   target-KV effect under otherwise identical DFlash2 configuration
+A  <-> best  should Maez change inference stacks?
+```
+
+**C1 ↔ D7a is deliberately NOT called a drafter-architecture effect.** The draft subsystems
+differ in both drafter and cache format, because the matched-cache DFlash2 configuration
+failed determinism and is not deployable. The honest question is what the *deployable*
+DFlash2 subsystem buys over the *deployable* MTP subsystem with the target held constant.
+
+**D7a ↔ C3 is cleaner than the retired C2 ↔ C3**, which moved both caches at once. Here only
+the target KV changes.
+
+No matched-cache MTP lane was invented to make C1 ↔ D7a look symmetrical. That would
+optimise the experiment for appearance over deployability — the instinct this arc has
+already been burned by.
