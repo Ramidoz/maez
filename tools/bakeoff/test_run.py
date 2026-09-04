@@ -253,3 +253,28 @@ def test_no_harness_file_writes_outside_the_results_root():
         src = (ROOT / "tools/bakeoff" / name).read_text()
         assert "/home/rohit/maez/logs" not in src
         assert "/home/rohit/maez/memory" not in src
+
+
+# ---------------- in-process lanes reach the real loader ----------------
+
+def test_an_in_process_lane_loads_runs_and_unloads(tmp_path):
+    from tools.bakeoff.exllama_loader import ExllamaLoader, build_load_plan
+    from tools.bakeoff.test_exllama_loader import _Api
+    from tools.bakeoff.run import execute_lane
+
+    api = _Api()
+    loader = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                           api=api, target_dir=tmp_path, draft_dir=tmp_path)
+    rec = execute_lane(spec=build_spec("C2", context_size=40960, max_tokens=128,
+                                       env_sha256="e", model_sha256="m"),
+                       lane="C2", exllama=loader)
+    assert rec["lane"] == "C2" and rec["measured_count"] == L.MEASURED
+    assert rec["samples"][0]["completion_tokens"] == 4
+
+
+def test_launching_an_in_process_lane_from_the_wrong_interpreter_aborts():
+    from tools.bakeoff.run import execute_lane
+    with pytest.raises(AbortRun) as e:
+        execute_lane(spec=build_spec("B1", context_size=40960, max_tokens=128,
+                                     env_sha256="e", model_sha256="m"), lane="B1")
+    assert "venv_b1" in str(e.value)

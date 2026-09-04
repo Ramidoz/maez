@@ -144,15 +144,51 @@ def _http_backend(lane: str):
                            timeout_s=900)
 
 
-def execute_lane(*, spec: LaneSpec, lane: str, excluded=None) -> dict:
+def _default_exllama_loader(lane: str, spec: LaneSpec):
+    """Built only when an in-process lane actually runs, inside its own venv."""
+    from tools.bakeoff.exllama_loader import ExllamaLoader, build_load_plan
+
+    try:
+        import exllamav3 as api                      # present only in the lane's venv
+    except ImportError as exc:
+        raise AbortRun(
+            f"lane {lane} must be launched with {interpreter_for(lane)}: {exc}"
+        ) from exc
+    import torch
+
+    plan = build_load_plan(lane, context_size=spec.context_size,
+                           max_tokens=spec.max_tokens)
+    api.cache_layers = _cache_layers(api)
+    return ExllamaLoader(plan, api=api, empty_cache=torch.cuda.empty_cache)
+
+
+def _cache_layers(api) -> dict:
+    """Whatever this build genuinely exposes. A missing entry is a refusal."""
+    from exllamav3 import cache as cache_mod
+
+    found = {}
+    for name, attr in (("fp16", "CacheLayer_fp16"), ("fp8", "CacheLayer_fp8"),
+                       ("nvfp4", "CacheLayer_nvfp4"), ("quant", "CacheLayer_quant")):
+        layer = getattr(cache_mod, attr, None)
+        if layer is not None:
+            found[name] = layer
+    return found
+
+
+def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None) -> dict:
     """Default runner. Lane A over its production transport; the rest in process."""
     if resolve_lane(lane)["transport"] == "http":
         backend = _http_backend(lane)
         return run_lane(spec, backend, PROMPTS, clock=RealClock(),
                         vram_reader=read_vram_mib, excluded=excluded)
-    raise AbortRun(
-        f"lane {lane} runs in process and must be launched with {interpreter_for(lane)}"
-    )
+
+    from tools.bakeoff.exllama_loader import make_backend
+
+    loader = exllama if exllama is not None else _default_exllama_loader(lane, spec)
+    with LaneSession(lane, spec.context_size, loader=loader) as handle:
+        backend = make_backend(handle, plan=loader.plan, api=loader.api)
+        return run_lane(spec, backend, PROMPTS, clock=RealClock(),
+                        vram_reader=read_vram_mib, excluded=excluded)
 
 
 def main(argv=None, *, runner=execute_lane, results_root=None) -> int:

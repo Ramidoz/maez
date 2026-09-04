@@ -1,0 +1,338 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+"""ExLlama loader — everything provable without allocating a single byte of VRAM.
+
+The exllamav3 API is INJECTED, so the wiring, the refusals and the
+accounting are all testable on a machine with no GPU at all. What cannot
+be tested here is whether the kernels are fast; that is the window's job.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tools.bakeoff import lanes as L
+from tools.bakeoff.bench import BenchTimeout, FakeClock
+from tools.bakeoff.exllama_loader import (
+    ExllamaLoader,
+    LoadPlan,
+    ModeUnavailable,
+    artifact_manifest,
+    build_load_plan,
+    make_backend,
+    target_digest,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+# ---------------- a fake exllamav3, shaped like the real one ----------------
+
+class _Cfg:
+    def __init__(self, d): self.directory = d
+
+
+class _Model:
+    def __init__(self, cfg): self.cfg, self.loaded, self.unloaded = cfg, False, False
+    def load(self): self.loaded = True
+    def unload(self): self.unloaded = True
+
+
+class _Cache:
+    def __init__(self, model, max_num_tokens=None, layer_type=None, **kw):
+        self.model, self.max_num_tokens, self.layer_type, self.kw = \
+            model, max_num_tokens, layer_type, kw
+
+
+class _Tok:
+    def __init__(self, cfg): self.cfg = cfg
+    def encode(self, text, **kw): return [[1] * max(1, len(text) // 4)]
+
+
+class _Gen:
+    def __init__(self, **kw):
+        self.kw = kw
+        self.jobs = []
+        self.chunks = [("he", 1), ("llo", 1), (" world", 2)]
+        self.raise_on_iterate = None
+        self.clock = None
+    def enqueue(self, job): self.jobs.append(job)
+    def iterate(self):
+        if self.raise_on_iterate:
+            raise self.raise_on_iterate
+        for text, n in self.chunks:
+            if self.clock is not None:
+                self.clock.advance(0.05)
+            yield {"text": text, "token_ids": [0] * n}
+        self.jobs.clear()
+    def num_remaining_jobs(self): return len(self.jobs)
+
+
+class _Api:
+    """Stands in for the exllamav3 module a venv exposes."""
+
+    def __init__(self, *, nvfp4=True):
+        self.Config = type("Config", (), {"from_directory": staticmethod(lambda d: _Cfg(d))})
+        self.Model = type("Model", (), {"from_config": staticmethod(_Model)})
+        self.Cache = _Cache
+        self.Tokenizer = type("Tokenizer", (), {"from_config": staticmethod(_Tok)})
+        self.Generator = _Gen
+        self.Job = lambda **kw: dict(kw)
+        self.Sampler = type("Sampler", (), {"Greedy": staticmethod(lambda: "greedy")})
+        self.cache_layers = {"fp16": "L_fp16", "fp8": "L_fp8"}
+        if nvfp4:
+            self.cache_layers["nvfp4"] = "L_nvfp4"
+
+
+# ---------------- plan: only what lanes.py already holds ----------------
+
+def test_each_lane_plans_the_frozen_target():
+    for lane in ("B1", "B2", "C1", "C2", "C3"):
+        p = build_load_plan(lane, context_size=40960, max_tokens=128)
+        assert p.target_path == L.TARGET, "every ExLlama lane uses one target"
+
+
+def test_b1_and_b2_plan_their_own_upstream_environments():
+    assert build_load_plan("B1", context_size=40960, max_tokens=128).venv.endswith("venv_b1")
+    assert build_load_plan("B2", context_size=40960, max_tokens=128).venv.endswith("venv_b")
+
+
+def test_c1_plans_the_fork_with_mtp_and_no_draft():
+    p = build_load_plan("C1", context_size=40960, max_tokens=128)
+    assert p.venv.endswith("venv_c") and p.draft_mode == "mtp"
+    assert p.draft_path is None, "MTP is the target's own head; there is nothing to load"
+    assert p.cache_quant is None
+
+
+def test_c2_plans_the_identical_target_plus_the_frozen_dflash2_draft():
+    c1 = build_load_plan("C1", context_size=40960, max_tokens=128)
+    c2 = build_load_plan("C2", context_size=40960, max_tokens=128)
+    assert c2.target_path == c1.target_path and c2.venv == c1.venv
+    assert c2.draft_mode == "dflash2" and c2.draft_path == L.DRAFT
+    assert c2.cache_quant is None
+
+
+def test_c3_plans_dflash2_plus_the_frozen_nvfp4_cache():
+    c2 = build_load_plan("C2", context_size=40960, max_tokens=128)
+    c3 = build_load_plan("C3", context_size=40960, max_tokens=128)
+    assert (c3.target_path, c3.draft_path, c3.draft_mode) == \
+           (c2.target_path, c2.draft_path, c2.draft_mode)
+    assert c3.cache_quant == "nvfp4", "the only difference from C2"
+
+
+def test_lane_a_has_no_exllama_plan():
+    with pytest.raises(KeyError):
+        build_load_plan("A", context_size=40960, max_tokens=128)
+
+
+def test_unfrozen_context_or_output_is_refused_at_plan_time():
+    for kw in (dict(context_size=50000, max_tokens=128), dict(context_size=40960, max_tokens=7)):
+        with pytest.raises(ValueError):
+            build_load_plan("B1", **kw)
+
+
+def test_the_plan_carries_the_frozen_seed_and_greedy_sampling():
+    p = build_load_plan("B1", context_size=81920, max_tokens=512)
+    assert p.seed == L.SEED and p.temperature == 0
+    assert p.context_size == 81920 and p.max_tokens == 512
+
+
+# ---------------- model identity ----------------
+
+def test_artifact_manifest_records_every_file_with_size_and_hash(tmp_path):
+    (tmp_path / "config.json").write_text('{"a":1}')
+    (tmp_path / "model-00001.safetensors").write_bytes(b"\x00" * 2048)
+    m = artifact_manifest(tmp_path)
+    assert {e["name"] for e in m} == {"config.json", "model-00001.safetensors"}
+    assert all(len(e["sha256"]) == 64 and e["size"] > 0 for e in m)
+
+
+def test_target_digest_is_stable_and_changes_with_content(tmp_path):
+    (tmp_path / "config.json").write_text('{"a":1}')
+    first = target_digest(tmp_path)
+    assert first == target_digest(tmp_path)
+    (tmp_path / "config.json").write_text('{"a":2}')
+    assert target_digest(tmp_path) != first
+
+
+def test_target_digest_notices_an_added_or_removed_file(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    base = target_digest(tmp_path)
+    (tmp_path / "extra.bin").write_bytes(b"x")
+    assert target_digest(tmp_path) != base
+
+
+def test_a_missing_target_directory_is_refused(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        target_digest(tmp_path / "nope")
+
+
+# ---------------- construction order and cleanup ----------------
+
+def test_load_builds_config_model_cache_tokenizer_generator(tmp_path):
+    api = _Api()
+    h = ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
+                      api=api, target_dir=tmp_path).load("C1", 40960)
+    assert isinstance(h["model"], _Model) and h["model"].loaded is True
+    assert isinstance(h["cache"], _Cache) and h["cache"].max_num_tokens == 40960
+    assert isinstance(h["tokenizer"], _Tok)
+    assert isinstance(h["generator"], _Gen)
+
+
+def test_unload_releases_the_model_and_empties_the_cache(tmp_path):
+    freed = []
+    api = _Api()
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=api, target_dir=tmp_path, empty_cache=lambda: freed.append(1))
+    h = ld.load("B1", 40960)
+    ld.unload(h)
+    assert h["model"].unloaded is True and freed == [1]
+
+
+def test_unload_is_safe_to_call_when_load_never_completed(tmp_path):
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=_Api(), target_dir=tmp_path)
+    ld.unload(None)          # must not raise
+
+
+# ---------------- draft and cache modes never silently fall back ----------------
+
+def test_c3_requests_the_nvfp4_layer_type_explicitly(tmp_path):
+    api = _Api(nvfp4=True)
+    h = ExllamaLoader(build_load_plan("C3", context_size=40960, max_tokens=128),
+                      api=api, target_dir=tmp_path).load("C3", 40960)
+    assert h["cache"].layer_type == "L_nvfp4"
+
+
+def test_a_missing_nvfp4_layer_aborts_rather_than_falling_back(tmp_path):
+    api = _Api(nvfp4=False)
+    with pytest.raises(ModeUnavailable) as e:
+        ExllamaLoader(build_load_plan("C3", context_size=40960, max_tokens=128),
+                      api=api, target_dir=tmp_path).load("C3", 40960)
+    assert "nvfp4" in str(e.value)
+
+
+def test_c1_and_c2_do_not_request_a_quantised_cache(tmp_path):
+    for lane in ("C1", "C2"):
+        h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
+                          api=_Api(), target_dir=tmp_path).load(lane, 40960)
+        assert h["cache"].layer_type is None
+
+
+def test_c2_loads_a_second_model_for_the_draft(tmp_path):
+    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    assert h["draft_model"] is not None and h["draft_model"].loaded is True
+    assert h["generator"].kw.get("draft_model") is h["draft_model"]
+
+
+def test_mtp_lanes_load_no_draft_model(tmp_path):
+    for lane in ("B1", "B2", "C1"):
+        h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
+                          api=_Api(), target_dir=tmp_path).load(lane, 40960)
+        assert h["draft_model"] is None
+        assert "draft_model" not in h["generator"].kw
+
+
+def test_a_missing_draft_directory_aborts_rather_than_running_without_it(tmp_path):
+    with pytest.raises(ModeUnavailable) as e:
+        ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path,
+                      draft_dir=tmp_path / "absent").load("C2", 40960)
+    assert "dflash2" in str(e.value).lower() or "draft" in str(e.value).lower()
+
+
+# ---------------- generation: bytes, seed, accounting, timing ----------------
+
+def _backend(tmp_path, lane="B1", api=None):
+    api = api or _Api()
+    ld = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
+                       api=api, target_dir=tmp_path, draft_dir=tmp_path)
+    return make_backend(ld.load(lane, 40960), plan=ld.plan, api=api), api
+
+
+def test_the_prompt_reaches_the_tokenizer_byte_identical(tmp_path):
+    b, _ = _backend(tmp_path)
+    seen = []
+    b.tokenizer.encode = lambda t, **kw: (seen.append(t), [[1, 2, 3]])[1]
+    b.generate(prompt="exact\tbytes\n", max_tokens=128, seed=L.SEED,
+               context_size=40960, clock=FakeClock())
+    assert seen == ["exact\tbytes\n"]
+
+
+def test_the_job_carries_the_frozen_seed_and_output_limit(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+               clock=FakeClock())
+    job = b.generator.jobs[0] if b.generator.jobs else b.last_job
+    assert job["seed"] == L.SEED and job["max_new_tokens"] == 128
+
+
+def test_generated_tokens_are_counted_from_the_engine_not_the_text(tmp_path):
+    b, _ = _backend(tmp_path)
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+    assert r["completion_tokens"] == 4, "1 + 1 + 2 token_ids, not len(text)"
+    assert r["text"] == "hello world"
+
+
+def test_ttft_is_the_first_chunk_and_precedes_total(tmp_path):
+    clock = FakeClock()
+    b, _ = _backend(tmp_path)
+    b.generator.clock = clock
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960, clock=clock)
+    assert r["ttft_s"] is not None and r["ttft_s"] < r["total_s"]
+
+
+def test_prompt_tokens_come_from_the_tokenizer(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.tokenizer.encode = lambda t, **kw: [[9] * 17]
+    r = b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+    assert r["prompt_tokens"] == 17
+
+
+# ---------------- failure propagation ----------------
+
+def test_an_engine_fault_surfaces_and_run_lane_marks_the_lane(tmp_path):
+    from tools.bakeoff.bench import STATUS_FAILED, run_lane
+    b, api = _backend(tmp_path)
+    b.generator.raise_on_iterate = RuntimeError("cuda fault")
+    spec = __import__("tools.bakeoff.run", fromlist=["build_spec"]).build_spec(
+        "B1", context_size=40960, max_tokens=128, env_sha256="e", model_sha256="m")
+    import dataclasses
+    rec = run_lane(dataclasses.replace(spec, warmups=0, measured=2), b, ["p"],
+                   clock=FakeClock())
+    assert rec["status"] == STATUS_FAILED and rec["decode_tok_s_median"] is None
+
+
+def test_a_deadline_becomes_a_bench_timeout(tmp_path):
+    b, _ = _backend(tmp_path)
+    b.timeout_s = 0.0
+    with pytest.raises(BenchTimeout):
+        b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())
+
+
+# ---------------- the loader writes nothing ----------------
+
+def test_the_loader_writes_nothing_anywhere():
+    import ast
+    path = ROOT / "tools/bakeoff/exllama_loader.py"
+    src = path.read_text()
+    for banned in (".write(", "mkdir", "serialize", "/home/rohit/maez/logs",
+                   "/home/rohit/maez/memory", "core.memory", "core.cognition", "chroma"):
+        assert banned not in src, f"loader must not {banned!r}"
+    # hashing a model requires READING it; assert every open is read-only
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if name == "open":
+                modes = [a.value for a in node.args if isinstance(a, ast.Constant)]
+                modes += [k.value.value for k in node.keywords
+                          if k.arg == "mode" and isinstance(k.value, ast.Constant)]
+                assert modes, "an open() with no explicit mode defaults to text-read; be explicit"
+                for m in modes:
+                    assert set(m) <= set("rb"), f"loader opened with mode {m!r}"

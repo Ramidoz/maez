@@ -1,0 +1,229 @@
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+"""Real ExLlamaV3 execution for lanes B1/B2/C1/C2/C3.
+
+    The harness implements the protocol. It does not reinterpret it.
+
+Everything here is planned from `lanes.py`. The exllamav3 module itself is
+INJECTED, so the wiring, the refusals and the token accounting are all
+provable on a machine with no GPU; what stays for the window is whether
+the kernels are fast, which no fixture can answer.
+
+NO SILENT FALLBACK. If a lane asks for the NVFP4 cache and this build has
+no NVFP4 layer, the lane ABORTS. It does not quietly run fp16 and report a
+number under the NVFP4 label — that would be a measurement of something
+nobody asked for, wearing the name of something they did. The same holds
+for a missing DFlash2 draft.
+
+Token counts come from the engine's own `token_ids`, never from the length
+of the decoded text, because a text length is a different quantity that
+merely correlates.
+
+This module reads model files to hash them and writes nothing at all.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from tools.bakeoff import lanes as L
+from tools.bakeoff.bench import BenchTimeout
+
+_CHUNK = 1 << 20
+
+
+class ModeUnavailable(Exception):
+    """A requested draft or cache mode is not available in this build.
+
+    Raised instead of degrading, so a lane never reports a number obtained
+    under settings other than the ones it names.
+    """
+
+
+@dataclass(frozen=True)
+class LoadPlan:
+    lane: str
+    venv: str
+    target_path: str
+    draft_mode: str
+    draft_path: str | None
+    cache_quant: str | None
+    context_size: int
+    max_tokens: int
+    seed: int
+    temperature: int
+
+
+def build_load_plan(lane: str, *, context_size: int, max_tokens: int) -> LoadPlan:
+    cfg = L.LANES.get(lane)
+    if cfg is None or cfg.get("venv") is None:
+        raise KeyError(f"{lane!r} is not an in-process ExLlama lane")
+    # Validation lives in lanes.py; calling it here keeps one gate, not two.
+    L.lane_spec_fields(lane, context_size=context_size, max_tokens=max_tokens,
+                       env_sha256="", model_sha256="")
+    return LoadPlan(
+        lane=lane,
+        venv=cfg["venv"],
+        target_path=L.TARGET,
+        draft_mode=cfg.get("draft", "mtp"),
+        draft_path=cfg.get("draft_path"),
+        cache_quant=cfg.get("cache_quant"),
+        context_size=context_size,
+        max_tokens=max_tokens,
+        seed=L.SEED,
+        temperature=0,
+    )
+
+
+def artifact_manifest(directory) -> list:
+    """Every file, its size and its content hash. Read-only."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise FileNotFoundError(f"no such model directory: {root}")
+    entries = []
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            while True:
+                block = handle.read(_CHUNK)
+                if not block:
+                    break
+                digest.update(block)
+        entries.append({"name": str(path.relative_to(root)),
+                        "size": path.stat().st_size,
+                        "sha256": digest.hexdigest()})
+    return entries
+
+
+def target_digest(directory) -> str:
+    """One hash over the whole artifact, so a swapped file cannot hide."""
+    manifest = artifact_manifest(directory)
+    return hashlib.sha256(
+        json.dumps(manifest, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+class ExllamaLoader:
+    """Builds the real object graph, then tears it down completely."""
+
+    def __init__(self, plan: LoadPlan, *, api, target_dir=None, draft_dir=None,
+                 empty_cache=None):
+        self.plan = plan
+        self.api = api
+        self.target_dir = Path(target_dir) if target_dir else Path(plan.target_path)
+        self.draft_dir = (Path(draft_dir) if draft_dir
+                          else (Path(plan.draft_path) if plan.draft_path else None))
+        self.empty_cache = empty_cache
+
+    def _cache_layer(self):
+        quant = self.plan.cache_quant
+        if quant is None:
+            return None
+        layers = getattr(self.api, "cache_layers", {}) or {}
+        layer = layers.get(quant)
+        if layer is None:
+            raise ModeUnavailable(
+                f"lane {self.plan.lane} requires the {quant} cache layer and this build "
+                f"does not expose it; refusing to fall back to another cache format"
+            )
+        return layer
+
+    def load(self, lane: str, context_size: int) -> dict:
+        api, plan = self.api, self.plan
+        cfg = api.Config.from_directory(str(self.target_dir))
+        model = api.Model.from_config(cfg)
+        model.load()
+
+        layer = self._cache_layer()
+        kwargs = {"max_num_tokens": context_size}
+        if layer is not None:
+            kwargs["layer_type"] = layer
+        cache = api.Cache(model, **kwargs)
+        tokenizer = api.Tokenizer.from_config(cfg)
+
+        draft_model = draft_cache = None
+        gen_kwargs = {"model": model, "cache": cache, "tokenizer": tokenizer}
+        if plan.draft_mode == "dflash2":
+            if self.draft_dir is None or not self.draft_dir.is_dir():
+                raise ModeUnavailable(
+                    f"lane {plan.lane} requires the frozen DFlash2 draft at "
+                    f"{self.draft_dir}; refusing to run without the drafter it names"
+                )
+            draft_cfg = api.Config.from_directory(str(self.draft_dir))
+            draft_model = api.Model.from_config(draft_cfg)
+            draft_model.load()
+            draft_cache = api.Cache(draft_model, max_num_tokens=context_size)
+            gen_kwargs["draft_model"] = draft_model
+            gen_kwargs["draft_cache"] = draft_cache
+
+        generator = api.Generator(**gen_kwargs)
+        return {"config": cfg, "model": model, "cache": cache, "tokenizer": tokenizer,
+                "generator": generator, "draft_model": draft_model,
+                "draft_cache": draft_cache}
+
+    def unload(self, handle) -> None:
+        if not handle:
+            return
+        for key in ("draft_model", "model"):
+            obj = handle.get(key)
+            unload = getattr(obj, "unload", None)
+            if unload is not None:
+                unload()
+        if self.empty_cache is not None:
+            self.empty_cache()
+
+
+class ExllamaBackend:
+    """One lane's generation path. Constructed once, reused across samples."""
+
+    def __init__(self, handle, *, plan: LoadPlan, api, timeout_s=900):
+        self.handle = handle
+        self.plan = plan
+        self.api = api
+        self.tokenizer = handle["tokenizer"]
+        self.generator = handle["generator"]
+        self.timeout_s = timeout_s
+        self.last_job = None
+
+    def generate(self, *, prompt, max_tokens, seed, context_size, clock):
+        ids = self.tokenizer.encode(prompt, add_bos=True)
+        prompt_tokens = len(ids[0]) if ids and hasattr(ids[0], "__len__") else None
+
+        sampler_cls = getattr(self.api, "Sampler", None)
+        greedy = getattr(sampler_cls, "Greedy", None) if sampler_cls else None
+        job = self.api.Job(input_ids=ids, max_new_tokens=max_tokens, seed=seed,
+                           **({"sampler": greedy()} if greedy else {}))
+        self.last_job = job
+
+        start = clock.now()
+        ttft = None
+        pieces = []
+        emitted = 0
+        self.generator.enqueue(job)
+        while self.generator.num_remaining_jobs():
+            for result in self.generator.iterate():
+                text = result.get("text") or ""
+                if text and ttft is None:
+                    ttft = clock.now() - start
+                if text:
+                    pieces.append(text)
+                emitted += len(result.get("token_ids") or ())
+                if self.timeout_s is not None and (clock.now() - start) >= self.timeout_s:
+                    raise BenchTimeout(
+                        f"lane {self.plan.lane} exceeded {self.timeout_s}s"
+                    )
+        return {
+            "text": "".join(pieces),
+            "prompt_tokens": prompt_tokens,
+            # From the engine's own token ids. A decoded-text length is a
+            # different quantity that merely correlates with this one.
+            "completion_tokens": emitted or None,
+            "ttft_s": ttft,
+            "total_s": clock.now() - start,
+        }
+
+
+def make_backend(handle, *, plan: LoadPlan, api, timeout_s=900) -> ExllamaBackend:
+    return ExllamaBackend(handle, plan=plan, api=api, timeout_s=timeout_s)
