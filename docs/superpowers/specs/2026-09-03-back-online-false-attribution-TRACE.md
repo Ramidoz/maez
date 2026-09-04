@@ -88,3 +88,47 @@ it is **propagation by retrieval**.
 
 The exact reply, E5, E7 and E11 are preserved in the raw store and cited by hash above.
 Nothing was rewritten.
+
+---
+
+## FROZEN — naturally witnessed, deliberately unfixed
+
+> **Retrieved-precedent reproduction — naturally witnessed.** A historically grounded
+> formulation propagated into an unsupported self-generated precedent; on later
+> cue-similar retrieval, that precedent dominated simultaneously delivered contradictory
+> lived evidence.
+
+**Maez did not invent "reboot" today. It remembered itself saying it before, and treated
+that precedent as more behaviourally influential than the lived fact sitting beside it.**
+
+The failure is **not** that E7 existed — E7 was true when written. The failure is that
+
+> truth local to one situation propagated into a reusable self-authored pattern **without
+> retaining the conditions that made it true.**
+
+### Do not cure this with a conversational rule
+
+Explicitly **not** to be done: fix ranking · add "prefer owner" · deduplicate phrases ·
+teach *"back means back from the gym"* · hardcode human-vs-machine language. Each would
+erase the phenomenon before it is understood. The issue is not that Maez says *reboot*
+too often.
+
+> **A memory can be historically real without being presently valid evidence.**
+
+### The architectural question this sharpens
+
+> **When a past self-generated statement is retrieved, what prevents its mere historical
+> existence from giving it the same standing as the evidence that originally grounded it
+> — especially when current lived evidence disagrees?**
+
+It joins work already built rather than needing something new:
+
+| built | what this case demands of it |
+|---|---|
+| **root ancestry** (`ab76fd0`) | E5 must never become an independent root merely by being remembered |
+| **revision ancestry** (`8cd67e7`) | a challenged historical claim must be retrievable **with** its later epistemic history |
+| **C1 / delivery** (`cafc360`, R10) | when old material enters cognition, source and standing cannot disappear |
+| future consequence learning | **repetition must never become evidence of correctness** |
+
+Frozen here. Nothing was changed, and the case stays available as the natural witness for
+whichever of those threads takes it up.
