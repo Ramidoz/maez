@@ -42,12 +42,9 @@ COLD_CONTEXT_NOTE = (
     "caller restarts the interpreter between them rather than looping here."
 )
 
-# The frozen prompt set lives with the protocol, not with the executor.
-PROMPTS = (
-    "In one sentence, what is a hash join?",
-    "List three failure modes of speculative decoding. Be terse.",
-    "Explain why a KV cache grows with context length. Two sentences.",
-)
+# The frozen prompt set lives with the protocol, not with the executor, and
+# each transport receives the form its own stack expects — see canonical.py.
+from tools.bakeoff import canonical
 
 
 class AbortRun(Exception):
@@ -180,7 +177,7 @@ def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None,
     """Default runner. Lane A over its production transport; the rest in process."""
     if resolve_lane(lane)["transport"] == "http":
         backend = _http_backend(lane)
-        return run_lane(spec, backend, PROMPTS, clock=RealClock(),
+        return run_lane(spec, backend, canonical.raw_prompts(), clock=RealClock(),
                         vram_reader=read_vram_mib, excluded=excluded)
 
     from tools.bakeoff.exllama_loader import make_backend
@@ -188,8 +185,9 @@ def execute_lane(*, spec: LaneSpec, lane: str, excluded=None, exllama=None,
     loader = exllama if exllama is not None else _default_exllama_loader(lane, spec)
     with LaneSession(lane, spec.context_size, loader=loader) as handle:
         backend = make_backend(handle, plan=loader.plan, api=loader.api,
-                               sampler_factory=sampler_factory)
-        return run_lane(spec, backend, PROMPTS, clock=RealClock(),
+                               sampler_factory=sampler_factory,
+                               expected_ids_by_prompt=canonical.expected_ids_by_prompt())
+        return run_lane(spec, backend, canonical.rendered_prompts(), clock=RealClock(),
                         vram_reader=read_vram_mib, excluded=excluded)
 
 

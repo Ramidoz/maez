@@ -255,7 +255,15 @@ def test_no_harness_file_writes_outside_the_results_root():
 
 # ---------------- in-process lanes reach the real loader ----------------
 
-def test_an_in_process_lane_loads_runs_and_unloads(tmp_path):
+def test_an_in_process_lane_runs_end_to_end_and_the_parity_gate_is_live(tmp_path):
+    """The real execute_lane path carries the canonical prompts AND the gate.
+
+    A fake tokenizer cannot reproduce production's token ids, so every
+    sample is refused by PromptMismatch — which is the gate proving it is
+    active inside the production code path, not merely unit-tested beside
+    it. A lane that would answer a different question yields no numbers.
+    """
+    from tools.bakeoff.bench import STATUS_FAILED
     from tools.bakeoff.exllama_loader import ExllamaLoader, build_load_plan
     from tools.bakeoff.test_exllama_loader import _Api, _FakeGreedy
     from tools.bakeoff.run import execute_lane
@@ -267,7 +275,11 @@ def test_an_in_process_lane_loads_runs_and_unloads(tmp_path):
                                        env_sha256="e", model_sha256="m"),
                        lane="D7a", exllama=loader, sampler_factory=_FakeGreedy)
     assert rec["lane"] == "D7a" and rec["measured_count"] == L.MEASURED
-    assert rec["samples"][0]["completion_tokens"] == 4
+    assert rec["status"] == STATUS_FAILED and rec["measured_ok"] == 0
+    assert rec["decode_tok_s_median"] is None
+    assert all("PromptMismatch" in s["error"] for s in rec["samples"])
+    # LaneSession owns the handle; unload happens on exit regardless of outcome
+    # and is asserted directly in the loader suite.
 
 
 def test_launching_an_in_process_lane_from_the_wrong_interpreter_aborts():
@@ -285,3 +297,38 @@ def test_main_refuses_to_run_without_an_explicitly_granted_results_root():
     assert inspect.signature(_m).parameters["results_root"].default is inspect.Parameter.empty
     with pytest.raises(TypeError):
         _m(["--lane", "B1", "--ctx", "40960", "--out", "128"], runner=lambda **kw: {})
+
+
+# ---------------- each transport gets the right prompt form ----------------
+
+def test_the_http_lane_sends_raw_messages_and_the_inproc_lanes_rendered_bytes():
+    from tools.bakeoff import canonical
+    raw, rendered = canonical.raw_prompts(), canonical.rendered_prompts()
+    assert len(raw) == len(rendered) == 3
+    for r_, d_ in zip(raw, rendered):
+        assert "<|im_start|>" not in r_, "Lane A templates server-side; sending "\
+                                         "rendered text would template it twice"
+        assert "<|im_start|>" in d_ and r_ in d_
+
+
+def test_every_rendered_prompt_carries_its_production_token_ids():
+    from tools.bakeoff import canonical
+    m = canonical.expected_ids_by_prompt()
+    assert set(m) == set(canonical.rendered_prompts())
+    assert all(isinstance(v, list) and v for v in m.values())
+
+
+def test_the_backend_parity_checks_without_the_caller_remembering(tmp_path):
+    from tools.bakeoff.exllama_loader import (ExllamaLoader, PromptMismatch,
+                                              build_load_plan, make_backend)
+    from tools.bakeoff.test_exllama_loader import _Api, _FakeGreedy
+    api = _Api()
+    ld = ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                       api=api, target_dir=tmp_path)
+    b = make_backend(ld.load("B1", 40960), plan=ld.plan, api=api,
+                     sampler_factory=_FakeGreedy,
+                     expected_ids_by_prompt={"p": [1, 2, 3]})
+    from tools.bakeoff.bench import FakeClock
+    with pytest.raises(PromptMismatch):
+        b.generate(prompt="p", max_tokens=128, seed=L.SEED, context_size=40960,
+                   clock=FakeClock())

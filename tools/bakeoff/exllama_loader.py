@@ -367,7 +367,8 @@ class ExllamaLoader:
 class ExllamaBackend:
     """One lane's generation path. Constructed once, reused across samples."""
 
-    def __init__(self, handle, *, plan: LoadPlan, api, sampler_factory, timeout_s=900):
+    def __init__(self, handle, *, plan: LoadPlan, api, sampler_factory, timeout_s=900,
+                 expected_ids_by_prompt=None):
         self.handle = handle
         self.plan = plan
         self.api = api
@@ -375,6 +376,8 @@ class ExllamaBackend:
         self.generator = handle["generator"]
         self.timeout_s = timeout_s
         self.last_job = None
+        # Every generation is parity-checked without the caller remembering to.
+        self.expected_ids_by_prompt = dict(expected_ids_by_prompt or {})
         # Required, never defaulted. Constructed once here so a lane fails
         # before it can produce a single un-gated measurement.
         if sampler_factory is None:
@@ -390,6 +393,8 @@ class ExllamaBackend:
         # add_bos=False is MEASURED, not chosen: with add_bos=True this build
         # prepends a token production never sends. Equality against the
         # production tokenizer decided it.
+        if expected_token_ids is None:
+            expected_token_ids = self.expected_ids_by_prompt.get(prompt)
         ids = self.tokenizer.encode(prompt, add_bos=ADD_BOS,
                                     encode_special_tokens=ENCODE_SPECIAL_TOKENS)
         prompt_tokens = _count(ids[0]) if _count(ids) else None
@@ -452,8 +457,9 @@ class ExllamaBackend:
 
 
 def make_backend(handle, *, plan: LoadPlan, api, sampler_factory=None,
-                 timeout_s=900) -> ExllamaBackend:
+                 timeout_s=900, expected_ids_by_prompt=None) -> ExllamaBackend:
     """`sampler_factory` defaults to the REAL greedy class, never to omission."""
     factory = sampler_factory if sampler_factory is not None else resolve_greedy_sampler()
     return ExllamaBackend(handle, plan=plan, api=api, sampler_factory=factory,
-                          timeout_s=timeout_s)
+                          timeout_s=timeout_s,
+                          expected_ids_by_prompt=expected_ids_by_prompt)
