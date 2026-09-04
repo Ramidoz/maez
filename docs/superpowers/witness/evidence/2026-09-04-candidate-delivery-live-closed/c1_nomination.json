@@ -1,0 +1,18 @@
+{
+ "candidate_count": 1,
+ "corpus_cutoff": "2026-09-04T22:35:47.350452+00:00",
+ "coverage": "complete",
+ "enumerated_at_stage": "pre_planner_percept",
+ "nominations": [
+  {
+   "artifact_id": "ic-6f026a7b8581",
+   "has_revision_ancestry": false,
+   "rank": 1,
+   "score": 0.0
+  }
+ ],
+ "percept_text_sha256": "cbd96f7b5195121b97d0b49ea2f60e28cce29581e1523b5c2637225acb02e912",
+ "percept_trace_id": "update:259480385",
+ "recognizer": "R-lex",
+ "recorded_at": "2026-09-04T22:35:47.350467+00:00"
+}

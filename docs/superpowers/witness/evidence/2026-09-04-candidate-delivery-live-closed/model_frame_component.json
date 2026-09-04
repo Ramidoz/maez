@@ -1,0 +1,23 @@
+{
+ "pass_id": "ip_26ea8091420948d1",
+ "producer_id": "brain_loop.tool_planner",
+ "started_at_wall": "2026-09-04T22:35:48.667063+00:00",
+ "model_served": "qwen38-27b",
+ "component": {
+  "chars": 559,
+  "end": 1372,
+  "label": "candidate_delivery",
+  "message_index": 0,
+  "message_role": "system",
+  "message_sha256": "20b9b2a7d37dcf6110b6277d200adf829d33810e28232a39ee34d0a676179ce9",
+  "occurrences": 1,
+  "reason": "",
+  "sha256": "7f6e3d4346c54593b381098d8a83cc2bbfcbbac0001c92e3d9c5c49192c9c3b4",
+  "start": 813,
+  "verified": true
+ },
+ "all_declared": [
+  "temporal_proprioception",
+  "candidate_delivery"
+ ]
+}

@@ -1,0 +1,37 @@
+{
+ "parent_container_id": "19de6dd9-efbf-46c8-ab7f-741457398d79",
+ "parent_projection_sha256": "90ada74793e427930b4a2a4a1a39af7f6347d8209c532369c769dcf404226198",
+ "recorded_at": "2026-09-04T22:35:59.474253+00:00",
+ "schema_version": "speaker_atomic_turn.v1",
+ "segments": [
+  {
+   "author": "owner",
+   "content": "the owner (telegram_surface): Leave those snapshots alone for now \u2014 no need to clean or archive anything yet.\nI also need to restart the computer because I just installed a new kernel and NVIDIA driver, so you\u2019ll be offline briefly while the machine reboots. It\u2019s just planned maintenance, nothing more than that. I\u2019ll check in once everything is back up \ud83d\ude04",
+   "content_chars": 356,
+   "content_sha256": "6f1652b42d7b73eaeb1f2fc3d04c59ecc52bfc2567ea4a60ff0867cb5593f58b",
+   "external_basis": {
+    "basis_coverage": "unknown",
+    "basis_ids": []
+   },
+   "occurrence_identity": "8a7cf3a1f300b90cb67e2e25192cf82dd776ff742380a6581cd61ad2e3793002",
+   "position": 0,
+   "provenance_source": "user_utterance",
+   "turn_id": "a65b59ec22054d698f89e7cac2b6e89e"
+  },
+  {
+   "author": "maez",
+   "content": "\nMaez: Understood. I\u2019ll leave the snapshots as they are.\n\nSounds good\u2014planned maintenance makes sense for the new kernel and driver. I\u2019ll be here when you check in. Safe reboot.",
+   "content_chars": 177,
+   "content_sha256": "b15191a3860a476aca8263a0fb2627da6d08153f446bbac2e045c09147a8dd7f",
+   "external_basis": {
+    "basis_coverage": "unknown",
+    "basis_ids": []
+   },
+   "occurrence_identity": "c046283e8b8c45e23e0187f31e931f01a380fcd7a8988aa18da8f64f0864befe",
+   "position": 1,
+   "provenance_source": "model_output",
+   "turn_id": "a65b59ec22054d698f89e7cac2b6e89e"
+  }
+ ],
+ "turn_id": "a65b59ec22054d698f89e7cac2b6e89e"
+}
