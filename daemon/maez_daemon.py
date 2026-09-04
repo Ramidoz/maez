@@ -10773,6 +10773,50 @@ class MaezDaemon:
                 _m1_raw_memory_id = _stored_id
             else:
                 _reply_memory_id = _stored_id
+        # Speaker-atomic dual write. The combined row above is untouched and
+        # stays the historical/selection container; these preserve the two
+        # voices apart so a later reader never has to guess where one ended.
+        # Composed from the SAME variables the container was built from —
+        # nothing looks inside it — and recorded only when the ordered
+        # concatenation is byte-equal to it, so format drift writes nothing
+        # rather than a false projection.
+        if len(_specs) == 1:
+            try:
+                import uuid as _sat_uuid
+
+                from core.memory.speaker_atomic_turn import (
+                    build_turn_segments as _sat_build,
+                    live_sink as _sat_sink,
+                    record_turn_segments as _sat_record,
+                )
+
+                _sat_owner = f"the owner ({source}): {_record_text}"
+                _sat_reply = f"\nMaez: {_stored_reply}"
+                if _sat_owner + _sat_reply == _specs[0].content:
+                    _sat_rec = _sat_build(
+                        turn_id=_sat_uuid.uuid4().hex,
+                        parent_container_id=str(_m1_raw_memory_id or ""),
+                        owner_segment_text=_sat_owner,
+                        reply_segment_text=_sat_reply,
+                        reply_delivered_origin=_specs[0].delivered_text_origin,
+                        recorded_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                    _sat_out = _sat_record(_sat_rec, sink_path=_sat_sink())
+                    logger.info(
+                        "speaker_atomic_turn turn_id=%s container=%s reply_author=%s "
+                        "origin=%s persisted=%s",
+                        _sat_rec["turn_id"], _sat_rec["parent_container_id"],
+                        _sat_rec["segments"][1]["author"],
+                        _sat_rec["segments"][1]["provenance_source"],
+                        _sat_out["persisted"],
+                    )
+                else:
+                    logger.warning(
+                        "speaker_atomic_turn skipped: composed segments do not "
+                        "reconstruct the container byte-for-byte"
+                    )
+            except Exception:
+                logger.exception("speaker_atomic_turn write failed (turn unaffected)")
         # Defense-in-depth: funnel the owner id through the owner-id-only guard so the
         # self_web_claim reply id can NEVER enter a lived episode's source_memory_ids.
         _m1_raw_memory_id = m1_raw_memory_id_for_promotion(
@@ -14683,6 +14727,11 @@ def _arm_live_witness_sinks() -> None:
     _set_occ_sinks(archive_path=_occ, decisions_path=_dec)
     logger.info("live witness sink armed: occurrence_archive -> %s", _occ)
     logger.info("live witness sink armed: promotion_decisions -> %s", _dec)
+    from core.memory.speaker_atomic_turn import set_live_sink as _set_atomic_sink
+
+    _atomic = _P(_paths.logs_dir()) / "speaker_atomic_turns.jsonl"
+    _set_atomic_sink(_atomic)
+    logger.info("live witness sink armed: speaker_atomic_turns -> %s", _atomic)
     # Observable, because log silence is not dormancy and a silently
     # disarmed witness is worse than a contaminated one.
     logger.info("live witness sink armed: c1b_pre_planner -> %s", _sink)
