@@ -118,3 +118,83 @@ Falsified if any of these fails.
 - **No Candidate Delivery activation.** That remains a separate owner decision.
 - **No repair of the 816** rootable mixed containers. They stay `unknown`; that is the
   honest state, and it is permanent.
+
+---
+
+# Amendment 1 — T-G0 RULED, 2026-09-04
+
+Supersedes §3. **Still NOT IMPLEMENTED.** Candidate Delivery still **OFF**.
+
+## The ruling
+
+> Ordinary finalized Maez replies may receive **mechanically established Maez authorship.
+> That is provenance, not a behavioral judgment.**
+
+So the writer preserves:
+
+| segment | as |
+|---|---|
+| owner bytes | an **owner-authored** occurrence |
+| finalized Maez reply bytes | a **Maez / model-output-authored** occurrence |
+| the turn | structural parent turn identity **and** projection hash |
+| external / tool evidence | **ancestry of the Maez segment**, never its authorship |
+
+**Ordinary replies are never stamped `self_web_claim`.**
+
+## The canonical value already exists
+
+No new provenance value is needed. [`delivered_origin.py:53`](core/cognition/delivered_origin.py#L53)
+defines `ORIGIN_MODEL_OUTPUT = "model_output"` in a module whose stated subject is *"Who
+authored the text the owner actually saw."* It is already persisted on turns as
+`delivered_text_origin`, and it already distinguishes Maez's output from substrate-authored
+deliveries:
+
+```
+model_output                     · model_rewritten
+substrate_error_fallback         · substrate_canned_reply
+substrate_guard_replacement      · substrate_role_violation      · unknown
+```
+
+**T4 therefore reads: the Maez segment's `provenance_source` is the value
+`delivered_origin` already computed for that delivery.** That is what makes the authorship
+*mechanically established* rather than assumed — and it carries the 2026-08-30 lesson
+forward: a substrate fallback that reached the owner under Maez's name must not be recorded
+as Maez-authored, because it was not.
+
+## The separation that must survive
+
+> A Maez reply being a **lived occurrence** must never imply its proposition is
+> **independently grounded**.
+
+Already structurally enforced, and asserted by the implemented delivery: grounding requires
+`content_authorship ∈ {owner, external}`, so a self-authored segment is ungrounded **at any
+trust tier** — the enforcement point is authorship, not the tier. So the writer may honestly
+record that the reply happened without that record ever becoming evidence for what it said.
+
+And `model_output ∉ {user_utterance, external_web, tool_observation}`, so a Maez segment is
+never a causal root either. Both refusals hold without a behavioural judgment about the
+reply.
+
+## Added gates
+
+| gate | check | falsified by |
+|---|---|---|
+| **T-G0** | **RULED** — values fixed above; implementation unblocked | a value chosen outside this ruling |
+| **T-G10** | only deliveries classified `model_output` (or `model_rewritten`) receive Maez authorship; substrate-authored deliveries carry their own origin value | a substrate fallback segment stamped as Maez-authored |
+| **T-G11** | `self_web_claim` never appears on an ordinary reply segment | one occurrence on a non-web-grounded turn |
+| **T-G12** | a Maez-authored segment returns `is_independently_grounded_evidence=False` at every trust tier, and `may_be_causal_root=False` | either True for a `model_output` segment |
+| **T-G13** | a web-informed reply's external material appears as an **ancestry edge** of the reply segment; the reply's own `provenance_source` stays `model_output` | external material written as the reply's provenance |
+
+## Prediction, restated
+
+After activation, for turns written from that moment:
+
+- each new turn writes the combined row **plus** an owner segment (`user_utterance`) and a
+  reply segment (`model_output`, or the substrate origin value where the delivery was not
+  Maez's);
+- `segment_envelope` over those segments returns `segment_coverage="structural"`;
+- the owner segment may be `may_be_causal_root=True`; the reply segment is **never** a
+  causal root and **never** independently grounded evidence;
+- no reply segment carries `self_web_claim` unless the delivery genuinely was one;
+- pre-activation rows stay `mixed_authorship` / `unknown` **forever**;
+- D12 digests `0fb7f896…` / `27336f82…` unchanged.
