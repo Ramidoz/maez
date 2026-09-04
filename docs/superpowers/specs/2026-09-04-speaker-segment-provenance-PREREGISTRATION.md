@@ -99,7 +99,7 @@ correct outcome and must not be softened by a heuristic that manufactures bounda
 | **S1** | **Container ≠ author.** `telegram_exchange` remains the immutable historical/selection container. No mixed-authorship container may receive a single whole-row provenance/groundedness verdict. |
 | **S2** | **Standing is segment-level.** Owner and Maez portions carry independent provenance/trust/ancestry standing. |
 | **S3** | **Selection unchanged.** Retrieval still selects the same candidate row; segmentation changes only the envelope accompanying it. **D12 must remain byte-identical.** |
-| **S4** | **Structural boundaries only.** Historical segment boundaries/identity may be recovered only from exact structural message/event ancestry. Never from text parsing, similarity, an LLM, or speaker-label heuristics. |
+| **S4** | *(strengthened by Amendment 1 — `turn_link_id` alone is insufficient)* **Structural boundaries only.** Historical segment boundaries/identity may be recovered only from exact structural message/event ancestry. Never from text parsing, similarity, an LLM, or speaker-label heuristics. |
 | **S5** | **Honest historical coverage.** If exact segmentation cannot be proven, render the row as `mixed_authorship` / `segment_coverage=unknown`; do not grant owner standing to the whole row. |
 | **S6** | **Occurrence identity.** Segment identity includes parent occurrence/position plus content hash; identical text in different exchanges remains distinct occurrences. |
 | **S7** | **Ancestry standing ≠ epistemic standing.** Separate `may_be_authoritative_root` from claim/evidence standing. Do not derive both from `provenance_source`. |
@@ -145,7 +145,7 @@ corpus moved and the gates must be re-frozen.
 
 ---
 
-## 5. Prospective prediction
+## 5. Prospective prediction  *(superseded by Amendment 1 §A1.5)*
 
 If implemented as specified, on the frozen corpus:
 
@@ -160,7 +160,7 @@ Falsified if any of these fails.
 
 ---
 
-## 6. Experiment dependence — reported, not acted on
+## 6. Experiment dependence — reported, not acted on  *(superseded by Amendment 1 §A1.6)*
 
 Per the owner's instruction, earlier experiments are **not** reinterpreted or repaired here.
 Assessment of whether their claims *depend* on the mixed-authorship assumption:
@@ -182,3 +182,181 @@ exists in which a mixed exchange reaches an envelope with its two segments stand
 No producer may be built merely to close the witness.
 
 Candidate Delivery activation remains a **separate** owner decision, after this closes.
+
+---
+
+# Amendment 1 — owner precision, 2026-09-04
+
+Supersedes **S4** in §2, the prediction in §5, and the dependence table in §6.
+Still **NOT IMPLEMENTED**. Candidate Delivery still **OFF**.
+
+## A1.1 — S4 strengthened: `turn_link_id` alone is insufficient
+
+A `turn_link_id` proves a structural *relationship* exists. It does not prove the **exact
+byte boundary** between owner and Maez text. Recovered segmentation requires all three,
+mechanically:
+
+1. linked **owner-event identity** → exact owner bytes / hash
+2. linked **Maez-output identity** → exact Maez bytes / hash
+3. **deterministic projection** of those components → exact parent-exchange hash/boundary
+
+If any leg cannot be proven — even where a `turn_link_id` exists — then
+`segment_coverage = unknown`. No `"\nMaez:"` parse, no speaker prefix, no inference from
+the linked turn.
+
+### Finding: no historical source satisfies this
+
+Three candidate sources checked read-only:
+
+| source | verdict |
+|---|---|
+| `decide_turn_storage` ([maez_daemon.py:271](daemon/maez_daemon.py#L271)) | the non-web branch stores **one combined spec**, `f"the owner ({source}): {text}\nMaez: {reply}"`, stamped `user_utterance`/`lived`. The boundary is **discarded at write time**; no per-speaker hash is persisted. |
+| `logs/telegram_egress_diagnostics.jsonl` | content-blind — HMAC digests only, no plaintext. |
+| `memory/conversation_turn_seq.db` | `event_identity → assigned_seq`, 205 rows. No text, no hashes. |
+
+> **0 of the 1,102 mixed containers can recover segmentation.** Not "at most" — zero, by
+> construction. The boundary was never written down.
+
+### The S4-admissible producer already exists, on the wrong condition
+
+`decide_turn_storage` **already** emits two speaker-separated records — owner
+`user_utterance`/`lived`, reply `self_web_claim`/`untrusted`, joined by `turn_link_id`,
+distinguished by `is_owner_record`, with `m1_raw_memory_id_for_promotion` excluding the
+reply from lived-episode lineage. It is gated on `hygiene_enabled and web_grounded`; its
+own docstring says *"All other cases keep the single combined lived record."*
+
+Confirmed in the corpus: of the 122 `turn_link_id` rows, **61 are rootable and 0 are
+mixed**. The forward mechanism is therefore not a new organ — it is an existing branch
+applied to the wrong condition. Making it unconditional is out of scope here.
+
+## A1.2 — Both standings frozen, not only groundedness
+
+| row shape | `may_be_authoritative_root` | `is_independently_grounded_evidence` |
+|---|---|---|
+| **unresolved mixed container** | **false** | **false** |
+| structurally recovered **owner** segment | evaluated **at segment level** | evaluated at segment level, subject to S8 |
+| structurally recovered **Maez** segment | evaluated at segment level; never inherits owner standing | false unless independently rooted |
+| single-author row | unchanged | unchanged |
+
+**No borrowing.** An unresolved mixed row may not take rootability from the owner half it
+contains. Whole-row standing is withdrawn in both coordinates, not just the epistemic one.
+
+## A1.3 — Historical precision note (recorded, never applied to stored records)
+
+> **Pre-segmentation `authoritative_root_ids` identify historical *container-level* root
+> references. For mixed containers they do not establish whole-row authorship or epistemic
+> standing.**
+
+All **66** records and **936** citations are preserved byte-for-byte. Nothing is rewritten.
+What is withdrawn is only the *interpretation* that "root ID = every byte in this row is
+owner/lived evidence." Two different statements, both true at once:
+
+- the ancestry log truthfully reports *"this old record previously cited container X as a root"*;
+- that does **not** license Candidate Delivery to grant all of container X root standing today.
+
+This note must travel into future root-envelope rendering, not sit only in this document.
+
+## A1.4 — E5 fixture prediction corrected
+
+`249d436f…` carries `chat_id`, `origin_surface`, `delivered_text_origin=model_output` and a
+timestamp — **no `turn_link_id`**, and no per-speaker hash exists anywhere. Under the
+strengthened S4 it therefore yields **one** record: `mixed_authorship`,
+`segment_coverage=unknown`, both standings **false**.
+
+S10's requirement is still met — the *"powered down"* / *"holding the line"* material never
+inherits `user_utterance`/`lived` — but **by refusal, not by segmentation**. **G-S10** is
+restated: the fixture produces two segments *only if* its structural links genuinely prove
+both boundaries; otherwise it must produce one unresolved record with neither standing.
+Falsified either by the Maez half inheriting owner standing, or by a boundary appearing
+that no structural source can prove.
+
+## A1.5 — Prediction restated
+
+- artifacts eligible for `is_independently_grounded_evidence=True`: **880 → at most 64**,
+  and those 64 are rows that were **never mixed** (61 of them the `turn_link_id`
+  speaker-separated owner records). Not guaranteed recoverable — each must still pass S8.
+- artifacts eligible for `may_be_authoritative_root=True`: same **≤64** ceiling; **0** mixed
+  containers.
+- mixed containers recovering segmentation: **0**.
+- `logs/root_ancestry.jsonl`: 0 gained, 0 lost, 0 mutated.
+- D12 replay diff: empty.
+
+---
+
+# A1.6 — Dependency checks (read-only; replaces §6)
+
+No experiment was rerun.
+
+## C1-a `owner_back_reference` — claim survives, wording amended
+
+**Did the benchmark rely on whole-row `user_utterance`/`lived` standing as ground truth?
+No.** The frozen rule is *"artifacts strictly before T sharing a distinctive token with U"*
+(prereg §, `owner_back_reference`). Provenance never entered the label rule.
+
+**But the cue was a container, in essentially every case:**
+
+```
+owner_back_reference  cue rows   39/39 MIXED   (32 user_utterance · 7 unstamped)
+held_out_future       cue rows   38/39 MIXED
+owner_back_reference  ground truth, 140 ids:
+   61 reasoning/single · 53 telegram_exchange MIXED · 26 other
+```
+
+So *"owner utterance U"* is a misnomer: the cue is an **exchange containing** the owner's
+words, and the distinctive token could have originated in **either voice**.
+
+The distinctive token is **not stored** in the frozen case set (keys are cue/control/gt ids,
+hashes and timestamps only), so it **cannot be proven** that the shared token was
+owner-authored. Under this amendment's own doctrine: unprovable ⇒ **unknown**.
+
+The comparative result is **unaffected** — every recognizer ran the identical case set, so
+the contamination is common-mode. Amended language:
+
+> **"retrieved the historical exchange containing the owner back-reference"** — not "the
+> retrieved artifact was owner-authored". More precisely this is an **exchange-recurrence**
+> stratum. It remains the prereg's declared "easy floor"; part of that easiness may be
+> self-recognition rather than owner-reference recognition.
+
+**No rerun.**
+
+## Return Parallax "same owner bytes" — claim survives, and it argues *for* S4
+
+Its owner atom is **parsed** out of the container: *"parseable containers 1228/1387 =
+88.54%"*. And the two lanes disagreed on where the boundary fell — **24 groups / 107 pairs
+vs 37 / 277**, *"delta attributed to boundary-marker normalization choices"*, direction
+identical.
+
+> Two competent independent parsers produced materially different segmentations of the same
+> corpus. That is direct empirical evidence that a text-parsed boundary is not identity —
+> the argument for S4, found inside a prior probe.
+
+**Does the claim fail under the corrected unit? No.** A boundary error that leaked owner
+text into the reply atom would make replies *more* identical, biasing **against** the
+finding; and recurrence is a hash join on whatever bytes were extracted, applied identically
+at both ends. Amended language:
+
+> **"same parsed owner-atom bytes"**, not "same owner bytes".
+
+Forward constraint: Return Parallax's parse is **not** an S4-admissible segmentation source
+and may never supply provenance boundaries. It remains shadow-only and unbuilt. **No rerun.**
+
+## Causal replay — unchanged
+
+Run 2 demonstrated *remove these exact historical inputs → generation changes*. That never
+required the rows to be pure owner evidence. Run 3's "owner attribution" terminology was
+already closed mechanism-**UNRESOLVED**; the granularity defect is noted beside it and the
+result **stays closed**.
+
+## Amplification — wording softened
+
+Replaces the earlier "understated":
+
+> **The amplification direction survives, while the authoritative-root purity of the
+> historical graph was overstated.**
+
+We do not know which bytes of each mixed root actually contributed.
+
+---
+
+> **A container records that voices co-occurred. It does not make their epistemic
+> identities interchangeable.**
