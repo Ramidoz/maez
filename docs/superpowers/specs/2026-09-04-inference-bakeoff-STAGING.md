@@ -64,19 +64,23 @@ venv's CUDA 13.0 core headers ahead of host 13.2 trips cccl's
 `"CUDA compiler and CUDA toolkit headers are incompatible"`. `cuda_runtime`, `cu13` and
 `cublas` venv includes are deliberately excluded for that reason.
 
-## 4. KV cache on sm89 — measured, not assumed
+## 4. KV cache on sm89 — DEFERRED to the window
 
-Instantiated at `max_num_tokens=256` against the real target config (JSON only, weights
-never loaded):
+A constructor smoke test was run at `max_num_tokens=256` (fp16/fp8/int4/nvfp4 all
+returned without raising). **It is being recorded as near-worthless and is not evidence of
+support**, per the owner's ruling: allocating a 256-token cache exercises neither the
+Triton kernel path nor any realistic memory behaviour, so "the constructor did not refuse"
+is a different claim from "this format works here".
 
-```
-fp16        OK      fp8         OK
-int4 quant  OK      nvfp4       OK
-```
+    A constructor that does not raise is not a working kernel.
 
-**NVFP4 does not refuse on Ada.** Whether it is *fast* here is a throughput question for
-the window — the GEMM kernels carry `__CUDA_ARCH__ > 890` branches, so a fallback path is
-likely. VRAM returned to 2,777 MiB free afterwards; brain untouched.
+The project's own support claim already stands on its own. Validation belongs **under the
+real model during the maintenance window**, where the kernel path and memory behaviour are
+actually exercised. Recorded here only so a later reader does not repeat the probe and
+mistake it for a result.
+
+Open for the window, unchanged: the GEMM kernels carry `__CUDA_ARCH__ > 890` branches, so
+an Ada fallback path is likely and its cost is unknown.
 
 ## 5. Commands
 
