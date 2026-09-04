@@ -7,9 +7,22 @@ import pytest
 
 from tools.bakeoff.bench import LaneSpec
 from tools.bakeoff.lanes import (
-    CONCURRENCY, CONTEXT_SIZES, CONTRASTS, LANE_ORDER, LANES,
+    CONCURRENCY, CONTEXT_SIZES, CONTRASTS, KV_COMMON, LANE_ORDER, LANES,
     MEASURED, OUTPUT_LIMITS, SEED, WARMUPS, lane_spec_fields,
 )
+
+
+def test_the_four_comparison_lanes_share_one_pinned_kv_cache():
+    for lane in ("B1", "B2", "C1", "C2"):
+        assert LANES[lane]["cache"] == KV_COMMON, lane
+        assert LANES[lane]["draft_cache"] == KV_COMMON, lane
+    assert KV_COMMON == {"mode": "quant", "k_bits": 4, "v_bits": 4}
+
+
+def test_no_comparison_lane_leaves_a_cache_to_a_default():
+    for lane in ("B1", "B2", "C1", "C2", "C3"):
+        assert LANES[lane].get("cache") is not None, lane
+        assert LANES[lane].get("draft_cache") is not None, lane
 
 
 def test_the_six_frozen_lanes_are_present():
@@ -34,7 +47,8 @@ def test_each_contrast_changes_exactly_one_thing():
     assert LANES["C1"]["venv"] == LANES["C2"]["venv"]              # same build
     assert LANES["C1"]["draft"] != LANES["C2"]["draft"]            # only the drafter
     assert LANES["C2"]["draft"] == LANES["C3"]["draft"]            # same drafter
-    assert "cache_quant" not in LANES["C2"] and LANES["C3"]["cache_quant"] == "nvfp4"
+    assert LANES["C2"]["cache"] == LANES["C1"]["cache"]        # KV held constant
+    assert LANES["C3"]["cache"]["mode"] == "nvfp4"
     assert set(CONTRASTS) == {("B1", "C1"), ("B1", "B2"), ("C1", "C2"), ("C2", "C3")}
 
 

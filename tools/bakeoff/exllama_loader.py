@@ -49,7 +49,9 @@ class LoadPlan:
     target_path: str
     draft_mode: str
     draft_path: str | None
-    cache_quant: str | None
+    draft_component: str | None
+    cache: dict
+    draft_cache: dict
     context_size: int
     max_tokens: int
     seed: int
@@ -69,7 +71,9 @@ def build_load_plan(lane: str, *, context_size: int, max_tokens: int) -> LoadPla
         target_path=L.TARGET,
         draft_mode=cfg.get("draft", "mtp"),
         draft_path=cfg.get("draft_path"),
-        cache_quant=cfg.get("cache_quant"),
+        draft_component=cfg.get("draft_component"),
+        cache=dict(cfg["cache"]),
+        draft_cache=dict(cfg["draft_cache"]),
         context_size=context_size,
         max_tokens=max_tokens,
         seed=L.SEED,
@@ -117,18 +121,46 @@ class ExllamaLoader:
                           else (Path(plan.draft_path) if plan.draft_path else None))
         self.empty_cache = empty_cache
 
-    def _cache_layer(self):
-        quant = self.plan.cache_quant
-        if quant is None:
-            return None
+    def _layer_for(self, spec: dict):
+        """Resolve the named layer class, or refuse. Never a default."""
+        mode = spec["mode"]
         layers = getattr(self.api, "cache_layers", {}) or {}
-        layer = layers.get(quant)
+        layer = layers.get(mode)
         if layer is None:
             raise ModeUnavailable(
-                f"lane {self.plan.lane} requires the {quant} cache layer and this build "
+                f"lane {self.plan.lane} requires the {mode} cache layer and this build "
                 f"does not expose it; refusing to fall back to another cache format"
             )
         return layer
+
+    def _build_cache(self, model, spec: dict, context_size: int, *, max_history=None):
+        """Every cache is STATED. `Cache` would otherwise default to fp16."""
+        kwargs = {"max_num_tokens": context_size, "layer_type": self._layer_for(spec)}
+        for bits in ("k_bits", "v_bits"):
+            if bits in spec:
+                kwargs[bits] = spec[bits]
+        if max_history:
+            kwargs["max_history"] = max_history
+        cache = self.api.Cache(model, **kwargs)
+        self._assert_cache_mode(cache, spec)
+        return cache
+
+    def _assert_cache_mode(self, cache, spec: dict) -> None:
+        """Prove the cache we got is the cache we asked for. Fallback is failure."""
+        want = self._layer_for(spec)
+        got = getattr(cache, "layer_type", None)
+        if got is not want:
+            raise ModeUnavailable(
+                f"lane {self.plan.lane} asked for {spec['mode']} and the cache reports "
+                f"{got!r}; a silently substituted cache is a lane failure"
+            )
+        for instance in (getattr(cache, "layers", {}) or {}).values():
+            for bits in ("k_bits", "v_bits"):
+                if bits in spec and getattr(instance, bits, spec[bits]) != spec[bits]:
+                    raise ModeUnavailable(
+                        f"lane {self.plan.lane} asked for {bits}={spec[bits]} and a cache "
+                        f"layer reports {getattr(instance, bits)}"
+                    )
 
     def load(self, lane: str, context_size: int) -> dict:
         api, plan = self.api, self.plan
@@ -136,15 +168,10 @@ class ExllamaLoader:
         model = api.Model.from_config(cfg)
         model.load()
 
-        layer = self._cache_layer()
-        kwargs = {"max_num_tokens": context_size}
-        if layer is not None:
-            kwargs["layer_type"] = layer
-        cache = api.Cache(model, **kwargs)
         tokenizer = api.Tokenizer.from_config(cfg)
 
-        draft_model = draft_cache = None
-        gen_kwargs = {"model": model, "cache": cache, "tokenizer": tokenizer}
+        # The drafter first: its capabilities set max_history for BOTH caches.
+        draft_model = None
         if plan.draft_mode == "dflash2":
             if self.draft_dir is None or not self.draft_dir.is_dir():
                 raise ModeUnavailable(
@@ -153,8 +180,24 @@ class ExllamaLoader:
                 )
             draft_cfg = api.Config.from_directory(str(self.draft_dir))
             draft_model = api.Model.from_config(draft_cfg)
+        elif plan.draft_mode == "mtp":
+            # The MTP head lives INSIDE the target checkpoint and is still a
+            # real draft model. Passing draft_model=None would run the lane
+            # with no drafting at all while calling it an MTP lane.
+            draft_model = api.Model.from_config(cfg, component=plan.draft_component)
+        if draft_model is not None:
             draft_model.load()
-            draft_cache = api.Cache(draft_model, max_num_tokens=context_size)
+
+        caps = getattr(draft_model, "caps", {}) or {}
+        max_history = caps.get("default_draft_size", 4) if draft_model is not None else None
+
+        cache = self._build_cache(model, plan.cache, context_size,
+                                  max_history=max_history)
+        draft_cache = None
+        gen_kwargs = {"model": model, "cache": cache, "tokenizer": tokenizer}
+        if draft_model is not None:
+            draft_cache = self._build_cache(draft_model, plan.draft_cache, context_size,
+                                            max_history=max_history)
             gen_kwargs["draft_model"] = draft_model
             gen_kwargs["draft_cache"] = draft_cache
 

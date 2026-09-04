@@ -21,30 +21,59 @@ OUTPUT_LIMITS = (128, 512)
 CONTEXT_SIZES = (40960, 81920, 131072)
 CONCURRENCY = 1
 
+# KV CACHE, PINNED. `Cache` defaults to fp16, which cannot reach 80k on a 24 GB
+# card, and a default would differ silently between builds — so every cache in
+# the comparison lanes is stated, never inherited.
+#
+# 4/4 is the common denominator: upstream and fork both expose CacheLayer_quant,
+# it leaves headroom for 40k/80k/128k, and no fork-only KV feature contaminates
+# the B-vs-C contrast. It is 4-bit-CLASS, not the same implementation as the
+# production lane's q4_0 — that comparison is a whole-stack question, not a
+# one-variable one.
+KV_COMMON = {"mode": "quant", "k_bits": 4, "v_bits": 4}
+
+# C3 follows the shipped optimised recipe exactly. In the reference, the nvfp4
+# and fp8 branches keep the DRAFT cache at fp16 — "its semantics are
+# parity-pinned" — while the quant branch applies the same bits to both. So
+# C2 -> C3 changes the target KV *and* the draft KV, and that is recorded
+# rather than hidden.
+KV_NVFP4 = {"mode": "nvfp4"}
+KV_FP16 = {"mode": "fp16"}
+
 LANES = {
     "A":  {"engine": "llama.cpp-b9596-cuda13.2-sm89", "venv": None,
            "transport": "http", "ttft_is_end_to_end": True,
            "source_commit": "b9596", "isolates": "production baseline"},
     "B1": {"engine": "exllamav3-upstream-1.4.2", "venv": f"{BASE}/venv_b1",
            "transport": "in_process", "ttft_is_end_to_end": False,
-           "source_commit": "5f3c537", "draft": "mtp",
+           "source_commit": "5f3c537",
+           "draft": "mtp", "draft_component": "mtp", "draft_path": None,
+           "cache": KV_COMMON, "draft_cache": KV_COMMON,
            "isolates": "version-matched upstream control"},
     "B2": {"engine": "exllamav3-upstream-1.4.6", "venv": f"{BASE}/venv_b",
            "transport": "in_process", "ttft_is_end_to_end": False,
-           "source_commit": "499890c", "draft": "mtp",
+           "source_commit": "499890c",
+           "draft": "mtp", "draft_component": "mtp", "draft_path": None,
+           "cache": KV_COMMON, "draft_cache": KV_COMMON,
            "isolates": "current upstream alternative"},
     "C1": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
            "transport": "in_process", "ttft_is_end_to_end": False,
-           "source_commit": "63b32f0", "draft": "mtp",
+           "source_commit": "63b32f0",
+           "draft": "mtp", "draft_component": "mtp", "draft_path": None,
+           "cache": KV_COMMON, "draft_cache": KV_COMMON,
            "isolates": "fork-only control"},
     "C2": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
            "transport": "in_process", "ttft_is_end_to_end": False,
-           "source_commit": "63b32f0", "draft": "dflash2", "draft_path": DRAFT,
+           "source_commit": "63b32f0",
+           "draft": "dflash2", "draft_component": None, "draft_path": DRAFT,
+           "cache": KV_COMMON, "draft_cache": KV_COMMON,
            "isolates": "DFlash2 effect"},
     "C3": {"engine": "exllamav3-fork-1.4.2", "venv": f"{BASE}/venv_c",
            "transport": "in_process", "ttft_is_end_to_end": False,
-           "source_commit": "63b32f0", "draft": "dflash2", "draft_path": DRAFT,
-           "cache_quant": "nvfp4", "optional": True,
+           "source_commit": "63b32f0",
+           "draft": "dflash2", "draft_component": None, "draft_path": DRAFT,
+           # The shipped optimised recipe: nvfp4 target, draft held at fp16.
+           "cache": KV_NVFP4, "draft_cache": KV_FP16, "optional": True,
            "isolates": "KV optimisation effect"},
 }
 

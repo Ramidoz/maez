@@ -35,15 +35,26 @@ class _Cfg:
 
 
 class _Model:
-    def __init__(self, cfg): self.cfg, self.loaded, self.unloaded = cfg, False, False
+    def __init__(self, cfg, component=None):
+        self.cfg, self.component = cfg, component
+        self.loaded = self.unloaded = False
+        self.caps = {"default_draft_size": 4}
     def load(self): self.loaded = True
     def unload(self): self.unloaded = True
 
 
+class _Layer:
+    def __init__(self, k_bits=None, v_bits=None):
+        self.k_bits, self.v_bits = k_bits, v_bits
+
+
 class _Cache:
-    def __init__(self, model, max_num_tokens=None, layer_type=None, **kw):
+    def __init__(self, model, max_num_tokens=None, layer_type=None, k_bits=None,
+                 v_bits=None, **kw):
         self.model, self.max_num_tokens, self.layer_type, self.kw = \
             model, max_num_tokens, layer_type, kw
+        self.k_bits, self.v_bits = k_bits, v_bits
+        self.layers = {0: _Layer(k_bits, v_bits)}
 
 
 class _Tok:
@@ -81,7 +92,7 @@ class _Api:
         self.Generator = _Gen
         self.Job = lambda **kw: dict(kw)
         self.Sampler = type("Sampler", (), {"Greedy": staticmethod(lambda: "greedy")})
-        self.cache_layers = {"fp16": "L_fp16", "fp8": "L_fp8"}
+        self.cache_layers = {"fp16": "L_fp16", "fp8": "L_fp8", "quant": "L_quant"}
         if nvfp4:
             self.cache_layers["nvfp4"] = "L_nvfp4"
 
@@ -99,11 +110,12 @@ def test_b1_and_b2_plan_their_own_upstream_environments():
     assert build_load_plan("B2", context_size=40960, max_tokens=128).venv.endswith("venv_b")
 
 
-def test_c1_plans_the_fork_with_mtp_and_no_draft():
+def test_c1_plans_the_fork_with_the_mtp_head_as_its_drafter():
     p = build_load_plan("C1", context_size=40960, max_tokens=128)
     assert p.venv.endswith("venv_c") and p.draft_mode == "mtp"
-    assert p.draft_path is None, "MTP is the target's own head; there is nothing to load"
-    assert p.cache_quant is None
+    assert p.draft_path is None, "the MTP head lives inside the target checkpoint"
+    assert p.draft_component == "mtp", "but it is still a real draft model"
+    assert p.cache == L.KV_COMMON and p.draft_cache == L.KV_COMMON
 
 
 def test_c2_plans_the_identical_target_plus_the_frozen_dflash2_draft():
@@ -111,7 +123,7 @@ def test_c2_plans_the_identical_target_plus_the_frozen_dflash2_draft():
     c2 = build_load_plan("C2", context_size=40960, max_tokens=128)
     assert c2.target_path == c1.target_path and c2.venv == c1.venv
     assert c2.draft_mode == "dflash2" and c2.draft_path == L.DRAFT
-    assert c2.cache_quant is None
+    assert c2.cache == L.KV_COMMON and c2.draft_cache == L.KV_COMMON
 
 
 def test_c3_plans_dflash2_plus_the_frozen_nvfp4_cache():
@@ -119,7 +131,9 @@ def test_c3_plans_dflash2_plus_the_frozen_nvfp4_cache():
     c3 = build_load_plan("C3", context_size=40960, max_tokens=128)
     assert (c3.target_path, c3.draft_path, c3.draft_mode) == \
            (c2.target_path, c2.draft_path, c2.draft_mode)
-    assert c3.cache_quant == "nvfp4", "the only difference from C2"
+    assert c3.cache == L.KV_NVFP4, "the target KV is the intended change"
+    assert c3.draft_cache == L.KV_FP16, (
+        "and the shipped recipe holds the draft at fp16 — so C2->C3 moves TWO caches")
 
 
 def test_lane_a_has_no_exllama_plan():
@@ -214,11 +228,46 @@ def test_a_missing_nvfp4_layer_aborts_rather_than_falling_back(tmp_path):
     assert "nvfp4" in str(e.value)
 
 
-def test_c1_and_c2_do_not_request_a_quantised_cache(tmp_path):
-    for lane in ("C1", "C2"):
+def test_every_comparison_lane_states_its_cache_and_never_inherits_one(tmp_path):
+    for lane in ("B1", "B2", "C1", "C2"):
         h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
-                          api=_Api(), target_dir=tmp_path).load(lane, 40960)
-        assert h["cache"].layer_type is None
+                          api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
+        for which in ("cache", "draft_cache"):
+            assert h[which].layer_type == "L_quant", which
+            assert (h[which].k_bits, h[which].v_bits) == (4, 4), which
+
+
+def test_c3_holds_its_draft_cache_at_fp16_per_the_shipped_recipe(tmp_path):
+    h = ExllamaLoader(build_load_plan("C3", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C3", 40960)
+    assert h["cache"].layer_type == "L_nvfp4"
+    assert h["draft_cache"].layer_type == "L_fp16"
+
+
+def test_a_substituted_cache_layer_is_a_lane_failure(tmp_path):
+    api = _Api()
+    class _Swapping(_Cache):
+        def __init__(self, model, **kw):
+            super().__init__(model, **kw)
+            self.layer_type = "L_fp16"        # silently not what was asked for
+    api.Cache = _Swapping
+    with pytest.raises(ModeUnavailable) as e:
+        ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
+                      api=api, target_dir=tmp_path).load("C1", 40960)
+    assert "silently substituted" in str(e.value)
+
+
+def test_wrong_bit_widths_are_a_lane_failure(tmp_path):
+    api = _Api()
+    class _WrongBits(_Cache):
+        def __init__(self, model, **kw):
+            super().__init__(model, **kw)
+            self.layers = {0: _Layer(8, 8)}
+    api.Cache = _WrongBits
+    with pytest.raises(ModeUnavailable) as e:
+        ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                      api=api, target_dir=tmp_path).load("B1", 40960)
+    assert "k_bits" in str(e.value)
 
 
 def test_c2_loads_a_second_model_for_the_draft(tmp_path):
@@ -228,12 +277,15 @@ def test_c2_loads_a_second_model_for_the_draft(tmp_path):
     assert h["generator"].kw.get("draft_model") is h["draft_model"]
 
 
-def test_mtp_lanes_load_no_draft_model(tmp_path):
+def test_mtp_lanes_build_a_real_draft_model_from_the_target_config(tmp_path):
+    """draft_model=None would run these lanes with no drafting while calling them MTP."""
     for lane in ("B1", "B2", "C1"):
         h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
                           api=_Api(), target_dir=tmp_path).load(lane, 40960)
-        assert h["draft_model"] is None
-        assert "draft_model" not in h["generator"].kw
+        assert h["draft_model"] is not None and h["draft_model"].loaded is True
+        assert h["draft_model"].component == "mtp"
+        assert h["generator"].kw["draft_model"] is h["draft_model"]
+        assert h["generator"].kw["draft_cache"] is h["draft_cache"]
 
 
 def test_a_missing_draft_directory_aborts_rather_than_running_without_it(tmp_path):

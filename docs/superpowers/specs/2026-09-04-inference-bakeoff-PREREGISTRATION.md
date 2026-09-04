@@ -177,3 +177,75 @@ model_served = qwen38-27b · one ordinary cognition call succeeds
 Candidate Delivery's pending natural witness pauses for the window and resumes afterwards.
 No brain swap is authorised by this experiment; restoration is byte/config-identical unless
 a separate owner ruling says otherwise.
+
+---
+
+# Amendment 2 — KV cache pinned, MTP corrected, 2026-09-04
+
+Successor to fcff466's lane table. **Still NOT RUN.**
+
+## A2.1 — every cache is stated, never inherited
+
+`Cache.__init__` resolves `self.layer_type = layer_type or CacheLayer_fp16`. A default is
+therefore **fp16**, which at 14.2 GB of weights on a 24 GB card cannot reach 80k, let alone
+128k — and a per-build default would differ silently underneath the very contrasts this
+experiment exists to isolate.
+
+| lane | target KV | draft KV |
+|---|---|---|
+| **B1 / B2 / C1 / C2** | `quant` **k_bits=4, v_bits=4** | `quant` **4 / 4** |
+| **C3** | `nvfp4` | **fp16** |
+
+4/4 is the common denominator: upstream and fork both expose `CacheLayer_quant` (which
+asserts 2–8 bits), it leaves headroom across 40k/80k/128k, and no fork-only KV feature
+contaminates B↔C.
+
+**Correction, recorded:** ExLlama 4/4 is **not** "the same as" the production lane's `q4_0`
+KV. Both are 4-bit-*class* representations with different implementations. That is
+acceptable because A ↔ best-EXL3 is deliberately the **whole-stack practical** question
+— *should Maez move stacks* — and was never a one-variable comparison.
+
+## A2.2 — C2 → C3 moves TWO caches, not one
+
+Read from the reference implementation rather than assumed. In `model_init.py` the `quant`
+branch applies the same `k_bits`/`v_bits` to **both** target and draft caches; the `fp8` and
+`nvfp4` branches deliberately do not, and say so:
+
+> `# Target only; the draft cache stays fp16 (its semantics are parity-pinned)`
+
+C3 follows the shipped recipe exactly, so it changes the target KV (`quant 4/4 → nvfp4`)
+**and** the draft KV (`quant 4/4 → fp16`). That is recorded here rather than hidden: C2→C3
+measures the shipped optimised configuration as a whole, not an isolated target-KV swap.
+
+## A2.3 — MTP is a real draft model, and the loader was wrong
+
+`Generator` computes `mtp_draft = draft_model is not None and draft_model.caps["mtp_draft"]`,
+and the canonical construction is `Model.from_config(config, component="mtp")` — the head
+lives inside the target checkpoint, but it is still a **draft model object with its own
+cache**.
+
+The loader as first written passed `draft_model=None` for every MTP lane. **B1, B2 and C1
+would have run with no drafting at all while being reported as MTP lanes**, and C1→C2 would
+have compared *no drafter* against DFlash2 rather than MTP against DFlash2. Fixed: MTP lanes
+now build the component-`mtp` draft model and its explicitly-configured draft cache, and a
+test asserts `draft_model.component == "mtp"` and that the generator receives both.
+
+`max_history` is taken from `draft_model.caps["default_draft_size"]` and applied to both
+caches, as the reference does.
+
+## A2.4 — no silent substitution
+
+After construction the loader **asserts what it actually got**: the cache's `layer_type` must
+be the requested class, and every layer's `k_bits`/`v_bits` must equal the requested values.
+A mismatch raises `ModeUnavailable` and fails the lane. Tests cover a build that swaps the
+layer and one that returns the wrong bit widths.
+
+**Known and recorded limit:** Qwen3.8 is hybrid, and its gated-deltanet layers hold a
+fixed-size *recurrent state* built from `layer.layer_state_cls`, which no `layer_type`
+governs. It is identical across all lanes so it is not a confound, but "every cache is
+explicitly configured" refers to the KV caches; the recurrent state has no bit setting to
+pin.
+
+Verified by import-only inspection, no instantiation: upstream 1.4.2/1.4.6 expose
+`fp16, quant`; the fork exposes `fp16, fp8, nvfp4, quant`. FP8/NVFP4 are fork-only, so C3 is
+only expressible in the fork lane — as designed.

@@ -89,7 +89,7 @@ def require_draft(lane: str) -> str:
 
 
 def require_nvfp4(lane: str) -> str:
-    quant = resolve_lane(lane).get("cache_quant")
+    quant = (resolve_lane(lane).get("cache") or {}).get("mode")
     if quant != "nvfp4":
         raise AbortRun(f"lane {lane} does not declare the frozen NVFP4 cache setting")
     return quant
