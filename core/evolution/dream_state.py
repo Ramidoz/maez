@@ -219,6 +219,44 @@ def _emit_dream_consolidation_telemetry(
         logger.debug("dream consolidation telemetry skipped: %s", exc)
 
 
+def _record_dream_promotion(response, insight: str, *, status: str, reason: str) -> None:
+    """Join an ALREADY-MADE promotion decision to the exact pass that produced it.
+
+    The decision itself is unchanged: the shape filter keeps its power to
+    refuse promotion. What changes is that its verdict stops living only in
+    a log line. The join uses the inference pass identity carried on the
+    response — never a timestamp, producer name, output text or nearest
+    matching pass, because an inferred ancestry edge is a fabricated one.
+    """
+    try:
+        import hashlib as _h
+        from datetime import datetime as _dt, timezone as _tz
+
+        from core.cognition.occurrence_archive import (
+            live_decisions_sink,
+            record_promotion_decision,
+        )
+
+        pass_id = str(getattr(response, "pass_id", "") or "")
+        if not pass_id:
+            # No mechanical identity, so no decision is recorded at all.
+            logger.debug("dream promotion decision skipped: no pass identity")
+            return
+        sha = _h.sha256((insight or "").encode("utf-8")).hexdigest()
+        record_promotion_decision(
+            pass_id=pass_id,
+            occurrence_content_id="occ-" + sha,
+            occurrence_content_sha256=sha,
+            promotion_status=status,
+            reason=reason,
+            decision_producer="dream_state.dream_cycle",
+            decided_at=_dt.now(_tz.utc).isoformat(),
+            sink_path=live_decisions_sink(),
+        )
+    except Exception:  # pragma: no cover - a receipt must never break a dream
+        logger.debug("dream promotion decision skipped", exc_info=True)
+
+
 def _dream_sentence_count(text: str) -> int:
     return len(re.findall(r"[^.!?]+[.!?]+", text.strip()))
 
@@ -557,6 +595,9 @@ class DreamState:
             return None
         if len(insight) < MIN_INSIGHT_CHARS:
             logger.info("dream: insight too short (%d chars), skipping", len(insight))
+            _record_dream_promotion(
+                response, insight, status="not_promoted", reason="too_short",
+            )
             _emit_dream_consolidation_telemetry(
                 started_mono=started_mono,
                 inputs_count=len(docs),
@@ -569,6 +610,10 @@ class DreamState:
 
         if not _dream_insight_shaped(insight):
             logger.info("dream: insight not shaped as concrete insight, skipping")
+            _record_dream_promotion(
+                response, insight,
+                status="not_promoted", reason="not_insight_shaped",
+            )
             _emit_dream_consolidation_telemetry(
                 started_mono=started_mono,
                 inputs_count=len(docs),

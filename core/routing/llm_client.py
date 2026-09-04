@@ -958,6 +958,26 @@ def chat(
                 postprocessed_output=reply,
             )
             _pass_id = _rec.pass_id if _rec is not None else ""
+            # Occurrence preservation. These exact bytes are already in
+            # hand here and were previously discarded after hashing. They
+            # are archived because they HAPPENED — not because they are
+            # true, important, or destined to become memory.
+            if _pass_id:
+                try:
+                    from core.cognition.occurrence_archive import (
+                        archive_occurrence,
+                        live_sink,
+                    )
+
+                    archive_occurrence(
+                        content=str(getattr(_call, "raw_output", reply) or reply),
+                        pass_id=_pass_id,
+                        producer_id=str(_rec.producer_id or ""),
+                        seen_at=str(_rec.started_at_wall or ""),
+                        sink_path=live_sink(),
+                    )
+                except Exception:
+                    logger.debug("occurrence archive skipped", exc_info=True)
     except Exception:  # ancestry must never break a call
         logger.debug("cognitive ancestry skipped", exc_info=True)
     return _LlmResponse(

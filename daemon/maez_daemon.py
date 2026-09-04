@@ -14660,6 +14660,14 @@ def _arm_live_witness_sinks() -> None:
 
     _sink = _P(_paths.logs_dir()) / "pre_planner_recognition.jsonl"
     set_live_sink(_sink)
+
+    from core.cognition.occurrence_archive import set_live_sink as _set_occ_sinks
+
+    _occ = _P(_paths.logs_dir()) / "occurrence_archive.jsonl"
+    _dec = _P(_paths.logs_dir()) / "promotion_decisions.jsonl"
+    _set_occ_sinks(archive_path=_occ, decisions_path=_dec)
+    logger.info("live witness sink armed: occurrence_archive -> %s", _occ)
+    logger.info("live witness sink armed: promotion_decisions -> %s", _dec)
     # Observable, because log silence is not dormancy and a silently
     # disarmed witness is worse than a contaminated one.
     logger.info("live witness sink armed: c1b_pre_planner -> %s", _sink)
