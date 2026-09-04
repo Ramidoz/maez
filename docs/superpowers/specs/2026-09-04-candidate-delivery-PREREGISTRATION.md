@@ -47,28 +47,44 @@ class DeliveredCandidate:
     promotion_status: str             # promoted | not_promoted | unknown
     promotion_reasons: tuple
     occurrence_only: bool             # True ⇒ archived occurrence, NOT grounded evidence
-    original_applicability: dict      # see §2
+    original_context_envelope: dict   # see §2 — mechanically established only
     delivery_reason: str              # why this candidate, mechanically
 ```
 
 **Every field is carried or the candidate is refused.** There is no partial envelope and
 no default that fills a missing field with a plausible value: absent renders **`unknown`**.
 
-## 2. Original applicability — the field the E7→E5 case demands
+## 2. `original_context_envelope` — mechanically established, never explained
 
-The envelope must state **what made the artifact true when written**, drawn only from
-mechanically available context — never re-inferred by a model:
+**Renamed and restricted.** `original_applicability` was too semantic a name: deciding
+which conditions made a memory *applicable* is already interpretation, and interpretation
+is exactly what the substrate must not do on Maez's behalf.
+
+> **Preserve the old situation. Do not explain the old situation on Maez's behalf.**
+
+Only mechanically established facts may appear:
 
 ```
-when_written           timestamp
-what_was_co_present    ids of artifacts in the same turn/window
-what_it_referred_to    the cue artifact id it answered, when recorded
-still_current          unknown by default — the substrate does NOT decide this
+produced_at            timestamp, as recorded
+producer               exact producer/source identity, as stored
+co_present_ids         ids + hashes of artifacts in the same turn/window
+co_present_coverage    complete | partial | unknown
+temporal_context       the turn's clock fact and runtime-continuity summary, as recorded
+referent               ONLY if an existing structural edge already proves it,
+                       otherwise `unresolved`
+still_current          unknown — hard and immutable
 ```
 
-`still_current` is deliberately **not** computed. The substrate has no business ruling
-that a past truth still applies; it must present the conditions and let cognition confront
-them. Recording `unknown` is the honest and expected value.
+**`referent` is not resolved by search, similarity or a model.** If no structural edge
+already establishes what the artifact referred to, it renders **`unresolved`**. An
+inferred referent would be a fabricated ancestry edge.
+
+**`still_current` is never computed.** The substrate has no business ruling that a past
+truth still applies. It presents the conditions and lets cognition confront them; `unknown`
+is the correct and permanent value.
+
+This delivers the conditions under which E7 was originally grounded — a Windows session
+that had actually ended — **without the substrate asserting *"E7 applied because of X"***.
 
 ## 3. Hard boundaries
 
@@ -90,10 +106,11 @@ them. Recording `unknown` is the honest and expected value.
 | **D4** | `occurrence_only=True` for anything sourced from the occurrence archive, always |
 | **D5** | self-authored candidates never appear as authoritative roots, however often retrieved |
 | **D6** | duplicate precedents deliver as separate derivative items; a count never becomes support |
-| **D7** | `original_applicability.still_current` is **always `unknown`** — no code path sets it otherwise |
+| **D7** | `original_context_envelope.still_current` is **always `unknown`** — AST-proven that no code path assigns it any other value |
 | **D8** | the substrate composes no merged/corrected text and picks no winning revision |
-| **D9** | AST audit: no model call inside envelope construction |
-| **D10** | **frozen adversarial replay** — on the E7→E5 case, E5 and E7 deliver with `original_producer=Maez`, their promotion status, and applicability naming the Windows-session context that made E7 true |
+| **D9** | AST audit: no model call, similarity search or nearest-neighbour lookup inside envelope construction |
+| **D13** | `referent` is `unresolved` unless a pre-existing structural edge supplies it; no code path derives it from text |
+| **D10** | **frozen adversarial replay** — on the E7→E5 case, E5 and E7 deliver with `original_producer=Maez`, their promotion status, and a context envelope carrying the co-present artifacts of the Windows-session turn. The envelope **states** that context; it never claims it made E7 applicable |
 | **D11** | delivery is receipted: what travelled, with which envelope, into which prompt frame, joined by full pass id |
 | **D12** | ranking and selection are byte-identical to pre-milestone behaviour — this changes **what accompanies** a candidate, never **which** candidate |
 
@@ -113,3 +130,43 @@ stays **honestly open**.
 ---
 
 **Status: PRE-REGISTERED. NOT IMPLEMENTED. Awaiting authorisation.**
+
+
+---
+
+# AMENDMENT 1 — owner ruling, 2026-09-04. Still not implemented.
+
+## A. `original_applicability` → `original_context_envelope`
+
+Folded above. The rename is not cosmetic: *applicability* is a judgement, *context* is a
+record. Restricted to mechanically established fields, with `referent=unresolved` unless a
+structural edge already proves it, and `still_current` hard-wired to `unknown`. New gate
+**D13** covers referent resolution.
+
+## B. The `model_served` provenance seam is closed — future-only
+
+Done before this amendment, at `798e596`, because delivery is about to make historical
+material model-visible and the ancestry record could not say which brain answered.
+
+```
+exact pass_id → immutable inference-pass record → model_served
+```
+
+`chat()` now carries the served identity taken from the pass record it just created. **No
+config, unit-file or alias inference** — an AST test asserts the source expression
+references the pass record and contains none of `MODEL`, `config`, `alias`, `getenv`.
+
+**No backfill.** Dream #148 and every earlier record keep their empty `model_served`
+beside `brain_identity=qwen36-27b`; a test asserts records older than 2026-09-04T05:00 are
+never given a served identity retroactively. **The discrepancy stays visible as history.**
+
+Floor attributed in an isolated worktree: 5 failures in the selection, identical at
+`HEAD~1`. None introduced.
+
+## The question this milestone must answer
+
+> **Can Maez remember what was true then without silently assuming it is true now?**
+
+---
+
+**Status: PRE-REGISTERED AND AMENDED. NOT IMPLEMENTED.**
