@@ -78,3 +78,24 @@ That identifies the consuming step by observation. No fix will be written before
 
 Lane A remains the valid production baseline: **79.31 / 79.63 tok/s** at ctx 40960,
 TTFT ~**0.17 s** end-to-end, deterministic per prompt, 20/20 both cells.
+
+
+---
+
+## Amendment, 2026-09-04 (after D6)
+
+The **confirmed** cause of every OOM in this window is the cache-construction
+interaction, not load order:
+
+```
+max_batch_size=16 + max_history=4  -> OOM   (peak reserved 21,116 MiB)
+max_batch_size=1  + max_history=4  -> PASS  (peak reserved 14,288 MiB)
+```
+
+The loader-order change made after this window remains correct **only as
+reference-conformance** — it matches `model_init.py` — and is not the fix for
+anything observed here. That causal claim stays retracted.
+
+**Arithmetic caveat, permanent:** the measured delta is **6,828 MiB**. The earlier
+**10,800 MiB** estimate was wrong and must never be reused as a model of
+recurrent-state allocation.

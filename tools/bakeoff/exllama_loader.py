@@ -50,7 +50,27 @@ LOAD_ORDER = ("config", "model", "draft_model", "target_cache", "draft_cache",
 # for me", which is a decision, while leaving the argument out is a silence
 # the planner reads differently.
 AUTOSPLIT = None
-_MAX_BATCH_SIZE = 1
+
+# CONFIRMED 2026-09-04 by D6a/D6b on the real 4090, one variable changed:
+#   max_batch_size=16 + max_history=4 -> OOM   (peak reserved 21,116 MiB)
+#   max_batch_size=1  + max_history=4 -> PASS  (peak reserved 14,288 MiB)
+# a 6,828 MiB delta from this single argument.
+#
+# The recurrent state of the 48 linear_attention layers scales with the
+# PRODUCT of max_batch_size and max_history+1, and `Cache` defaults them to
+# 16 and 0. The loader previously stated max_history and inherited 16.
+#
+#     A default is still an input. When two dimensions multiply, explicitly
+#     setting one while silently accepting the other can be worse than
+#     leaving both untouched.
+#
+# So both are stated, everywhere, always.
+MAX_BATCH_SIZE = 1
+
+# The reference's own fallback when a drafter reports no draft size. Used
+# only when the drafter genuinely has no `default_draft_size`, and the
+# envelope records which of the two happened.
+_REFERENCE_DEFAULT_DRAFT_SIZE = 4
 
 
 class ModeUnavailable(Exception):
@@ -153,17 +173,40 @@ class ExllamaLoader:
             )
         return layer
 
-    def _build_cache(self, model, spec: dict, context_size: int, *, max_history=None):
-        """Every cache is STATED. `Cache` would otherwise default to fp16."""
-        kwargs = {"max_num_tokens": context_size, "layer_type": self._layer_for(spec)}
+    def _build_cache(self, model, spec: dict, context_size: int, *, max_history):
+        """Every cache argument is STATED — layer, bits, batch size and history.
+
+        `Cache` defaults `layer_type` to fp16, `max_batch_size` to 16 and
+        `max_history` to 0. Each of those defaults is an input, and two of
+        them multiply.
+        """
+        kwargs = {
+            "max_num_tokens": context_size,
+            "layer_type": self._layer_for(spec),
+            "max_batch_size": MAX_BATCH_SIZE,
+            "max_history": int(max_history),
+        }
         for bits in ("k_bits", "v_bits"):
             if bits in spec:
                 kwargs[bits] = spec[bits]
-        if max_history:
-            kwargs["max_history"] = max_history
         cache = self.api.Cache(model, **kwargs)
         self._assert_cache_mode(cache, spec)
         return cache
+
+    @staticmethod
+    def draft_history(draft_model):
+        """`max_history` comes from the ACTUAL drafter, never a global constant.
+
+        MTP and DFlash2 are different drafters and may legitimately report
+        different draft sizes; hardcoding one lane's value into the other
+        would measure neither.
+        """
+        if draft_model is None:
+            return 0, "no_drafter"
+        caps = getattr(draft_model, "caps", None) or {}
+        if "default_draft_size" in caps:
+            return int(caps["default_draft_size"]), "drafter_caps"
+        return _REFERENCE_DEFAULT_DRAFT_SIZE, "reference_fallback"
 
     def _assert_cache_mode(self, cache, spec: dict) -> None:
         """Prove the cache we got is the cache we asked for. Fallback is failure."""
@@ -204,8 +247,7 @@ class ExllamaLoader:
             # with no drafting at all while calling it an MTP lane.
             draft_model = api.Model.from_config(cfg, component=plan.draft_component)
 
-        caps = getattr(draft_model, "caps", {}) or {}
-        max_history = caps.get("default_draft_size", 4) if draft_model is not None else None
+        max_history, history_source = self.draft_history(draft_model)
 
         # 2. Caches, which attach themselves to their models.
         cache = self._build_cache(model, plan.cache, context_size,
@@ -217,7 +259,7 @@ class ExllamaLoader:
 
         # 3. Only now can the split be planned, and it is STATED.
         load_kwargs = {"use_per_device": self.use_per_device,
-                       "max_batch_size": _MAX_BATCH_SIZE}
+                       "max_batch_size": MAX_BATCH_SIZE}
         if draft_model is not None:
             draft_model.load(**load_kwargs)
         model.load(**load_kwargs)
@@ -230,7 +272,9 @@ class ExllamaLoader:
         generator = api.Generator(**gen_kwargs)
         return {"config": cfg, "model": model, "cache": cache, "tokenizer": tokenizer,
                 "generator": generator, "draft_model": draft_model,
-                "draft_cache": draft_cache}
+                "draft_cache": draft_cache, "max_history": max_history,
+                "max_history_source": history_source,
+                "max_batch_size": MAX_BATCH_SIZE}
 
     def unload(self, handle) -> None:
         if not handle:

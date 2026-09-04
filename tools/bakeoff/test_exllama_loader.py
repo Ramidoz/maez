@@ -51,12 +51,14 @@ class LoadContractViolation(RuntimeError):
 class _Model:
     WEIGHT_GB = 14.2
 
+    DRAFT_SIZES = {"mtp": 4, None: 7}         # different drafters, different sizes
+
     def __init__(self, cfg, component=None):
         self.cfg, self.component = cfg, component
         self.loaded = self.unloaded = False
         self.load_kwargs = None
         self.caches = []                      # Cache.__init__ attaches here
-        self.caps = {"default_draft_size": 4}
+        self.caps = {"default_draft_size": self.DRAFT_SIZES.get(component, 7)}
 
     def load(self, **kw):
         if "use_per_device" not in kw:
@@ -91,6 +93,17 @@ class _Cache:
             raise LoadContractViolation(
                 "cache constructed with no layer_type: the real Cache would silently "
                 "default to fp16")
+        # MEASURED contract (D6a/D6b, 2026-09-04): max_batch_size and
+        # max_history multiply into the recurrent state of the 48 linear
+        # layers. Real defaults are 16 and 0; stating one and inheriting the
+        # other cost 6,828 MiB and OOMed the load.
+        for required in ("max_batch_size", "max_history"):
+            if required not in kw:
+                raise LoadContractViolation(
+                    f"cache constructed without {required}: it defaults, and it "
+                    f"multiplies with the other dimension")
+        self.max_batch_size = kw["max_batch_size"]
+        self.max_history = kw["max_history"]
         self.model, self.max_num_tokens, self.layer_type, self.kw = \
             model, max_num_tokens, layer_type, kw
         self.k_bits, self.v_bits = k_bits, v_bits
@@ -492,3 +505,57 @@ def test_the_generator_is_never_built_on_an_unloaded_model(tmp_path):
     h = ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
                       api=_Api(), target_dir=tmp_path).load("C1", 40960)
     assert h["generator"].kw["model"].loaded is True
+
+
+# ---------------- the MEASURED cache-construction contract ----------------
+
+def test_every_cache_states_max_batch_size_of_one(tmp_path):
+    """D6: max_batch_size=16 OOMed, =1 passed. It is stated, never inherited."""
+    from tools.bakeoff.exllama_loader import MAX_BATCH_SIZE
+    assert MAX_BATCH_SIZE == 1
+    for lane in ("B1", "B2", "C1", "C2", "C3"):
+        h = ExllamaLoader(build_load_plan(lane, context_size=40960, max_tokens=128),
+                          api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load(lane, 40960)
+        assert h["cache"].max_batch_size == 1, lane
+        assert h["draft_cache"].max_batch_size == 1, lane
+
+
+def test_max_history_comes_from_the_actual_drafter_not_a_constant(tmp_path):
+    """MTP and DFlash2 are different drafters and may report different sizes."""
+    mtp = ExllamaLoader(build_load_plan("C1", context_size=40960, max_tokens=128),
+                        api=_Api(), target_dir=tmp_path).load("C1", 40960)
+    dfl = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                        api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    assert mtp["max_history"] == 4 and mtp["max_history_source"] == "drafter_caps"
+    assert dfl["max_history"] == 7 and dfl["max_history_source"] == "drafter_caps"
+    assert mtp["max_history"] != dfl["max_history"], "not a global constant"
+    assert mtp["cache"].max_history == 4 and dfl["cache"].max_history == 7
+
+
+def test_both_caches_of_a_lane_share_that_drafters_history(tmp_path):
+    h = ExllamaLoader(build_load_plan("C2", context_size=40960, max_tokens=128),
+                      api=_Api(), target_dir=tmp_path, draft_dir=tmp_path).load("C2", 40960)
+    assert h["cache"].max_history == h["draft_cache"].max_history == 7
+
+
+def test_a_drafter_reporting_nothing_falls_back_and_says_so():
+    class _Bare:
+        caps = {}
+    n, src = ExllamaLoader.draft_history(_Bare())
+    assert (n, src) == (4, "reference_fallback"), "the reference's fallback, labelled"
+    assert ExllamaLoader.draft_history(None) == (0, "no_drafter")
+
+
+def test_omitting_either_multiplying_argument_is_refused(tmp_path):
+    """The fake refuses what cost the aborted windows: a half-stated cache."""
+    api = _Api()
+    for missing in ("max_batch_size", "max_history"):
+        class _Half(_Cache):
+            def __init__(self, model, **kw):
+                kw.pop(missing, None)
+                super().__init__(model, **kw)
+        api.Cache = _Half
+        with pytest.raises(LoadContractViolation) as e:
+            ExllamaLoader(build_load_plan("B1", context_size=40960, max_tokens=128),
+                          api=api, target_dir=tmp_path).load("B1", 40960)
+        assert missing in str(e.value)
