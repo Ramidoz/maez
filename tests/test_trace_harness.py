@@ -71,7 +71,8 @@ def _trace(
 
 
 class HashInvariantCheck(unittest.TestCase):
-    """final == sent == stored. Unequal hashes are a real signal that
+    """Each hash names a distinct artifact; an UNEXPLAINED sent/final
+    divergence is a real signal that
     audit-before-store was bypassed somewhere."""
 
     def test_clean_trace_passes(self):
@@ -80,7 +81,16 @@ class HashInvariantCheck(unittest.TestCase):
         f = check_hash_invariant(_trace(final="abc"), file="x", line=1)
         self.assertEqual(f, [])
 
-    def test_stored_differs_from_final_fails(self):
+    def test_deprecated_stored_hash_is_no_longer_asserted_against(self):
+        """SUPERSEDED 2026-09-05 by the schema's own statement.
+
+        This asserted that `stored_text_hash` differing from `final_text_hash`
+        is a FAIL. `trace_schema` says each hash names a DISTINCT artifact,
+        that equality is not the invariant, and that `stored_text_hash` is
+        "retained and deprecated, never redefined" in favour of
+        `history_stored_text_hash`. Enforcing the old equality made the
+        instrument reject producer-valid evidence.
+        """
         from scripts.validate.trace_harness import check_hash_invariant
 
         findings = check_hash_invariant(
@@ -88,15 +98,18 @@ class HashInvariantCheck(unittest.TestCase):
             file="logs/traces/x.jsonl",
             line=42,
         )
+        self.assertEqual(findings, [])
+
+    def test_an_unexplained_sent_divergence_still_fails(self):
+        from scripts.validate.trace_harness import check_hash_invariant
+
+        findings = check_hash_invariant(
+            _trace(final="abc", sent="DIFFERENT"),
+            file="logs/traces/x.jsonl",
+            line=42,
+        )
         self.assertEqual(len(findings), 1)
-        f = findings[0]
-        self.assertEqual(f.verdict, "FAIL")
-        self.assertEqual(f.check, "hash_invariant")
-        self.assertEqual(f.trace_id, "tr-test1")
-        self.assertEqual(f.file, "logs/traces/x.jsonl")
-        self.assertEqual(f.line, 42)
-        self.assertIn("stored_text_hash", f.json_path)
-        self.assertIn("audit-before-store", f.reason.lower())
+        self.assertEqual(findings[0].check, "hash_invariant")
 
     def test_sent_differs_from_final_fails(self):
         from scripts.validate.trace_harness import check_hash_invariant
@@ -1088,7 +1101,9 @@ class FindingProvenance(unittest.TestCase):
         ALL_CHECKS = [
             (
                 check_hash_invariant,
-                _trace(final="a", stored="b"),
+                # 2026-09-05: an unexplained sent/final divergence is the
+                # finding now; `stored` is deprecated and no longer a signal.
+                _trace(final="a", sent="b"),
                 {"file": "f", "line": 9},
             ),
             (
@@ -1262,7 +1277,9 @@ class HarnessRunIntegration(unittest.TestCase):
         from scripts.validate.trace_harness import run
 
         clean = _trace(trace_id="tr-clean", final="abc")
-        broken_hash = _trace(trace_id="tr-bad-hash", final="abc", stored="OTHER")
+        # 2026-09-05: a break is now an UNEXPLAINED sent/final divergence.
+        # `stored` is the deprecated field and no longer a signal.
+        broken_hash = _trace(trace_id="tr-bad-hash", final="abc", sent="OTHER")
         slow = _trace(trace_id="tr-slow", latency_ms=999_999, final="abc")
         path = self.traces_dir / "2026-04-29.jsonl"
         with path.open("w") as f:

@@ -79,16 +79,30 @@ class Finding:
 
 
 def check_hash_invariant(trace: dict, *, file: str, line: int) -> list[Finding]:
-    """final_text_hash == sent_text_hash == stored_text_hash. The
-    audit-before-store invariant landed in commit ``cc010797`` says the
-    same string is audited, sent to the caller, and stored to memory.
-    Unequal hashes mean the invariant was bypassed somewhere — a real
-    fail-class signal."""
+    """Each named hash must describe the artifact its name claims.
+
+    T2/T3/T4, 2026-09-05. This used to assert
+    ``final_text_hash == sent_text_hash == stored_text_hash``. The schema says
+    the opposite in as many words:
+
+        each hash a NAMED artifact. **Equality is not the invariant.** … on a
+        support-gate-transformed turn the owner saw a co-authored composite
+        while history kept Maez's own pre-gate words, so they legitimately
+        differ and `support_gate_intervention` says why.
+
+    Two corrections. ``stored_text_hash`` is retained-and-deprecated — it was
+    stamped from delivered text and is ambiguous across a turn's several storage
+    destinations — so it is no longer asserted against anything;
+    ``history_stored_text_hash`` is the current field. And a divergence between
+    what was sent and what was finalised is a finding only when NOTHING explains
+    it: where `support_gate_intervention` records an intervention, the
+    difference is the design working, not a violation.
+    """
     final = trace.get("final_text_hash", "")
     sent = trace.get("sent_text_hash", "")
-    stored = trace.get("stored_text_hash", "")
+    intervention = trace.get("support_gate_intervention") or {}
     out: list[Finding] = []
-    if sent != final:
+    if sent != final and not intervention:
         out.append(_finding(
             trace, file, line,
             verdict="FAIL", check="hash_invariant",
@@ -96,18 +110,9 @@ def check_hash_invariant(trace: dict, *, file: str, line: int) -> list[Finding]:
             matched_value=sent or "(empty)",
             reason=(
                 f"sent_text_hash ({sent!r}) differs from final_text_hash "
-                f"({final!r}); audit-before-store invariant violated"
-            ),
-        ))
-    if stored != final:
-        out.append(_finding(
-            trace, file, line,
-            verdict="FAIL", check="hash_invariant",
-            json_path="stored_text_hash",
-            matched_value=stored or "(empty)",
-            reason=(
-                f"stored_text_hash ({stored!r}) differs from final_text_hash "
-                f"({final!r}); audit-before-store invariant violated"
+                f"({final!r}) with no support_gate_intervention recording why; "
+                "an unexplained divergence between what was finalised and what "
+                "was sent"
             ),
         ))
     return out
@@ -127,7 +132,7 @@ def check_audit_required(
     surface = trace.get("surface", "")
     if surface not in owner_surfaces:
         return []
-    if trace.get("terminal_state") == "errored":
+    if trace.get("terminal_state") in _NO_MODEL_REPLY_STATES:
         return []
     audit = trace.get("audit") or {}
     if audit.get("ran"):
@@ -145,7 +150,26 @@ def check_audit_required(
     )]
 
 
-_VALID_TERMINAL_STATES = frozenset({"replied", "errored", "timed_out", "denied"})
+# T1, 2026-09-05. Derived from what the PRODUCERS assign, not from an older
+# reading of them. `inbound_core` has emitted `s4_intercept` and
+# `s4_intercept_partial` since the S4 boundary landed, and this set rejected
+# both — so 54 producer-valid rows in the live store were being called invalid
+# by the instrument rather than by the contract.
+#
+#     The producer defines the contract; the validator checks against it.
+#
+# A test asserts this set covers every terminal_state literal the producers
+# actually assign, so the next divergence fails the instrument instead of the
+# evidence.
+_VALID_TERMINAL_STATES = frozenset({
+    "replied", "errored", "timed_out", "denied",
+    "s4_intercept", "s4_intercept_partial",
+})
+
+# Terminal states where cognition did not produce the delivered text, so there
+# is no model output an audit could have run on. `errored` was already exempt
+# for exactly this reason; the S4 boundary delivers a substrate canned reply.
+_NO_MODEL_REPLY_STATES = frozenset({"errored", "s4_intercept", "s4_intercept_partial"})
 
 
 def check_terminal_state(trace: dict, *, file: str, line: int) -> list[Finding]:
