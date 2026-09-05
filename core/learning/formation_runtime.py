@@ -143,25 +143,55 @@ NOMINATION_INSTRUCTION = (
 )
 
 
+# F5, 2026-09-05. The producer name for this organ's inference. `with_purpose`
+# says it plainly: purpose is a SCHEDULING label and cannot say what computation
+# happened, so `producer` is supplied HERE, by the code that knows, and is never
+# inferred afterwards. BrainPurpose.NEUTRAL is the correct scheduling label —
+# priority 0, the lowest — because a strictly-downstream pass must never outrank
+# a live turn.
+FORMATION_PRODUCER = "formation_runtime.self_nomination"
+
+UNKNOWN_PROVENANCE = "unknown"
+
+
 def _build_nominator(model: str):
     def nominate_span(artifact_text: str, artifact_id: str) -> "str | None":
         del artifact_id  # identity is the substrate's business, not the pass's
         from core import llm_client as _llm
+        from core.routing.brain_gateway import BrainPurpose, with_purpose
 
-        resp = _llm.chat(
-            model=model,
-            messages=[
-                {"role": "system", "content": NOMINATION_INSTRUCTION},
-                {"role": "user", "content": artifact_text},
-            ],
-            stream=False, think=False,
-            options={"temperature": 0.0, "num_predict": 512},
-        )
+        with with_purpose(BrainPurpose.NEUTRAL, producer=FORMATION_PRODUCER):
+            resp = _llm.chat(
+                model=model,
+                messages=[
+                    {"role": "system", "content": NOMINATION_INSTRUCTION},
+                    {"role": "user", "content": artifact_text},
+                ],
+                stream=False, think=False,
+                options={"temperature": 0.0, "num_predict": 512},
+            )
+        # What the server said it served, and which pass this was. Recorded
+        # separately from the CONFIGURED name, because those diverge in practice
+        # — 975 of 975 recorded passes requested one name and were served
+        # another. An empty value stays `unknown`; it is never filled in from
+        # the requested name, which would manufacture the very agreement the
+        # divergence disproves.
+        #
+        # Server-reported identity is NOT verified weights. It is what the
+        # endpoint said. Checksum-level model provenance is a separate claim.
+        nominate_span.provenance = {
+            "producer": FORMATION_PRODUCER,
+            "model_requested": str(model or "") or UNKNOWN_PROVENANCE,
+            "model_served": str(getattr(resp, "model_served", "") or "")
+                            or UNKNOWN_PROVENANCE,
+            "pass_id": str(getattr(resp, "pass_id", "") or "") or UNKNOWN_PROVENANCE,
+        }
         text = (resp.message.content or "").strip()
         if not text or text.strip().upper() == "NONE":
             return None
         return text
 
+    nominate_span.provenance = {}
     return nominate_span
 
 
@@ -244,13 +274,30 @@ def run_formation_pass(
 
         import datetime as _dt
 
+        _nominator = nominator or _stateless_nominator(model)
         result = nominate(
             artifact=artifact,
-            nominator=nominator or _stateless_nominator(model),
+            nominator=_nominator,
+            # DEPRECATED (F5, 2026-09-05), semantics deliberately unchanged.
+            # `nominator_identity` has always carried the CONFIGURED model name,
+            # not the model that ran. The historical candidate records
+            # `qwen36-27b`, a stale alias that is neither today's configured
+            # name nor the served model. It keeps its meaning so history stays
+            # readable; new readers must use nominator_model_requested and
+            # nominator_model_served, which say which is which.
             nominator_identity=str(model or ""),
             nominated_at=_dt.datetime.now(_dt.UTC).isoformat(),
         )
         row = _receipt_row(result)
+        # F5: explicit provenance fields, added alongside the historical
+        # `nominator_identity` rather than changing what that field means.
+        # An injected nominator carries none, and nothing is invented for it.
+        prov = dict(getattr(_nominator, "provenance", None) or {})
+        row["nominator_producer"] = prov.get("producer") or UNKNOWN_PROVENANCE
+        row["nominator_model_requested"] = (
+            prov.get("model_requested") or str(model or "") or UNKNOWN_PROVENANCE)
+        row["nominator_model_served"] = prov.get("model_served") or UNKNOWN_PROVENANCE
+        row["nominator_pass_id"] = prov.get("pass_id") or UNKNOWN_PROVENANCE
         _append(row)
         logger.info(
             "phase2b_formation trace_id=%s outcome=%s candidate=%s",
