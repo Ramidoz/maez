@@ -1,7 +1,7 @@
 # Cockpit legibility + Body v1 — audit and proposal (read-only)
 
-**Date:** 2026-09-05. **Branch:** `worktree-cockpit-legibility-body-v1` (worktree, off local `main` @ `304fdb0`).
-**Status:** AUDIT + PROPOSAL. **No runtime code changed. Nothing routed. Nothing integrated into live Maez.**
+**Date:** 2026-09-05. **Branch:** `worktree-cockpit-legibility-body-v1` (worktree, rebased onto `main` @ `d0433f1`).
+**Status:** AUDIT + PROPOSAL, direction accepted by the owner with amendments (recorded inline under "Owner amendments"). Slices 1–4 authorized in the isolated worktree only; `MAEZ_COCKPIT_V3` stays off and V3 stays unrouted until review; no live mutation endpoints in V3; Actions & Approvals read-only until the C2–C5 authority audit; Body v1 contract/simulator work may continue with `live_path=false` for physical actuation and no live body admission.
 **Role:** Body & Surface builder, first deliverable.
 
 Everything below was read from the live tree and the live loopback web surface
@@ -182,7 +182,15 @@ Words the UI may use, with their mechanical definitions (anything else is remove
 | **Dream input assembled** | `dream_input_ancestry.jsonl` row |
 | **Started / stopped** | `runtime_boundaries.jsonl` `instance_start` / `clean_shutdown`; `continuity_break` and `shutdown_time_known` shown |
 | **Service responding / not responding / not configured / unknown** | `runtime_services` `port.reachable` + `contract.ok`; `configured == false` → not configured (never "asleep" or "healthy") |
-| **Pre-birth** | `flags.MAEZ_LEDGER_WRITES` unset and `birth_readiness.overall != green` |
+| **Birth phase: gestation / lived / unknown** | ONLY from the authoritative source `core/memory/birth_phase` (ledger `meta.birth_event_turn_id`; with `MAEZ_S1_PHASE_TRUTH` the resolver may answer `unknown` with a reason). Surfaced in `birth_readiness.conditions[key=birth_phase]`. **Never composed** from ledger-writes-off or readiness-red; those two are shown as their own separate witnessed facts ("Durable ledger writes: off", "Birth readiness: red, N conditions"). |
+| **Model: requested / server-reported / verified weights** | Three separate fields, never one name: *requested* = the configured label (`PRIMARY_MODEL`, inference-pass `model_requested`); *server-reported* = `served_model_alias()` from the server's `/props`, inference-pass `model_served`; *verified weights* = a hash of the loaded weights, for which **no cockpit instrument exists** → rendered `unknown (no instrument)`. |
+
+Owner amendments (2026-09-05, accepted before implementation):
+
+- Formal pre-birth is not inferred from ledger-off plus readiness-red. Birth phase comes from the authoritative source above or is shown as unknown; the two other facts stay separate.
+- "No notable event" is replaced by the content-neutral **"no events recorded in the checked sources"**, with the source list in the drawer. Nothing about notability is claimed.
+- Model identity is labelled *server-reported*, distinct from *requested/configured* and from *verified weights*.
+- Hash agreement on a trace is an observation about that turn, never "proof": each hash names a distinct artifact, support-gate turns legitimately differ, and `stored_text_hash` is deprecated in favour of `history_stored_text_hash` (`d0433f1`). Terminal states also include `s4_intercept` / `s4_intercept_partial`, which are producer-valid.
 
 Banned on any surface: awake, asleep, observing, thinking, watching, healthy, quiet (as intent), remembering, learned, believes, feels, relevant, important, intentional, "no new thought to share", any hard-coded score.
 
@@ -237,7 +245,7 @@ Banned on any surface: awake, asleep, observing, thinking, watching, healthy, qu
 - One row per event, newest first, grouped by day, local time (`MAEZ_OWNER_TIMEZONE`, source `temporal_spine.timezone_source`). Plain sentence first; kind chip; standing mark.
 - **Depth 1** (click): the exact record — file, line id/`trace_id`/`pass_id`, hashes, verbatim enum values, the rule used for any derived statement.
 - **Depth 2**: linked records (trace → its inference passes → formation receipt → recognition → delivery; approval → card → daemon receipt).
-- **"No notable event"** is a **derived** row emitted only when the interval has witnessed heartbeats and zero rows across the listed sources; the drawer says which sources were checked and that absence of receipts is not absence of attempts (dedup and interception exist; see `feedback_absence_from_trace_is_not_absence_of_attempt`).
+- **"No events recorded in the checked sources"** is a **derived** row emitted only when the interval has witnessed heartbeats and zero rows across the listed sources; the drawer lists the sources checked and states that absence of receipts is not absence of attempts (dedup and interception exist; see `feedback_absence_from_trace_is_not_absence_of_attempt`). The word "notable" is not used: the row says what was checked, not what mattered.
 - Events with `revision_standing: unknown` or `coverage != complete` render the word **unknown** verbatim in the sentence: "Delivery refused: revision standing unknown."
 - The timeline **never reads content**: candidate text, private thoughts, memory bodies stay out. It shows ids, hashes, outcomes and the owner's own message text only where the trace already carries it for the owner (`user_text`).
 - Body/edge events render only after a durable receipt exists; until then the Life view says "Body events: no durable sink on this host" (◌) rather than nothing.
@@ -252,7 +260,7 @@ Banned on any surface: awake, asleep, observing, thinking, watching, healthy, qu
 11:36  Formation returned NONE                                                       ●
 11:36  reply generated (telegram, 2.1 s, audit unchanged, 0 tools)                   ●
 11:36  you messaged Maez (telegram)                                                  ●
-10:03–10:33  no notable event (heartbeat ×60, 11 sources checked)                    ◐
+10:03–10:33  no events recorded in the checked sources (heartbeat ×60, 11 sources)   ◐
 09:12  Maez started · previous instance stopped cleanly · offline 41 s (exact)       ●
 ```
 
@@ -266,7 +274,7 @@ Opens from any Maez reply in Conversation, keyed by `trace_id` (traces carry the
 2. **What body signals were available** — the body-evidence packet receipt (`body_evidence_receipt`), runtime continuity block, temporal proprioception; if none: "No body packet recorded for this turn" ◌.
 3. **What tools were used** — `tool_calls[]` with `exec_state` (`authority_decision`, `execution_started/completed`, `result_status`, `failure_phase`), keeping `denied` vs `refused` distinct.
 4. **What was written afterward** — `history_stored_text_hash` vs `sent_text_hash` (equal or not, with `support_gate_intervention` reason), `formation_receipt.outcome`, occurrence/promotion decisions for this pass, M1 eligibility of the surface.
-5. **Proven / unknown** — a two-column ledger: hashes that bind (which artifact each names), audit `changed_output` literal, and the explicit unknowns (`still_current`, referent `unresolved`, any `coverage != complete`).
+5. **Recorded / unknown** — a two-column ledger: each named hash and the artifact it names (`final_text_hash`, `sent_text_hash`, `history_stored_text_hash`; `stored_text_hash` shown as deprecated), whether they agree on this turn and, if not, the `support_gate_intervention` reason (disagreement is legitimate, equality is not an invariant), audit `changed_output` literal, and the explicit unknowns (`still_current`, referent `unresolved`, any `coverage != complete`).
 6. **Raw** — the trace JSON, the inference passes, the receipts, verbatim.
 
 The current "receipt context" block (global fabrication/veto counts) moves to Evidence; it is not about the selected reply.
@@ -330,7 +338,8 @@ Design rules (inherited, not invented): ADR 0029 Rules 1–8 and the Body Bus V1
       "capability_id": "web_search",
       "class": "sensor | effector | witness",
       "effect_class": "read | write | external_communication | physical_actuation | compute",
-      "reachable": true, "probed_at": "…", "probe": "engine_probe",   // false/absent → OMITTED from what Maez sees, listed to the OWNER as unreachable
+      "wired_locally": true, "probed_at": "…", "probe": "engine_probe",   // the probe exercises the local path and STOPS BEFORE EGRESS; false/absent → omitted from what Maez sees, listed to the OWNER as unwired
+      "remote_reachable": { "state": "unknown | witnessed | failed", "witnessed_at": null, "witness": null },  // only an actual external/device exchange (e.g. an external_fetch_diagnostics success row, a device label received) may set witnessed, and only as "at that time"; a local probe can NEVER set it
       "authority": { "lane": 0, "s7_required": false, "approval_card": false, "ceremony": null },
       "returns": "…", "constraints": "…",
       "direction_enabled": true              // effector direction default false (ADR 0029)
@@ -357,6 +366,8 @@ Design rules (inherited, not invented): ADR 0029 Rules 1–8 and the Body Bus V1
   "provenance": { "manifest_built_by": "host", "built_at": "…", "sources": ["probe", "device_token", "systemd"], "trust": "host_verified | device_asserted | simulated" }
 }
 ```
+
+Owner amendment (2026-09-05): a body contract must keep **locally verified/wired** apart from **actual external or device reachability**. `wired_locally` answers "is the code path bound and importable here"; `remote_reachable` answers "did an exchange with the outside actually happen", is `unknown` by default, and is only ever set by a recorded exchange, dated. The Bodies page renders the two on separate lines ("web read: wired locally ● · remote reachability: last witnessed 11:12 ◐ / unknown ◌").
 
 ### 8.2 Event envelope (adopt ADR 0029 verbatim)
 
@@ -388,12 +399,12 @@ Admission ladder: `not_admitted` (no adapter) → `staged` (adapter present; no 
 | Jetson | `edge_device` | `staged` / `disconnected` (no label received this session; endpoints behind shadow flags) | envelope + sequence + TTL; durable intake receipt; `last_seen_age_s`; still no cognition reader until a reviewed slice |
 | Presto | `edge_device` (effector) | `unknown` (relay is a separate script; transport `lan_unauthenticated`, below ADR 0029 baseline) | remove threshold narration from the relay; publish bounded facts; flag transport gap to owner |
 | Reachy Mini, MicroDuck, phones | `simulator` first, then `staged` | `not_admitted` | adapters + simulators before any live transport; actuation `live_path: false` |
-| Web read (capability, not a body) | listed under host capabilities | `reachable` per probe | shown to owner with `authority` and `probe` result |
+| Web read (capability, not a body) | listed under host capabilities | `wired_locally` per probe; `remote_reachable` unknown unless a dated external exchange is recorded | shown to owner as two lines: wired ● and remote reachability ◐/◌ |
 
 ### 8.6 Cockpit Bodies page (read model, future `/api/v2/cockpit/bodies`)
 
 ```
-Linux body      connected ●   6 services responding · 2 not configured · web read wired (probe) · screen perception off by decision
+Linux body      connected ●   6 services responding · 2 not configured · web read wired locally ● remote reachability unknown ◌ · screen perception off by decision
 Jetson          staged ◌      shadow flags on in file; no label received this instance; token auth configured
 Presto          unknown ◌     LAN relay (unauthenticated, below ADR 0029 baseline); host relay process not observed
 Reachy Mini     not admitted  no adapter
@@ -409,7 +420,7 @@ Ordered by how far from "observer" it is. None of this is changed by this branch
 
 | # | Path | What it does | Gate today | Assessment |
 |---|---|---|---|---|
-| C1 | `POST /api/v1/dreams/<id>/approve|reject` (`api_dream_action`) ← `sim.approveDream` "Approve & Apply" | Direct `UPDATE` on `dream_proposals.db` / `evolution_track.db`; `approve` sets `status=applied`, which the daemon's evolution worker treats as permission to apply diffs | **none** (loopback only); no receipt; bypasses V2 approvals and S7 | **Hidden control path into self-development.** Should route through the single approvals authority or be removed from the UI until it does. |
+| C1 | `POST /api/v1/dreams/<id>/approve|reject` (`api_dream_action`) ← `sim.approveDream` "Approve & Apply" | **Superseded 2026-09-05 by the core builder's independent reproduction (`d0433f1`).** The first draft of this row repeated the route's own docstring ("the daemon's evolution worker applies the diff when it sees `applied`"). That causal story was false: nothing in the repository consumes `state='applied'`, and the canonical `apply_candidate` accepts only `validated`/`queued`, so the bare `UPDATE` **foreclosed** application rather than deferring it. The approve branch is now parked (409, `parked: true`, no row change). Reject remains a direct `UPDATE` with no auth and no receipt; the two historical `applied` rows keep standing UNKNOWN. | approve: parked; reject: **none** (loopback only) | Still a second approval door beside the gated V2 path; the UI button copy "Approve & Apply" is now doubly wrong. V3 shows dreams read-only. |
 | C2 | `POST /api/v1/cards/<id>/approve` (`api_card_approve`) → daemon `/internal/approve_card` → decision pipeline executes | Executes a real action on approve | no web-side owner check; daemon-side gates apply | Parallel to the gated V2 path (`apply_approval_decision`, receipted). Two approval doors. |
 | C3 | `POST /api/v1/cards/<id>/deny` (`api_card_deny`) | `PendingCardStore.deny` as `user_id="rohit"` | **none** | Writes authority state with a hard-coded user id. |
 | C4 | `POST /api/v1/workshop/session/<id>/apply` (`api_workshop_apply`) | Applies a unified diff to repo files (`core.workshop.apply_diff`) | `reviewed: true` body flag, loopback | Edits the organism's code from a dashboard; docstring says "no auth layer". |
@@ -436,7 +447,7 @@ Nothing in this branch touches live Maez. The prototype is static and unrouted. 
 2. **`/api/v2/cockpit/life` read model**: composes the §4.1 sources read-only into typed events with standing marks; no new stores; ro sqlite; jsonl tail reads with size caps.
 3. **`/api/v2/cockpit/turn/<trace_id>`** read model for the Reply Inspector, trace-backed.
 4. **Now view + shell IA** as `web/cockpit/v3/` behind `MAEZ_COCKPIT_V3`, byte-identical V2 until the flag; retire E1/E2/E6/E12 literals; standing marks everywhere.
-5. **Approvals unification**: point Dreams at the V2 gated path; owner-gate or remove C1/C3/C5 from the UI; receipt everything.
+5. **Approvals unification**: waits for the core builder's C2–C5 authority audit. Until then V3 renders Actions & Approvals read-only and carries no mutation endpoint. Dream approve is already parked (`d0433f1`); the replacement transition is deliberately not guessed here.
 6. **Body v1**: `core/body/contract.py` (dataclasses + envelope + adapter protocol), `adapters/linux_host.py` composing the five existing modules, `adapters/simulator.py`; Jetson/Presto adapters as `staged`; `/api/v2/cockpit/bodies`; Bodies page. No physical actuation path.
 
 Predicted effect of the whole: the owner answers the seven questions from Now in under five seconds with every statement marked witnessed/derived/unknown, and the cockpit stops asserting anything no instrument produced.

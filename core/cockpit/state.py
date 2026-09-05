@@ -9,9 +9,10 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from core.cockpit.flags import (
+    compare_file_in_process_flags,
     compare_file_process_flags_by_process,
     default_registry,
     discover_observed_flags,
@@ -65,10 +66,24 @@ def _default_command_runner(cmd: Sequence[str]) -> str:
     )
 
 
+#: maez.service and maez-web.service are USER-scope units. Asking system-scope
+#: systemd for them returns MainPID 0 for a running organism (live, 2026-09-05).
+_SYSTEMCTL_SCOPE = ("systemctl", "--user")
+
+#: /proc/<pid>/environ is the environment at exec time. The daemon loads
+#: config/.env in-process at startup (daemon/maez_daemon.py), so flags set only
+#: there never appear in it. See feedback_shell_env_is_not_daemon_evidence.
+EXEC_TIME_ENV_NOTE = (
+    "exec-time environment from /proc/<pid>/environ; flags loaded in-process "
+    "from config/.env are not visible here. The daemon's own in-process "
+    "snapshot (flags.in_process) is the process truth."
+)
+
+
 def _main_pid(service: str, command_runner: CommandRunner) -> int:
     try:
         raw = command_runner(
-            ["systemctl", "show", "-p", "MainPID", "--value", service]
+            [*_SYSTEMCTL_SCOPE, "show", "-p", "MainPID", "--value", service]
         )
     except Exception:
         return 0
@@ -110,6 +125,8 @@ def _process_truth(
         "pid": pid,
         "status": "active" if pid > 0 else "unavailable",
         "env_status": env_status,
+        "env_scope": "exec_time",
+        "env_scope_note": EXEC_TIME_ENV_NOTE,
         "env_flags": display_env_values(raw_env_flags),
     }, raw_env_flags
 
@@ -125,28 +142,66 @@ def _raw_flag_truthy(env: dict[str, str], name: str) -> bool:
 def _flag_registry_state(
     *,
     runtime_paths: RuntimePaths,
+    daemon_truth: dict,
     daemon_env_flags: dict[str, str],
+    web_truth: dict,
     web_env_flags: dict[str, str],
+    daemon_reported_flags: Mapping[str, str | None] | None,
 ) -> dict:
     model_env_file = _model_env_file(runtime_paths)
     file_env = parse_env_file(model_env_file)
+    truth_status = {
+        "daemon": str(daemon_truth.get("env_status")),
+        "web": str(web_truth.get("env_status")),
+    }
+    readable = {
+        name: env
+        for name, env, status in (
+            ("daemon", daemon_env_flags, truth_status["daemon"]),
+            ("web", web_env_flags, truth_status["web"]),
+        )
+        if status == "ok"
+    }
+    unknown = [name for name in ("daemon", "web") if name not in readable]
     observed = discover_observed_flags(
         code_roots=runtime_paths.code_roots,
         env_files=[model_env_file],
-        process_envs=[daemon_env_flags, web_env_flags],
+        process_envs=list(readable.values()),
     )
     registry = default_registry()
+    if daemon_reported_flags is None:
+        in_process = {
+            "source": "unavailable",
+            "scope": "in_process",
+            "note": "daemon real-state was not reachable; no in-process snapshot",
+            "compared": [],
+        }
+    else:
+        in_process = {
+            "source": "daemon_reported",
+            "scope": "in_process",
+            "note": "the daemon's own os.environ after its loader ran "
+                    "(_cockpit_flags_snapshot); the process truth for these names",
+            "compared": compare_file_in_process_flags(
+                file_env={
+                    k: v for k, v in file_env.items() if k in daemon_reported_flags
+                },
+                in_process=dict(daemon_reported_flags),
+            ),
+        }
     return {
         "registry": {name: entry.to_dict() for name, entry in registry.items()},
         "observed": observed,
         "file_env_path": str(model_env_file),
+        "file_process_scope": "exec_time",
+        "file_process_note": EXEC_TIME_ENV_NOTE,
+        "process_truth_status": truth_status,
         "file_process": compare_file_process_flags_by_process(
             file_env=file_env,
-            process_envs={
-                "daemon": daemon_env_flags,
-                "web": web_env_flags,
-            },
+            process_envs=readable,
+            unknown_processes=unknown,
         ),
+        "in_process": in_process,
         "unclassified_observed": unclassified_observed_flags(observed),
         "write_endpoints_enabled": _raw_flag_truthy(web_env_flags, "MAEZ_COCKPIT_V2"),
     }
@@ -221,7 +276,15 @@ def build_state(
     runtime: RuntimePaths | None = None,
     command_runner: CommandRunner | None = None,
     proc_root: Path | str = Path("/proc"),
+    daemon_reported_flags: Mapping[str, str | None] | None = None,
 ) -> dict:
+    """Compose the V2 read model.
+
+    ``daemon_reported_flags`` is the ``flags`` object from the daemon's
+    real-state endpoint (its in-process ``os.environ`` snapshot). The web
+    route passes it when the daemon answered and ``None`` when it did not;
+    this module never fetches it itself.
+    """
     runtime_paths = runtime or RuntimePaths.defaults()
     runner = command_runner or _default_command_runner
     source_paths = CockpitSourcePaths(
@@ -247,8 +310,11 @@ def build_state(
         },
         "flags": _flag_registry_state(
             runtime_paths=runtime_paths,
+            daemon_truth=daemon_truth,
             daemon_env_flags=daemon_raw_flags,
+            web_truth=web_truth,
             web_env_flags=web_raw_flags,
+            daemon_reported_flags=daemon_reported_flags,
         ),
         "rooms": _rooms(),
         "sources": source_health(source_paths),

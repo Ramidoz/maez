@@ -424,11 +424,24 @@ def compare_file_process_flags_by_process(
     *,
     file_env: Mapping[str, str],
     process_envs: Mapping[str, Mapping[str, str]],
+    unknown_processes: Sequence[str] = (),
 ) -> list[dict[str, object]]:
+    """Compare the owner env file against each process's exec-time env.
+
+    ``unknown_processes`` names processes whose environment could NOT be read
+    (not running, or /proc unreadable). A flag present in the file and absent
+    from every *readable* process is ``file_only`` only when at least one
+    process was readable; when none was, the honest state is
+    ``process_unknown`` — the instrument has nothing to compare against, and
+    rendering that as divergence manufactures a warning (2026-09-05 live
+    finding: 82 such rows from a PID read of 0).
+    """
     rows: list[dict[str, object]] = []
     names = set(file_env)
     for env in process_envs.values():
         names.update(env)
+    unknown = sorted(str(p) for p in unknown_processes)
+    any_readable = bool(process_envs)
     for name in sorted(names):
         file_present = name in file_env
         file_value = file_env.get(name)
@@ -455,19 +468,74 @@ def compare_file_process_flags_by_process(
                 sync_state = "in_sync"
             else:
                 sync_state = "mismatch"
+        elif file_present and not any_readable:
+            sync_state = "process_unknown"
         elif file_present:
             sync_state = "file_only"
         else:
             sync_state = "process_only"
 
+        if sync_state == "in_sync":
+            severity = "ok"
+        elif sync_state == "process_unknown":
+            severity = "unknown"
+        else:
+            severity = "warning"
         rows.append(
             {
                 "name": name,
                 "file_value": _display_value(name, file_value),
                 "process_value": process_value,
                 "process_values": display_process_values,
+                "processes_unknown": unknown,
                 "sync_state": sync_state,
-                "severity": "ok" if sync_state == "in_sync" else "warning",
+                "severity": severity,
+            }
+        )
+    return rows
+
+
+def compare_file_in_process_flags(
+    *,
+    file_env: Mapping[str, str],
+    in_process: Mapping[str, str | None],
+) -> list[dict[str, object]]:
+    """Compare the owner env file against a process's OWN in-process snapshot.
+
+    ``in_process`` is what the running daemon reports from ``os.environ`` after
+    its loader ran (``_cockpit_flags_snapshot``): a value, or ``None`` for a
+    flag it knows about but has unset. This is the process truth the exec-time
+    environment cannot provide. ``unset_both`` is a real state, not a gap.
+    """
+    rows: list[dict[str, object]] = []
+    for name in sorted(set(file_env) | set(in_process)):
+        file_present = name in file_env
+        proc_known = name in in_process
+        file_value = file_env.get(name)
+        proc_value = in_process.get(name) if proc_known else None
+        if file_present and proc_value is not None:
+            sync_state = "in_sync" if file_value == proc_value else "mismatch"
+        elif file_present and proc_known:
+            sync_state = "file_only"
+        elif file_present:
+            sync_state = "not_reported"
+        elif proc_value is not None:
+            sync_state = "process_only"
+        else:
+            sync_state = "unset_both"
+        if sync_state in {"in_sync", "unset_both"}:
+            severity = "ok"
+        elif sync_state == "not_reported":
+            severity = "unknown"
+        else:
+            severity = "warning"
+        rows.append(
+            {
+                "name": name,
+                "file_value": _display_value(name, file_value),
+                "in_process_value": _display_value(name, proc_value),
+                "sync_state": sync_state,
+                "severity": severity,
             }
         )
     return rows

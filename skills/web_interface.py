@@ -1258,9 +1258,31 @@ def api_cockpit_v2_state():
     if not _owner_private_auth_ok():
         return _owner_private_auth_required_response()
 
-    from core.cockpit.state import build_state
+    from core.cockpit import state as _cockpit_state
 
-    return jsonify(build_state())
+    return jsonify(
+        _cockpit_state.build_state(
+            daemon_reported_flags=_daemon_in_process_flags_snapshot(),
+        )
+    )
+
+
+def _daemon_in_process_flags_snapshot():
+    """The daemon's own flag snapshot, or None when it did not answer.
+
+    Slice 1 (2026-09-05): /proc/<pid>/environ is exec-time only, so the
+    daemon's real-state ``flags`` object is the process truth the cockpit
+    compares the owner env file against. An unreachable daemon yields None,
+    which the read model renders as ``unavailable`` — never as empty.
+    """
+    try:
+        payload = _daemon_cockpit_state_proxy()
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("status") == "unreachable":
+        return None
+    flags = payload.get("flags")
+    return dict(flags) if isinstance(flags, dict) else None
 
 
 @app.route("/api/v2/cockpit/memory-room")
