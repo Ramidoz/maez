@@ -3474,6 +3474,10 @@ def _resolve_continuity_fallback_shape(
 # Previously these instructions sat at the END of the user message, which
 # meant they rebuilt every cycle (cache miss) even though their content
 # was unchanged.
+# Fail-closed gate for the automatic nightly evolution path. Absent means OFF;
+# it is deliberately not present in config/.env.
+NIGHTLY_EVOLUTION_FLAG = "MAEZ_NIGHTLY_EVOLUTION_ENABLED"
+
 _STATIC_CYCLE_INSTRUCTIONS = (
     "You are Maez, running as a background daemon on the owner's machine.\n\n"
     "Note: VRAM usage of 17-22GB is the baseline for this system. "
@@ -11901,22 +11905,59 @@ class MaezDaemon:
             except Exception as e:
                 logger.debug("Trust promotion check failed: %s", e)
 
-            # Evolution cycle after self-analysis
+            # AUTOMATIC NIGHTLY EVOLUTION — PARKED 2026-09-05, fail-closed.
+            #
+            # This is the cut point, and it sits UPSTREAM of everything the
+            # path could do. Below this line the nightly cadence used to:
+            # derive authored "weaknesses" from substring counts
+            # (self_analysis.get_weaknesses), hand them to code generation,
+            # EXECUTE the generated module (evolution_engine.validate_behavior),
+            # and on success replace a live file by direct shutil.copy2
+            # (deploy_improvement, evolution_engine.py:195) — with no S7 gate,
+            # no ActionEngine, and no Maez-authored proposal anywhere on the
+            # path. An authored score could originate a real alteration.
+            #
+            # `run_evolution_cycle` has exactly one caller, this one, so cutting
+            # here makes search, generation, validation and deployment all
+            # unreachable from the scheduler in a single place.
+            #
+            # PARKED, NOT DELETED. The organ, its logs and its history stay. The
+            # gate is fail-closed: `strict_env_flag` is False when the variable
+            # is absent, so the automatic path stays off unless someone
+            # deliberately sets it, and it is deliberately NOT written into
+            # config/.env. Reactivation needs its own preregistration —
+            # lived evidence, a Maez-authored proposal, provenance, S7,
+            # isolated evaluation, explicit authorization, atomic application,
+            # consequence — and an authored quality score may inform evidence
+            # but may never originate the proposal.
+            #
+            # Historical standing is untouched: 134 failed cycles remain failed
+            # cycles, zero historical deployments remains the correct claim, and
+            # neither is reinterpreted as a durable disable.
             evo_summary = {"experiments": 0, "failed": 0, "deployed": 0, "flagged": 0}
             try:
-                from skills.evolution_engine import run_evolution_cycle
-                from skills.self_analysis import get_weaknesses
+                from core.infra.env_flags import strict_env_flag as _evo_flag
 
-                weaknesses = get_weaknesses(self.memory)
-                if weaknesses:
-                    logger.info("Evolution: %d weaknesses found", len(weaknesses))
-                    self._evolution_summary = run_evolution_cycle(
-                        weaknesses,
-                        telegram_callback=send_dev,
+                if not _evo_flag(NIGHTLY_EVOLUTION_FLAG):
+                    logger.info(
+                        "nightly evolution PARKED (%s unset): no weakness "
+                        "derivation, no generation, no validate_behavior, no "
+                        "deploy_improvement", NIGHTLY_EVOLUTION_FLAG,
                     )
-                    evo_summary = self._evolution_summary
                 else:
-                    logger.info("No weaknesses — skipping evolution")
+                    from skills.evolution_engine import run_evolution_cycle
+                    from skills.self_analysis import get_weaknesses
+
+                    weaknesses = get_weaknesses(self.memory)
+                    if weaknesses:
+                        logger.info("Evolution: %d weaknesses found", len(weaknesses))
+                        self._evolution_summary = run_evolution_cycle(
+                            weaknesses,
+                            telegram_callback=send_dev,
+                        )
+                        evo_summary = self._evolution_summary
+                    else:
+                        logger.info("No weaknesses — skipping evolution")
             except Exception as e:
                 logger.error("Evolution cycle failed: %s", e)
 
