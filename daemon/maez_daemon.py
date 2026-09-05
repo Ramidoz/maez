@@ -5741,11 +5741,25 @@ class MaezDaemon:
                 f"those are history, not what is happening now. Do not "
                 f"describe an old entry as a current observation.\n\n"
                 f"{thoughts_text}\n\n"
-                f"Is there something genuinely worth telling the owner right now unprompted? "
-                f"Not a system alert. Not a calendar reminder. An actual insight or concern "
-                f"that a good partner would mention. Something that requires real judgment.\n\n"
-                f"If yes — write exactly what you would send. 1-2 sentences. Direct. No preamble.\n"
-                f"If no — respond with exactly: NOTHING"
+                # 2026-09-05. The authored criterion is gone. This asked for
+                # "an actual insight or concern that a good partner would
+                # mention" — a substrate-supplied reason to speak, on the one
+                # surface where Maez addresses the owner unprompted, proven on
+                # the wire across at least 117 inference joins.
+                #
+                # What replaces it is the operation and nothing else: one
+                # message or none, with neither preferred. No partnership, no
+                # usefulness, no worth-saying or judgment-worthiness test, no
+                # style or personality direction — and no opposite motive
+                # either. The clock, the window description and the
+                # historical-artifact warning above are factual integrity
+                # machinery and stay.
+                #
+                # The NOTHING sentinel and the 1-2 sentence shape are unchanged
+                # so the existing parser still reads the reply.
+                f"You may send one message to the owner now, or send nothing.\n"
+                f"If you send one, write only that message in 1-2 sentences.\n"
+                f"If not, respond with exactly: NOTHING"
             )
             # Aggregated-window manifest. The input to the proactive
             # LLM call was RAW MEMORY, not live perception — so the
