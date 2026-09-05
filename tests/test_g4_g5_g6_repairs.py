@@ -268,7 +268,7 @@ def test_forward_exposed_is_bounded_to_the_inference_boundary():
     i = src.index("def mark_exposed")
     # whitespace-normalised: the docstring is line-wrapped, and a raw substring
     # check failed on the wrap rather than on the content.
-    doc = " ".join(src[i:i + 900].split())
+    doc = " ".join(src[i:i + 1600].split())
     assert "crossed the inference boundary" in doc
     assert "depends on G5 wire evidence" in doc
 
@@ -277,3 +277,14 @@ def test_later_states_remain_unimplemented_pending_their_witness():
     src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
     for later in ("mark_decision", "mark_action", "mark_outcome"):
         assert f"def {later}" not in src
+
+
+def test_exposure_absence_is_unproven_not_proven_absent():
+    """G6 scope: exposed is a positive witness only."""
+    src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
+    doc = " ".join(src[src.index("def mark_exposed"):][:1600].split())
+    assert "POSITIVE WITNESS" in doc
+    assert "UNPROVEN, never proven absent" in doc
+    assert "No consumer may infer non-exposure from absence alone." in doc
+    # the retracted overclaim must not survive
+    assert "raises or is preempted never crossed" not in doc

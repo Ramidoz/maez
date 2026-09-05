@@ -308,9 +308,18 @@ def mark_exposed(event_id: int) -> bool:
     """The consequence-bearing model request actually crossed the inference
     boundary.
 
-    Written only once `chat()` has returned, never at formatting time: a call
-    that raises or is preempted never crossed, and stamping a state before its
-    event is exactly what made `heeded` unfalsifiable.
+    Written only once `chat()` has returned, never at formatting time —
+    stamping a state before its event is exactly what made `heeded`
+    unfalsifiable.
+
+    A POSITIVE WITNESS, AND ONLY THAT. A missing exposure event means exposure
+    is UNPROVEN, never proven absent. Transport or inference can fail after the
+    request was transmitted and before it returned successfully, so the request
+    may genuinely have crossed while no event was ever written. An earlier draft
+    of this docstring said a call that raises "never crossed"; that was the
+    overclaim this paragraph exists to retract.
+
+        No consumer may infer non-exposure from absence alone.
 
     BOUNDED: this says the request carrying the consequence was submitted and
     served. CONTENT-SPECIFIC exposure — that these particular bytes were in the
