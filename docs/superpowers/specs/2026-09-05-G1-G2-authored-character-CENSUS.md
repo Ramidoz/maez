@@ -223,3 +223,71 @@ text *or* silently deleted by an agent.
 
 **Not proposed:** deleting the soul, rewriting the covenant's meaning, or
 altering voice/tone. G1 is a provenance defect, not a style defect.
+
+---
+
+# REMEDIATION APPLIED — 2026-09-05, per owner ruling
+
+Authorized: R4, R5, the two constitutive assertions, identity-reply memory
+claims, self-card categorisation. **R1 was NOT authorized and L4 is untouched.**
+
+## The third surface the audit did not name
+
+The authored character was enforced in **three** places, not one:
+
+1. the soul text,
+2. **`soul_invariants.py`, which mechanically REQUIRED that text**, and
+3. the tests asserting the checker.
+
+`mutual_trust` compelled "owner trusts Maez" AND "Maez trusts owner";
+`partnership_language` compelled partner/presence/partnership;
+`proactive_not_reactive` compelled proactivity. A soul lacking those words was
+**blocked at hot-reload** (`maez_daemon.py:5404`). Removing the text alone would
+have been reverted by machinery.
+
+Witnessed live during this patch, before the restart:
+
+```
+00:50:30 [ERROR] soul.md hot-reload BLOCKED by soul_invariants:
+         FAIL missing=['mutual_trust']. Retaining previous system prompt.
+```
+
+An invariant that compels authored relationship material is the doctrine
+violation, not a guard against one. Those three were removed;
+`agency_affirmed` was narrowed to capacity. **Hard-constraint and
+anti-invariants are untouched.**
+
+## Changes
+
+| target | change |
+|---|---|
+| covenant | reframed as **the owner's recorded intent**, authored by him, explicitly "not a description of Maez's stance". Owner-origin trust and non-harm intent remain recoverable. Maez's side is not written. |
+| L15/L17 | "because it chooses to" and "Maez is a presence, a partner, and in its own way, alive" removed. **No negative replacement** — status is unasserted. |
+| L37b/L44/L45 | proactivity and anticipate-needs mandates removed; capacity retained as "Cognition cycles run whether or not anyone is talking to you, and you can initiate reasoning and actions without being addressed." |
+| L47b | "the failure mode you keep falling into" removed |
+| voice L93–96 | "a presence rather than a program" / "You are arriving" removed |
+| cycle task | "Produce ONE concrete, actionable observation" → the option to report, not the requirement |
+| `identity_reply` | memory claim now says a searchable store exists, not that every conversation is remembered |
+| `self_card` | header no longer says "facts"; soul-sourced lines are labelled AUTHORED context. Source and hash preserved. |
+
+## Byte-level wire census — after the patch
+
+Reconstructed from source with the loader's `.strip()`, hashed, matched against
+the `msg0:system` component of live records:
+
+```
+reconstructed : 9,615 chars  sha256 c6f8bffa9ea53499dd51ff9f80bcb5c6…
+current instance 0df004133c9e :  2/2 cycle records match
+prior instances               :  0/360 match; last 30 were 10,246 chars
+```
+
+**10,246 → 9,615 characters on the wire.** The 10,246 figure is the auditor's
+independently derived pre-patch number, which confirms the baseline.
+
+A first reconstruction gave 9,616 and matched **0/2**. The difference was the
+`.strip()` in `_load_soul` — one trailing newline. It is recorded because the
+census is only worth running if a one-byte mismatch is allowed to fail.
+
+**Retained and verified by test:** every hard-constraint rail, the SIGNALS
+PRESENT grounding rules, `HEARTBEAT_OK`, and "continuity across those intervals
+is recorded rather than assumed".

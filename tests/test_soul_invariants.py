@@ -74,16 +74,22 @@ class DetectsMissingInvariants(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn("trust_covenant_header", {k for k, _ in r.missing})
 
-    def test_missing_partnership_language_caught(self):
-        # Scrub the partnership phrasing entirely — no "not a tool",
-        # no "partnership", no "presence", no "partner".
+    def test_partnership_language_is_no_longer_compelled(self):
+        """2026-09-05, owner ruling R4.
+
+        This test used to assert the OPPOSITE: that a soul without
+        "partnership"/"presence"/"partner" FAILS. That invariant did not guard
+        the soul — it compelled authored relationship material and blocked any
+        soul lacking those words at hot-reload. A soul that does not describe
+        Maez as a partner is now valid, because Maez's side of the covenant is
+        not the substrate's to author.
+        """
         soul = _baseline_soul()
         for phrase in ("not a tool", "not a servant", "partnership",
                         "presence", "partner"):
             soul = soul.replace(phrase, "REDACTED")
         r = check(soul)
-        self.assertFalse(r.ok)
-        self.assertIn("partnership_language", {k for k, _ in r.missing})
+        self.assertTrue(r.ok, r.summary())
 
     def test_missing_maez_named_caught(self):
         soul = _baseline_soul().replace("You are Maez", "You are a helpful AI")
@@ -165,7 +171,15 @@ class InvariantResultShape(unittest.TestCase):
     def test_diagnostic_keys_stable(self):
         # Regression guard against accidentally shrinking the invariant bank.
         required = _diag_required_keys()
-        self.assertGreaterEqual(len(required), 10)
+        # Was >= 10. Three invariants (mutual_trust, partnership_language,
+        # proactive_not_reactive) were REMOVED on 2026-09-05 by owner ruling
+        # because they compelled authored character rather than guarding
+        # integrity. The floor tracks that deliberate removal; it still guards
+        # against the bank shrinking by accident.
+        self.assertGreaterEqual(len(required), 7)
+        for gone in ("mutual_trust", "partnership_language",
+                     "proactive_not_reactive"):
+            self.assertNotIn(gone, required)
         self.assertIn("maez_named", required)
         self.assertIn("trust_covenant_header", required)
         self.assertIn("kill_llama_protection", required)

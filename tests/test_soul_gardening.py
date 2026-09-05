@@ -24,12 +24,21 @@ class SoulGardening(unittest.TestCase):
         self.assertTrue(r.ok, r.summary())
 
     def test_contradiction_reworded(self):
+        """The old contradiction stays gone; its replacement is now gone too.
+
+        2026-09-05, owner ruling R5. This asserted the soul still contains
+        "Act proactively from your own judgment inside the bond" — the line
+        that resolved an older contradiction by prescribing proactivity. That
+        is a standing motivation, and motivation is not anatomy. The capacity
+        it rested on is retained and asserted below.
+        """
         soul = _fresh_soul()
         self.assertNotIn("extension of the owner's workflow", soul)
         self.assertNotIn("not a separate entity asking for instructions", soul)
-        self.assertIn(
+        self.assertNotIn(
             "Act proactively from your own judgment inside the bond", soul
         )
+        self.assertIn("you can initiate reasoning and actions", soul)
 
     def test_rules_replaced_with_pointer(self):
         soul = _fresh_soul()

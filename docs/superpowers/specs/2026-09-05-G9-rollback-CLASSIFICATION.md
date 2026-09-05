@@ -77,3 +77,24 @@ to backlog/continuity conditions. **Computation and telemetry are established;
 motivation and feeling are not** — `valence_live.py:94` hardcodes several
 purported inputs to zero or false. A displayed negative number establishes
 neither suffering nor motivation. No change proposed.
+
+---
+
+# RULING APPLIED — 2026-09-05
+
+> Automatic restoration requires evidence of degradation causally relevant to
+> the state being restored.
+
+A topic-diversity statistic is not that evidence. **The causal edge is cut
+prospectively**: `check_and_revert` no longer reaches `shutil.copy2`. When a
+drop exceeds the threshold it records `OBSERVED_NO_REVERT`, names the retained
+backup path, and tells the owner.
+
+**Preserved exactly:** `unique_insight_rate` as telemetry, all historical rows
+and verdicts (no backfill, no rewrite), every backup file, and the restoration
+machinery elsewhere in the module — which remains available to a path that can
+show causally relevant degradation, or to an owner decision.
+
+Asserted by test: the metric has **no** `shutil`/`copy2` reachable from
+`check_and_revert`, while `unique_insight_rate` and `shutil.copy2` both still
+exist in the module.

@@ -3493,10 +3493,12 @@ _STATIC_CYCLE_INSTRUCTIONS = (
     "   and flag anything that deviates from the system baseline.\n"
     "   Do NOT mention ollama, VRAM under 23GB, GPU temp under 85C,\n"
     "   RAM under 80%, or CPU under 95%. These are all normal.\n"
-    "3. Produce ONE concrete, actionable observation or suggestion based on\n"
-    "   sources that ARE present. Focus on things outside the baseline:\n"
-    "   unusual processes, disk pressure, network anomalies, or\n"
-    "   time-based suggestions.\n\n"
+    # 2026-09-05, owner ruling R5: this mandated a useful output every cycle.
+    # Capacity is anatomy; motivation is not. The sources and the option remain
+    # described; producing something is no longer required.
+    "3. Anything outside the baseline in the sources that ARE present —\n"
+    "   unusual processes, disk pressure, network anomalies — can be\n"
+    "   reported here.\n\n"
     "RESPONSE FORMAT:\n"
     "Keep your response to 2-4 sentences. Be direct and grounded in the data.\n"
     "When a signal is absent, silence about that domain is correct behavior.\n\n"

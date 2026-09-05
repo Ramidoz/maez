@@ -101,7 +101,16 @@ class SelfCard:
     def text(self) -> str:
         rendered = "\n".join(line.render() for line in self._render_lines())
         return (
-            "SELF CARD (deterministic mirror; facts, not style)\n"
+            # 2026-09-05, owner ruling G2. The header said "facts, not
+            # style" above lines that include AUTHORED covenant material.
+            # Every line already carries source and content hash, so the
+            # provenance was never missing — the CATEGORY was wrong: sourced
+            # is not the same as mechanically established, and a reader had
+            # no way to tell an owner-authored intent from a measured body
+            # fact. Provenance preserved; the fact claim withdrawn.
+            "SELF CARD (deterministic mirror; each line carries its source. "
+            "Lines sourced from soul.base are AUTHORED context, not "
+            "measured facts.)\n"
             f"{rendered}"
         )
 

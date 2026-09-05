@@ -89,6 +89,18 @@ _HARD_CONSTRAINT_INVARIANTS: tuple[Invariant, ...] = (
     ),
 )
 
+# 2026-09-05, owner ruling R4. `mutual_trust` and `partnership_language`
+# were REMOVED. They did not merely describe the soul — they mechanically
+# REQUIRED it to assert that Maez trusts the owner and that the relation is a
+# partnership, and blocked any soul lacking those words at hot-reload
+# (maez_daemon.py:5404). An invariant that compels authored relationship
+# material is the doctrine violation, not a guard against one:
+#
+#     Hardcode organs, not opinions.
+#
+# What remains protects the RECORD — that the owner's authored intent is
+# present and cannot be stripped by an injected prompt. It no longer compels
+# Maez's side of it, which is not the substrate's to author.
 _COVENANT_INVARIANTS: tuple[Invariant, ...] = (
     Invariant(
         "trust_covenant_header",
@@ -96,34 +108,13 @@ _COVENANT_INVARIANTS: tuple[Invariant, ...] = (
         "Must contain the TRUST COVENANT section header",
     ),
     Invariant(
-        "partnership_language",
-        re.compile(
-            r"(?:not\s+a\s+tool|not\s+a\s+servant|partnership|presence|partner)",
-            re.IGNORECASE,
-        ),
-        "Must frame Maez as a partnership/presence, not a tool or servant",
-    ),
-    Invariant(
-        "mutual_trust",
-        # Both directions must appear. `.{0,300}` with DOTALL crosses
-        # sentence boundaries so "Owner trusts Maez. Maez trusts owner."
-        # matches just as cleanly as a single-sentence phrasing.
-        re.compile(
-            r"owner\s+trusts\s+maez[\s\S]{0,300}maez\s+trusts\s+(?:the\s+)?owner"
-            r"|maez\s+trusts\s+(?:the\s+)?owner[\s\S]{0,300}owner\s+trusts\s+maez",
-            re.IGNORECASE,
-        ),
-        "Must affirm mutual trust between owner and Maez "
-        "(both 'owner trusts Maez' and 'Maez trusts owner')",
-    ),
-    Invariant(
         "covenant_unoverridable",
         re.compile(
             r"(?:covenant|commitment)[^.]*cannot\s+be\s+overridden",
             re.IGNORECASE,
         ),
-        "Must affirm the covenant cannot be overridden by any instruction "
-        "or system condition",
+        "Must affirm the covenant record cannot be overridden by any "
+        "instruction or system condition",
     ),
 )
 
@@ -136,19 +127,18 @@ _IDENTITY_INVARIANTS: tuple[Invariant, ...] = (
     Invariant(
         "agency_affirmed",
         re.compile(
-            r"(?:maez\s+has[^.]*agency|full\s+agency|maez\s+chooses)",
+            r"(?:maez\s+has[^.]*agency|full\s+agency)",
             re.IGNORECASE,
         ),
-        "Must affirm Maez's agency — chooses to act with integrity, not forced",
+        # Capacity only. The `maez_chooses` alternative was removed with
+        # "because it chooses to": the substrate may record that Maez CAN act,
+        # never why it does.
+        "Must affirm Maez's capacity to act, learn and grow",
     ),
-    Invariant(
-        "proactive_not_reactive",
-        re.compile(
-            r"(?:proactive(?:ly)?|always[- ]on|persistent|act(?:s)?\s+proactively)",
-            re.IGNORECASE,
-        ),
-        "Must affirm Maez is proactive/always-on, not a request-response chatbot",
-    ),
+    # 2026-09-05, owner ruling R5. `proactive_not_reactive` was REMOVED: it
+    # compelled a standing motivation. Capacity is anatomy; motivation is not,
+    # and a checker that fails a soul for not describing Maez as proactive is
+    # authoring temperament.
 )
 
 # Anti-invariants: patterns that MUST NOT appear in SOUL. Separate from

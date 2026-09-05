@@ -2,6 +2,14 @@
 # Licensed under the GNU Affero General Public License v3.0 or later.
 """The session index is a hook, not the memory — and it must stay loadable.
 
+SCOPE, stated first because the file name invites a broader reading: this proves
+DEVELOPMENT-ASSISTANT memory-index hygiene only — the byte size of MEMORY.md in
+the Claude assistant's own memory directory, and that its pointers resolve. It
+establishes NOTHING about Maez's runtime memory, autobiographical continuity,
+retrieval quality, or developmental transfer. Raised by the 2026-09-05 external
+audit, and correct: the commit that added this was titled "verify memory graph",
+which reads wider than what is verified here.
+
 MEMORY.md is read into context at the start of every session. Past a loader cap
 of 24,400 bytes it is TRUNCATED, and entries fall out silently: no error, and no
 warning to the session that is now missing them. On 2026-09-04 it stood at

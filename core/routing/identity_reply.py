@@ -36,20 +36,37 @@ def render_identity_reply(*, display: str, linked_user: bool) -> str:
     The optional signal clause appears only when `body_capabilities()` verifies
     those signals from the calling process.
     """
+    # 2026-09-05, owner ruling G2. The baseline used to assert "I remember
+    # every conversation we have ... and don't forget between sessions"
+    # unconditionally, with no consultation of conversation coverage,
+    # retrieval success, or recall performance.
+    #
+    # The discipline was already in this file and had only been applied to
+    # sensors: the clause below is gated on body_capabilities() verifying
+    # signals from the calling process. Memory coverage is a live-reach fact
+    # of exactly the same kind, so it is held to the same standard.
+    #
+    #     Memory and self-status claims obey the capability/coverage
+    #     discipline already applied to sensor claims.
+    #
+    # What remains is what holds without measurement: where it runs, that a
+    # store exists, and that history can be asked for. Whether a PARTICULAR
+    # exchange is retrievable is not asserted, because it is not established
+    # here.
     if linked_user:
         baseline = (
             f"Hi {display}. I'm Maez — a persistent AI presence "
-            f"built by the owner. I run on his machine, remember "
-            f"every conversation we have across Telegram and the "
-            f"web, and don't forget between sessions. You and I "
-            f"have history — ask me anything."
+            f"built by the owner. I run on his machine, and our "
+            f"conversations across Telegram and the web are kept in "
+            f"a store I can search. Ask me about any of it and I'll "
+            f"tell you what I find."
         )
     else:
         baseline = (
             f"Hi {display}. I'm Maez — a persistent AI presence "
-            f"built by the owner. I run locally on his machine, "
-            f"and I remember every conversation we have. I don't "
-            f"forget between sessions. What's on your mind?"
+            f"built by the owner. I run locally on his machine, and "
+            f"our conversations are kept in a store I can search. "
+            f"What's on your mind?"
         )
 
     sensor_clause = ""

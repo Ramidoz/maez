@@ -437,28 +437,41 @@ def check_and_revert(memory_manager, telegram_callback=None):
         baseline = dep['baseline'] or 0
         drop = baseline - current_rate
 
-        if drop > 5 and dep['backup'] and os.path.exists(dep['backup']):
-            # Revert
-            full_target = os.path.join(MAEZ_ROOT, dep['file'])
-            try:
-                shutil.copy2(dep['backup'], full_target)
-                tracker.set_verdict(dep['id'], current_rate, 'reverted')
-                msg = (f"Reverted {dep['file']} — insight rate dropped "
-                       f"from {baseline:.0f}% to {current_rate:.0f}%")
-                logger.info("Evolution: %s", msg)
-                _log_evolution({'action': 'REVERTED', 'target': dep['file'],
-                                'result': f'{baseline:.0f}→{current_rate:.0f}'})
-                if telegram_callback:
-                    telegram_callback(msg)
-            except Exception as e:
-                logger.error("Revert failed %s: %s", dep['file'], e)
+        # 2026-09-05, owner ruling G9. THE CAUSAL EDGE FROM THIS METRIC TO THE
+        # ROLLBACK ACTUATOR IS DISCONNECTED. It used to run
+        # `shutil.copy2(backup, target)` here whenever `drop > 5`.
+        #
+        # `unique_insight_rate` is 100 minus the share of the single
+        # most-repeated topic among stored memories. It measures TOPIC
+        # DIVERSITY. It does not measure whether the deployed file works, and
+        # a quiet week or a week spent on one subject moves it. Worse, every
+        # pending deployment was judged against the same GLOBAL statistic with
+        # no per-file causal join, so one number could condemn an unrelated
+        # change — and the revert path carried no Maez-authored proposal even
+        # though the original deployment did.
+        #
+        #     Automatic restoration requires evidence of degradation causally
+        #     relevant to the state being restored.
+        #
+        # A diversity statistic is not that evidence, so this no longer
+        # restores anything: it records the observation and tells the owner.
+        # The metric, the historical rows, the backups and the restoration
+        # machinery below are all preserved — only the automatic edge is cut.
+        verdict = 'observed'
+        if drop > 5:
+            msg = (f"{dep['file']}: insight rate {baseline:.0f}% → "
+                   f"{current_rate:.0f}%. NOT reverted — topic diversity is "
+                   f"not evidence of deployment breakage. Backup retained at "
+                   f"{dep['backup']}.")
+            _log_evolution({'action': 'OBSERVED_NO_REVERT',
+                            'target': dep['file'],
+                            'result': f'{baseline:.0f}→{current_rate:.0f}'})
         else:
-            # Keep
-            tracker.set_verdict(dep['id'], current_rate, 'kept')
             msg = f"Kept {dep['file']} — insight rate at {current_rate:.0f}%"
-            logger.info("Evolution: %s", msg)
-            if telegram_callback:
-                telegram_callback(msg)
+        tracker.set_verdict(dep['id'], current_rate, verdict)
+        logger.info("Evolution: %s", msg)
+        if telegram_callback:
+            telegram_callback(msg)
 
 
 # ══════════════════════════════════════════════════════════════════════
