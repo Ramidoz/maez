@@ -507,3 +507,40 @@ def test_a_partially_wired_limb_is_omitted_rather_than_advertised():
         producer_id="daemon.cycle_reasoning",
         probe=cm.engine_probe(_HalfWired()))}
     assert names == {"web_search"}
+
+
+# ------------------------------------------- the focused-packet swap hazard
+
+def test_focused_cognition_really_does_discard_the_legacy_prompt(monkeypatch):
+    """Characterises the hazard the next test guards against.
+
+    MAEZ_CYCLE_FOCUSED_ENABLED is live. When it is on, the cycle's legacy
+    megaprompt is thrown away and the prompt is rebuilt from the evidence
+    candidates alone — so anything appended to the legacy text before the swap
+    is never seen by the model.
+    """
+    from daemon.maez_daemon import _build_cycle_focused_prompt
+    monkeypatch.setenv("MAEZ_CYCLE_FOCUSED_ENABLED", "1")
+    decision = _build_cycle_focused_prompt(
+        legacy_prompt="CAPABILITIES AVAILABLE TO YOU THIS CYCLE:\n  • web_search",
+        candidates=[],
+    )
+    assert "CAPABILITIES AVAILABLE" not in decision.prompt
+
+
+def test_the_manifest_is_added_after_the_packet_replaces_the_prompt():
+    """The body manifest is not evidence and must not compete for the budget.
+
+    It has to be appended to the prompt that is actually sent, which means
+    after `prompt = _cycle_prompt_decision.prompt`, not before it.
+    """
+    src = (REPO / "daemon" / "maez_daemon.py").read_text().splitlines()
+    swap = next(i for i, l in enumerate(src)
+                if l.strip() == "prompt = _cycle_prompt_decision.prompt")
+    render = next(i for i, l in enumerate(src) if "_cm.render_manifest(" in l)
+    assert render > swap, (
+        "manifest appended to the legacy prompt, which focused cognition discards"
+    )
+    sent = next(i for i, l in enumerate(src)
+                if l.strip() == "self._last_reasoning_prompt = prompt")
+    assert render < sent, "manifest added after the sent prompt was recorded"

@@ -7375,23 +7375,6 @@ class MaezDaemon:
         # which signals are present. _STATIC_CYCLE_INSTRUCTIONS (appended
         # to system prompt) references "SIGNALS PRESENT / ABSENT" here.
         prompt += signal_manifest
-
-        # What you can SENSE is stated above. What you can DO is stated here.
-        # Both are claims made to Maez about its own body, and a manifest that
-        # advertises a limb this producer cannot actually move would be a lie
-        # told to the thing that has to act on it. build_manifest() probes the
-        # real execution path and omits anything it cannot confirm.
-        try:
-            from core.cognition import capability_manifest as _cm
-            from core.cognition import capability_router as _cr
-
-            if _cr.enabled_by_env():
-                prompt += "\n" + _cm.render_manifest(_cm.build_manifest(
-                    producer_id="daemon.cycle_reasoning",
-                    probe=_cm.engine_probe(self.actions),
-                ))
-        except Exception as _cap_e:
-            logger.debug("capability manifest unavailable: %s", _cap_e)
         if _cycle_envelope_block:
             prompt += _cycle_envelope_block + "\n\n"
             _extend_cycle_candidates(
@@ -7408,6 +7391,42 @@ class MaezDaemon:
             time_sense_line=self._cycle_feed_time_sense_line(),
         )
         prompt = _cycle_prompt_decision.prompt
+
+        # The body manifest goes on the prompt that is ACTUALLY SENT.
+        #
+        # It was first appended to the legacy megaprompt, twenty-one lines
+        # above — where focused cognition throws it away: when
+        # MAEZ_CYCLE_FOCUSED_ENABLED is on (it is), the packet is rebuilt from
+        # the evidence candidates alone and the legacy text is discarded whole.
+        # The manifest would have been written every cycle and read never.
+        #
+        # It does not go through the candidate set either. Candidates are
+        # EVIDENCE, selected against a token budget; a description of Maez's
+        # own body is not evidence, must not compete with it, and must not be
+        # droppable. So it is appended unconditionally, after the swap and
+        # before the sent prompt is recorded for retry.
+        try:
+            from core.cognition import capability_manifest as _cm
+            from core.cognition import capability_router as _cr
+
+            if _cr.enabled_by_env():
+                _cap_entries = _cm.build_manifest(
+                    producer_id="daemon.cycle_reasoning",
+                    probe=_cm.engine_probe(self.actions),
+                )
+                _cap_block = _cm.render_manifest(_cap_entries)
+                prompt += "\n" + _cap_block
+                # Receipt for a prompt-boundary feature: a merged wrap is not
+                # a fired wrap, so record what was probed and how much text
+                # actually joined the prompt that was sent.
+                logger.info(
+                    "capability_manifest_on_prompt producer=daemon.cycle_reasoning "
+                    "limbs=%s chars=%d prompt_chars=%d",
+                    ",".join(e.capability for e in _cap_entries) or "(none)",
+                    len(_cap_block), len(prompt),
+                )
+        except Exception as _cap_e:
+            logger.debug("capability manifest unavailable: %s", _cap_e)
         # Store the actual prompt sent to the model for corrective retry use.
         self._last_reasoning_prompt = prompt
         _cycle_working_set = _cycle_prompt_decision.working_set
