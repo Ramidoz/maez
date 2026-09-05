@@ -30,12 +30,18 @@ FRESH = "[fresh evidence]\nsearched: community gardens thrive with compost"
 
 def _hx_with_sentinel() -> list[dict]:
     pairs = [
+        # Authorship Continuity Pass (2026-09-05). These rows declare that
+        # Maez wrote the replies. The sentinel is a pinned content hash of
+        # the anchor text, and an untyped row now renders with an
+        # authorship-unknown preface — so leaving the metadata empty would
+        # have re-pinned the witness to a rendering that has nothing to do
+        # with what this test measures, which is held-now scoping.
         {"content": f"Rohit: {SENTINEL_USER}\nMaez: {SENTINEL_MAEZ}",
-         "metadata": {}},
+         "metadata": {"delivered_text_origin": "model_output"}},
         {"content": "Rohit: filler one about weather\nMaez: filler reply one",
-         "metadata": {}},
+         "metadata": {"delivered_text_origin": "model_output"}},
         {"content": "Rohit: filler two about lunch\nMaez: filler reply two",
-         "metadata": {}},
+         "metadata": {"delivered_text_origin": "model_output"}},
     ]
     return pairs
 

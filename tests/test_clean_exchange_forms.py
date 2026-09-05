@@ -146,14 +146,40 @@ class EndToEndThreading(unittest.TestCase):
     daemon and web/voice forms."""
 
     def _thread(self, stored_entries):
+        """Clean, then thread — preserving metadata as the live adapter does.
+
+        Amended 2026-09-05 (Authorship Continuity Pass). This helper used
+        to rebuild each entry as `{"content": ...}` and drop everything
+        else, which stopped being a harmless simplification once the
+        threading reader began consulting stored authorship: the tests
+        would have graded the reader on a shape the adapter never
+        produces. `maez_adapter` copies the whole row and rewrites only
+        `content` (see the `_new = dict(_ex)` path), so the helper does
+        the same. These tests are about the SHAPE of the pipeline, so
+        their rows declare the origin a real reply would carry; the
+        untyped case has its own test below.
+        """
         from skills.surface.maez_adapter import _clean_exchange
         from core.brain.conversation_history import history_to_messages
         cleaned = []
         for entry in stored_entries:
             c = _clean_exchange(entry.get("content", ""))
             if c:
-                cleaned.append({"content": c})
+                new = dict(entry)
+                new["content"] = c
+                new.setdefault("delivered_text_origin", "model_output")
+                cleaned.append(new)
         return history_to_messages(cleaned)
+
+    def test_an_entry_with_no_recorded_origin_threads_as_unknown(self):
+        from skills.surface.maez_adapter import _clean_exchange
+        from core.brain.conversation_history import history_to_messages
+
+        cleaned = _clean_exchange("the owner (telegram_surface): hi\nMaez: hey")
+        msgs = history_to_messages([{"content": cleaned}])
+        self.assertEqual(msgs[0]["content"], "hi")
+        self.assertIn("AUTHORSHIP UNKNOWN", msgs[1]["content"])
+        self.assertIn("hey", msgs[1]["content"])
 
     def test_daemon_entries_thread(self):
         entries = [
