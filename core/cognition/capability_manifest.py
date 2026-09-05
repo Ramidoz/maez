@@ -158,7 +158,12 @@ def render_manifest(entries) -> str:
     """The block Maez reads. Its own body, described to it.
 
     Declining is stated as an outcome, not as a fallback, because a manifest
-    that only describes acting is an instruction to act.
+    that only describes acting is an instruction to act. It is stated WITHOUT a
+    frequency: "most cycles will nominate nothing at all" was here, and a
+    prediction about how often Maez acts is not a fact about Maez's body. It
+    describes expected behaviour, which is the substrate leaning on the choice
+    from the quiet side — the mirror image of a curiosity trigger, and no more
+    descriptive for pointing at inaction.
     """
     rows = list(entries or ())
     if not rows:
@@ -178,7 +183,6 @@ def render_manifest(entries) -> str:
         '      TOOL_CALL: {"action":"<name>","params":{...}}\n'
         "  Nothing else invokes these. No phrase of yours is a trigger, and\n"
         "  nothing runs because you sounded uncertain — only because you\n"
-        "  named it. Doing nothing is a complete and ordinary outcome; most\n"
-        "  cycles will nominate nothing at all."
+        "  named it. Doing nothing is a complete and ordinary outcome."
     )
     return "\n".join(lines) + "\n"

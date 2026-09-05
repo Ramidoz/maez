@@ -544,3 +544,45 @@ def test_the_manifest_is_added_after_the_packet_replaces_the_prompt():
     sent = next(i for i, l in enumerate(src)
                 if l.strip() == "self._last_reasoning_prompt = prompt")
     assert render < sent, "manifest added after the sent prompt was recorded"
+
+
+# ------------------------------------------------- model-visible language
+
+# Frozen pre-image. The manifest is a DESCRIPTION of Maez's body, and every
+# word of it reaches the model. Changing this text is allowed; changing it
+# without noticing is not — the hash makes an edit a deliberate act.
+MANIFEST_FRAMING = (
+    "  To use one, write it in your own output on its own line:\n"
+    '      TOOL_CALL: {"action":"<name>","params":{...}}\n'
+    "  Nothing else invokes these. No phrase of yours is a trigger, and\n"
+    "  nothing runs because you sounded uncertain — only because you\n"
+    "  named it. Doing nothing is a complete and ordinary outcome."
+)
+MANIFEST_FRAMING_SHA = (
+    "3b5751dff13ed43f4461c6738a0fee7dc5ccec15334d4678bc31e270c28244ae"
+)
+
+
+def test_the_model_visible_framing_is_frozen():
+    text = cm.render_manifest(cm.build_manifest(
+        producer_id="daemon.cycle_reasoning", probe=_all_reachable))
+    assert MANIFEST_FRAMING in text
+    assert hashlib.sha256(
+        MANIFEST_FRAMING.encode("utf-8")).hexdigest() == MANIFEST_FRAMING_SHA
+
+
+def test_each_capability_renders_exactly_four_labelled_lines():
+    """No free-form guidance line can be slipped in beside a capability.
+
+    Identity+authority, then three labelled fields. A renderer that could emit
+    an unlabelled fifth line could emit advice.
+    """
+    text = cm.render_manifest(cm.build_manifest(
+        producer_id="daemon.cycle_reasoning", probe=_all_reachable))
+    body = text.split("\n\n")[0].splitlines()[1:]      # drop header, framing
+    assert len(body) == 4 * len(cm.V0_DECLARED)
+    for i in range(0, len(body), 4):
+        assert body[i].startswith("  • ")
+        assert body[i + 1].startswith("      returns: ")
+        assert body[i + 2].startswith("      evidence: ")
+        assert body[i + 3].startswith("      constraints: ")
