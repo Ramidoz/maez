@@ -123,6 +123,7 @@ def test_genesis_never_enters_a_delivered_envelope(store, tmp_path):
            "source_type": "telegram_exchange",
            "provenance_source": "user_utterance", "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": POST,
+                         "source_finalized_at": POST,
                          "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
     snap = freeze_selected(artifact_id=AID, canonical_row=row)
     receipt = {"percept_trace_id": "t", "percept_text_sha256": "a", "coverage": "complete",
@@ -147,6 +148,7 @@ def test_the_live_ic_candidate_predating_genesis_is_not_special_cased(store, tmp
            "nominator_identity": "formation_runtime", "source_type": "telegram_exchange",
            "provenance_source": "user_utterance", "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": PRE,
+                         "source_finalized_at": PRE,
                          "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
     snap = freeze_selected(artifact_id=AID, canonical_row=row)
     receipt = {"percept_trace_id": "t", "percept_text_sha256": "a", "coverage": "complete",

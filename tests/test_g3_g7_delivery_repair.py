@@ -294,13 +294,21 @@ def test_the_seventeen_receipts_are_byte_identical():
         "371b85139abb56a8cf1bb5c2a6ddfc02c076dd8c5418a4c22c1286439b27288e")
 
 
-def test_candidate_delivery_remains_off():
-    from core.cognition.delivery_seam import enabled_by_env
+def test_candidate_delivery_gate_matches_config():
+    """SUPERSEDED as a hold: delivery was reactivated by ruling on 2026-09-05.
+
+    The assertion now tracks config rather than pinning a value, so it states
+    the gate honestly whichever way it is set instead of failing when the owner
+    moves it.
+    """
     import os
+    from core.cognition.delivery_seam import enabled_by_env
     from core.infra.secrets import load_ordinary_config_for_process
     os.environ.pop("MAEZ_CANDIDATE_DELIVERY_ENABLED", None)
     load_ordinary_config_for_process()
-    assert enabled_by_env() is False
+    cfg = (REPO / "config" / ".env").read_text()
+    expected = "MAEZ_CANDIDATE_DELIVERY_ENABLED=1" in cfg
+    assert enabled_by_env() is expected
 
 
 # ------------------------------- recognition performs the single canonical read

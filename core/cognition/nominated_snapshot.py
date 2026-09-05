@@ -65,6 +65,12 @@ class FrozenCandidate:
     provenance_source: str = ""
     trust_tier: str = ""
     referent_id: str = ""
+    # F10: the SOURCE-ORIGIN timestamp, used for revision-coverage reasoning.
+    # Distinct from `produced_at`, which is candidacy time and belongs to the
+    # context envelope. Substituting one for the other would decide coverage
+    # from when the candidate object was created rather than from when the
+    # interpretation was actually said.
+    source_finalized_at: str = ""
     frozen_at: str = ""
 
     def to_dict(self) -> dict:
@@ -130,6 +136,7 @@ def freeze_selected(*, artifact_id: str, canonical_row: dict) -> FrozenCandidate
         provenance_source=str(row.get("provenance_source") or ""),
         trust_tier=str(row.get("trust_tier") or ""),
         referent_id=str(row.get("source_artifact_id") or ""),
+        source_finalized_at=str(inner.get("source_finalized_at") or ""),
         frozen_at=datetime.now(timezone.utc).isoformat(),
     )
 

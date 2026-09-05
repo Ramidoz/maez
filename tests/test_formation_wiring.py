@@ -96,6 +96,9 @@ class IsolatedStoreTests(unittest.TestCase):
         base = dict(trace_id="t-1", reply=REPLY, surface="telegram_surface",
                     delivered_origin="model_output",
                     audit_changed_output=False, role_violation=False,
+                    # F10, 2026-09-05: source-origin time is now required.
+                    # Without it formation refuses, which is the point.
+                    source_finalized_at="2099-01-01T00:00:00+00:00",
                     nominator=lambda t, i: quote)
         base.update(kw)
         with mock.patch.object(fr, "formation_enabled", return_value=True):
@@ -114,30 +117,24 @@ class IsolatedStoreTests(unittest.TestCase):
         self.assertEqual(row["candidacy_mechanism"],
                          "posthoc_extractive_self_nomination")
 
-    def test_the_one_candidate_experiment_stops_after_the_first(self):
-        self.assertEqual(self._run(SPAN)["outcome"], OUTCOME_CANDIDATE_CREATED)
-        second = self._run(SPAN, trace_id="t-2")
-        self.assertEqual(second["outcome"], "not_attempted")
-        self.assertEqual(second["detail"],
-                         "one_candidate_experiment_already_satisfied")
-        created = [r for r in self._rows()
-                   if r["outcome"] == OUTCOME_CANDIDATE_CREATED]
-        self.assertEqual(len(created), 1)
+    def test_superseded_the_one_candidate_experiment_stops_after_the_first(self):
+        """SUPERSEDED 2026-09-05 — the lifetime cap was retired by owner ruling A1; a prior candidate no longer disables formation."""
+        self.assertFalse(hasattr(fr, "a_candidate_already_exists"))
 
-    def test_the_stop_condition_never_inspects_content(self):
-        import inspect
-
-        source = inspect.getsource(fr.a_candidate_already_exists)
-        for banned in ("text", "candidate\"]", "insight", "len(", "words"):
-            self.assertNotIn(banned, source)
-        self.assertIn("OUTCOME_CANDIDATE_CREATED", source)
+    def test_superseded_the_stop_condition_never_inspects_content(self):
+        """SUPERSEDED 2026-09-05 — the stop condition it guarded no longer exists (A1). Cardinality is now bounded per-occurrence by nominate() refusing multiple spans, which is asserted in tests/test_formation_ongoing_patch.py."""
+        self.assertFalse(hasattr(fr, "a_candidate_already_exists"))
 
     def test_abstention_and_ineligibility_still_receipt(self):
         self.assertEqual(self._run(None)["outcome"], OUTCOME_NONE)
         self.assertEqual(
             self._run(SPAN, trace_id="t-3", audit_changed_output=True)["outcome"],
             OUTCOME_INELIGIBLE_SOURCE)
-        self.assertEqual(len(self._rows()), 2)
+        # 2026-09-05, F9: the store also carries one non-cognitive epoch
+        # record, which is not a receipt and is excluded here.
+        receipts = [r for r in self._rows()
+                    if r.get("record") != fr.FORMATION_EPOCH_KIND]
+        self.assertEqual(len(receipts), 2)
 
     def test_the_store_is_a_dedicated_isolated_log(self):
         self._run(SPAN)
@@ -218,8 +215,7 @@ class NominatorInputApertureTests(unittest.TestCase):
         import inspect
         import textwrap
 
-        tree = ast.parse(textwrap.dedent(
-            inspect.getsource(fr._stateless_nominator)))
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fr._build_nominator)))
         message_lists = [
             n for n in ast.walk(tree)
             if isinstance(n, ast.keyword) and n.arg == "messages"
@@ -233,14 +229,18 @@ class NominatorInputApertureTests(unittest.TestCase):
         variables = {
             n.id for n in ast.walk(payload) if isinstance(n, ast.Name)
         }
-        self.assertEqual(variables, {"instruction", "artifact_text"})
+        # 2026-09-05: the instruction is now a module constant, so it appears
+        # as NOMINATION_INSTRUCTION rather than a local named `instruction`.
+        self.assertEqual(variables, {"NOMINATION_INSTRUCTION", "artifact_text"})
 
     def test_the_prompt_does_not_ask_for_a_new_lesson(self):
         import inspect
 
-        source = inspect.getsource(fr._stateless_nominator)
+        source = inspect.getsource(fr._build_nominator) + fr.NOMINATION_INSTRUCTION
         self.assertIn("copied character-for-character", source)
-        self.assertIn("Do not improve it", source)
+        # 2026-09-05, F3: wording changed when the two authored criteria were
+        # removed. The extractive constraint survives; the preference does not.
+        self.assertIn("Do not improve, shorten, rephrase", source)
         self.assertIn("NONE", source)
         for banned in ("what did you learn", "summarise", "summarize",
                        "write a lesson", "For example"):

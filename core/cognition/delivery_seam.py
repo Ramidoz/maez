@@ -202,11 +202,13 @@ def deliver_nominated(*, receipt, sink_path, revision_lookup=None):
 
     # Amendment B: revision standing FAILS CLOSED. Inability to establish
     # standing cannot establish that the candidate is unrevised.
-    # The candidate's formation time decides whether the revision organ was
-    # recording when it was formed. A candidate older than the coverage epoch
-    # has unknown standing however clean the store looks.
+    # F10: the SOURCE-ORIGIN time decides whether the revision organ was
+    # recording when the interpretation was said — not candidacy time, which is
+    # merely when the candidate object was created. A candidate whose source
+    # predates the coverage epoch has unknown standing however clean the store
+    # looks, and an absent or unparseable source-origin time is itself unknown.
     standing, revisions = _revision_standing(
-        artifact_id, revision_lookup, formed_at=snap.produced_at)
+        artifact_id, revision_lookup, formed_at=snap.source_finalized_at)
     out["revision_standing"] = standing
     if standing == _REV_UNKNOWN:
         out["outcome"] = "refused_revision_unknown"

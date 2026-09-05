@@ -10988,6 +10988,13 @@ class MaezDaemon:
                 _trace.tool_calls = []
             _final_hash = _trace_hash_text(reply)
             _trace.final_text_hash = _final_hash
+            # F10, 2026-09-05. The moment the reply became immutable — the
+            # SOURCE-ORIGIN time. Formation needs it to decide whether the
+            # interpretation lived inside the revision-coverage epoch, and no
+            # existing field carried it: the trace records created_at, and
+            # candidacy time is stamped later by the nomination pass. Reading
+            # either as source origin is exactly the substitution F10 forbids.
+            _source_finalized_at = _dt.datetime.now(_dt.UTC).isoformat()
             try:
                 logger.info(
                     "delivered_text_origin surface=%s origin=%s "
@@ -11088,6 +11095,7 @@ class MaezDaemon:
                     role_violation=_role_violation is not None,
                     turn_kind="ordinary",
                     model=str(MODEL or ""),
+                    source_finalized_at=_source_finalized_at,
                 )
                 if _formation:
                     _trace.formation_receipt = dict(_formation)

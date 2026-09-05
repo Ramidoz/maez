@@ -43,6 +43,17 @@ logger = logging.getLogger(__name__)
 
 FORMATION_FLAG = "MAEZ_PHASE2B_FORMATION_ENABLED"
 
+# F9, 2026-09-05. The ongoing-formation epoch. Written once, into the organ's
+# own evidence log, on the first pass after formation is enabled. It is a
+# NON-COGNITIVE AUDIT BOUNDARY: never memory, never candidate content, never
+# read into a prompt. Only sources finalized at or after it may form, and
+# nothing scans backwards — earlier history is not eligible and is not visited.
+FORMATION_EPOCH_KIND = "formation_epoch"
+
+# F10. Outcomes for the source-origin requirements.
+OUTCOME_SOURCE_ORIGIN_UNKNOWN = "source_origin_time_unknown"
+OUTCOME_PRE_EPOCH = "source_predates_formation_epoch"
+
 # Dedicated, isolated, append-only. No SQLite (single-writer hazard), no
 # vector store, no consumer.
 _LOG_NAME = "interpretation_candidates.jsonl"
@@ -60,30 +71,18 @@ def _log_path() -> Path:
     return Path(_paths.logs_dir()) / _LOG_NAME
 
 
-def a_candidate_already_exists() -> bool:
-    """The one-candidate stop condition.
-
-    Mechanical and content-blind: it asks only whether a prior receipt
-    recorded `candidate_created`.
-    """
-    from core.learning.self_nomination import OUTCOME_CANDIDATE_CREATED
-
-    path = _log_path()
-    if not path.exists():
-        return False
-    try:
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                try:
-                    row = json.loads(line)
-                except Exception:
-                    continue
-                if row.get("outcome") == OUTCOME_CANDIDATE_CREATED:
-                    return True
-    except OSError:
-        return False
-    return False
-
+# A1, 2026-09-05. `a_candidate_already_exists()` is RETIRED. It was the
+# one-candidate experiment's stop condition, and once epoch 2 succeeded it
+# permanently disabled formation: every eligible turn recorded
+# `not_attempted / one_candidate_experiment_already_satisfied` and stopped.
+# The experiment it bounded is closed, so the bound is gone with it.
+#
+# It is deliberately NOT replaced by another lifetime quota. Cardinality stays
+# bounded where it belongs — at most ONE nomination per eligible occurrence,
+# enforced by `nominate()` refusing multiple spans — and no count over the
+# organ's lifetime gates anything.
+#
+#     A stop condition may count receipts. It may never judge candidates.
 
 def eligibility_reason(
     *,
@@ -118,20 +117,33 @@ def _stateless_nominator(model: str):
     is the frozen artifact. No history, no recall, no tools, no soul, no
     other candidates.
     """
-    instruction = (
-        "Below is something you already said, exactly as it was "
-        "delivered. It is finished and cannot be changed.\n\n"
-        "If it already contains an interpretation you formed — something "
-        "you might want available later, for your own life to test — "
-        "reply with that span copied character-for-character from the "
-        "text below.\n\n"
-        "Do not improve it, shorten it, rephrase it, or write a better "
-        "version. Only text that is already there can be copied.\n\n"
-        "If there is no such interpretation in it, reply with exactly: "
-        "NONE\n\n"
-        "Reply with only the copied span, or NONE."
-    )
+    return _build_nominator(model)
 
+
+# F3, 2026-09-05. The previous instruction carried two authored criteria:
+# "an interpretation you formed", and "something you might want available
+# later, for your own life to test". Both told Maez what is worth preserving,
+# on the only surface this organ has for reaching cognition — and the epoch-2
+# closure had already ruled that "the machinery is not entitled to prefer
+# testable spans, and preferring them would be the substrate deciding what
+# counts as a lesson". That principle was applied to the substrate's
+# verification and not to the text handed to the model. It is applied here now.
+#
+# What remains describes the OPERATION and nothing else: an optional
+# zero-or-one exact-span copy, or NONE. No criterion of importance, meaning,
+# usefulness, identity, testability or worth replaces them — the point is not a
+# better standard, it is no substrate standard at all.
+NOMINATION_INSTRUCTION = (
+    "Below is a finalized text you produced. It cannot be changed.\n\n"
+    "Reply with at most one span copied character-for-character from that "
+    "text, or with exactly: NONE\n\n"
+    "Copy only. Do not improve, shorten, rephrase, or write a different "
+    "version. Only text already present can be copied.\n\n"
+    "Reply with only the copied span, or NONE."
+)
+
+
+def _build_nominator(model: str):
     def nominate_span(artifact_text: str, artifact_id: str) -> "str | None":
         del artifact_id  # identity is the substrate's business, not the pass's
         from core import llm_client as _llm
@@ -139,7 +151,7 @@ def _stateless_nominator(model: str):
         resp = _llm.chat(
             model=model,
             messages=[
-                {"role": "system", "content": instruction},
+                {"role": "system", "content": NOMINATION_INSTRUCTION},
                 {"role": "user", "content": artifact_text},
             ],
             stream=False, think=False,
@@ -163,6 +175,7 @@ def run_formation_pass(
     role_violation: bool,
     turn_kind: str = "ordinary",
     model: str = "",
+    source_finalized_at: str = "",
     nominator=None,
 ) -> dict | None:
     """Run one post-hoc nomination over a finalised reply.
@@ -188,7 +201,7 @@ def run_formation_pass(
         artifact = SourceArtifact(
             artifact_id=str(trace_id or ""), text=str(reply or ""),
             origin=str(delivered_origin or ""), surface=str(surface or ""),
-            finalized=True,
+            finalized=True, finalized_at=str(source_finalized_at or ""),
         )
         if reason:
             receipt = {
@@ -200,13 +213,31 @@ def run_formation_pass(
             _append(receipt)
             return receipt
 
-        if a_candidate_already_exists():
-            # One-candidate experiment: stop producing, keep receipting.
+        # F10: the SOURCE-ORIGIN time, not candidacy time. Without it the
+        # revision-coverage epoch cannot decide whether this interpretation
+        # lived entirely inside covered history, so nothing is formed.
+        origin_at = _parse_time(artifact.finalized_at)
+        if origin_at is None:
             receipt = {
                 "source_artifact_id": artifact.artifact_id,
                 "source_sha256": artifact.sha256,
-                "outcome": "not_attempted",
-                "detail": "one_candidate_experiment_already_satisfied",
+                "outcome": OUTCOME_SOURCE_ORIGIN_UNKNOWN,
+                "detail": f"source_finalized_at={artifact.finalized_at!r}",
+            }
+            _append(receipt)
+            return receipt
+
+        # F9: forward-only. The epoch is stamped on the first enabled pass and
+        # never moved; a source finalized before it is not eligible.
+        epoch = _ensure_epoch()
+        epoch_at = _parse_time(epoch.get("armed_at"))
+        if epoch_at is None or origin_at < epoch_at:
+            receipt = {
+                "source_artifact_id": artifact.artifact_id,
+                "source_sha256": artifact.sha256,
+                "outcome": OUTCOME_PRE_EPOCH,
+                "detail": f"source {artifact.finalized_at} precedes epoch "
+                          f"{epoch.get('armed_at')}",
             }
             _append(receipt)
             return receipt
@@ -231,6 +262,43 @@ def run_formation_pass(
         return None
 
 
+def _parse_time(value):
+    """An ISO timestamp, or None. Never a guess."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(str(value or ""))
+    except Exception:
+        return None
+
+
+def _ensure_epoch() -> dict:
+    """Stamp the ongoing-formation epoch once, or return the existing one.
+
+    Idempotent by design: a second stamp would move the boundary and silently
+    extend eligibility backwards over history this era was not recording.
+    """
+    import datetime as _dt
+
+    path = _log_path()
+    if path.exists():
+        try:
+            with path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except Exception:
+                        continue
+                    if row.get("record") == FORMATION_EPOCH_KIND:
+                        return row
+        except OSError:
+            pass
+    row = {"record": FORMATION_EPOCH_KIND,
+           "armed_at": _dt.datetime.now(_dt.UTC).isoformat()}
+    _append(row)
+    return row
+
+
 def _receipt_row(result) -> dict:
     r = result.receipt
     row = {
@@ -252,6 +320,13 @@ def _receipt_row(result) -> dict:
             "text": c.text,
             "content_digest": c.content_digest,
             "derived_at": c.derived_at,
+            # F10, 2026-09-05. The durable row previously dropped
+            # source_finalized_at, so the SOURCE-ORIGIN time never reached the
+            # store and delivery could only read candidacy time. The v2 schema
+            # had carried it since 468091e; the serializer simply did not.
+            "nominated_at": c.nominated_at,
+            "candidate_created_at": c.candidate_created_at,
+            "source_finalized_at": c.ancestry.source_finalized_at,
             "mechanism": c.ancestry.mechanism,
             "derived_in_trace_id": c.ancestry.derived_in_trace_id,
             "epistemic_state": c.epistemic_state,
