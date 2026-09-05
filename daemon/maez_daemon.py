@@ -10353,7 +10353,25 @@ class MaezDaemon:
             # A whole-reply guard substitution is also substrate-authored.
             # Same invariant, same vocabulary — not a competing definition
             # of authorship.
-            if _owner_audit_outcome.get("mode") == "guard_substitution":
+            #
+            # 2026-09-05. `shortcircuit` added. The self-claim audit returns it
+            # with event="omission_full" and remaining_sentence_count=0 — every
+            # model sentence was flagged and the entire reply became the
+            # substrate's ratified fallback, "I'm not sure about that right
+            # now." Only "guard_substitution" was mapped, so those deliveries
+            # kept model_output and a sentence the model never wrote was stored
+            # as Maez's own words.
+            #
+            # No new enum: ORIGIN_SUBSTRATE_GUARD_REPLACEMENT already means the
+            # guard replaced the model's text, and it is already a member of
+            # NON_MAEZ_ORIGINS.
+            #
+            # `sentence` mode is deliberately NOT mapped here — it omits some
+            # sentences and leaves the rest of the model's text standing, which
+            # is a different authorship fact from wholesale replacement.
+            if _owner_audit_outcome.get("mode") in (
+                "guard_substitution", "shortcircuit",
+            ):
                 _delivered_text_origin = _DELIVERED_GUARD_REPLACEMENT
             _grounding_shadow_post_audit_ready = True
             try:

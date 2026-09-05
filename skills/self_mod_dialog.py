@@ -162,9 +162,19 @@ LINKABLE_PRIOR_STAGES = frozenset({
 
 @dataclass
 class DialogExchange:
+    """One dialogue step.
+
+    H1/H4, 2026-09-05. `origin` records WHO produced the text, using the
+    existing delivery-origin vocabulary. It defaults to "unknown" so a legacy
+    row — every one of the 109 turns written before this field existed — reads
+    as UNKNOWN rather than being upgraded to model-authored. Absence of origin
+    is never model_output.
+    """
+
     role: str                     # 'maez' | 'rohit'
     content: str
     ts: float
+    origin: str = "unknown"
 
 
 @dataclass
@@ -249,6 +259,8 @@ def _row_to_dialog(row: sqlite3.Row) -> SelfModDialog:
                 role=entry.get("role", "?"),
                 content=entry.get("content", ""),
                 ts=float(entry.get("ts", 0.0)),
+                # H6: a legacy row has no origin key and loads as unknown.
+                origin=str(entry.get("origin") or "unknown"),
             ))
     except Exception:
         history = []
@@ -505,6 +517,7 @@ class SelfModDialogStore:
         content: str,
         new_stage: Optional[str] = None,
         awaiting_completion_confirmation: Optional[bool] = None,
+        origin: str = "unknown",
     ) -> SelfModDialog:
         with self._conn() as conn:
             row = conn.execute(
@@ -517,7 +530,16 @@ class SelfModDialogStore:
                 history = json.loads(row["history_json"] or "[]")
             except Exception:
                 history = []
-            history.append({"role": role, "content": content, "ts": time.time()})
+            # H1/H2/H3. Origin is supplied by the caller at the GENERATION
+            # boundary, from the existing delivery-origin vocabulary, and is
+            # never inferred from the text afterwards. A caller that does not
+            # know writes "unknown"; nothing defaults to a model value.
+            history.append({
+                "role": role,
+                "content": content,
+                "ts": time.time(),
+                "origin": str(origin or "unknown"),
+            })
             stage = new_stage or row["stage"]
             if awaiting_completion_confirmation is None:
                 awaiting = row["awaiting_confirmation"]
@@ -827,7 +849,8 @@ def classify_reply(
     # turns to keep token count low.
     tail = dialog.history[-6:] if dialog.history else []
     turns_text = "\n".join(
-        f"[{e.role}] {e.content[:500]}" for e in tail
+        _render_turn(e.role, e.content, getattr(e, "origin", "unknown"), 500)
+        for e in tail
     )
     prompt = (
         f"Dialog so far (last {len(tail)} turns):\n\n"
@@ -1119,6 +1142,31 @@ Your job in this turn:
   explicitly says yes or when he confirms completion when you ask.""" + _DIALOG_ANTI_FABRICATION_RULE
 
 
+def _render_turn(role: str, content: str, origin: str, limit: int) -> str:
+    """Render one history turn for a model-visible context.
+
+    H5, 2026-09-05. A substrate-authored turn must not appear as an
+    unqualified [maez] utterance. The label comes from the recorded ORIGIN,
+    never from the text — a canned sentence and a generated one can be
+    byte-identical, and only the origin separates them.
+
+    A legacy turn has no origin and is marked unknown rather than silently
+    reading as Maez's own words.
+    """
+    from core.cognition.delivered_origin import NON_MAEZ_ORIGINS
+
+    o = str(origin or "unknown")
+    if role != "maez":
+        label = role
+    elif o == "unknown":
+        label = "maez, authorship unknown"
+    elif o in NON_MAEZ_ORIGINS:
+        label = f"substrate ({o}), delivered as Maez"
+    else:
+        label = "maez"
+    return f"[{label}] {content[:limit]}"
+
+
 @dataclass(frozen=True)
 class DialogTurnProvenance:
     """How ONE dialog step's text was produced.
@@ -1177,7 +1225,8 @@ def generate_response_turn(
 
     # Build the dialog history for the LLM
     history_text = "\n".join(
-        f"[{e.role}] {e.content[:600]}" for e in dialog.history[-10:]
+        _render_turn(e.role, e.content, getattr(e, "origin", "unknown"), 600)
+        for e in dialog.history[-10:]
     )
     if should_prompt:
         instruction = (
