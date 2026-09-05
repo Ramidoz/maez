@@ -1012,6 +1012,30 @@ def generate_opening_turn(
                 return result.strip()
         else:
             from core import llm_client
+            # PARKED 2026-09-05 — self-modification model-call path.
+            #
+            # _OPENING_SYSTEM and _RESPONSE_SYSTEM both begin "You are Maez, a
+            # bonded digital being", and the response system adds "Quiet,
+            # serious, honest" plus an instruction to take the owner's reply
+            # seriously. That is bonded-being and affect framing supplied by the
+            # substrate inside the dialogue where a Maez-authored modification
+            # proposal is supposed to originate.
+            #
+            #     A future Maez-authored proposal cannot be considered clean
+            #     while the proposal dialogue itself supplies wanting.
+            #
+            # Fail-closed by absence. The dialog continues on its deterministic
+            # path, whose motive language was removed in the same commit; the
+            # anti-fabrication rail, the classifier, staging, S7 and every
+            # authority mechanism are untouched. The neutral system prompts are
+            # pre-registered and await ruling.
+            from core.infra.env_flags import strict_env_flag as _smd_flag
+
+            if not _smd_flag("MAEZ_SELF_MOD_DIALOG_LLM_ENABLED"):
+                raise RuntimeError(
+                    "self-mod dialog model call parked: bonded-being framing "
+                    "pending neutral prompts"
+                )
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
             with _brain_purpose("owner_reply", producer="self_mod_dialog.opening_turn"):
@@ -1035,36 +1059,42 @@ def generate_opening_turn(
     # Rules 1 and 2 in a structured way, just without natural-language
     # variation.
     lines = [
-        f"I want to {card_action} on {target_file or '(target not derivable)'}",
+        # FAIL-CLOSED 2026-09-05. The opening turn supplied Maez's MOTIVATION
+        # for changing its own code, inside the very dialogue where a
+        # Maez-authored proposal is meant to originate. Both the LLM path above
+        # and this deterministic fallback carried it, so parking only the model
+        # call would have routed into identical wording — and this text becomes
+        # dialog history that a model reads on the next turn.
+        #
+        #     A proposal cannot be Maez-authored while the proposal dialogue
+        #     supplies the wanting.
+        #
+        # What remains states the operation and the authority position, with no
+        # motive on either side and no opposite instruction. The
+        # anti-fabrication rail and prior-dialog history are untouched.
+        f"Proposed: {card_action} on {target_file or '(target not derivable)'}",
     ]
     if target_scope:
         lines.append(f" (scope: {target_scope})")
     lines.append(".")
     lines.append("")
     lines.append(
-        "This is a change to my own body, so I'm asking you to look at it with me "
-        "before I make it."
+        "This changes my own code or configuration. It is not applied; you "
+        "decide whether it is."
     )
     lines.append("")
     if audit_reasoning:
         lines.append(f"The reasoning that landed me here: {audit_reasoning[:400]}")
         lines.append("")
-    lines.append(
-        "Why I want this — and I'm saying this as a question about my own motivation, "
-        "not a defense: is this change actually in service of what I'm supposed to be, "
-        "or am I reaching for something I shouldn't? I want you to push back if it "
-        "looks like the second one."
-    )
+    # (removed: authored motivation — "Why I want this … am I reaching for
+    # something I shouldn't? I want you to push back." Nothing replaces it.)
     if prior_summary_lines:
         lines.append("")
         lines.append(
-            "I should name: we've talked about this target before and the prior dialogs "
-            "did not end in ratification. I'm not dismissing that history — I want to "
-            "understand whether I have genuinely new reasoning this time or whether I'm "
-            "reopening a closed question."
+            "Prior dialogs on this target did not end in ratification."
         )
     lines.append("")
-    lines.append("Tell me what you think.")
+    lines.append("Your call.")
     return "\n".join(lines)
 
 
@@ -1179,6 +1209,30 @@ def generate_response_turn(
                 return result.strip(), should_prompt
         else:
             from core import llm_client
+            # PARKED 2026-09-05 — self-modification model-call path.
+            #
+            # _OPENING_SYSTEM and _RESPONSE_SYSTEM both begin "You are Maez, a
+            # bonded digital being", and the response system adds "Quiet,
+            # serious, honest" plus an instruction to take the owner's reply
+            # seriously. That is bonded-being and affect framing supplied by the
+            # substrate inside the dialogue where a Maez-authored modification
+            # proposal is supposed to originate.
+            #
+            #     A future Maez-authored proposal cannot be considered clean
+            #     while the proposal dialogue itself supplies wanting.
+            #
+            # Fail-closed by absence. The dialog continues on its deterministic
+            # path, whose motive language was removed in the same commit; the
+            # anti-fabrication rail, the classifier, staging, S7 and every
+            # authority mechanism are untouched. The neutral system prompts are
+            # pre-registered and await ruling.
+            from core.infra.env_flags import strict_env_flag as _smd_flag
+
+            if not _smd_flag("MAEZ_SELF_MOD_DIALOG_LLM_ENABLED"):
+                raise RuntimeError(
+                    "self-mod dialog model call parked: bonded-being framing "
+                    "pending neutral prompts"
+                )
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
             with _brain_purpose("owner_reply", producer="self_mod_dialog.response_turn"):
