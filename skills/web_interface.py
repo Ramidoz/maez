@@ -6389,10 +6389,14 @@ def api_logs(name: str):
 
 @app.route("/api/v1/dreams/<int:dream_id>/<action>", methods=["POST"])
 def api_dream_action(dream_id: int, action: str):
-    """Approve or reject a dream/candidate from the cockpit.
-    State-only change — does NOT apply the diff. The daemon's
-    evolution worker handles actual file edits when it sees
-    state=applied; this endpoint just flips the state row.
+    """Reject a dream/candidate from the cockpit. APPROVAL IS PARKED.
+
+    CORRECTED 2026-09-05. This docstring used to say the daemon's evolution
+    worker "handles actual file edits when it sees state=applied". Nothing in
+    the repository consumes state='applied' to apply anything, and the canonical
+    apply path accepts only 'validated' or 'queued' — so the flip did not defer
+    application, it prevented it. The sentence was the reason a status-only
+    write looked safe.
 
     IDs below 10000 are evolution candidates (evolution_track.db).
     IDs 10000+ are dream proposals (dream_proposals.db) — we
@@ -6403,6 +6407,37 @@ def api_dream_action(dream_id: int, action: str):
 
     if action not in ("approve", "reject"):
         return jsonify({"ok": False, "error": "action must be approve or reject"}), 400
+
+    # PARKED 2026-09-05 — approval only. A status-only UPDATE cannot create an
+    # execution claim.
+    #
+    # This endpoint set state='applied' with a bare SQL UPDATE and no
+    # application ever occurred. Its docstring says "the daemon's evolution
+    # worker handles actual file edits when it sees state=applied"; nothing in
+    # the repository consumes state='applied' to apply anything. Worse, the
+    # canonical apply path (evolution_engine.apply_candidate) accepts only
+    # 'validated' or 'queued', so flipping a candidate to 'applied' does not
+    # merely fail to apply it — it FORECLOSES application, permanently.
+    #
+    #     applied means the application event occurred and its required
+    #     execution evidence exists.
+    #
+    # Rejection is untouched: refusing a candidate manufactures no execution
+    # claim. Only approval is parked, and the replacement transition is
+    # deliberately NOT guessed here — the canonical lifecycle is pre-registered
+    # at docs/superpowers/specs/2026-09-05-cockpit-applied-PREREGISTRATION.md
+    # and awaits an owner ruling.
+    if action == "approve":
+        return jsonify({
+            "ok": False,
+            "parked": True,
+            "error": (
+                "cockpit approval is parked: a status-only write cannot "
+                "establish that an application occurred, and setting "
+                "state='applied' would foreclose the canonical apply path"
+            ),
+        }), 409
+
     is_dream = dream_id >= 10000
     real_id = dream_id - 10000 if is_dream else dream_id
     if is_dream:
