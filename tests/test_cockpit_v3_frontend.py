@@ -119,6 +119,12 @@ class V3BundleTests(unittest.TestCase):
         self.assertIn("requested", self.combined)
         self.assertIn("verified weights", self.combined)
 
+    def test_joined_receipts_render_their_own_standing_never_default_witnessed(self):
+        index = self.files["index.html"]
+        self.assertIn("m.recognition.map((r, i) => <Fact key={i} s={r.standing}", index)
+        self.assertIn("m.delivery.map((r, i) => <Fact key={i} s={r.standing}", index)
+        self.assertIn("m.join_state === 'ambiguous'", index)
+
     def test_actions_and_approvals_are_read_only(self):
         self.assertIn("read-only", self.combined)
         self.assertIn("C2", self.combined)  # names the pending authority audit

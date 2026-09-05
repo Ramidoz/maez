@@ -154,6 +154,11 @@ class BuildTurnTests(unittest.TestCase):
         self.assertEqual(material["delivery"][0]["revision_standing"], "unknown")
         self.assertEqual(len(material["delivery"]), 1, "only this trace's rows")
         self.assertEqual(material["join_basis"], "percept_text_sha256 == sha256(trace.user_text), recognition within 15 min after the turn")
+        # A hash + time-window join is a derivation, never a witnessed identity.
+        self.assertEqual(material["join_state"], "joined")
+        self.assertEqual(material["join_standing"], "derived")
+        self.assertTrue(all(r["standing"] == "derived" for r in material["recognition"]))
+        self.assertTrue(all(r["standing"] == "derived" for r in material["delivery"]))
         self.assertEqual(material["standing"], "witnessed")
 
         body = turn["body"]
@@ -179,6 +184,34 @@ class BuildTurnTests(unittest.TestCase):
         self.assertNotIn("secret-memory-body", dump)
         self.assertNotIn("proven", dump)
         self.assertNotIn("proof", dump)
+
+    def test_multiple_percepts_in_window_is_ambiguous_not_nearest(self):
+        from core.cockpit.turn import build_turn
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            trace = _trace("t9")
+            h = hashlib.sha256(trace["user_text"].encode("utf-8")).hexdigest()
+            _write_jsonl(root / "logs" / "traces" / "2026-09-05.jsonl", [trace])
+            _write_jsonl(root / "logs" / "pre_planner_recognition.jsonl", [
+                {"recorded_at": _iso(T0 + timedelta(seconds=1)), "percept_trace_id": "update:1", "percept_text_sha256": h,
+                 "candidate_count": 2, "coverage": "complete", "recognizer": "c1b", "nominations": [], "selection_refused": None},
+                {"recorded_at": _iso(T0 + timedelta(minutes=3)), "percept_trace_id": "update:2", "percept_text_sha256": h,
+                 "candidate_count": 2, "coverage": "complete", "recognizer": "c1b", "nominations": [], "selection_refused": None},
+            ])
+            _write_jsonl(root / "logs" / "candidate_delivery.jsonl", [
+                {"stage": "pre_planner_delivery", "outcome": "delivered", "nominated_artifact_id": "a", "percept_trace_id": "update:1", "percept_text_sha256": h},
+            ])
+            turn = build_turn(paths=_paths(root), trace_id="t9", tz=TZ)
+
+        m = turn["material"]
+        self.assertEqual(m["join_state"], "ambiguous")
+        self.assertEqual(m["join_standing"], "unknown")
+        self.assertEqual(m["recognition"], [])
+        self.assertEqual(m["delivery"], [])
+        self.assertEqual(m["join_candidates"], {"recognition_rows": 2, "distinct_percepts": 2})
+        self.assertTrue(any("ambiguous" in u for u in turn["ledger"]["unknown"]))
 
     def test_hash_disagreement_is_reported_with_the_intervention_not_as_defect(self):
         from core.cockpit.turn import build_turn

@@ -368,6 +368,13 @@ def _joined_time(row_time, trace_id, index):
     return None, None
 
 
+def _standing_for(basis: str | None) -> str:
+    """A row placed on its own recorded time is witnessed; a row whose time was
+    borrowed from another record through a join is a derivation (owner ruling
+    2026-09-05: joins render Derived, never Witnessed)."""
+    return STANDING_WITNESSED if basis == "record" else STANDING_DERIVED
+
+
 def _fold_formation(rows, src, since, until, tz, events, index, untimed):
     for r in rows:
         if r.get("record") == "formation_epoch":
@@ -407,7 +414,7 @@ def _fold_formation(rows, src, since, until, tz, events, index, untimed):
             at=at, tz=tz, kind="formation", summary=summary, detail=" · ".join(parts),
             source=src, record_ref={"source_artifact_id": r.get("source_artifact_id"),
                                     "candidate_id": r.get("candidate_id"), "outcome": outcome},
-            record=r, time_basis=basis,
+            record=r, time_basis=basis, standing=_standing_for(basis),
         ))
 
 
@@ -418,9 +425,10 @@ def _fold_recognition(rows, src, since, until, tz, events, index, untimed, perce
             untimed[src] = untimed.get(src, 0) + 1
             continue
         if percept_index is not None and r.get("percept_trace_id"):
-            # recognition rows time the same percept's delivery rows, whose id is
-            # not a trace id (live finding 2026-09-05: 16-char percept id vs 24-char trace id)
-            percept_index.setdefault(str(r.get("percept_trace_id")), at)
+            # recognition rows time the same percept's delivery rows, whose id is a
+            # Telegram update id, not a trace id (live finding 2026-09-05). Every
+            # distinct time is kept so two times can be recognised as ambiguity.
+            percept_index.setdefault(str(r.get("percept_trace_id")), set()).add(at)
         if not (since <= at <= until):
             continue
         noms = r.get("nominations") if isinstance(r.get("nominations"), list) else []
@@ -438,16 +446,23 @@ def _fold_recognition(rows, src, since, until, tz, events, index, untimed, perce
         events.append(_event(
             at=at, tz=tz, kind="recognition", summary=summary, detail=detail, source=src,
             record_ref={"percept_trace_id": r.get("percept_trace_id"), "recorded_at": r.get("recorded_at")},
-            record=r, time_basis=basis,
+            record=r, time_basis=basis, standing=_standing_for(basis),
         ))
 
 
-def _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index=None):
+def _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index=None, ambiguous=None):
     for r in rows:
         at, basis = _joined_time(None, r.get("percept_trace_id"), index)
         if at is None and percept_index:
-            at = percept_index.get(str(r.get("percept_trace_id") or ""))
-            basis = "joined:pre_planner_recognition.recorded_at" if at is not None else None
+            times = percept_index.get(str(r.get("percept_trace_id") or ""), set())
+            if len(times) == 1:
+                at = next(iter(times))
+                basis = "joined:pre_planner_recognition.recorded_at"
+            elif len(times) > 1:
+                # two recognition times for one percept: no nearest-match guessing
+                if ambiguous is not None:
+                    ambiguous[src] = ambiguous.get(src, 0) + 1
+                continue
         if at is None:
             untimed[src] = untimed.get(src, 0) + 1
             continue
@@ -466,7 +481,7 @@ def _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_
             at=at, tz=tz, kind="delivery", summary=summary, detail=" · ".join(parts), source=src,
             record_ref={"percept_trace_id": r.get("percept_trace_id"),
                         "nominated_artifact_id": r.get("nominated_artifact_id"), "outcome": outcome},
-            record=r, time_basis=basis,
+            record=r, time_basis=basis, standing=_standing_for(basis),
         ))
 
 
@@ -788,11 +803,12 @@ def build_life(
 
     rows, src = _rows("interpretation_candidates")
     _fold_formation(rows, src, since, until, tz, events, index, untimed)
-    percept_index: dict[str, datetime] = {}
+    percept_index: dict[str, set] = {}
+    ambiguous: dict[str, int] = {}
     rows, src = _rows("pre_planner_recognition")
     _fold_recognition(rows, src, since, until, tz, events, index, untimed, percept_index)
     rows, src = _rows("candidate_delivery")
-    _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index)
+    _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index, ambiguous)
     rows, src = _rows("inference_passes")
     skipped_owner = [0]
     _fold_inference_passes(rows, src, since, until, tz, events, untimed, skipped_owner)
@@ -839,6 +855,7 @@ def build_life(
         "events": events,
         "sources": sources,
         "untimed_rows": untimed,
+        "ambiguous_rows": ambiguous,
         "standing_legend": dict(STANDING_LEGEND),
     }
 

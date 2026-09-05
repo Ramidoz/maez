@@ -33,6 +33,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.cockpit.life import (
+    STANDING_DERIVED,
     STANDING_UNKNOWN,
     STANDING_WITNESSED,
     _iso,
@@ -231,8 +232,20 @@ def build_turn(
     recog_rows, sources["pre_planner_recognition"] = _recognition_for_trace(
         paths.recognition, percept_hash=percept_hash, trace_at=at, max_bytes=max_bytes)
     percept_ids = {str(r.get("percept_trace_id") or "") for r in recog_rows if r.get("percept_trace_id")}
-    deliv_rows, sources["candidate_delivery"] = _delivery_for_trace(
-        paths.delivery, percept_hash=percept_hash, percept_ids=percept_ids, max_bytes=max_bytes)
+    join_candidates = {"recognition_rows": len(recog_rows), "distinct_percepts": len(percept_ids)}
+    if len(percept_ids) > 1:
+        # Two different percepts (Telegram update ids) share this text within the
+        # window. No nearest-match guessing: the join is ambiguous and nothing
+        # from either is attributed to this turn.
+        join_state, join_standing = "ambiguous", STANDING_UNKNOWN
+        recog_rows, deliv_rows = [], []
+        sources["candidate_delivery"] = _read_jsonl(paths.delivery, max_bytes=max_bytes)[1]
+    else:
+        deliv_rows, sources["candidate_delivery"] = _delivery_for_trace(
+            paths.delivery, percept_hash=percept_hash, percept_ids=percept_ids, max_bytes=max_bytes)
+        join_state = "joined" if recog_rows else "none"
+        # A hash + time-window join is a derivation, never a witnessed identity.
+        join_standing = STANDING_DERIVED if recog_rows else STANDING_UNKNOWN
 
     # ── material ─────────────────────────────────────────────────────────
     receipts = t.get("prompt_delivery_receipts") if isinstance(t.get("prompt_delivery_receipts"), list) else []
@@ -266,6 +279,9 @@ def build_turn(
     material = {
         "standing": STANDING_WITNESSED,
         "join_basis": JOIN_BASIS,
+        "join_state": join_state,
+        "join_standing": join_standing,
+        "join_candidates": join_candidates,
         "percept_text_sha256": percept_hash,
         "memory_ids_count": len(memory_ids),
         "lived_recall_ids_count": len(lived_ids),
@@ -285,6 +301,7 @@ def build_turn(
         } if recovery else {"status": "not_recorded"},
         "recognition": [
             {
+                "standing": STANDING_DERIVED,
                 "recorded_at": r.get("recorded_at"),
                 "candidate_count": r.get("candidate_count"),
                 "coverage": r.get("coverage"),
@@ -296,6 +313,7 @@ def build_turn(
         ],
         "delivery": [
             {
+                "standing": STANDING_DERIVED,
                 "stage": r.get("stage"),
                 "outcome": r.get("outcome"),
                 "revision_standing": r.get("revision_standing"),
@@ -395,6 +413,13 @@ def build_turn(
     for d in material["delivery"]:
         if d.get("revision_standing") == "unknown":
             unknown.append(f"revision standing of candidate {str(d.get('nominated_artifact_id') or '?')[:12]} (recorded as unknown)")
+    if join_state == "ambiguous":
+        unknown.append(
+            f"which recognition/delivery rows belong to this turn: ambiguous "
+            f"({join_candidates['distinct_percepts']} percepts share this text in the window; none attributed)"
+        )
+    elif join_state == "joined":
+        unknown.append("recognition/delivery attribution is derived (text hash + time window), not a recorded identity")
 
     raw = _strip(t)
     for keep in ("user_text", "final_text_excerpt"):

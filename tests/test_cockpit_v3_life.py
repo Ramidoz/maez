@@ -150,6 +150,9 @@ class FormationRecognitionDeliveryTests(unittest.TestCase):
         ineligible = next(e for e in formation if "ineligible" in e["summary"])
         self.assertEqual(ineligible["at"], _iso(T0), "untimed row joins its trace's time")
         self.assertEqual(ineligible["time_basis"], "joined:traces.created_at")
+        self.assertEqual(ineligible["standing"], "derived", "a borrowed time is a derivation")
+        timed = next(e for e in formation if e["summary"] == "Formation returned NONE")
+        self.assertEqual(timed["standing"], "witnessed")
         self.assertNotIn("SECRET-INTERPRETATION", json.dumps(life))
 
     def test_recognition_and_delivery_state_outcomes_verbatim_without_causal_story(self):
@@ -299,6 +302,27 @@ class DeliveryJoinTests(unittest.TestCase):
         deliv = next(e for e in life["events"] if e["kind"] == "delivery")
         self.assertEqual(deliv["at"], _iso(T0))
         self.assertEqual(deliv["time_basis"], "joined:pre_planner_recognition.recorded_at")
+        self.assertEqual(deliv["standing"], "derived", "a borrowed time is a derivation")
+        self.assertEqual(life["untimed_rows"], {})
+
+    def test_percept_with_two_recognition_times_is_ambiguous_and_not_placed(self):
+        from core.cockpit.life import build_life
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_jsonl(root / "logs" / "pre_planner_recognition.jsonl", [
+                {"recorded_at": _iso(T0), "percept_trace_id": "update:5", "candidate_count": 3, "coverage": "complete",
+                 "recognizer": "c1b", "nominations": [], "selection_refused": None},
+                {"recorded_at": _iso(T0 + timedelta(minutes=9)), "percept_trace_id": "update:5", "candidate_count": 3, "coverage": "complete",
+                 "recognizer": "c1b", "nominations": [], "selection_refused": None},
+            ])
+            _write_jsonl(root / "logs" / "candidate_delivery.jsonl", [
+                {"stage": "pre_planner_delivery", "outcome": "delivered", "nominated_artifact_id": "x", "percept_trace_id": "update:5"},
+            ])
+            life = build_life(paths=_paths(root), now=T0 + timedelta(minutes=20), hours=24, tz=TZ)
+
+        self.assertFalse([e for e in life["events"] if e["kind"] == "delivery"])
+        self.assertEqual(life["ambiguous_rows"], {"logs/candidate_delivery.jsonl": 1})
         self.assertEqual(life["untimed_rows"], {})
 
 
