@@ -111,15 +111,23 @@ def test_c1_3b_reattaching_text_to_another_identity_fails():
 
 # ------------------------------------------------------- P1 / P2 structure
 
-def test_p1_the_verifier_defines_no_digest_of_its_own():
+def test_p1_the_verification_path_defines_no_digest_of_its_own():
+    """Scoped to CANDIDATE VERIFICATION.
+
+    A module-wide ban also caught `recognition_input_sha256`, which is a
+    deliberately separate content-only witness required by C2 R5 and named so it
+    cannot be mistaken for the canonical digest. Banning it would have forced
+    the two questions back into one name, which is the ambiguity C1 was.
+    """
     src = (REPO / "core" / "cognition" / "nominated_snapshot.py").read_text()
     tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr == "sha256":
-            raise AssertionError("nominated_snapshot computes its own digest")
-        if isinstance(node, ast.Call):
-            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-            assert name != "sha256"
+    verifiers = {"_content_digest", "freeze_selected", "verify_integrity"}
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name in verifiers:
+            for node in ast.walk(fn):
+                name = (getattr(node.func, "attr", None) or
+                        getattr(node.func, "id", None)) if isinstance(node, ast.Call) else None
+                assert name != "sha256", f"{fn.name} computes its own digest"
 
 
 def test_p2_one_definition_governs_the_whole_path():

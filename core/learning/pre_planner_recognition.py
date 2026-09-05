@@ -102,7 +102,7 @@ from core.cognition.nominated_snapshot import (  # noqa: E402
 def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
                         candidates, enabled: bool, sink_path, recognizer: str = "R-lex",
                         top_k: int = 5, revised_ids=None, population_known=None,
-                        canonical_rows=None):
+                        canonical_rows=None, unresolved=None):
     """Shadow recognition at the pre-planner seam. Returns a receipt or None.
 
     ``sink_path`` is a REQUIRED dependency, not a convenience default. A
@@ -126,11 +126,27 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         "candidate_count": 0,
         "nominations": [],
         "coverage": "failed",
+        # C2 R5: the exact bytes scored, witnessed by a CONTENT-ONLY hash that
+        # is named apart from the canonical candidate digest on purpose.
+        "input_witness": [],
+        # C2 R3: rows the canonical contract refused, recorded rather than
+        # silently dropped — an unscored candidate is a fact about the store.
+        "unresolved": [dict(u) for u in (unresolved or ())],
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
         cands = list(candidates or [])
         receipt["candidate_count"] = len(cands)
+        from core.cognition.nominated_snapshot import (
+            recognition_input_sha256 as _input_sha,
+        )
+
+        receipt["input_witness"] = [
+            {"artifact_id": c.artifact_id,
+             "recognition_input_sha256": _input_sha(c.text),
+             "input_chars": len(c.text or "")}
+            for c in cands
+        ]
         # The future may LABEL a case; it may never enter the candidate state.
         # A leaking pool is refused, not quietly filtered — silently dropping
         # the offending rows would let a broken boundary look like a clean run.

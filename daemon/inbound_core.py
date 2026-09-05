@@ -1137,6 +1137,20 @@ async def run_inbound_turn(
                         _c1b_rows, _c1b_known = _c1b_read(
                             _C1BPath(_c1b_paths.logs_dir()) / _C1B_LOG
                         )
+                        # C2, 2026-09-05. Rows pass the canonical-integrity
+                        # gate BEFORE scoring, and the percept text is the
+                        # canonical candidate.text. This used to read the outer
+                        # `detail` field, which is empty on every producer row,
+                        # so recognition scored every candidate against "" and
+                        # the resulting score-0 receipts said nothing about
+                        # relevance. `detail` is not consulted at all now, and
+                        # a row that fails the producer contract is unresolved
+                        # rather than scored against a substitute.
+                        from core.cognition.nominated_snapshot import (
+                            admit_candidates as _c1b_admit,
+                        )
+
+                        _c1b_admitted, _c1b_unresolved = _c1b_admit(_c1b_rows or [])
                         _c1b_receipt = nominate_at_percept(
                             percept_text=text,
                             # The canonical inbound identity, not a lookalike and
@@ -1147,12 +1161,13 @@ async def run_inbound_turn(
                             cutoff=_c1b_dt.now(_c1b_tz.utc).isoformat(),
                             candidates=[
                                 PerceptCandidate(
-                                    artifact_id=str(_r.get("candidate_id") or ""),
+                                    artifact_id=_snap.artifact_id,
                                     ts=str(_r.get("nominated_at") or ""),
-                                    text=str(_r.get("detail") or ""),
+                                    text=_snap.text,
                                 )
-                                for _r in (_c1b_rows or [])
+                                for _snap, _r in _c1b_admitted
                             ],
+                            unresolved=_c1b_unresolved,
                             # G4 M1: the reader's coverage answer, no longer
                             # discarded at this seam. It was bound here and
                             # never passed, so an incomplete population was

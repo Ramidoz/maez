@@ -260,3 +260,55 @@ def canonical_revision_lookup(artifact_id: str, formed_at: str, *, sink_path=Non
     return [r for r in _ra.read_all_strict(sink_path=sink_path)
             if str(r.get("record") or "") != _ra.GENESIS_KIND
             and str(r.get("target_artifact_id") or "") == str(artifact_id)]
+
+
+def admit_candidates(rows):
+    """Canonical-integrity gate, shared by recognition and delivery.
+
+    Returns ``(admitted, unresolved)`` where `admitted` is a list of
+    ``(FrozenCandidate, row)`` pairs and `unresolved` records why each rejected
+    row did not qualify.
+
+    C2 / Amendment 2. A candidate may reach SCORING only after the producer's
+    own contract verifies it: a valid identity, a non-empty canonical
+    `candidate.text`, and a digest over {candidate_id, text} that checks out
+    under the same function the producer used. That is exactly the check
+    `freeze_selected` already performs for delivery, and it is reused here
+    rather than reimplemented — recognition must not learn candidate schema
+    semantics a second time, because the last time two readers each decided
+    what a candidate looks like, one of them read `detail` and scored every
+    candidate against an empty string for weeks.
+
+    `detail` is never consulted. There is no fallback of any kind: a row whose
+    canonical text is missing is UNRESOLVED, never scored against a substitute
+    that happens to be present.
+    """
+    admitted = []
+    unresolved = []
+    for row in list(rows or ()):
+        r = dict(row or {})
+        aid = str(r.get("candidate_id") or "")
+        if not aid:
+            unresolved.append({"artifact_id": "", "reason": "no candidate identity"})
+            continue
+        try:
+            snap = freeze_selected(artifact_id=aid, canonical_row=r)
+        except SnapshotRefused as exc:
+            unresolved.append({"artifact_id": aid, "reason": str(exc)})
+            continue
+        admitted.append((snap, r))
+    return admitted, unresolved
+
+
+def recognition_input_sha256(text: str) -> str:
+    """A CONTENT-ONLY hash of the exact bytes handed to recognition.
+
+    Deliberately NOT the canonical candidate digest, and deliberately not named
+    like one. The canonical digest binds identity to content over a structure;
+    this is a plain hash of the span alone, recorded so the bytes recognition
+    actually scored are witnessed rather than asserted. Two different questions,
+    two different names — the ambiguity between them is what C1 was.
+    """
+    import hashlib
+
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
