@@ -24,6 +24,7 @@ def store(tmp_path, monkeypatch):
     p = tmp_path / "interpretation_candidates.jsonl"
     monkeypatch.setattr(fr, "_log_path", lambda: p)
     monkeypatch.setenv(fr.FORMATION_FLAG, "1")     # enabled ONLY in-process
+    fr.ensure_epoch()                              # as activation does, at startup
     return p
 
 
@@ -153,6 +154,7 @@ def test_none_is_a_first_class_outcome_with_no_retry(store):
 
 def test_f9_the_epoch_is_recorded_once_and_is_not_candidate_content(store):
     from core.learning import formation_runtime as fr
+    fr.ensure_epoch()          # a second activation must not re-stamp
     _pass()
     _pass(trace_id="t-2")
     epochs = [r for r in _rows(store) if r.get("record") == fr.FORMATION_EPOCH_KIND]
@@ -164,7 +166,6 @@ def test_f9_the_epoch_is_recorded_once_and_is_not_candidate_content(store):
 
 def test_f9_sources_finalized_before_the_epoch_cannot_form(store):
     from core.learning import formation_runtime as fr
-    _pass()                       # stamps the epoch now
     epoch = [r for r in _rows(store) if r.get("record") == fr.FORMATION_EPOCH_KIND][0]
     r = _pass(trace_id="t-old", source_finalized_at="2020-01-01T00:00:00+00:00",
               nominator=lambda t, a: "alpha beta")
@@ -257,3 +258,30 @@ def test_the_existing_candidate_and_receipts_are_untouched():
 def test_formation_flag_remains_off_in_config():
     cfg = (REPO / "config" / ".env").read_text()
     assert "MAEZ_PHASE2B_FORMATION_ENABLED=0" in cfg
+
+
+def test_f9_a_realistic_occurrence_after_activation_can_form(store):
+    """Regression: the epoch must precede the sources it governs.
+
+    Stamped inside the first pass, the epoch landed a second AFTER that pass's
+    source was finalized and every occurrence refused forever. Fixtures using a
+    future source_finalized_at hid it; this one uses "a moment ago", as live
+    operation does.
+    """
+    import datetime as dt
+    from core.learning import formation_runtime as fr
+
+    finalized = (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=1)).isoformat()
+    row = _pass(source_finalized_at=finalized, nominator=lambda t, a: "alpha beta")
+    assert row["outcome"] == "candidate_created"
+
+
+def test_f9_a_pass_never_stamps_the_epoch_itself(tmp_path, monkeypatch):
+    """With no activation, a pass must refuse rather than opening the era."""
+    from core.learning import formation_runtime as fr
+    p = tmp_path / "c.jsonl"
+    monkeypatch.setattr(fr, "_log_path", lambda: p)
+    monkeypatch.setenv(fr.FORMATION_FLAG, "1")
+    r = _pass(nominator=lambda t, a: "alpha beta")
+    assert r["outcome"] == "source_predates_formation_epoch"
+    assert fr.read_epoch() == {}, "a formation pass stamped the epoch"

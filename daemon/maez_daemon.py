@@ -14876,6 +14876,22 @@ def _arm_live_witness_sinks() -> None:
                        "standing stays unknown and delivery refuses",
                        exc_info=True)
 
+    # F9: the ongoing-Formation activation epoch, stamped once at startup while
+    # the gate is on — before any occurrence this era can produce. It must NOT
+    # be stamped inside a formation pass: there it lands after that pass's own
+    # source was finalized, and every occurrence refuses forever.
+    try:
+        from core.learning import formation_runtime as _fr
+
+        if _fr.formation_enabled():
+            _fr_epoch = _fr.ensure_epoch()
+            logger.info("formation epoch active: %s", _fr_epoch.get("armed_at"))
+        else:
+            logger.info("formation gate off; no epoch stamped")
+    except Exception:
+        logger.warning("formation epoch not established; formation will refuse",
+                       exc_info=True)
+
     from core.cognition.capability_router import set_live_sink as _set_cap_sink
 
     _cap = _P(_paths.logs_dir()) / "capability_access.jsonl"

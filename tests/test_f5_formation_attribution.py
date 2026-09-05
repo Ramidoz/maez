@@ -25,6 +25,7 @@ def store(tmp_path, monkeypatch):
     p = tmp_path / "interpretation_candidates.jsonl"
     monkeypatch.setattr(fr, "_log_path", lambda: p)
     monkeypatch.setenv(fr.FORMATION_FLAG, "1")
+    fr.ensure_epoch()                              # as activation does, at startup
     return p
 
 

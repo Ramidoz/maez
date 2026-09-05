@@ -257,9 +257,10 @@ def run_formation_pass(
             _append(receipt)
             return receipt
 
-        # F9: forward-only. The epoch is stamped on the first enabled pass and
-        # never moved; a source finalized before it is not eligible.
-        epoch = _ensure_epoch()
+        # F9: forward-only. The epoch is READ here, never stamped — it is
+        # established at activation, before any source this era could produce.
+        # No epoch means this era was never opened, and nothing may form.
+        epoch = read_epoch()
         epoch_at = _parse_time(epoch.get("armed_at"))
         if epoch_at is None or origin_at < epoch_at:
             receipt = {
@@ -319,8 +320,36 @@ def _parse_time(value):
         return None
 
 
-def _ensure_epoch() -> dict:
-    """Stamp the ongoing-formation epoch once, or return the existing one.
+def read_epoch() -> dict:
+    """The activation epoch, or {} if this era has not been opened."""
+    path = _log_path()
+    if not path.exists():
+        return {}
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if row.get("record") == FORMATION_EPOCH_KIND:
+                    return row
+    except OSError:
+        return {}
+    return {}
+
+
+def ensure_epoch() -> dict:
+    """Stamp the ongoing-formation epoch once, at ACTIVATION.
+
+    Called from daemon startup while the gate is on — NOT from a formation
+    pass. Stamping it inside the first pass was a real defect: the epoch landed
+    a moment AFTER that pass's source was finalized, so the first eligible
+    occurrence refused with `source_predates_formation_epoch`, and so would
+    every one after it. The organ would have been permanently unable to form
+    anything, exactly like the one-candidate cap it had just replaced. The
+    early tests missed it because their fixtures used a future
+    `source_finalized_at`; a realistic "a second ago" reproduced it at once.
 
     Idempotent by design: a second stamp would move the boundary and silently
     extend eligibility backwards over history this era was not recording.

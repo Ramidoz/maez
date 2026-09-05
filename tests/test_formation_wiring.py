@@ -91,6 +91,10 @@ class IsolatedStoreTests(unittest.TestCase):
         self._patch.start()
         self.addCleanup(self._patch.stop)
         self.addCleanup(self._tmp.cleanup)
+        # 2026-09-05, F9: the activation epoch is established at startup, not
+        # by a pass. Stamping it here mirrors what the daemon does when the
+        # gate is on; without it every pass correctly refuses.
+        fr.ensure_epoch()
 
     def _run(self, quote, **kw):
         base = dict(trace_id="t-1", reply=REPLY, surface="telegram_surface",
