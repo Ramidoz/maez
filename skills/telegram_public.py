@@ -109,6 +109,15 @@ async def _public_chat_action(bot, **kwargs):
 
 # ─── User Profile Store ────────────────────────────────────────────────────────
 
+from core.cognition.delivered_origin import (
+    ORIGIN_MODEL_OUTPUT as _PUB_ORIGIN_MODEL_OUTPUT,
+    ORIGIN_SUBSTRATE_CANNED_REPLY as _PUB_ORIGIN_CANNED_REPLY,
+    ORIGIN_SUBSTRATE_ERROR_FALLBACK as _PUB_ORIGIN_SUBSTRATE_FALLBACK,
+    ORIGIN_UNKNOWN as _PUB_ORIGIN_UNKNOWN,
+    compose_origin as _public_compose_origin,
+)
+
+
 class UserProfileStore:
     """Per-user persistent memory. Completely separate from the owner's three-tier memory."""
 
@@ -164,7 +173,28 @@ class UserProfileStore:
         meta['last_seen'] = datetime.now().isoformat()
         self.profiles.upsert(ids=[str(user_id)], documents=results['documents'], metadatas=meta)
 
-    def add_conversation_memory(self, user_id: int, role: str, content: str, flagged: bool = False):
+    def add_conversation_memory(
+        self, user_id: int, role: str, content: str, flagged: bool = False,
+        *, delivered_text_origin: str | None = None,
+    ):
+        """Store one guest/public turn, saying who wrote it.
+
+        Authorship Continuity, 2026-09-05. This store had no authorship
+        channel at all across six callsites, so a deterministic identity
+        reply, a substrate error sentence and a model reply were written
+        identically and read back identically. One callsite had the right
+        answer computed twelve lines above and discarded it here, purely
+        because the signature could not accept it.
+
+        The field is ALWAYS written, never omitted — absence of a key is
+        the condition that let omission be read as model authorship on the
+        owner side, and it is not being reproduced here. A caller that
+        passes nothing records `unknown`, which is the honest answer for a
+        path that has not been examined, and for a user turn whose author
+        is the guest rather than any part of Maez.
+        """
+        from core.cognition.delivered_origin import ORIGIN_UNKNOWN
+
         mem_id = str(uuid.uuid4())
         self.conversations.add(
             ids=[mem_id], documents=[content],
@@ -172,6 +202,9 @@ class UserProfileStore:
                 'user_id': str(user_id), 'role': role,
                 'timestamp': datetime.now().isoformat(),
                 'flagged': str(flagged),
+                'delivered_text_origin': str(
+                    delivered_text_origin or ORIGIN_UNKNOWN
+                ),
             },
         )
 
@@ -186,7 +219,15 @@ class UserProfileStore:
         pairs.sort(key=lambda x: x[1].get('timestamp', ''), reverse=True)
         pairs = pairs[:limit]
         pairs.reverse()
-        return [{'role': m['role'], 'content': d} for d, m in pairs]
+        # Origin travels with the turn. Dropping it here was the guest-side
+        # form of the reader defect: an assistant row went back into the
+        # prompt as pristine Maez speech no matter what wrote it.
+        from core.cognition.delivered_origin import stored_origin
+
+        return [
+            {'role': m['role'], 'content': d, 'origin': stored_origin(m)}
+            for d, m in pairs
+        ]
 
     def get_relevant_memories(self, user_id: int, query: str, limit: int = 5) -> list:
         try:
@@ -455,23 +496,37 @@ CONTEXT RULES:
         await _public_chat_action(context.bot, chat_id=update.effective_chat.id, action='typing')
 
         # Reason
+        # UNKNOWN until a branch that actually produced text says otherwise.
+        _public_reply_origin = _PUB_ORIGIN_UNKNOWN
         try:
             messages = [{'role': 'system', 'content': system_prompt}]
             # Compress any history beyond the last 6 turns into a summary
             # system message so long public conversations don't silently
             # lose their earlier context. Fail-safe: on any summarizer
             # error, falls back to the previous last-6 tail behavior.
+            # Authorship travels into the frame through the one existing
+            # rendering contract — no second renderer, no parallel
+            # vocabulary. Applied BEFORE compression so a summary is built
+            # from honestly attributed material rather than from turns
+            # already flattened into Maez's voice. Guest turns are the
+            # guest's own words and are not on the authorship axis.
+            from core.cognition.delivered_origin import render_history_reply
+
+            _attributed = [
+                {
+                    'role': t['role'],
+                    'content': (
+                        t['content'] if t['role'] == 'user'
+                        else render_history_reply(t['content'], t.get('origin'))
+                    ),
+                }
+                for t in history
+            ]
             try:
                 from core.context_compressor import compress as _compress
-                prepared = _compress(
-                    [{'role': t['role'], 'content': t['content']} for t in history],
-                    keep_tail_n=6,
-                )
+                prepared = _compress(_attributed, keep_tail_n=6)
             except Exception:
-                prepared = [
-                    {'role': t['role'], 'content': t['content']}
-                    for t in history[-6:]
-                ]
+                prepared = _attributed[-6:]
             for turn in prepared:
                 messages.append(turn)
             if _envelope_block:
@@ -524,17 +579,24 @@ CONTEXT RULES:
                     think=False,  # 11m parity — no thinking on conversational paths
                     options={'temperature': 0.85, 'num_predict': 4096},
                 )
+            # Each producing branch types itself where it decides, so the
+            # three cases below stop being indistinguishable once stored.
             reply = (response.message.content or '').strip()
-            if not reply:
+            if reply:
+                _public_reply_origin = _PUB_ORIGIN_MODEL_OUTPUT
+            else:
                 reply = "Give me a moment."
+                _public_reply_origin = _PUB_ORIGIN_SUBSTRATE_FALLBACK
         except _PublicReplyParked:
             reply = (
                 "I'm not answering messages here at the moment. Nothing is "
                 "wrong on your end."
             )
+            _public_reply_origin = _PUB_ORIGIN_CANNED_REPLY
         except Exception as e:
             logger.error("Public reasoning error: %s", e)
             reply = "Something's off on my end. Give me a moment."
+            _public_reply_origin = _PUB_ORIGIN_SUBSTRATE_FALLBACK
 
         # R4 (2026-05-04 symphony audit, S3 BLOCKER B2): route the
         # public-bot LLM-generated reply through the self-claim
@@ -543,6 +605,7 @@ CONTEXT RULES:
         # failure mode the audit gate exists to catch. Earlier
         # versions of this surface emitted Maez replies with no
         # honesty rail at all.
+        _public_audit_outcome: dict = {}
         try:
             from core.safety.audited_output import audit_assistant_text
             reply = audit_assistant_text(
@@ -551,6 +614,16 @@ CONTEXT RULES:
                 signals_present=_public_signals_present,
                 signals_absent=_public_signals_absent,
                 evidence_envelope=_evidence_envelope,
+                outcome=_public_audit_outcome,
+            )
+            # Derived after the LAST transformation. The audit sits between
+            # generation and both send and storage, so a verdict taken at
+            # inference would describe text nobody received.
+            _public_reply_origin = _public_compose_origin(
+                input_origin=_public_reply_origin,
+                stage_origin=str(
+                    _public_audit_outcome.get("text_origin") or _PUB_ORIGIN_UNKNOWN
+                ),
             )
         except Exception as _audit_e:
             logger.warning(
@@ -561,8 +634,14 @@ CONTEXT RULES:
         await _public_reply_text(update, reply)
 
         # Store conversation
+        # The guest wrote their own message; no authorship claim is made
+        # about it here, and stamping the reply's origin onto it would
+        # manufacture a second claim from one fact.
         self.store.add_conversation_memory(user.id, 'user', message, flagged=detection['score'] >= 50)
-        self.store.add_conversation_memory(user.id, 'assistant', reply)
+        self.store.add_conversation_memory(
+            user.id, 'assistant', reply,
+            delivered_text_origin=_public_reply_origin,
+        )
         self.store.update_profile(user.id, {
             'message_count': int(profile.get('message_count', 0)) + 1,
         })

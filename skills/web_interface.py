@@ -7280,9 +7280,18 @@ def chat():
                     _audit_e,
                 )
             try:
+                from core.cognition.delivered_origin import (
+                    ORIGIN_SUBSTRATE_CANNED_REPLY as _ORIGIN_CANNED,
+                )
+
                 store = UserProfileStore()
                 store.add_conversation_memory(user_key, "user", message)
-                store.add_conversation_memory(user_key, "assistant", identity_reply)
+                # Pre-written identity text the substrate selects and the
+                # audit then reviews. Maez did not compose it.
+                store.add_conversation_memory(
+                    user_key, "assistant", identity_reply,
+                    delivered_text_origin=_ORIGIN_CANNED,
+                )
             except Exception as e:
                 logger.debug("identity short-circuit write skipped: %s", e)
             logger.info("Web chat identity short-circuit for %s: %r", display, message[:80])
@@ -7751,7 +7760,13 @@ def chat():
         elif user_key:
             store = UserProfileStore()
             store.add_conversation_memory(user_key, "user", message)
-            store.add_conversation_memory(user_key, "assistant", reply)
+            # `_web_reply_origin` was computed after the final
+            # transformation a dozen lines above and thrown away here
+            # because the signature could not take it. It can now.
+            store.add_conversation_memory(
+                user_key, "assistant", reply,
+                delivered_text_origin=_web_reply_origin,
+            )
     except Exception as e:
         logger.debug("Web conversation write skipped: %s", e)
 

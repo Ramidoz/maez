@@ -436,3 +436,149 @@ class HeuristicsNeverReachTheModelFrame(unittest.TestCase):
         self.assertNotEqual(
             classify_delivered_text(self._fallback()), ORIGIN_MODEL_OUTPUT
         )
+
+
+class GuestPublicOriginChannel(unittest.TestCase):
+    """producer -> store -> semantic retrieval -> the existing renderer.
+
+    Preregistered 2026-09-05 before any of it existed; these are the
+    checks as written then, not tuned to what the code turned out to do.
+    """
+
+    def _store(self):
+        """A UserProfileStore whose chroma collections are in-memory fakes.
+
+        The real store constructs a PersistentClient against the live
+        public_users database. Building one here would write guest rows
+        into it — an instrument that alters the thing it measures.
+        """
+        from unittest import mock
+        import skills.telegram_public as tp
+
+        rows = []
+
+        class _Coll:
+            def add(self, ids, documents, metadatas):
+                rows.append((documents[0], dict(metadatas)))
+
+            def get(self, **kw):
+                return {"documents": [d for d, _ in rows],
+                        "metadatas": [m for _, m in rows]}
+
+            def count(self):
+                return len(rows)
+
+            def query(self, **kw):
+                return {"documents": [[d for d, _ in rows]],
+                        "metadatas": [[m for _, m in rows]]}
+
+        store = tp.UserProfileStore.__new__(tp.UserProfileStore)
+        store.conversations = _Coll()
+        return store, rows
+
+    # ---- producer -> store ----------------------------------------------
+
+    def test_the_field_is_always_present(self):
+        store, rows = self._store()
+        store.add_conversation_memory(7, "assistant", "hello")
+        self.assertIn("delivered_text_origin", rows[0][1])
+
+    def test_absent_caller_value_is_unknown_never_model_output(self):
+        store, rows = self._store()
+        store.add_conversation_memory(7, "assistant", "hello")
+        self.assertEqual(rows[0][1]["delivered_text_origin"], ORIGIN_UNKNOWN)
+
+    def test_a_declared_origin_is_stored_verbatim(self):
+        store, rows = self._store()
+        store.add_conversation_memory(
+            7, "assistant", "hi", delivered_text_origin=ORIGIN_MODEL_OUTPUT
+        )
+        self.assertEqual(rows[0][1]["delivered_text_origin"], ORIGIN_MODEL_OUTPUT)
+
+    def test_a_guest_turn_records_no_authorship_claim(self):
+        store, rows = self._store()
+        store.add_conversation_memory(7, "user", "their own words")
+        self.assertEqual(rows[0][1]["delivered_text_origin"], ORIGIN_UNKNOWN)
+
+    # ---- store -> semantic retrieval -------------------------------------
+
+    def test_recent_conversation_carries_origin_out(self):
+        store, _ = self._store()
+        store.add_conversation_memory(
+            7, "assistant", "hi",
+            delivered_text_origin=ORIGIN_SUBSTRATE_ERROR_FALLBACK,
+        )
+        turn = store.get_recent_conversation(7)[0]
+        self.assertEqual(turn["origin"], ORIGIN_SUBSTRATE_ERROR_FALLBACK)
+
+    def test_a_historical_row_with_no_field_reads_as_unknown(self):
+        store, rows = self._store()
+        rows.append(("an old public reply", {"role": "assistant",
+                                             "timestamp": "2026-01-01"}))
+        self.assertEqual(store.get_recent_conversation(7)[0]["origin"],
+                         ORIGIN_UNKNOWN)
+
+    def test_relevant_memories_still_carry_metadata(self):
+        store, _ = self._store()
+        store.add_conversation_memory(
+            7, "assistant", "hi", delivered_text_origin=ORIGIN_MODEL_REWRITTEN
+        )
+        got = store.get_relevant_memories(7, "hi")
+        self.assertEqual(stored_origin(got[0]["metadata"]), ORIGIN_MODEL_REWRITTEN)
+
+    # ---- retrieval -> the existing rendering contract ---------------------
+
+    def test_the_render_seam_states_authorship(self):
+        from memory.memory_manager import render_memory_records
+
+        store, _ = self._store()
+        store.add_conversation_memory(
+            7, "assistant", "a public reply",
+            delivered_text_origin=ORIGIN_MODEL_REWRITTEN,
+        )
+        got = store.get_relevant_memories(7, "x")
+        out = render_memory_records([m["content"] for m in got],
+                                    [m["metadata"] for m in got])
+        self.assertIn(f"authorship={ORIGIN_MODEL_REWRITTEN}", out)
+        self.assertIn("a public reply", out)
+
+    def test_history_turns_route_through_the_one_contract(self):
+        # No parallel vocabulary: the guest path renders with the same
+        # function the owner path uses.
+        src = open("skills/telegram_public.py").read()
+        self.assertIn("render_history_reply", src)
+        idx = src.index("prepared = _compress")
+        self.assertIn("render_history_reply", src[:idx])
+
+    def test_no_second_renderer_was_introduced(self):
+        import core.cognition.delivered_origin as mod
+
+        renderers = [n for n in dir(mod) if n.startswith("render_")]
+        self.assertEqual(renderers, ["render_history_reply"])
+
+    # ---- producer branches ----------------------------------------------
+
+    def test_every_public_generation_branch_types_itself(self):
+        import ast
+
+        tree = ast.parse(open("skills/telegram_public.py").read())
+        assigned = {
+            ast.unparse(n.value) for n in ast.walk(tree)
+            if isinstance(n, ast.Assign)
+            and any(getattr(t, "id", "") == "_public_reply_origin" for t in n.targets)
+        }
+        for expected in ("_PUB_ORIGIN_MODEL_OUTPUT", "_PUB_ORIGIN_SUBSTRATE_FALLBACK",
+                         "_PUB_ORIGIN_CANNED_REPLY", "_PUB_ORIGIN_UNKNOWN"):
+            self.assertIn(expected, assigned)
+
+    def test_origin_is_derived_after_the_audit(self):
+        src = open("skills/telegram_public.py").read()
+        audit_at = src.index("reply = audit_assistant_text(")
+        store_at = src.index("delivered_text_origin=_public_reply_origin")
+        self.assertIn("_public_compose_origin(", src[audit_at:store_at])
+
+    def test_the_web_guest_branch_stops_discarding_what_it_knows(self):
+        src = open("skills/web_interface.py").read()
+        idx = src.index('store.add_conversation_memory(\n                user_key, "assistant", reply,')
+        self.assertIn("delivered_text_origin=_web_reply_origin",
+                      src[idx: idx + 300])
