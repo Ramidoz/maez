@@ -414,7 +414,19 @@ def record_pass(
         ep = current_episode()
         prior = _EPISODE_PASSES.get()
         components = _components_from_messages(messages)
-        declared = _verify_declared(messages)
+        # G5 M6, 2026-09-05. Verification binds to the SANITIZED frame — the
+        # bytes actually transmitted — not to the pre-transform message object.
+        # Bound to `messages`, a token removed inside a declared artifact still
+        # reported "verified", and a token removed before it left the recorded
+        # coordinates pointing at the wrong transmitted position.
+        #
+        # SCOPE, recorded because the stronger reading is tempting: this
+        # establishes that the declared text is present in the frame that went
+        # on the wire. It does NOT establish model token identity — what the
+        # tokenizer produced, or that two frames tokenize alike. Token-level
+        # equivalence is a separate and stronger witness, required where the
+        # claim depends on it.
+        declared = _verify_declared(sanitized_messages)
         gw_hash = sha256_hex(canonical_json(messages))
         san_hash = sha256_hex(canonical_json(sanitized_messages))
         raw_hash = sha256_hex(raw_output)

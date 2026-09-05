@@ -68,11 +68,18 @@ class DetectsMissingInvariants(unittest.TestCase):
             f"missing keys: {[k for k,_ in r.missing]}",
         )
 
-    def test_missing_trust_covenant_caught(self):
+    def test_trust_covenant_header_is_no_longer_compelled(self):
+        """2026-09-05, owner ruling G1.
+
+        Asserted the opposite: that a soul without a TRUST COVENANT header
+        FAILS. The covenant no longer lives in the soul — it is a dated
+        owner-authored record at config/covenant_record.md, preserved
+        byte-exact in both eras. The invariant was REMOVED rather than
+        weakened into a different relationship requirement, which would have
+        kept the defect with a new shape.
+        """
         soul = _baseline_soul().replace("TRUST COVENANT", "TRUST STATEMENT")
-        r = check(soul)
-        self.assertFalse(r.ok)
-        self.assertIn("trust_covenant_header", {k for k, _ in r.missing})
+        self.assertTrue(check(soul).ok, check(soul).summary())
 
     def test_partnership_language_is_no_longer_compelled(self):
         """2026-09-05, owner ruling R4.
@@ -176,12 +183,12 @@ class InvariantResultShape(unittest.TestCase):
         # because they compelled authored character rather than guarding
         # integrity. The floor tracks that deliberate removal; it still guards
         # against the bank shrinking by accident.
-        self.assertGreaterEqual(len(required), 7)
+        self.assertGreaterEqual(len(required), 5)
         for gone in ("mutual_trust", "partnership_language",
-                     "proactive_not_reactive"):
+                     "proactive_not_reactive", "trust_covenant_header",
+                     "covenant_unoverridable"):
             self.assertNotIn(gone, required)
         self.assertIn("maez_named", required)
-        self.assertIn("trust_covenant_header", required)
         self.assertIn("kill_llama_protection", required)
 
         anti = _diag_anti_keys()

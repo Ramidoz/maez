@@ -77,9 +77,16 @@ def enabled_by_env() -> bool:
     return os.environ.get(PRE_PLANNER_FLAG, "").strip() in {"1", "true", "TRUE", "yes"}
 
 
+# G4, 2026-09-05. Coverage is THREE-STATE plus an explicit failure state.
+# `complete` may only be written when the reader actually knew the population.
+# Nothing may derive `complete` from the absence of a known failure, and no
+# consumer that propagates a coverage claim may promote `unknown` upward.
+COVERAGE_STATES = ("complete", "incomplete", "unknown", "failed")
+
+
 def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
                         candidates, enabled: bool, sink_path, recognizer: str = "R-lex",
-                        top_k: int = 5, revised_ids=None):
+                        top_k: int = 5, revised_ids=None, population_known=None):
     """Shadow recognition at the pre-planner seam. Returns a receipt or None.
 
     ``sink_path`` is a REQUIRED dependency, not a convenience default. A
@@ -133,7 +140,15 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
              "has_revision_ancestry": c.artifact_id in revised}
             for i, (s, c) in enumerate(scored[:top_k])
         ]
-        receipt["coverage"] = "complete"
+        # The reader's own answer, propagated rather than assumed. `True` means
+        # it read the whole store; `False` means a malformed tail or partial
+        # read; `None` means it could not tell. The caller used to discard this
+        # and the receipt said "complete" in all three cases.
+        receipt["coverage"] = (
+            "complete" if population_known is True
+            else "incomplete" if population_known is False
+            else "unknown"
+        )
     except Exception:
         logger.debug("pre-planner recognition skipped", exc_info=True)
         receipt["coverage"] = "failed"

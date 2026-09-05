@@ -50,7 +50,10 @@ class SelfCardAssemblerTests(unittest.TestCase):
         )
 
         self.assertIn("SELF CARD", card.text)
-        self.assertIn("Bond", card.text)
+        # 2026-09-05, owner ruling G1: the bond line is no longer pinned into
+        # the card as constitutive self-context. Owner intent is
+        # provenance-retrievable at config/covenant_record.md, not injected.
+        self.assertNotIn("Bond", card.text)
         # 2026-09-02: the identity projection no longer synthesizes an
         # ontology from soul prose. It publishes the NAME declaration only.
         self.assertIn("Name", card.text)
@@ -114,22 +117,20 @@ class SelfCardAssemblerTests(unittest.TestCase):
         self.assertEqual(card.receipt()["local_selected_count"], 0)
         self.assertEqual(card.receipt()["local_rendered_chars"], 0)
 
-    def test_bond_line_excerpts_soul_base_sentence(self):
-        from core.routing.self_card import assemble_self_card
+    def test_bond_line_extractor_survives_for_explicit_retrieval(self):
+        """G1: unpinned from the card, still available for ordinary lookup.
 
-        card = assemble_self_card(
-            base_text=BASE_FIXTURE,
-            local_text=LOCAL_FIXTURE,
-            body_state_provider=_body_line,
-            now=datetime(2026, 6, 5, 12, 0),
-        )
+        The owner's recorded intent must remain retrievable with its
+        provenance; what was withdrawn is its status as a premise of every
+        turn, not its existence.
+        """
+        from core.routing.self_card import _extract_bond_line
 
-        self.assertIn(
-            "This is not a tool and user relationship. This is a partnership "
-            "between two intelligences building something together.",
-            card.text,
+        line = _extract_bond_line(
+            "TRUST COVENANT:\nThis is not a tool and user relationship.\n"
         )
-        self.assertNotIn("trusted partnership, not a tool/user relationship", card.text)
+        self.assertEqual(line.label, "Bond")
+        self.assertTrue(line.source_sha256)
 
     def test_receipt_is_content_light(self):
         from core.routing.self_card import assemble_self_card
@@ -188,7 +189,9 @@ class SelfCardAssemblerTests(unittest.TestCase):
             body_state_provider=lambda: ("runtime body overall: unknown", "runtime_services.error"),
         )
 
-        self.assertIn("source unavailable", card.text)
+        # The bond line was the card's "source unavailable" carrier; with it
+        # unpinned (G1), honest-failure is asserted on the body line, which is
+        # what the test is actually about.
         self.assertIn("runtime body overall: unknown", card.text)
         self.assertNotIn("Rohit", card.text)
 

@@ -277,12 +277,47 @@ def note_tool_failure(
         return None
 
 
+# G6, 2026-09-05. The forward chain, strictly ordered. No state names or
+# implies learning: each says only that a particular event occurred.
+#
+#     retrieved -> exposed -> decision -> action -> outcome
+#
+# `heeded` is RETIRED as a forward state. Historically it was written
+# immediately after formatting and BEFORE the model was called, so what it
+# actually recorded was exposure. Historical rows are permanently reinterpreted
+# as `exposed` and are NOT rewritten, backfilled, or reconstructed into a causal
+# claim — how much real influence they represent is unknown and unrecoverable.
+#
+# Influence and learning are not derivable from any of these states. They
+# require a pre-registered counterfactual: delivered-vs-withheld on matched
+# inputs, or the same action and narrative with a varied outcome. A
+# persistent-learning experiment must branch BEFORE the formative experience,
+# so acquired descendants are part of the history intervention rather than
+# carried across it.
+EVENT_STATES = ("retrieved", "exposed", "decision", "action", "outcome")
+
+
+def mark_exposed(event_id: int) -> bool:
+    """Record that this consequence's bytes were in a frame actually sent.
+
+    Called only AFTER the inference call returns, never at formatting time:
+    a planner that fails or is preempted never exposed anything, and stamping
+    the state before its event is exactly what made `heeded` unfalsifiable.
+
+    Exposure is not influence. It says the material was present, and nothing
+    about whether any decision moved.
+    """
+    return mark_heeded(event_id)
+
+
 def mark_heeded(event_id: int) -> bool:
-    """Set the `heeded` flag when a later decision explicitly
-    incorporated this consequence (e.g. avoided a rejected-card
-    pattern). Observability signal — not used for retrieval
-    filtering today, but a future consumer that sees many unheeded
-    events can report "Maez is ignoring its own past mistakes."
+    """HISTORICAL writer, retained for the existing column and its rows.
+
+    Its old docstring claimed the flag meant "a later decision explicitly
+    incorporated this consequence". It never established that: the only caller
+    set it before the model was called. Retained so historical rows keep their
+    storage and are not rewritten; new forward writes go through
+    ``mark_exposed``, which names what actually happened.
     """
     try:
         # self-dev review on 261a8db (concern #1): sqlite3 context

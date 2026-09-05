@@ -2752,6 +2752,7 @@ def run_brain_loop(
         # failure on retry): this block widens to anything similar
         # within the 7-day window.
         _consequences_block = ""
+        _consequence_exposed_ids: list = []
         try:
             from core import consequence_memory as _cm
             # Use the user's current message as the retrieval query.
@@ -2765,10 +2766,18 @@ def run_brain_loop(
             if _similar:
                 _block = _cm.format_for_prompt(_similar, max_events=3)
                 if _block:
-                    # Mark heeded — we're about to surface these to
-                    # the planner, which is the whole point.
-                    for _e in _similar:
-                        _cm.mark_heeded(_e.id)
+                    # G6, 2026-09-05. This used to call mark_heeded() HERE —
+                    # after formatting and before the model was called. A
+                    # planner that failed, was preempted, or repeated the very
+                    # action the consequence warned against still left the flag
+                    # set, so the field could not be falsified.
+                    #
+                    #     No state may be set before the event it names.
+                    #
+                    # The ids are only carried now; exposure is recorded after
+                    # the planner call returns, because that is when these
+                    # bytes were actually on the wire.
+                    _consequence_exposed_ids = [_e.id for _e in _similar]
                     _consequences_block = "\n" + _block + "\n"
         except Exception as _cm_exc:
             logger.debug("consequence_memory lookup failed: %s", _cm_exc)
@@ -2959,6 +2968,19 @@ def run_brain_loop(
                     options={"temperature": 0.15, "num_predict": 512},
                 )
             text = (resp.message.content or "").strip()
+            # G6: the frame carrying these consequences has now actually been
+            # sent and returned. Exposure is recorded here and nowhere earlier.
+            # A preempted or failed call falls through to the handlers below
+            # and records nothing, which is the planner-failure control.
+            if _consequence_exposed_ids:
+                try:
+                    from core.learning import consequence_memory as _cm_exp
+
+                    for _cid in _consequence_exposed_ids:
+                        _cm_exp.mark_exposed(_cid)
+                except Exception:
+                    logger.debug("consequence exposure not recorded", exc_info=True)
+                _consequence_exposed_ids = []
         except BrainPreempted:
             raise
         except Exception as e:

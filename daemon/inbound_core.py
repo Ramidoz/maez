@@ -1146,6 +1146,11 @@ async def run_inbound_turn(
                                 )
                                 for _r in (_c1b_rows or [])
                             ],
+                            # G4 M1: the reader's coverage answer, no longer
+                            # discarded at this seam. It was bound here and
+                            # never passed, so an incomplete population was
+                            # reported as complete.
+                            population_known=_c1b_known,
                             enabled=True,
                             # Whatever the running daemon injected at
                             # startup, and None in every other process. The

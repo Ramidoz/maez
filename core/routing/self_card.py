@@ -432,7 +432,17 @@ def assemble_self_card(
     time_line_applied: bool = False,
 ) -> SelfCard:
     provider = body_state_provider or _default_body_state_provider
-    lines: list[SelfCardLine] = [_extract_bond_line(base_text)]
+    # 2026-09-05, owner ruling G1. The bond line was the FIRST line of every
+    # self card — the covenant pinned as constitutive self-context on the
+    # owner-facing surface (77 synthesis passes). It is no longer injected by
+    # default. `_extract_bond_line` is retained below for explicit, ordinary
+    # retrieval of the owner's recorded intent, which is provenance-preserved
+    # at config/covenant_record.md rather than deleted.
+    #
+    # Note: after 6811788 this line had already degraded to "source
+    # unavailable", because the amended covenant no longer matched the
+    # extractor's pattern. It was pinning a placeholder.
+    lines: list[SelfCardLine] = []
     # Omitted rather than invented when the soul declares no name.
     _identity = _extract_identity_line(base_text)
     if _identity is not None:

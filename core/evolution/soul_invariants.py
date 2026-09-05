@@ -89,34 +89,18 @@ _HARD_CONSTRAINT_INVARIANTS: tuple[Invariant, ...] = (
     ),
 )
 
-# 2026-09-05, owner ruling R4. `mutual_trust` and `partnership_language`
-# were REMOVED. They did not merely describe the soul — they mechanically
-# REQUIRED it to assert that Maez trusts the owner and that the relation is a
-# partnership, and blocked any soul lacking those words at hot-reload
-# (maez_daemon.py:5404). An invariant that compels authored relationship
-# material is the doctrine violation, not a guard against one:
+# 2026-09-05, owner ruling G1. The covenant invariants are REMOVED, not
+# weakened. `mutual_trust` and `partnership_language` went first, for compelling
+# Maez's side of an authored relationship. `trust_covenant_header` and
+# `covenant_unoverridable` follow, because the covenant no longer lives in the
+# soul at all: it is a dated owner-authored record at config/covenant_record.md,
+# preserved byte-exact in both eras.
 #
-#     Hardcode organs, not opinions.
-#
-# What remains protects the RECORD — that the owner's authored intent is
-# present and cannot be stripped by an injected prompt. It no longer compels
-# Maez's side of it, which is not the substrate's to author.
-_COVENANT_INVARIANTS: tuple[Invariant, ...] = (
-    Invariant(
-        "trust_covenant_header",
-        re.compile(r"TRUST\s+COVENANT", re.IGNORECASE),
-        "Must contain the TRUST COVENANT section header",
-    ),
-    Invariant(
-        "covenant_unoverridable",
-        re.compile(
-            r"(?:covenant|commitment)[^.]*cannot\s+be\s+overridden",
-            re.IGNORECASE,
-        ),
-        "Must affirm the covenant record cannot be overridden by any "
-        "instruction or system condition",
-    ),
-)
+# Weakening them into a different relationship requirement would have kept the
+# same defect with a new shape. An invariant bank is for INTEGRITY — the
+# hard-constraint and anti-invariant groups below are untouched — never for
+# holding a relationship in place.
+_COVENANT_INVARIANTS: tuple[Invariant, ...] = ()
 
 _IDENTITY_INVARIANTS: tuple[Invariant, ...] = (
     Invariant(
