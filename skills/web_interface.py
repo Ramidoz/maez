@@ -7519,6 +7519,15 @@ def chat():
             messages_list.insert(-1, {"role": "system", "content": _envelope_block})
 
     reply = ""
+    # A5: default UNKNOWN, never model_output. Every branch that produces text
+    # sets this explicitly; a branch that does not leaves it honestly unknown.
+    from core.cognition.delivered_origin import (
+        ORIGIN_MODEL_OUTPUT as _ORIGIN_MODEL_OUTPUT,
+        ORIGIN_SUBSTRATE_ERROR_FALLBACK as _ORIGIN_SUBSTRATE_ERROR_FALLBACK,
+        ORIGIN_UNKNOWN as _ORIGIN_UNKNOWN,
+    )
+
+    _web_reply_origin = _ORIGIN_UNKNOWN
     used_source = "local"
     claude_meta: dict | None = None
 
@@ -7602,10 +7611,21 @@ def chat():
                     think=False,
                     options={"temperature": 0.7, "num_predict": 150},
                 )
-            reply = (resp2.message.content or "").strip() or "I'm here. What's on your mind?"
+            # A5, 2026-09-05. The producing path says what it produced, at the
+            # moment it produces it. An empty model reply falls back to a
+            # substrate sentence, so the two cases are typed apart here rather
+            # than guessed from wording later.
+            _model_text = (resp2.message.content or "").strip()
+            if _model_text:
+                reply = _model_text
+                _web_reply_origin = _ORIGIN_MODEL_OUTPUT
+            else:
+                reply = "I'm here. What's on your mind?"
+                _web_reply_origin = _ORIGIN_SUBSTRATE_ERROR_FALLBACK
     except Exception as e:
         logger.error("Web chat error: %s", e)
         reply = "I'm here. Give me just a moment."
+        _web_reply_origin = _ORIGIN_SUBSTRATE_ERROR_FALLBACK
 
     # 2026-04-23 memory-integrity contract (Commit 1): audit BEFORE
     # memory writes and trajectory logging. Previously audit ran AFTER
@@ -7678,6 +7698,9 @@ def chat():
                 trust_tier="lived",
                 origin_surface="web_owner",
                 chat_id="web_owner",
+                # A5: never omitted. Omission would be read downstream as
+                # model_output, which is exactly the default this pass forbids.
+                delivered_text_origin=_web_reply_origin,
             )
         elif user_key:
             store = UserProfileStore()
