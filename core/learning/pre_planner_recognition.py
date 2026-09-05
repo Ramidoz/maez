@@ -81,7 +81,16 @@ def enabled_by_env() -> bool:
 # `complete` may only be written when the reader actually knew the population.
 # Nothing may derive `complete` from the absence of a known failure, and no
 # consumer that propagates a coverage claim may promote `unknown` upward.
-COVERAGE_STATES = ("complete", "incomplete", "unknown", "failed")
+# G4 M2 as preregistered: population coverage is EXACTLY three states. It is an
+# epistemic claim about how much of the population the reader knew.
+COVERAGE_STATES = ("complete", "incomplete", "unknown")
+
+# Operational status is an ORTHOGONAL dimension: whether this recognition ran.
+# `failed` used to be a fourth coverage value, which conflated "the operation
+# broke" with "we know the population is X" — and a broken operation knows
+# NOTHING about the population, so its coverage must be `unknown`, never a state
+# of its own that a consumer could read as informative.
+OPERATION_STATES = ("ok", "failed")
 
 
 def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
@@ -144,6 +153,7 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         # it read the whole store; `False` means a malformed tail or partial
         # read; `None` means it could not tell. The caller used to discard this
         # and the receipt said "complete" in all three cases.
+        receipt["operation"] = "ok"
         receipt["coverage"] = (
             "complete" if population_known is True
             else "incomplete" if population_known is False
@@ -151,7 +161,10 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         )
     except Exception:
         logger.debug("pre-planner recognition skipped", exc_info=True)
-        receipt["coverage"] = "failed"
+        # Orthogonal dimensions: the OPERATION failed, and because it failed the
+        # population is UNKNOWN. Coverage never carries the failure itself.
+        receipt["operation"] = "failed"
+        receipt["coverage"] = "unknown"
     _log_write(_write(receipt, sink_path))
     return receipt
 

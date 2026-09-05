@@ -64,6 +64,16 @@ logger = logging.getLogger(__name__)
 
 FLAG = "MAEZ_COGNITIVE_ANCESTRY_ENABLED"
 _LOG_NAME = "inference_passes.jsonl"
+
+# G5 M10, 2026-09-05. Two states, and the second is not a soft version of the
+# first. `wire_frame` means components were addressed against the bytes actually
+# transmitted. `unknown` means the authoritative frame was unavailable and
+# NOTHING was attested — never that verification passed against a substitute.
+DECLARED_COVERAGE_WIRE_FRAME = "wire_frame"
+DECLARED_COVERAGE_UNKNOWN = "unknown"
+DECLARED_COVERAGE_STATES = (DECLARED_COVERAGE_WIRE_FRAME, DECLARED_COVERAGE_UNKNOWN)
+
+
 SCHEMA_VERSION = "inference_pass.v1"
 COVERAGE_GATEWAY_GOVERNED = "gateway_governed"
 
@@ -217,6 +227,9 @@ class InferencePass:
     # visible, never inferred from sampling or prompt length.
     producer_id: str = ""
     declared_components: tuple = ()
+    # G5 M10: whether components could be addressed against the frame actually
+    # transmitted. `unknown` means the authoritative frame was unavailable.
+    declared_coverage: str = DECLARED_COVERAGE_UNKNOWN
     parent_pass_ids: tuple = ()
     parent_evidence: tuple = ()
     # Tool/action descendants by stable id; filled by the producer that
@@ -426,9 +439,18 @@ def record_pass(
         # tokenizer produced, or that two frames tokenize alike. Token-level
         # equivalence is a separate and stronger witness, required where the
         # claim depends on it.
-        declared = _verify_declared(sanitized_messages)
+        # Absence of the authoritative transmitted frame is never evidence that
+        # it equalled the original. With no wire frame there is nothing to
+        # address components against, so none are attested and coverage says so.
+        if sanitized_messages is None:
+            declared = ()
+            declared_coverage = DECLARED_COVERAGE_UNKNOWN
+        else:
+            declared = _verify_declared(sanitized_messages)
+            declared_coverage = DECLARED_COVERAGE_WIRE_FRAME
         gw_hash = sha256_hex(canonical_json(messages))
-        san_hash = sha256_hex(canonical_json(sanitized_messages))
+        san_hash = ("" if sanitized_messages is None
+                    else sha256_hex(canonical_json(sanitized_messages)))
         raw_hash = sha256_hex(raw_output)
         post_hash = sha256_hex(postprocessed_output)
         rec = InferencePass(
@@ -450,6 +472,7 @@ def record_pass(
             input_transformation=str(input_transformation or ""),
             input_components=components,
             declared_components=declared,
+            declared_coverage=declared_coverage,
             body_packet_sha256=str(body_packet_sha256 or ""),
             sampling=dict(sampling or {}),
             started_at_wall=started_at_wall,

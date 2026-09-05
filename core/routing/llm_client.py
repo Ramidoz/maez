@@ -943,7 +943,13 @@ def chat(
                 model_requested=str(getattr(_call, "model_requested", model) or model or ""),
                 model_served=str(getattr(_call, "served_model", "") or ""),
                 messages=messages,
-                sanitized_messages=getattr(_call, "sanitized_messages", messages),
+                # G5 M10, 2026-09-05. The fallback to `messages` is REMOVED.
+                # It inferred original==wire from the ABSENCE of the
+                # transmitted frame, so a missing sanitized copy silently
+                # verified declared components against the pre-transform
+                # object. None now means "authoritative frame unavailable",
+                # and the recorder answers `unknown` instead of guessing.
+                sanitized_messages=getattr(_call, "sanitized_messages", None),
                 wire_input_sha256=str(getattr(_call, "wire_input_sha256", "") or ""),
                 input_transformation=str(getattr(_call, "input_transformation", "") or ""),
                 body_packet_sha256="",

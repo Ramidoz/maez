@@ -282,11 +282,18 @@ def note_tool_failure(
 #
 #     retrieved -> exposed -> decision -> action -> outcome
 #
-# `heeded` is RETIRED as a forward state. Historically it was written
-# immediately after formatting and BEFORE the model was called, so what it
-# actually recorded was exposure. Historical rows are permanently reinterpreted
-# as `exposed` and are NOT rewritten, backfilled, or reconstructed into a causal
-# claim — how much real influence they represent is unknown and unrecoverable.
+# `heeded` is RETIRED as a forward state.
+#
+# LEGACY SEMANTICS, corrected 2026-09-05: historical `heeded` is NOT
+# reinterpreted as `exposed`. It was stamped after formatting and BEFORE the
+# model was called, so it establishes at most
+#
+#     prepared / formatted for planned exposure
+#
+# and neither actual model exposure nor decision influence. Calling it
+# `exposed` would silently upgrade it to the stronger forward meaning below,
+# which no historical row can support. The rows are not rewritten, backfilled,
+# or reconstructed into a causal claim.
 #
 # Influence and learning are not derivable from any of these states. They
 # require a pre-registered counterfactual: delivered-vs-withheld on matched
@@ -298,14 +305,17 @@ EVENT_STATES = ("retrieved", "exposed", "decision", "action", "outcome")
 
 
 def mark_exposed(event_id: int) -> bool:
-    """Record that this consequence's bytes were in a frame actually sent.
+    """The consequence-bearing model request actually crossed the inference
+    boundary.
 
-    Called only AFTER the inference call returns, never at formatting time:
-    a planner that fails or is preempted never exposed anything, and stamping
-    the state before its event is exactly what made `heeded` unfalsifiable.
+    Written only once `chat()` has returned, never at formatting time: a call
+    that raises or is preempted never crossed, and stamping a state before its
+    event is exactly what made `heeded` unfalsifiable.
 
-    Exposure is not influence. It says the material was present, and nothing
-    about whether any decision moved.
+    BOUNDED: this says the request carrying the consequence was submitted and
+    served. CONTENT-SPECIFIC exposure — that these particular bytes were in the
+    transmitted frame — depends on G5 wire evidence and is not established
+    here. Exposure is not influence in either case.
     """
     return mark_heeded(event_id)
 

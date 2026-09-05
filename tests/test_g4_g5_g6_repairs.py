@@ -65,8 +65,12 @@ def test_m1_the_caller_propagates_the_flag_instead_of_discarding_it():
 def test_m5_no_consumer_promotes_unknown_to_complete():
     """M5 as clarified: any consumer propagating a coverage claim keeps the
     three states; none may derive `complete` from absence of a known failure."""
-    from core.learning.pre_planner_recognition import COVERAGE_STATES
-    assert COVERAGE_STATES == ("complete", "incomplete", "unknown", "failed")
+    from core.learning.pre_planner_recognition import (
+        COVERAGE_STATES, OPERATION_STATES)
+    # M2 as preregistered: coverage is EXACTLY three states.
+    assert COVERAGE_STATES == ("complete", "incomplete", "unknown")
+    # Operational status is orthogonal, not a fourth coverage value.
+    assert OPERATION_STATES == ("ok", "failed")
 
 
 # ============================================================ G5: wire frame
@@ -207,3 +211,69 @@ def test_exposure_is_not_conditioned_on_planner_success():
     i = src.index("mark_exposed")
     window = src[max(0, i - 900):i]
     assert "INFERENCE BOUNDARY" in window
+
+
+def test_operational_failure_yields_unknown_coverage_not_a_coverage_state():
+    """G4 schema clarification: a broken operation knows nothing about the
+    population, so its coverage is `unknown` and the failure lives on its own
+    dimension."""
+    from core.learning import pre_planner_recognition as ppr
+    r = ppr.nominate_at_percept(
+        percept_text="x", percept_trace_id="t", cutoff="2026-01-01",
+        candidates=object(),          # not iterable -> raises inside the try
+        enabled=True, sink_path=None, population_known=True)
+    assert r["operation"] == "failed"
+    assert r["coverage"] == "unknown"
+    assert r["coverage"] in ppr.COVERAGE_STATES
+
+
+# ------------------------------------------------------------- G5 M10
+
+def test_m10_no_fallback_from_missing_wire_frame_to_the_original():
+    src = (REPO / "core" / "routing" / "llm_client.py").read_text()
+    assert 'getattr(_call, "sanitized_messages", messages)' not in src, \
+        "absence of the transmitted frame still infers original==wire"
+    assert 'getattr(_call, "sanitized_messages", None)' in src
+
+
+def test_m10_unavailable_frame_yields_unknown_coverage_and_no_attestation():
+    from core.cognition import cognitive_ancestry as anc
+    assert anc.DECLARED_COVERAGE_STATES == ("wire_frame", "unknown")
+    src = pathlib.Path(anc.__file__).read_text()
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "record_pass")
+    body = ast.unparse(fn)
+    assert "if sanitized_messages is None" in body
+    assert "declared_coverage=declared_coverage" in body
+
+
+def test_m10_default_coverage_is_unknown_not_verified():
+    from core.cognition.cognitive_ancestry import InferencePass, DECLARED_COVERAGE_UNKNOWN
+    import dataclasses
+    f = {f.name: f for f in dataclasses.fields(InferencePass)}
+    assert f["declared_coverage"].default == DECLARED_COVERAGE_UNKNOWN
+
+
+def test_legacy_heeded_is_not_reinterpreted_as_exposed():
+    """G6 correction: legacy heeded establishes at most PREPARED, not exposed."""
+    src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
+    assert "prepared / formatted for planned exposure" in src
+    assert "reinterpreted\n# as `exposed`" not in src
+    assert "NOT\n# reinterpreted as `exposed`" in src
+
+
+def test_forward_exposed_is_bounded_to_the_inference_boundary():
+    src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
+    i = src.index("def mark_exposed")
+    # whitespace-normalised: the docstring is line-wrapped, and a raw substring
+    # check failed on the wrap rather than on the content.
+    doc = " ".join(src[i:i + 900].split())
+    assert "crossed the inference boundary" in doc
+    assert "depends on G5 wire evidence" in doc
+
+
+def test_later_states_remain_unimplemented_pending_their_witness():
+    src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
+    for later in ("mark_decision", "mark_action", "mark_outcome"):
+        assert f"def {later}" not in src
