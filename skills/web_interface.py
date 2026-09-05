@@ -1295,6 +1295,17 @@ def api_cockpit_v3_life():
     return jsonify(_life.build_life(hours=hours))
 
 
+@app.route("/api/v3/cockpit/bodies")
+def api_cockpit_v3_bodies():
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return _cockpit_v3_off()
+    if not _owner_private_auth_ok():
+        return _owner_private_auth_required_response()
+    from core.cockpit import bodies as _bodies
+
+    return jsonify(_bodies.build_bodies())
+
+
 @app.route("/api/v3/cockpit/turns")
 def api_cockpit_v3_turns():
     if not strict_env_flag("MAEZ_COCKPIT_V3"):

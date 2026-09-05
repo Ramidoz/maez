@@ -337,7 +337,8 @@ ${fmtJson(d && { status: d.status, running: d.running, cycle_count: d.cycle_coun
 }
 
 // ─── right rail: attention + bodies ──────────────────────────
-function AttentionRail({ daemon, v2state, services, rail, approvals, openRoom }) {
+function AttentionRail({ daemon, v2state, services, rail, approvals, bodies, openRoom }) {
+  const bodyList = (bodies && bodies.data && Array.isArray(bodies.data.bodies)) ? bodies.data.bodies : null;
   const d = daemon.data;
   const items = [];
   if (approvals.status === 'ok' && approvals.data) {
@@ -364,10 +365,11 @@ function AttentionRail({ daemon, v2state, services, rail, approvals, openRoom })
       </Card>
       <Card>
         <H2 right={<button className="v3-btn" onClick={() => openRoom('bodies')} style={{ background: 'transparent', border: 'none', color: A.blue, fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>open →</button>}>Bodies</H2>
-        <Fact s={rs ? 'witnessed' : 'unknown'} title={rs ? `Linux host · ${responding} services responding · ${notConfigured} not configured` : 'Linux host: services read model unavailable'} src="runtime_services" />
-        <Fact s="unknown" title="Jetson · staged" sub="no durable intake receipt; in-memory store only" />
-        <Fact s="unknown" title="Presto · unknown" sub="plain-LAN relay; relay process not observed by any instrument" />
-        <Fact title="Reachy Mini · MicroDuck · not admitted" sub="no adapter exists; Body v1 contract pending" />
+        {!bodyList && <Fact s={rs ? 'witnessed' : 'unknown'} title={rs ? `Linux host · ${responding} services responding · ${notConfigured} not configured` : 'Linux host: services read model unavailable'} src="runtime_services" />}
+        {!bodyList && <Fact s="unknown" title="Bodies read model: not loaded" sub="/api/v3/cockpit/bodies" />}
+        {bodyList && bodyList.map((b) => (
+          <Fact key={b.identity.body_id} s={connMark(b.connection.state)} title={`${b.identity.body_id} · ${b.connection.state}`} sub={`attestation ${b.provenance.attestation}${b.proprioception && b.proprioception.services && b.proprioception.services.length ? ` · ${b.proprioception.services.filter((s) => s.state === 'service_responsive').length} services responding` : ''}`} src={b.identity.adapter_kind} />
+        ))}
       </Card>
       <Card>
         <H2>Marks</H2>
@@ -519,42 +521,58 @@ function ConversationRoom({ traceId, setTraceId }) {
   );
 }
 
-// ─── Bodies (host facts; other bodies until the Body v1 read model lands) ───
-function BodiesRoom({ services, v2state }) {
-  const rs = services.data && services.data.runtime_services;
-  const svc = rs ? Object.entries(rs.services || {}) : [];
-  const inProc = v2state.data && v2state.data.flags && v2state.data.flags.in_process;
-  const screen = inProc && inProc.compared && inProc.compared.find((r) => r.name === 'MAEZ_SCREEN_PERCEPTION');
+// ─── Bodies (Body v1 read model: every adapter's manifest, validated) ───
+const CONN_COLOR = { connected: A.green, simulator: A.cyan, staged: A.textDim, disconnected: A.orange, rejected: A.red, not_admitted: A.textFaint, unknown: A.textDim };
+const connMark = (state) => state === 'connected' ? 'witnessed' : state === 'simulator' ? 'derived' : 'unknown';
+const attestMark = (a) => a === 'host_verified' ? 'witnessed' : a === 'simulated' || a === 'code_read' ? 'derived' : 'unknown';
+
+function BodyCard({ b }) {
+  const conn = b.connection || {}, prov = b.provenance || {}, prop = b.proprioception || {};
+  const facts = prop.facts || {};
+  return (
+    <Card>
+      <H2 right={<Chip color={CONN_COLOR[conn.state] || A.textDim}><Mark s={connMark(conn.state)} size={9} /> {conn.state}</Chip>}>
+        {b.identity.body_id} <span style={{ fontFamily: A.mono, fontSize: 10, color: A.textFaint, fontWeight: 500 }}>{b.identity.adapter_kind}</span>
+      </H2>
+      {b.adapter_error && <Fact s="unknown" title={`adapter error: ${b.adapter_error}`} />}
+      {b.validation_errors && b.validation_errors.length > 0 && <Fact s="unknown" title={`${b.validation_errors.length} contract violations`} sub={b.validation_errors.join(' · ')} />}
+      <Fact s={attestMark(prov.attestation)} title={`attestation: ${prov.attestation}`} sub={`how these claims were established · sources: ${(prov.sources || []).join(', ') || 'none'}`} src="provenance" />
+      <Fact s={connMark(conn.state)} title={`transport ${conn.transport} · auth ${conn.auth}`} sub={conn.last_seen_at ? `last seen ${conn.last_seen_age_s} s ago` : 'last seen: not recorded'} src="connection" />
+      <Fact s={prop.observed_at ? 'witnessed' : 'unknown'} title={prop.observed_at ? `proprioception at ${hhmm(prop.observed_at)} UTC: ${Object.entries(facts).filter(([k, v]) => typeof v === 'number').map(([k, v]) => `${k} ${v}`).join(' · ') || 'no numeric facts'}` : 'proprioception: not recorded'} src="proprioception" />
+      {(prop.services || []).map((s) => <Fact key={s.name} title={`${s.name}: ${s.state}`} sub={`${s.unit_active_state ? `unit ${s.unit_active_state} · ` : ''}port reachable ${String(s.port_reachable)}${s.server_reported_alias ? ` · server-reported ${s.server_reported_alias}` : ''}`} src={s.service_handle} />)}
+      {(b.capabilities || []).map((c) => (
+        <Fact key={c.capability_id} s={c.wired_locally ? 'witnessed' : 'unknown'} title={`${c.capability_id} · ${c.class} · ${c.effect_class} · wired locally: ${c.wired_locally ? 'yes' : 'no'} · live path: ${c.live_path ? 'yes' : 'no'}`}
+          sub={`remote reachability: ${c.remote_reachable.state}${c.remote_reachable.witnessed_at ? ` at ${c.remote_reachable.witnessed_at}` : ''} · lane ${c.authority.lane}${c.authority.s7_required ? ' · S7' : ''}${c.authority.approval_card ? ' · card' : ''} · probe: ${c.probe}`} src="capability" />
+      ))}
+      {(b.sensors || []).map((s) => <Fact key={s.sensor_id} s={s.state === 'available' ? 'witnessed' : s.state === 'simulated' ? 'derived' : 'unknown'} title={`sensor ${s.sensor_id}: ${s.state} · coverage ${s.coverage}`} sub={s.sink ? `sink ${s.sink}` : 'no sink present'} src="sensors" />)}
+      {(b.actions || []).length > 0 && (
+        <details className="v3-drawer" style={{ marginTop: 6 }}>
+          <summary style={{ color: A.blue, fontSize: 11, fontWeight: 600 }}>{b.actions.length} actions · {b.actions.filter((a) => a.live_path).length} with a live path →</summary>
+          <div className="ap-scroll" style={{ overflowX: 'auto', marginTop: 6 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+              <thead><tr>{['action', 'lane', 'requires', 'live path', 'simulated'].map((h) => <th key={h} style={{ textAlign: 'left', color: A.textFaint, fontWeight: 600, fontSize: 10, padding: '4px 8px 4px 0', borderBottom: `0.5px solid ${A.stroke}` }}>{h}</th>)}</tr></thead>
+              <tbody>{b.actions.map((a) => <tr key={a.action_id}><td style={{ padding: '4px 8px 4px 0', color: A.textSoft }}>{a.action_id}</td><td style={{ color: A.textDim }}>{a.lane}</td><td style={{ color: A.textDim }}>{a.requires}</td><td style={{ color: a.live_path ? A.green : A.textDim }}>{a.live_path ? 'yes' : 'no'}</td><td style={{ color: A.textDim }}>{a.simulated ? 'yes' : 'no'}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </details>
+      )}
+      {(b.notes || []).length > 0 && <div style={{ marginTop: 8, fontSize: 11, color: A.textDim }}>{b.notes.map((n, i) => <div key={i}>· {n}</div>)}</div>}
+      <Drawer label="manifest (body.v1)">{fmtJson(b)}</Drawer>
+    </Card>
+  );
+}
+
+function BodiesRoom({ bodies }) {
+  const list = (bodies.data && Array.isArray(bodies.data.bodies)) ? bodies.data.bodies : [];
   return (
     <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%', display: 'grid', gap: 14, alignContent: 'start' }}>
-      <div><Kicker>Bodies · what is connected, what it can sense and do</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Bodies</div></div>
+      <div><Kicker>Bodies · what is connected, what it can sense and do</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Bodies</div>
+        <div style={{ fontSize: 12.5, color: A.textDim, marginTop: 6, maxWidth: 760 }}>Machinery only: identity, connection, probe-verified capabilities, sensors, proprioception, actions with their authority, and how each claim was established. No body is admitted to live cognition from here.</div></div>
+      {bodies.status !== 'ok' && <Card><Unavailable what="Bodies read model" state={bodies} /></Card>}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-        <Card>
-          <H2 right={<Chip color={A.green}><Mark s="witnessed" size={9} /> connected</Chip>}>Linux host</H2>
-          {services.status !== 'ok' && <Unavailable what="Runtime services" state={services} />}
-          {svc.map(([name, s]) => <Fact key={name} title={`${name}: ${s.configured === false ? 'not configured' : serviceWord(s.status)}`} sub={`${s.unit ? `${s.unit.name} ${s.unit.active_state}` : 'no unit'} · port ${s.port ? `${s.port.port} ${s.port.reachable ? 'reachable' : 'not reachable'}` : '?'}${s.contract && s.contract.alias ? ` · server-reported ${s.contract.alias}` : ''}`} src="runtime_services" />)}
-          <Fact s={screen ? 'witnessed' : 'unknown'} title={`Screen perception: ${screen ? (screen.in_process_value === '1' ? 'on' : screen.in_process_value === null ? 'unset' : `flag ${screen.in_process_value}`) : 'flag state unknown'}`} sub="an off flag is a decision, not an illness" src="v2/state.in_process" />
-          <Fact title="Web read: wired locally (probe-verified manifest)" sub="remote reachability: unknown — a local probe stops before egress and cannot set it" src="capability_manifest" />
-          <Fact s="unknown" title="Machine-event sense: unknown" sub="subscribed_body v0 exists; no durable sink present on this host now" src="subscribed_body" />
-        </Card>
-        <Card>
-          <H2 right={<Chip color={A.textDim}><Mark s="unknown" size={9} /> staged</Chip>}>Jetson</H2>
-          <Fact title="Transport HTTP to maez-web · device token · behind shadow flags" src="web_interface" />
-          <Fact s="unknown" title="Last label received: no durable receipt" sub="in-memory store only; nothing here can say when a label last arrived" src="JetsonPresenceStore" />
-          <Fact title="Cognition reach: none (store has no reader)" src="census" />
-        </Card>
-        <Card>
-          <H2 right={<Chip color={A.textDim}><Mark s="unknown" size={9} /> unknown</Chip>}>Presto</H2>
-          <Fact title="Registered peripheral limb (ADR 0029) · display + LEDs · effector only" src="device_manifest" />
-          <Fact title="Plain-LAN relay of /body-state; the relay narrates a mode from thresholds" sub="below the ADR 0029 transport baseline; flagged, not hidden" src="body_state_server" />
-          <Fact s="unknown" title="Relay process: not observed by any instrument" />
-        </Card>
-        <Card>
-          <H2 right={<Chip color={A.textDim}>not admitted</Chip>}>Reachy Mini · MicroDuck · phones</H2>
-          <Fact title="No adapter exists" sub="admission ladder: not_admitted → staged → simulator → connected" />
-          <Fact title="Physical actuation has no live path (live_path: false)" sub="simulators receipt the would-have-been result" />
-        </Card>
+        {list.map((b) => <BodyCard key={b.identity.body_id} b={b} />)}
       </div>
+      {bodies.status === 'ok' && bodies.data.rules && <Card><H2>Rules this page obeys</H2>{bodies.data.rules.map((r, i) => <Fact key={i} title={r} />)}</Card>}
       <Card>
         <H2>Host proprioception (live poll, not turn evidence)</H2>
         <div style={{ height: 320 }}><SignalsPane /></div>
@@ -635,6 +653,7 @@ function Shell() {
   const rail = usePoll('/api/v1/rail/timeline', 60000);
   const life = usePoll('/api/v3/cockpit/life?hours=24', 30000);
   const approvals = usePoll('/api/v2/cockpit/approvals', 15000);
+  const bodies = usePoll('/api/v3/cockpit/bodies', 30000);
 
   const showRail = room === 'now' || room === 'life' || room === 'memory' || room === 'evidence';
   const navBtn = (n, active, onClick, small) => (
@@ -685,7 +704,7 @@ function Shell() {
         {room === 'conversation' && <ConversationRoom traceId={traceId} setTraceId={setTraceId} />}
         {room === 'life' && <LifeRoom openTurn={openTurn} />}
         {room === 'memory' && <MemorySurface />}
-        {room === 'bodies' && <BodiesRoom services={services} v2state={v2state} />}
+        {room === 'bodies' && <BodiesRoom bodies={bodies} />}
         {room === 'actions' && <ActionsReadOnly approvals={approvals} />}
         {room === 'evidence' && <EvidenceRoom v2state={v2state} />}
         {room.startsWith('tech-') && <TechnicalRoom id={room} />}
@@ -693,7 +712,7 @@ function Shell() {
 
       {showRail && (
         <div className="ap-glass ap-scroll" style={{ background: 'rgba(9,10,7,0.58)', borderLeft: `0.5px solid ${A.stroke}`, padding: 12, overflow: 'auto', display: 'grid', gap: 12, alignContent: 'start' }}>
-          <AttentionRail daemon={daemon} v2state={v2state} services={services} rail={rail} approvals={approvals} openRoom={openRoom} />
+          <AttentionRail daemon={daemon} v2state={v2state} services={services} rail={rail} approvals={approvals} bodies={bodies} openRoom={openRoom} />
         </div>
       )}
     </div>
