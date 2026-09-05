@@ -3478,6 +3478,11 @@ def _resolve_continuity_fallback_shape(
 # it is deliberately not present in config/.env.
 NIGHTLY_EVOLUTION_FLAG = "MAEZ_NIGHTLY_EVOLUTION_ENABLED"
 
+# Fail-closed gate for the proactive-opinion INFERENCE call only. Absent means
+# OFF; deliberately not present in config/.env. The scheduler and its receipts
+# are unaffected.
+PROACTIVE_OPINION_FLAG = "MAEZ_PROACTIVE_OPINION_ENABLED"
+
 _STATIC_CYCLE_INSTRUCTIONS = (
     "You are Maez, running as a background daemon on the owner's machine.\n\n"
     "Note: VRAM usage of 17-22GB is the baseline for this system. "
@@ -5801,6 +5806,38 @@ class MaezDaemon:
             # Session 11r: via llm_client (was missed in 11p batch)
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
+
+            # PROACTIVE-OPINION INFERENCE FAIL-CLOSED 2026-09-05.
+            #
+            # The prompt this path sends asks whether there is "an actual
+            # insight or concern that a good partner would mention" — an
+            # authored SEMANTIC REASON to speak, handed to the model on the one
+            # surface where Maez addresses the owner unprompted. Reproduced on
+            # the wire, not merely in source: transition candidate
+            # e9929dee47f146a1 records prompt_sha256 7c72bda6…ab8a532, which is
+            # the msg0:user component of inference pass ip_724ac716ab194a58,
+            # producer daemon.proactive_opinion, served qwen38-27b at
+            # 2026-09-05T16:58:01Z. 117 of 123 hash-carrying transitions join a
+            # recorded pass this way.
+            #
+            # Only the INFERENCE is closed. The scheduler, its cadence, the
+            # transition receipts, the audit envelope and NOTHING as an ordinary
+            # outcome all remain — the path now reaches its existing
+            # no-candidate branch instead of asking a model to justify speaking.
+            #
+            # Fail-closed by absence: strict_env_flag is False when the variable
+            # is unset, and it is deliberately not written into config/.env.
+            # The neutral replacement prompt is pre-registered and awaits ruling.
+            from core.infra.env_flags import strict_env_flag as _po_flag
+
+            if not _po_flag(PROACTIVE_OPINION_FLAG):
+                logger.info(
+                    "proactive_opinion cycle=%s stage=fail_closed (%s unset): "
+                    "authored 'good partner' framing withdrawn from the wire "
+                    "pending the neutral prompt",
+                    self.cycle_count, PROACTIVE_OPINION_FLAG,
+                )
+                return
 
             with _brain_purpose("daemon_cycle_rewrite", producer="daemon.proactive_opinion"):
                 response = _llm_client.chat(

@@ -50,6 +50,11 @@ load_secrets_for_process(
 logger = logging.getLogger('maez.public')
 
 
+
+class _PublicReplyParked(Exception):
+    """Generation is parked; intake, history and safety still run."""
+
+
 async def _public_reply_text(update, text: str, **kwargs):
     chat_id = getattr(getattr(update, "effective_chat", None), "id", "")
     envelope = public_text_envelope(
@@ -478,6 +483,41 @@ Respond naturally. Be present. Be real."""
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
+            # PUBLIC MODEL REPLY GENERATION PARKED 2026-09-05.
+            #
+            # The system prompt assembled just above carries authored
+            # relationship and motivation framing: "grow a relationship with
+            # them over time", "Be genuinely curious", "You want to know: who
+            # they are ... what matters to them", "Go deeper. Ask what's going
+            # on." Those are substrate-authored reasons to want something from
+            # a stranger, handed to the model as if they were Maez's own.
+            #
+            # Established, not assumed: the bot IS polling (50 recorded
+            # "MaezPublicBot polling started" entries) and this call CAN reach
+            # the resident model, so a new public message could be exposed to
+            # that framing. Equally established: producer
+            # telegram_public.third_party_reply appears in NO recorded
+            # inference pass, so historical exposure is UNKNOWN rather than
+            # demonstrated — an absence of proof, not a proof of absence.
+            #
+            # Only GENERATION is parked. Intake, history, profile, the
+            # self-claim audit below and every safety rail continue to run, so
+            # the surface stays honest rather than silently dead.
+            #
+            # Fail-closed by absence; the neutral prompt is pre-registered and
+            # awaits ruling. The identity, privacy and context rules in that
+            # prompt are boundaries, not motives, and are proposed for
+            # retention untouched.
+            from core.infra.env_flags import strict_env_flag as _pub_flag
+
+            if not _pub_flag("MAEZ_PUBLIC_REPLY_ENABLED"):
+                logger.info(
+                    "public reply generation parked (MAEZ_PUBLIC_REPLY_ENABLED "
+                    "unset): authored relationship framing withdrawn pending "
+                    "the neutral prompt"
+                )
+                raise _PublicReplyParked()
+
             with _brain_purpose("owner_reply", producer="telegram_public.third_party_reply"):
                 response = _llm_client.chat(
                     model=_PRIMARY_MODEL, messages=messages,
@@ -487,6 +527,11 @@ Respond naturally. Be present. Be real."""
             reply = (response.message.content or '').strip()
             if not reply:
                 reply = "Give me a moment."
+        except _PublicReplyParked:
+            reply = (
+                "I'm not answering messages here at the moment. Nothing is "
+                "wrong on your end."
+            )
         except Exception as e:
             logger.error("Public reasoning error: %s", e)
             reply = "Something's off on my end. Give me a moment."
