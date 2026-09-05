@@ -247,6 +247,61 @@ class CycleAndSpeechTests(unittest.TestCase):
         self.assertNotIn("SECRET-FINAL", dump)
 
 
+class HeartbeatCollapseTests(unittest.TestCase):
+    def test_consecutive_heartbeats_collapse_into_one_witnessed_run(self):
+        from core.cockpit.life import build_life
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_jsonl(root / "logs" / "traces" / "2026-09-05.jsonl", [
+                _trace("t1", at=T0 - timedelta(minutes=10)),
+                _trace("t2", at=T0 + timedelta(minutes=10)),
+                _trace("t3", at=T0 + timedelta(minutes=40)),
+            ])
+            (root / "logs").mkdir(exist_ok=True)
+            lines = []
+            for i in range(5):  # a run of five between t1 and t2
+                t = (T0 - timedelta(minutes=8) + timedelta(seconds=30 * i)).astimezone(TZ)
+                lines.append(f"{t.strftime('%Y-%m-%d %H:%M:%S')} [INFO] Cycle {10 + i}: HEARTBEAT_OK — doorman skipped (skip_nothing_salient)")
+            lone = (T0 + timedelta(minutes=20)).astimezone(TZ)  # a single one between t2 and t3
+            lines.append(f"{lone.strftime('%Y-%m-%d %H:%M:%S')} [INFO] Cycle 20: HEARTBEAT_OK — silent cycle")
+            (root / "logs" / "maez.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            life = build_life(paths=_paths(root), now=T0 + timedelta(hours=1), hours=24, tz=TZ)
+
+        cycles = [e for e in life["events"] if e["kind"] == "cycle"]
+        self.assertEqual(len(cycles), 2, [c["summary"] for c in cycles])
+        run = next(c for c in cycles if c["record"].get("count"))
+        self.assertEqual(run["summary"], "autonomous cycles: no reasoning pass ran ×5")
+        self.assertEqual(run["standing"], "witnessed")
+        self.assertEqual(run["record"]["first_cycle"], 10)
+        self.assertEqual(run["record"]["last_cycle"], 14)
+        self.assertEqual(run["record"]["verdicts"], {"doorman skipped (skip_nothing_salient)": 5})
+        single = next(c for c in cycles if not c["record"].get("count"))
+        self.assertEqual(single["summary"], "autonomous cycle: no reasoning pass ran")
+
+
+class DeliveryJoinTests(unittest.TestCase):
+    def test_delivery_joins_recognition_time_when_percept_id_is_not_a_trace_id(self):
+        from core.cockpit.life import build_life
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_jsonl(root / "logs" / "pre_planner_recognition.jsonl", [
+                {"recorded_at": _iso(T0), "percept_trace_id": "abcd1234abcd1234", "candidate_count": 3, "coverage": "complete",
+                 "recognizer": "c1b", "nominations": [{"artifact_id": "x", "rank": 1, "score": 0.5}], "selection_refused": None},
+            ])
+            _write_jsonl(root / "logs" / "candidate_delivery.jsonl", [
+                {"stage": "pre_planner_delivery", "outcome": "delivered", "still_current": "unknown",
+                 "nominated_artifact_id": "x", "percept_trace_id": "abcd1234abcd1234"},
+            ])
+            life = build_life(paths=_paths(root), now=T0 + timedelta(minutes=5), hours=24, tz=TZ)
+
+        deliv = next(e for e in life["events"] if e["kind"] == "delivery")
+        self.assertEqual(deliv["at"], _iso(T0))
+        self.assertEqual(deliv["time_basis"], "joined:pre_planner_recognition.recorded_at")
+        self.assertEqual(life["untimed_rows"], {})
+
+
 class DerivedQuietTests(unittest.TestCase):
     def test_gap_with_heartbeats_yields_content_neutral_derived_row(self):
         from core.cockpit.life import build_life

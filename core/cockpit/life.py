@@ -411,12 +411,16 @@ def _fold_formation(rows, src, since, until, tz, events, index, untimed):
         ))
 
 
-def _fold_recognition(rows, src, since, until, tz, events, index, untimed):
+def _fold_recognition(rows, src, since, until, tz, events, index, untimed, percept_index=None):
     for r in rows:
         at, basis = _joined_time(_parse_iso(r.get("recorded_at")), r.get("percept_trace_id"), index)
         if at is None:
             untimed[src] = untimed.get(src, 0) + 1
             continue
+        if percept_index is not None and r.get("percept_trace_id"):
+            # recognition rows time the same percept's delivery rows, whose id is
+            # not a trace id (live finding 2026-09-05: 16-char percept id vs 24-char trace id)
+            percept_index.setdefault(str(r.get("percept_trace_id")), at)
         if not (since <= at <= until):
             continue
         noms = r.get("nominations") if isinstance(r.get("nominations"), list) else []
@@ -438,9 +442,12 @@ def _fold_recognition(rows, src, since, until, tz, events, index, untimed):
         ))
 
 
-def _fold_delivery(rows, src, since, until, tz, events, index, untimed):
+def _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index=None):
     for r in rows:
         at, basis = _joined_time(None, r.get("percept_trace_id"), index)
+        if at is None and percept_index:
+            at = percept_index.get(str(r.get("percept_trace_id") or ""))
+            basis = "joined:pre_planner_recognition.recorded_at" if at is not None else None
         if at is None:
             untimed[src] = untimed.get(src, 0) + 1
             continue
@@ -692,6 +699,59 @@ def _derive_quiet(events: list[dict], *, tz, quiet_after_minutes: int, sources: 
     return out
 
 
+def _collapse_heartbeat_runs(events: list[dict], *, tz) -> list[dict]:
+    """Consecutive heartbeat lines with nothing recorded between them become ONE
+    witnessed row carrying the count, the cycle range and the verdict counts.
+
+    Representation only: the evidence set is unchanged (every line is counted
+    and the range is stated); the drawer shows the aggregate. Live finding
+    2026-09-05: 1,378 of 1,575 rows in a day were 30-second heartbeats.
+    """
+    ordered = sorted(events, key=lambda e: e["at"])
+    out: list[dict] = []
+    run: list[dict] = []
+
+    def flush():
+        if not run:
+            return
+        if len(run) == 1:
+            out.append(run[0])
+            return
+        first, last = run[0], run[-1]
+        cycles = [e["record_ref"].get("cycle") for e in run if isinstance(e["record_ref"].get("cycle"), int)]
+        verdicts: dict[str, int] = {}
+        for e in run:
+            v = e.get("detail") or "heartbeat only"
+            verdicts[v] = verdicts.get(v, 0) + 1
+        ta, tb = _parse_iso(first["at"]), _parse_iso(last["at"])
+        out.append({
+            "id": f"{last['source']}#run={first['at']}..{last['at']}",
+            "at": last["at"], "at_local": last["at_local"],
+            "kind": "cycle",
+            "summary": f"autonomous cycles: no reasoning pass ran ×{len(run)}",
+            "detail": (f"{_iso_local(ta, tz)[11:16]}–{_iso_local(tb, tz)[11:16]}"
+                       f" · cycles {min(cycles) if cycles else '?'}–{max(cycles) if cycles else '?'}"
+                       f" · " + ", ".join(f"{k} ×{n}" for k, n in sorted(verdicts.items(), key=lambda kv: -kv[1]))),
+            "standing": STANDING_WITNESSED,
+            "source": last["source"],
+            "record_ref": {"cycle_first": min(cycles) if cycles else None, "cycle_last": max(cycles) if cycles else None},
+            "record": {"count": len(run), "first_cycle": min(cycles) if cycles else None,
+                       "last_cycle": max(cycles) if cycles else None,
+                       "from": first["at"], "to": last["at"], "verdicts": verdicts},
+            "time_basis": "log_line_local",
+        })
+
+    for e in ordered:
+        if _is_heartbeat(e):
+            run.append(e)
+        else:
+            flush()
+            run = []
+            out.append(e)
+    flush()
+    return out
+
+
 # ── public ─────────────────────────────────────────────────────────────────
 
 
@@ -728,10 +788,11 @@ def build_life(
 
     rows, src = _rows("interpretation_candidates")
     _fold_formation(rows, src, since, until, tz, events, index, untimed)
+    percept_index: dict[str, datetime] = {}
     rows, src = _rows("pre_planner_recognition")
-    _fold_recognition(rows, src, since, until, tz, events, index, untimed)
+    _fold_recognition(rows, src, since, until, tz, events, index, untimed, percept_index)
     rows, src = _rows("candidate_delivery")
-    _fold_delivery(rows, src, since, until, tz, events, index, untimed)
+    _fold_delivery(rows, src, since, until, tz, events, index, untimed, percept_index)
     rows, src = _rows("inference_passes")
     skipped_owner = [0]
     _fold_inference_passes(rows, src, since, until, tz, events, untimed, skipped_owner)
@@ -763,6 +824,7 @@ def build_life(
     _fold_boundaries(rows, _rel(paths, paths.runtime_boundaries), since, until, tz, events, untimed)
 
     derived = _derive_quiet(events, tz=tz, quiet_after_minutes=quiet_after_minutes, sources=sources)
+    events = _collapse_heartbeat_runs(events, tz=tz)
     events.extend(derived)
     events.sort(key=lambda e: (e["at"], e["kind"]), reverse=True)
 

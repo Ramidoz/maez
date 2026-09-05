@@ -162,9 +162,45 @@ def list_turns(
     return {"kind": KIND_TURNS, "turns": turns[: max(1, int(limit))], "sources": {"traces": status}}
 
 
-def _rows_for_trace(path: Path, trace_id: str, *, max_bytes: int) -> tuple[list[dict], dict]:
+JOIN_BASIS = "percept_text_sha256 == sha256(trace.user_text), recognition within 15 min after the turn"
+_JOIN_WINDOW_S = 15 * 60
+
+
+def _percept_hash(user_text: Any) -> str:
+    import hashlib
+
+    return hashlib.sha256(str(user_text or "").encode("utf-8")).hexdigest()
+
+
+def _recognition_for_trace(path: Path, *, percept_hash: str, trace_at: datetime | None, max_bytes: int) -> tuple[list[dict], dict]:
+    """Recognition rows for this turn. Live shape: `percept_trace_id` is a
+    Telegram update id, not a trace id; the mechanical join is the sha256 of
+    the owner text, bounded to the minutes after the turn so an identical
+    message on another day does not join."""
     rows, st = _read_jsonl(path, max_bytes=max_bytes)
-    return [r for r in rows if str(r.get("percept_trace_id") or "") == trace_id], st
+    out = []
+    for r in rows:
+        if str(r.get("percept_text_sha256") or "") != percept_hash:
+            continue
+        at = _parse_iso(r.get("recorded_at"))
+        if trace_at is not None and at is not None:
+            delta = (at - trace_at).total_seconds()
+            if delta < -60 or delta > _JOIN_WINDOW_S:
+                continue
+        out.append(r)
+    return out, st
+
+
+def _delivery_for_trace(path: Path, *, percept_hash: str, percept_ids: set[str], max_bytes: int) -> tuple[list[dict], dict]:
+    """Delivery rows for this turn: same percept hash, and the same percept id
+    as a recognition row that joined (delivery rows carry no time of their own)."""
+    rows, st = _read_jsonl(path, max_bytes=max_bytes)
+    out = [
+        r for r in rows
+        if str(r.get("percept_text_sha256") or "") == percept_hash
+        and (not percept_ids or str(r.get("percept_trace_id") or "") in percept_ids)
+    ]
+    return out, st
 
 
 def build_turn(
@@ -191,8 +227,12 @@ def build_turn(
     at = _parse_iso(t.get("created_at"))
     state = str(t.get("terminal_state") or "")
 
-    recog_rows, sources["pre_planner_recognition"] = _rows_for_trace(paths.recognition, trace_id, max_bytes=max_bytes)
-    deliv_rows, sources["candidate_delivery"] = _rows_for_trace(paths.delivery, trace_id, max_bytes=max_bytes)
+    percept_hash = _percept_hash(t.get("user_text"))
+    recog_rows, sources["pre_planner_recognition"] = _recognition_for_trace(
+        paths.recognition, percept_hash=percept_hash, trace_at=at, max_bytes=max_bytes)
+    percept_ids = {str(r.get("percept_trace_id") or "") for r in recog_rows if r.get("percept_trace_id")}
+    deliv_rows, sources["candidate_delivery"] = _delivery_for_trace(
+        paths.delivery, percept_hash=percept_hash, percept_ids=percept_ids, max_bytes=max_bytes)
 
     # ── material ─────────────────────────────────────────────────────────
     receipts = t.get("prompt_delivery_receipts") if isinstance(t.get("prompt_delivery_receipts"), list) else []
@@ -225,6 +265,8 @@ def build_turn(
     lived_ids = t.get("lived_recall_ids") if isinstance(t.get("lived_recall_ids"), list) else []
     material = {
         "standing": STANDING_WITNESSED,
+        "join_basis": JOIN_BASIS,
+        "percept_text_sha256": percept_hash,
         "memory_ids_count": len(memory_ids),
         "lived_recall_ids_count": len(lived_ids),
         "prompt_delivery": prompt_delivery,

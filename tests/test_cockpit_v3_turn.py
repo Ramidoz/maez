@@ -110,17 +110,24 @@ class ListTurnsTests(unittest.TestCase):
 
 class BuildTurnTests(unittest.TestCase):
     def _root_with_trace(self, root: Path, trace):
+        # Live shape (2026-09-05): percept_trace_id is a Telegram update id, NOT a trace id;
+        # the mechanical join is percept_text_sha256 == sha256(trace.user_text).
+        import hashlib
+
+        h = hashlib.sha256(trace["user_text"].encode("utf-8")).hexdigest()
         _write_jsonl(root / "logs" / "traces" / "2026-09-05.jsonl", [trace])
         _write_jsonl(root / "logs" / "pre_planner_recognition.jsonl", [
-            {"recorded_at": _iso(T0 + timedelta(seconds=1)), "percept_trace_id": trace["trace_id"],
+            {"recorded_at": _iso(T0 + timedelta(seconds=1)), "percept_trace_id": "update:259480405", "percept_text_sha256": h,
              "candidate_count": 10, "coverage": "complete", "recognizer": "c1b",
              "nominations": [{"artifact_id": "5f0c", "rank": 1, "score": 0.71}], "selection_refused": None},
+            {"recorded_at": _iso(T0 - timedelta(days=2)), "percept_trace_id": "update:1", "percept_text_sha256": h,
+             "candidate_count": 1, "coverage": "complete", "recognizer": "c1b", "nominations": [], "selection_refused": None},
         ])
         _write_jsonl(root / "logs" / "candidate_delivery.jsonl", [
             {"stage": "pre_planner_delivery", "outcome": "unresolved_candidate", "revision_standing": "unknown",
-             "nominated_artifact_id": "5f0c", "percept_trace_id": trace["trace_id"]},
+             "nominated_artifact_id": "5f0c", "percept_trace_id": "update:259480405", "percept_text_sha256": h},
             {"stage": "pre_planner_delivery", "outcome": "delivered", "still_current": "unknown",
-             "nominated_artifact_id": "9999", "percept_trace_id": "other_trace"},
+             "nominated_artifact_id": "9999", "percept_trace_id": "update:7", "percept_text_sha256": "0" * 64},
         ])
 
     def test_sections_are_trace_backed_and_content_free(self):
@@ -141,10 +148,12 @@ class BuildTurnTests(unittest.TestCase):
         self.assertEqual(material["prompt_delivery"][0]["delivered_count"], 11)
         self.assertEqual(material["prompt_delivery"][0]["undelivered_reasons"], {"budget_exhausted": 1})
         self.assertEqual(material["evidence_ancestry"]["outcome_class"], "grounded_in_recall")
+        self.assertEqual(len(material["recognition"]), 1, "same-text row from two days earlier is outside the join window")
         self.assertEqual(material["recognition"][0]["nominations_count"], 1)
         self.assertEqual(material["delivery"][0]["outcome"], "unresolved_candidate")
         self.assertEqual(material["delivery"][0]["revision_standing"], "unknown")
         self.assertEqual(len(material["delivery"]), 1, "only this trace's rows")
+        self.assertEqual(material["join_basis"], "percept_text_sha256 == sha256(trace.user_text), recognition within 15 min after the turn")
         self.assertEqual(material["standing"], "witnessed")
 
         body = turn["body"]
