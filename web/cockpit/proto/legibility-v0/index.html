@@ -395,7 +395,7 @@ not checked: subscribed_body.jsonl (absent), edge intake (no durable receipt)</d
         <div class="card body">
           <h2>Presto <span class="mono" style="color:var(--textFaint);font-weight:500">presto</span><span class="chip dim st"><span class="mk u"></span> unknown</span></h2>
           <div class="fact"><span class="mk w"></span><div class="s">Registered peripheral limb (ADR 0029) · display + 7 LEDs · effector only</div><span class="src">device_manifest.json</span></div>
-          <div class="fact"><span class="mk w"></span><div class="s">Transport LAN, unauthenticated pull of /body-state<small>below the ADR 0029 transport baseline; flagged, not hidden</small></div><span class="src">body_state_server</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Transport plain LAN, one-way pull of /body-state<small>relay handler checks no credential (code read); below the ADR 0029 transport baseline; flagged, not hidden</small></div><span class="src">body_state_server</span></div>
           <div class="fact"><span class="mk u"></span><div class="s">Relay process: not observed<small>the relay is a separate script; nothing reports whether it is running</small></div><span class="src">—</span></div>
           <div class="fact"><span class="mk w"></span><div class="s">Relay narrates a mode (WATCH/LISTEN/QUIET) from CPU/GPU thresholds<small>interpretation inside a body adapter; v1 replaces it with bounded facts</small></div><span class="src">_pick_mode</span></div>
         </div>

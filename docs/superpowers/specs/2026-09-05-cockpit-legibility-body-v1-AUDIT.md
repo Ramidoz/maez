@@ -294,7 +294,7 @@ The current "receipt context" block (global fabrication/veto counts) moves to Ev
 | **Linux host** (`Aurora` role) | primary body host | `core/infra/body_capabilities.py` (binaries, TCP services, env, X session, sudo; 60 s cache), `core/infra/runtime_services.py` (8 services, `maez_runtime_services.v0`), `core/body/proprioception.py` (cpu/ram/gpu/temp samples, sqlite), `core/body/runtime_presence.py` (own presence, boundaries, `runtime_presence.json`), `core/body/subscribed/event_stream.py` (machine events → deterministic fold; shadow, LIVE-CLOSED once; **no live sink present now**), `core/body/desktop_presence_state.py` (app class; disabled), `active_window/atspi/ocr` sensors (screen perception flag 0), `core/body/camera_presence_state.py` (timeboxed v1; `enabled_until` 2026-06-03, expired), `core/body/vision/camera_nerve.py` (nonsemantic retina; no live sink present) | in-process | body packet per turn (`core/cognition/body_evidence.py`), self-card body line, capability card affordance (`MAEZ_BODY_LEGIBILITY`), ambient block | Ambient page (CPU/RAM/GPU), Senses card ("organs healthy"), `/api/v1/now.body` |
 | **Hands** | effector | `core/actions/action_engine.py` `ACTION_TIERS` (39 actions, lanes 0/2/3), decision pipeline, pending cards, S7 grants; `core/cognition/capability_manifest.py` (probe-verified manifest, v0 declares `web_search`/`fetch_url` only) + `capability_router.py` (nomination → existing authority path → receipt) | in-process | the only actuation path; every action through the same gates | Approvals; nothing shows the manifest or what is reachable |
 | **Jetson presence** | sensor (edge) | device: `devices/jetson_presence/` bounded runner posts `jetson_presence.v0` labels (`owner_present/confidence/sensor_state/ts`) and `jetson_face_facts.v0` frames; host: `POST /api/v1/presence/jetson/intake` → `JetsonPresenceStore` (in-memory), `effective_state` (stale → `unknown`, never absent) | HTTP to `maez-web`, device token header (`MAEZ_JETSON_DEVICE_TOKEN`), behind shadow flags | **none** (store is write-only; no reader into cognition) | none |
-| **Presto** | effector (display/LEDs), registered peripheral | `hardware/presto/bridge.py` (serial REPL push), `body_state_server.py` (LAN relay `:8765/body-state` deriving mode `WATCH/LISTEN/QUIET` from `/health` thresholds), device apps pull and render | LAN, **unauthenticated**, one-way pull | none | none |
+| **Presto** | effector (display/LEDs), registered peripheral | `hardware/presto/bridge.py` (serial REPL push), `body_state_server.py` (LAN relay `:8765/body-state` deriving mode `WATCH/LISTEN/QUIET` from `/health` thresholds), device apps pull and render | plain LAN, one-way pull; the relay handler checks no credential (code read, not live-verified; ADR 0029 baseline asks for authenticated private transport) | none | none |
 | **Information limbs** | dual sensor/effector | `core/information_limb/{calendar,github,reddit}*`, `core/intake_bus/admit` doorway, connector registry read model (`core/cockpit/connectors.py`) | OAuth/API, S2 envelopes | via intake bus only | Connectors page |
 | **Mouths** | surfaces | `core/body/surface_registry.py` (identifiers only, no semantics by ruling), Telegram, cockpit, UI, CLI | — | speech | Conversation |
 | **Body Bus** | protocol | **designed only** (ADR 0029 envelope, state vocabulary, transport baseline); no code | — | — | — |
@@ -328,7 +328,7 @@ Design rules (inherited, not invented): ADR 0029 Rules 1–8 and the Body Bus V1
   },
   "connection": {
     "state": "connected | disconnected | staged | simulator | not_admitted | rejected | unknown",
-    "transport": "in_process | loopback | authenticated_private | serial | lan_unauthenticated | none",
+    "transport": "in_process | loopback | authenticated_private | serial | lan_plain | none",
     "auth": "none | device_token | signed_envelope | mutual_tls",
     "last_seen_at": "…", "last_seen_age_s": 12, "sequence_last": 4471,
     "replay_protection": true
@@ -397,7 +397,7 @@ Admission ladder: `not_admitted` (no adapter) → `staged` (adapter present; no 
 |---|---|---|---|
 | Linux host | `host` | `connected` (in-process) | one manifest over five modules; unify service vocabulary to ADR 0027 |
 | Jetson | `edge_device` | `staged` / `disconnected` (no label received this session; endpoints behind shadow flags) | envelope + sequence + TTL; durable intake receipt; `last_seen_age_s`; still no cognition reader until a reviewed slice |
-| Presto | `edge_device` (effector) | `unknown` (relay is a separate script; transport `lan_unauthenticated`, below ADR 0029 baseline) | remove threshold narration from the relay; publish bounded facts; flag transport gap to owner |
+| Presto | `edge_device` (effector) | `unknown` (relay is a separate script; transport `lan_plain`, below the ADR 0029 baseline) | remove threshold narration from the relay; publish bounded facts; flag transport gap to owner |
 | Reachy Mini, MicroDuck, phones | `simulator` first, then `staged` | `not_admitted` | adapters + simulators before any live transport; actuation `live_path: false` |
 | Web read (capability, not a body) | listed under host capabilities | `wired_locally` per probe; `remote_reachable` unknown unless a dated external exchange is recorded | shown to owner as two lines: wired ● and remote reachability ◐/◌ |
 
@@ -406,7 +406,7 @@ Admission ladder: `not_admitted` (no adapter) → `staged` (adapter present; no 
 ```
 Linux body      connected ●   6 services responding · 2 not configured · web read wired locally ● remote reachability unknown ◌ · screen perception off by decision
 Jetson          staged ◌      shadow flags on in file; no label received this instance; token auth configured
-Presto          unknown ◌     LAN relay (unauthenticated, below ADR 0029 baseline); host relay process not observed
+Presto          unknown ◌     plain-LAN relay (below the ADR 0029 transport baseline); host relay process not observed
 Reachy Mini     not admitted  no adapter
 MicroDuck       not admitted  no adapter
 ```
@@ -418,18 +418,20 @@ Clicking a body lists sensors (state, coverage, sink), actions (lane, S7, card, 
 
 Ordered by how far from "observer" it is. None of this is changed by this branch.
 
-| # | Path | What it does | Gate today | Assessment |
+**Correction (2026-09-05, owner + core builder).** The first draft of rows C1–C5 said "none" / "no auth" for their gates. That was wrong as stated: `api_dream_action`, `api_card_approve`, `api_card_deny`, `api_workshop_apply` and `api_self_dev_resolve` are all members of `_API_V1_OWNER_GATED_ENDPOINTS`, which a `before_request` hook checks against `_owner_private_auth_ok()` (verified by reading `skills/web_interface.py` on 2026-09-05; the route docstrings that say "no auth layer" predate the hook). What that gate *effectively* enforces on each path is the core builder's C2–C5 authority audit to establish. Until it reports, every authentication statement in this table is an **audit hypothesis**, and V3 copy carries none of them: Actions & Approvals renders read-only and unwired.
+
+| # | Path | What it does | Gate today (hypothesis pending core audit) | Assessment |
 |---|---|---|---|---|
-| C1 | `POST /api/v1/dreams/<id>/approve|reject` (`api_dream_action`) ← `sim.approveDream` "Approve & Apply" | **Superseded 2026-09-05 by the core builder's independent reproduction (`d0433f1`).** The first draft of this row repeated the route's own docstring ("the daemon's evolution worker applies the diff when it sees `applied`"). That causal story was false: nothing in the repository consumes `state='applied'`, and the canonical `apply_candidate` accepts only `validated`/`queued`, so the bare `UPDATE` **foreclosed** application rather than deferring it. The approve branch is now parked (409, `parked: true`, no row change). Reject remains a direct `UPDATE` with no auth and no receipt; the two historical `applied` rows keep standing UNKNOWN. | approve: parked; reject: **none** (loopback only) | Still a second approval door beside the gated V2 path; the UI button copy "Approve & Apply" is now doubly wrong. V3 shows dreams read-only. |
-| C2 | `POST /api/v1/cards/<id>/approve` (`api_card_approve`) → daemon `/internal/approve_card` → decision pipeline executes | Executes a real action on approve | no web-side owner check; daemon-side gates apply | Parallel to the gated V2 path (`apply_approval_decision`, receipted). Two approval doors. |
-| C3 | `POST /api/v1/cards/<id>/deny` (`api_card_deny`) | `PendingCardStore.deny` as `user_id="rohit"` | **none** | Writes authority state with a hard-coded user id. |
-| C4 | `POST /api/v1/workshop/session/<id>/apply` (`api_workshop_apply`) | Applies a unified diff to repo files (`core.workshop.apply_diff`) | `reviewed: true` body flag, loopback | Edits the organism's code from a dashboard; docstring says "no auth layer". |
-| C5 | `POST /api/v1/self_dev/concern/<id>/resolve` | Writes self-dev concern state | **none** | Self-development state from a dashboard. |
+| C1 | `POST /api/v1/dreams/<id>/approve|reject` (`api_dream_action`) ← `sim.approveDream` "Approve & Apply" | **Superseded 2026-09-05 by the core builder's independent reproduction (`d0433f1`).** The first draft of this row repeated the route's own docstring ("the daemon's evolution worker applies the diff when it sees `applied`"). That causal story was false: nothing in the repository consumes `state='applied'`, and the canonical `apply_candidate` accepts only `validated`/`queued`, so the bare `UPDATE` **foreclosed** application rather than deferring it. The approve branch is now parked (409, `parked: true`, no row change). Reject remains a direct `UPDATE` without a receipt; the two historical `applied` rows keep standing UNKNOWN. | approve: parked. Endpoint is in `_API_V1_OWNER_GATED_ENDPOINTS`; effective enforcement pending core audit. | Still a second approval door beside the receipted V2 path; the UI button copy "Approve & Apply" is now doubly wrong. V3 shows dreams read-only. |
+| C2 | `POST /api/v1/cards/<id>/approve` (`api_card_approve`) → daemon `/internal/approve_card` → decision pipeline executes | Executes a real action on approve | in `_API_V1_OWNER_GATED_ENDPOINTS`; daemon-side gates apply; effective enforcement pending core audit | Parallel to the receipted V2 path (`apply_approval_decision`). Two approval doors. |
+| C3 | `POST /api/v1/cards/<id>/deny` (`api_card_deny`) | `PendingCardStore.deny` as `user_id="rohit"` | in `_API_V1_OWNER_GATED_ENDPOINTS`; effective enforcement pending core audit | Writes authority state with a hard-coded user id and no receipt. |
+| C4 | `POST /api/v1/workshop/session/<id>/apply` (`api_workshop_apply`) | Applies a unified diff to repo files (`core.workshop.apply_diff`) | in `_API_V1_OWNER_GATED_ENDPOINTS` plus `reviewed: true` body flag; effective enforcement pending core audit | Edits the organism's code from a dashboard; the docstring's "no auth layer" predates the gate list. |
+| C5 | `POST /api/v1/self_dev/concern/<id>/resolve` (`api_self_dev_resolve`) | Writes self-dev concern state | in `_API_V1_OWNER_GATED_ENDPOINTS`; effective enforcement pending core audit | Self-development state from a dashboard; the docstring's "no auth layer" predates the gate list. |
 | C6 | `POST /api/v1/cockpit/message` → daemon `/message` → `run_inbound_turn` → `handle_message` | The conversation itself: history, raw store, and **downstream formation/recognition/delivery seams run on cockpit turns** (`run_formation_pass` is called inside `handle_message` with `surface=source`; `eligibility_reason` has no surface filter; the cockpit is M1-excluded from lived promotion but not from Phase 2B) | owner gate; S7 internal channel header | Legitimate and intended, but the owner should see that **chatting from the cockpit is an act that can form candidates during the frozen epoch**. Label it. |
 | C7 | `POST /api/v2/cockpit/flags/<name>` (`apply_flag_write`) | Appends to `~/.config/maez/model.env`; organ gating changes at next restart | owner gate, T1 click / T2 typed, receipt, T3 refused | Correctly built; still a cognition-configuration write from a dashboard. Keep visibly tiered. |
 | C8 | `POST /api/v2/cockpit/restart` (`restart_service`) | `systemctl restart maez.service` | owner gate, typed confirmation, receipt | Kills the live instance (a runtime boundary). Keep; make the Life view show the resulting `instance_start`. |
 | C9 | S7 ceremony routes (`/api/v1/s7/*`, `/api/v2/cockpit/s7/bootstrap-intent`) | Proxy to daemon ceremony | existing S7 mechanism | Correct: the UI invokes an existing authority mechanism. |
-| C10 | `_owner_private_auth_ok` | Loopback with no cookie passes when claimed-owner cookie absent | by design | Any local process/browser can read inner state and POST to C1–C5. Not a cockpit change, but the reason C1–C5 matter. |
+| C10 | `_owner_private_auth_ok` | Loopback with no cookie passes when no claimed-owner cookie is present (soft access) | by design | The same gate protects the V1 list and the V2 routes; what "soft loopback access" means for each C1–C5 path is part of the core audit. |
 | C11 | `api_now`, `api_turn_latest` | `sqlite3.connect` on hard-coded store paths (creates empty DBs if missing) | — | Read paths that can create stores; V2 readers don't. |
 | C12 | Cockpit polling (`sim.jsx`) | ~17 endpoints, 5–30 s; `/api/v1/services` shells out to `systemctl`; `/api/v1/now` tails logs | — | Body load only; not cognition. Show it in Technical as "cockpit cost". |
 | C13 | `hardware/presto/body_state_server.py` | Derives narrated mode/message from `/health` thresholds | — | Interpretation in a body adapter; not cognition-affecting but violates "facts, not narration" for the body it feeds. |
@@ -439,14 +441,27 @@ Display fabrications (not control paths, but the UI asserting things): E1 hard-c
 
 ---
 
-## 10. Not done here, and the order to do it in
+## 10. Status and the order of what remains
 
-Nothing in this branch touches live Maez. The prototype is static and unrouted. Proposed next slices, each its own approval:
+**Landed in the worktree (2026-09-05, later the same day), nothing live restarted:**
 
-1. **Instrument fixes in `core/cockpit/state.py`** (user-scope `systemctl --user`, label exec-time env as such, add the daemon's in-process flag snapshot as process truth). Read-only code; removes 82 false warnings.
-2. **`/api/v2/cockpit/life` read model**: composes the §4.1 sources read-only into typed events with standing marks; no new stores; ro sqlite; jsonl tail reads with size caps.
-3. **`/api/v2/cockpit/turn/<trace_id>`** read model for the Reply Inspector, trace-backed.
-4. **Now view + shell IA** as `web/cockpit/v3/` behind `MAEZ_COCKPIT_V3`, byte-identical V2 until the flag; retire E1/E2/E6/E12 literals; standing marks everywhere.
+| Slice | Where | Gate | Tests |
+|---|---|---|---|
+| 1 process truth | `core/cockpit/state.py`, `flags.py`; `/api/v2/cockpit/state` passes the daemon's in-process snapshot | none new (read model) | `tests/test_cockpit_v3_process_truth.py` (8) |
+| 2 Life read model | `core/cockpit/life.py`; `GET /api/v3/cockpit/life?hours=` | `MAEZ_COCKPIT_V3` strict + owner gate; 404 otherwise | `tests/test_cockpit_v3_life.py` (12) |
+| 3 Reply Inspector | `core/cockpit/turn.py`; `GET /api/v3/cockpit/turns`, `/turn/<trace_id>` | same | `tests/test_cockpit_v3_turn.py` (9) |
+| 4 V3 Now / shell | `web/cockpit/v3/index.html`; `/cockpit/v3/` (+ `vendor/`, `lib/` served from V2 by URL) | same; `/cockpit` root untouched | `tests/test_cockpit_v3_frontend.py` (11) |
+
+Review recipe (owner): add `Environment=MAEZ_COCKPIT_V3=1` to a `maez-web.service.d` drop-in, `systemctl --user daemon-reload`, restart `maez-web.service` at a natural moment, open `http://localhost:11437/cockpit/v3/`. Revert: remove the drop-in line and restart. With the flag unset every V3 path is 404.
+
+Not built in this branch, by ruling: no V3 mutation endpoint; Actions & Approvals read-only; no Body v1 code (contract stays a proposal in §8); Formation, Recognition, Candidate Delivery, soul, memory selection, dreams, authority rules, canonical stores and runtime configuration untouched.
+
+**Remaining slices, each its own approval:**
+
+1. ~~Instrument fixes in `core/cockpit/state.py`~~ — landed (slice 1).
+2. ~~Life read model~~ — landed as `/api/v3/cockpit/life` (slice 2).
+3. ~~Reply Inspector read model~~ — landed as `/api/v3/cockpit/turn/<trace_id>` (slice 3).
+4. ~~Now view + shell~~ — landed as `web/cockpit/v3/` behind `MAEZ_COCKPIT_V3` (slice 4). V2's E1/E2/E6/E12 literals are untouched in V2 by design; V3 carries none of them.
 5. **Approvals unification**: waits for the core builder's C2–C5 authority audit. Until then V3 renders Actions & Approvals read-only and carries no mutation endpoint. Dream approve is already parked (`d0433f1`); the replacement transition is deliberately not guessed here.
 6. **Body v1**: `core/body/contract.py` (dataclasses + envelope + adapter protocol), `adapters/linux_host.py` composing the five existing modules, `adapters/simulator.py`; Jetson/Presto adapters as `staged`; `/api/v2/cockpit/bodies`; Bodies page. No physical actuation path.
 
