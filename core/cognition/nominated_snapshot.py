@@ -164,7 +164,7 @@ def verify_integrity(snapshot) -> FrozenCandidate:
     return snap
 
 
-def revision_standing(artifact_id: str, lookup) -> tuple:
+def revision_standing(artifact_id: str, lookup, *, formed_at: str = "") -> tuple:
     """Return (standing, envelope). Failure is UNKNOWN, never known_none.
 
     Amendment B. The three outcomes must stay distinguishable: a lookup that
@@ -175,7 +175,15 @@ def revision_standing(artifact_id: str, lookup) -> tuple:
     if lookup is None:
         return REVISION_UNKNOWN, ()
     try:
-        found = tuple(dict(r) for r in (lookup(artifact_id) or ()))
+        found = tuple(dict(r) for r in (lookup(artifact_id, formed_at) or ()))
+    except TypeError:
+        # A one-argument lookup cannot express the coverage epoch, so it cannot
+        # establish `known_none`. Injected simple lookups stay usable for the
+        # controls; they just cannot claim more than they know.
+        try:
+            found = tuple(dict(r) for r in (lookup(artifact_id) or ()))
+        except Exception:
+            return REVISION_UNKNOWN, ()
     except Exception:
         return REVISION_UNKNOWN, ()
     if found:
@@ -183,27 +191,53 @@ def revision_standing(artifact_id: str, lookup) -> tuple:
     return REVISION_KNOWN_NONE, ()
 
 
-def canonical_revision_lookup(artifact_id: str, *, sink_path=None):
-    """The canonical revision mechanism, read honestly.
+def canonical_revision_lookup(artifact_id: str, formed_at: str, *, sink_path=None):
+    """Applicable revision rows, or a refusal that becomes `unknown`.
 
-    `revision_ancestry.read_all` skips malformed lines and returns `[]` for a
-    missing file. That is fine for its own purposes and wrong here: a store
-    that cannot be read completely would present as "no revisions exist", and
-    D6 requires those to stay distinguishable. R10 depends on it — inability to
-    establish revision standing cannot establish that a candidate is unrevised.
+    Every case the substrate cannot positively establish RAISES, and
+    `revision_standing` turns a raise into `unknown`, which delivery refuses on.
+    That is the whole design: there is no path here that reports emptiness it
+    did not verify.
 
-    So a malformed line RAISES, which `revision_standing` turns into `unknown`,
-    which delivery refuses on. A store that has never been written is genuinely
-    empty and that is knowable, exactly as for the candidate store.
+        no store · unreadable store · missing, ambiguous or invalid genesis ·
+        unknown formation time · candidate formed before the epoch
+            -> raise -> unknown -> refuse
+
+    A candidate formed at or after genesis, read completely, with no applicable
+    rows, is the ONLY case that returns an empty list — and only there does
+    `known_none` mean the population was checked and found empty.
+
+    RS1: filesystem absence never implies `known_none`. `read_all_strict`
+    raises on a missing store rather than returning `[]`, because "never
+    written" and "written and later lost" are indistinguishable from a missing
+    file.
     """
-    import json as _json
+    from datetime import datetime
 
     from core.memory import revision_ancestry as _ra
 
-    path = _ra._sink(sink_path)
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                _json.loads(line)      # malformed -> raise -> unknown -> refuse
-    return list(_ra.revision_envelope(artifact_id, sink_path=sink_path)
-                .get("revisions") or ())
+    genesis = _ra.read_genesis(sink_path=sink_path)      # raises -> unknown
+
+    def _parse(value: str):
+        try:
+            return datetime.fromisoformat(str(value or ""))
+        except Exception as exc:
+            raise _ra.RevisionStoreUnreadable(
+                f"uninterpretable timestamp {value!r}; coverage cannot be established"
+            ) from exc
+
+    armed = _parse(genesis.get("armed_at"))
+    formed = _parse(formed_at)                            # empty/garbage -> unknown
+    if formed < armed:
+        raise _ra.RevisionStoreUnreadable(
+            f"{artifact_id} was formed {formed_at}, before the coverage epoch "
+            f"{genesis.get('armed_at')}. The organ was not recording then, so "
+            "the absence of revisions establishes nothing"
+        )
+
+    # Genesis is organ metadata and never a revision: it carries no
+    # target_artifact_id, so it cannot match here, and this filter states that
+    # rather than relying on it.
+    return [r for r in _ra.read_all_strict(sink_path=sink_path)
+            if str(r.get("record") or "") != _ra.GENESIS_KIND
+            and str(r.get("target_artifact_id") or "") == str(artifact_id)]

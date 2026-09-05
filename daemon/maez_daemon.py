@@ -14847,6 +14847,27 @@ def _arm_live_witness_sinks() -> None:
     logger.info("live witness sink armed: speaker_atomic_turns -> %s", _atomic)
     # Observable, because log silence is not dormancy and a silently
     # disarmed witness is worse than a contaminated one.
+    # RS2b: the revision organ joins the same arming lifecycle as the other
+    # witness sinks, and stamps one durable genesis record. Until it was armed,
+    # an absent store was silently read as "no revisions exist" — which cannot
+    # distinguish a store never written from one lost. Genesis fixes a
+    # PROSPECTIVE coverage epoch and asserts nothing about earlier history.
+    from core.memory import revision_ancestry as _rev
+
+    _rev_sink = _P(_paths.logs_dir()) / "revision_ancestry.jsonl"
+    _rev.set_live_sink(_rev_sink)
+    try:
+        from core.body.runtime_presence import current_instance_id as _rev_inst
+
+        _rev_genesis = _rev.write_genesis(
+            runtime_instance_id=str(_rev_inst() or ""), sink_path=_rev_sink)
+        logger.info("live witness sink armed: revision_ancestry -> %s "
+                    "(coverage epoch %s)", _rev_sink, _rev_genesis.get("armed_at"))
+    except Exception:
+        logger.warning("revision_ancestry genesis not written; revision "
+                       "standing stays unknown and delivery refuses",
+                       exc_info=True)
+
     from core.cognition.capability_router import set_live_sink as _set_cap_sink
 
     _cap = _P(_paths.logs_dir()) / "capability_access.jsonl"

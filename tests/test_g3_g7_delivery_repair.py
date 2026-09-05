@@ -356,13 +356,20 @@ def test_recognition_records_a_refusal_when_the_candidate_cannot_be_frozen(tmp_p
 
 # ------------------------------------------------------ D6 canonical lookup
 
-def test_d6_absent_revision_store_is_known_none(tmp_path):
+def test_d6_absent_revision_store_is_unknown_superseding_known_none(tmp_path):
+    """SUPERSEDED by RS1, 2026-09-05.
+
+    This asserted that a never-written store is `known_none`, by analogy with
+    the candidate store. The analogy does not survive `unknown != absent`: a
+    missing file cannot distinguish never-created from created-and-lost.
+    """
     from core.cognition.nominated_snapshot import (
-        canonical_revision_lookup, revision_standing, REVISION_KNOWN_NONE)
+        canonical_revision_lookup, revision_standing, REVISION_UNKNOWN)
     sink = tmp_path / "revisions.jsonl"          # never written
     standing, env = revision_standing(
-        AID, lambda a: canonical_revision_lookup(a, sink_path=sink))
-    assert standing == REVISION_KNOWN_NONE and env == ()
+        AID, lambda a, f: canonical_revision_lookup(a, f, sink_path=sink),
+        formed_at="2026-09-05T18:00:00+00:00")
+    assert standing == REVISION_UNKNOWN and env == ()
 
 
 def test_d6_malformed_revision_store_is_unknown_not_known_none(tmp_path):
@@ -376,15 +383,22 @@ def test_d6_malformed_revision_store_is_unknown_not_known_none(tmp_path):
     assert standing == REVISION_UNKNOWN and env == ()
 
 
-def test_d6_a_real_revision_is_found(tmp_path):
+def test_d6_a_revision_store_without_genesis_is_unknown(tmp_path):
+    """SUPERSEDED by RS2b. Rows alone no longer establish standing.
+
+    A store with revision rows but no activation record cannot say when its
+    coverage began, so even a found revision leaves standing unknown. The
+    genesis-bearing cases live in tests/test_rs2b_revision_genesis.py.
+    """
     from core.cognition.nominated_snapshot import (
-        canonical_revision_lookup, revision_standing, REVISION_KNOWN_PRESENT)
+        canonical_revision_lookup, revision_standing, REVISION_UNKNOWN)
     sink = tmp_path / "revisions.jsonl"
     sink.write_text(json.dumps({"target_artifact_id": AID,
                                 "revision_id": "rev-1"}) + "\n", encoding="utf-8")
-    standing, env = revision_standing(
-        AID, lambda a: canonical_revision_lookup(a, sink_path=sink))
-    assert standing == REVISION_KNOWN_PRESENT and len(env) == 1
+    standing, _ = revision_standing(
+        AID, lambda a, f: canonical_revision_lookup(a, f, sink_path=sink),
+        formed_at="2026-09-05T18:00:00+00:00")
+    assert standing == REVISION_UNKNOWN
 
 
 def test_d6_the_live_caller_uses_the_canonical_mechanism():
