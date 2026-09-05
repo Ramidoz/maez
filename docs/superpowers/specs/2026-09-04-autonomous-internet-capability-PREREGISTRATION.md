@@ -240,3 +240,49 @@ have a Reachy. A web-specific nomination path would have to be rebuilt for each 
 each rebuild is another chance to let the substrate decide motivation again.
 
 **Stop here. No code.**
+
+---
+
+# Addendum — the ancestry-flag "mystery", CLOSED 2026-09-04
+
+Recorded because commit `11f0adc` carries a note calling this unexplained. It is
+explained, and the note is wrong.
+
+`MAEZ_COGNITIVE_ANCESTRY_ENABLED` is set at **runtime, by the process itself**.
+`daemon/maez_daemon.py:46` calls `load_ordinary_config_for_process()` at import,
+before anything else runs; it parses `config/.env` and writes every non-secret
+name into `os.environ` — but only where the name is not already set, so systemd
+still wins and nothing is overridden.
+
+`config/.env:36` is `MAEZ_COGNITIVE_ANCESTRY_ENABLED=1`. Line 44 is
+`MAEZ_CANDIDATE_DELIVERY_ENABLED=1`, the second flag the earlier trace also
+failed to find. Eight further live organs are configured there.
+
+Reproduced in a fresh isolated process:
+
+```
+1. before loader        : None        enabled() -> False
+2. after real loader    : '1'         (in loaded set, 20 names)
+3. enabled() after      : True
+```
+
+## Why the earlier trace missed it
+
+The trace checked /proc/<pid>/environ, the unit, all six drop-ins, both
+EnvironmentFiles, the user-manager environment, sitecustomize, usercustomize,
+`.pth` files, PYTHONSTARTUP and TRUTHY mutation — every way the LAUNCHER could
+inject a variable, and none of the ways the PROGRAM could. It then reported the
+contradiction faithfully rather than guessing, which was right, but it was
+searching a space that could not contain the answer.
+
+    /proc/<pid>/environ is the exec-time snapshot. It can falsify "the launcher
+    set this". It can never falsify "the process set this itself" — os.environ
+    mutations never appear there.
+
+An application that loads its own config file is the ordinary case, not an
+exotic one. When a flag is demonstrably live and absent from every launcher
+source, that pairing is not a contradiction — it is positive evidence of
+in-process configuration, and the next place to look is the program's own
+startup path.
+
+No code change. The mechanism is working as designed.
