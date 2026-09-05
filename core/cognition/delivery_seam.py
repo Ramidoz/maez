@@ -33,6 +33,12 @@ import hashlib
 import json
 from pathlib import Path
 
+from core.cognition.nominated_snapshot import (
+    REVISION_UNKNOWN as _REV_UNKNOWN,
+    SnapshotRefused,
+    revision_standing as _revision_standing,
+    verify_integrity as _verify_snapshot,
+)
 from core.cognition.candidate_delivery import (
     DeliveryRefused,
     build_context_envelope,
@@ -122,12 +128,28 @@ def _write(receipt: dict, sink_path) -> None:
         pass
 
 
-def deliver_nominated(*, receipt, candidate_rows, sink_path, revision_lookup=None):
-    """Carry the already-nominated candidate's envelope, or carry nothing.
+def deliver_nominated(*, receipt, sink_path, revision_lookup=None):
+    """Carry the frozen selected candidate, or carry nothing.
 
     Returns ``{"packet": str, "receipt": dict}``, or None when C1 nominated
     nothing at all. An empty packet is a real outcome — a refusal is not a
     failure, and the receipt says which refusal it was.
+
+    D3. There is no second retrieval here. The content is the snapshot
+    recognition froze after its single canonical read; this function cannot
+    reopen the candidate store, rerank, regenerate an interpretation, or
+    substitute a different candidate when the selected one will not deliver.
+    Refusal is the correct outcome in every one of those cases.
+
+    D10, the claim boundary. Structural success establishes exactly one thing:
+    the selected historical interpretation, with whatever standing and revision
+    metadata was available, reached the packet without substitution. It does
+    NOT establish relevance, belief, learning, behavioural influence,
+    correctness, subjective remembering, or developmental change — nor that
+    anything read it. Those need their own counterfactual.
+
+    Token identity is likewise a separate claim: the wire witness shows the
+    bytes were in the transmitted frame, never what the tokenizer produced.
     """
     if not receipt:
         return None
@@ -146,37 +168,64 @@ def deliver_nominated(*, receipt, candidate_rows, sink_path, revision_lookup=Non
         "nomination": {"artifact_id": artifact_id,
                        "rank": top.get("rank"),
                        "score": top.get("score")},
+        # D5: the population standing recognition had. Selecting a candidate
+        # does not increase knowledge of the population, so this is carried,
+        # never recomputed and never promoted.
+        "population_coverage": str(receipt.get("coverage") or "unknown"),
         "outcome": "unresolved_candidate",
+        "revision_standing": _REV_UNKNOWN,
         "may_be_causal_root": False,
         "is_independently_grounded_evidence": False,
     }
 
-    row = _row_for(candidate_rows, artifact_id)
-    if row is None:
+    payload = receipt.get("_selected_snapshot")
+    if not payload:
         _write(out, sink_path)
         return {"packet": "", "receipt": out}
 
-    inner = dict(row.get("candidate") or {})
-    revisions = tuple(revision_lookup(artifact_id)) if (
-        revision_lookup is not None and top.get("has_revision_ancestry")) else ()
+    # Amendment A: reverify the frozen snapshot against itself. On failure this
+    # refuses; it does not consult the live store for a better copy, because
+    # healing is indistinguishable in the record from delivering something that
+    # was never selected.
+    try:
+        snap = _verify_snapshot(payload)
+    except SnapshotRefused as exc:
+        out["outcome"] = "refused_snapshot_integrity"
+        out["refusal_detail"] = str(exc)
+        _write(out, sink_path)
+        return {"packet": "", "receipt": out}
+
+    if snap.artifact_id != artifact_id:
+        out["outcome"] = "refused_snapshot_identity"
+        _write(out, sink_path)
+        return {"packet": "", "receipt": out}
+
+    # Amendment B: revision standing FAILS CLOSED. Inability to establish
+    # standing cannot establish that the candidate is unrevised.
+    standing, revisions = _revision_standing(artifact_id, revision_lookup)
+    out["revision_standing"] = standing
+    if standing == _REV_UNKNOWN:
+        out["outcome"] = "refused_revision_unknown"
+        _write(out, sink_path)
+        return {"packet": "", "receipt": out}
 
     try:
         delivered = build_delivered_candidate(
-            artifact_id=artifact_id,
-            content_sha256=str(inner.get("content_digest") or ""),
-            original_producer=str(row.get("nominator_identity") or ""),
+            artifact_id=snap.artifact_id,
+            content_sha256=snap.stored_digest,
+            original_producer=snap.producer,
             # Absent stays absent. Nothing here invents a provenance from a
             # producer label, a type or a piece of text.
-            source_type=str(row.get("source_type") or ""),
-            provenance_source=str(row.get("provenance_source") or ""),
-            trust_tier=str(row.get("trust_tier") or ""),
+            source_type=snap.source_type,
+            provenance_source=snap.provenance_source,
+            trust_tier=snap.trust_tier,
             has_revision_ancestry=bool(top.get("has_revision_ancestry")),
             revision_envelope=revisions,
             context_envelope=build_context_envelope(
-                produced_at=str(inner.get("derived_at") or row.get("nominated_at") or ""),
-                producer=str(row.get("nominator_identity") or ""),
+                produced_at=snap.produced_at,
+                producer=snap.producer,
                 # A structural edge the store already recorded, never a guess.
-                structural_referent_id=str(row.get("source_artifact_id") or ""),
+                structural_referent_id=snap.referent_id,
             ),
             delivery_reason=f"{receipt.get('recognizer', '')} rank {top.get('rank')}",
         )
@@ -186,7 +235,10 @@ def deliver_nominated(*, receipt, candidate_rows, sink_path, revision_lookup=Non
         _write(out, sink_path)
         return {"packet": "", "receipt": out}
 
-    packet = _render(delivered, content=str(row.get("detail") or ""))
+    # D1: the canonical bytes recognition froze. Never `detail`, which is what
+    # the seventeen recorded deliveries carried as "not recorded in the
+    # candidate store".
+    packet = _render(delivered, content=snap.text)
     out.update({
         "outcome": "delivered",
         "authorship": delivered["authorship"],
@@ -198,6 +250,7 @@ def deliver_nominated(*, receipt, candidate_rows, sink_path, revision_lookup=Non
         "provenance_source": delivered["provenance_source"],
         "trust_tier": delivered["trust_tier"],
         "revision_count": len(delivered["revision_envelope"]),
+        "content_sha256": snap.text_sha256,
         "packet_sha256": _sha(packet),
         "packet_chars": len(packet),
     })

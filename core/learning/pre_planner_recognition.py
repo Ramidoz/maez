@@ -93,9 +93,16 @@ COVERAGE_STATES = ("complete", "incomplete", "unknown")
 OPERATION_STATES = ("ok", "failed")
 
 
+from core.cognition.nominated_snapshot import (  # noqa: E402
+    SnapshotRefused as _SnapshotRefused,
+    freeze_selected as _freeze_selected,
+)
+
+
 def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str,
                         candidates, enabled: bool, sink_path, recognizer: str = "R-lex",
-                        top_k: int = 5, revised_ids=None, population_known=None):
+                        top_k: int = 5, revised_ids=None, population_known=None,
+                        canonical_rows=None):
     """Shadow recognition at the pre-planner seam. Returns a receipt or None.
 
     ``sink_path`` is a REQUIRED dependency, not a convenience default. A
@@ -153,6 +160,28 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
         # it read the whole store; `False` means a malformed tail or partial
         # read; `None` means it could not tell. The caller used to discard this
         # and the receipt said "complete" in all three cases.
+        # Amendment A: recognition performs the SINGLE canonical candidate
+        # read, and freezes what it selected. Delivery consumes this object and
+        # never reopens the store, so a store that moves on after nomination
+        # cannot change the selection.
+        #
+        # The snapshot travels under a leading-underscore key, which `_write`
+        # strips: the interpretation text must not be copied into an audit
+        # receipt. Only its identity and digests are bound there.
+        if receipt["nominations"] and canonical_rows is not None:
+            _top_id = str(receipt["nominations"][0].get("artifact_id") or "")
+            _row = next((dict(r) for r in canonical_rows
+                         if str(r.get("candidate_id") or "") == _top_id), None)
+            if _row is not None:
+                try:
+                    _snap = _freeze_selected(artifact_id=_top_id,
+                                             canonical_row=_row)
+                    receipt["_selected_snapshot"] = _snap.to_dict()
+                    receipt["selection_binding"] = _snap.binding()
+                except _SnapshotRefused as _e:
+                    # A candidate that cannot be frozen is not delivered. The
+                    # refusal is recorded rather than dropped.
+                    receipt["selection_refused"] = str(_e)
         receipt["operation"] = "ok"
         receipt["coverage"] = (
             "complete" if population_known is True
@@ -169,6 +198,17 @@ def nominate_at_percept(*, percept_text: str, percept_trace_id: str, cutoff: str
     return receipt
 
 
+def _persistable(receipt: dict) -> dict:
+    """Receipt minus in-memory-only keys.
+
+    Leading-underscore keys carry objects that must not become a second
+    authoritative copy of the interpretation — the frozen snapshot in
+    particular. Identity and digests are bound in `selection_binding`, which
+    does persist.
+    """
+    return {k: v for k, v in receipt.items() if not k.startswith("_")}
+
+
 def _write(receipt: dict, sink_path) -> dict:
     """Append the receipt and report persistence OUT OF BAND.
 
@@ -183,7 +223,7 @@ def _write(receipt: dict, sink_path) -> dict:
     """
     if sink_path is None:
         return {"persisted": False, "line_sha256": "", "sink": ""}
-    line = json.dumps(receipt, sort_keys=True)
+    line = json.dumps(_persistable(receipt), sort_keys=True)
     try:
         p = Path(sink_path)
         p.parent.mkdir(parents=True, exist_ok=True)

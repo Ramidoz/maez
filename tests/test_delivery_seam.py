@@ -11,6 +11,7 @@ searches or re-selects, and it cannot reach a store.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,7 +23,6 @@ from core.cognition.delivery_seam import (
 
 ROOT = Path(__file__).resolve().parents[1]
 CID = "ic-6f026a7b8581"
-DIGEST = "479a2be17d21a19388ff4b0458daf893dbb685e24402fb5f0617992d85c39f32"
 
 
 def _receipt(**kw):
@@ -35,19 +35,44 @@ def _receipt(**kw):
     return r
 
 
+# 2026-09-05, G3 repair. The old fixture built a row with `detail: ""` and a
+# `candidate` carrying NO text at all — the exact shape that produced seventeen
+# deliveries saying "content: not recorded in the candidate store". A fixture
+# that cannot express the content cannot catch its absence, so the canonical
+# text is real here and its digest is computed from it.
+TEXT = "the owner said the reboot mattered because the session was mid-write"
+DIGEST = hashlib.sha256(TEXT.encode("utf-8")).hexdigest()
+
+
 def _rows():
     return [{"outcome": "candidate_created", "candidate_id": CID, "detail": "",
              "nominated_at": "2026-08-31T21:58:59.924606+00:00",
              "nominator_identity": "qwen36-27b",
              "source_artifact_id": "cd7bbc63fc38d8adbb0e6be0",
              "candidate": {"candidate_id": CID, "content_digest": DIGEST,
+                           "text": TEXT,
                            "derived_at": "2026-08-31T21:58:59.924606+00:00",
                            "epistemic_state": "unadjudicated"}}]
 
 
+def _snapshot():
+    from core.cognition.nominated_snapshot import freeze_selected
+    return freeze_selected(artifact_id=CID, canonical_row=_rows()[0])
+
+
 def _deliver(**kw):
-    args = dict(receipt=_receipt(), candidate_rows=_rows(), sink_path=None)
+    """Delivery now consumes the frozen snapshot recognition bound in."""
+    _MISSING = object()
+    inject = kw.pop("inject_snapshot", True)
+    receipt = kw.pop("receipt", _MISSING)
+    if receipt is _MISSING:
+        receipt = _receipt()
+    if inject and receipt and "_selected_snapshot" not in receipt:
+        receipt = dict(receipt, _selected_snapshot=_snapshot().to_dict())
+    args = dict(receipt=receipt, sink_path=None,
+                revision_lookup=lambda _a: [])
     args.update(kw)
+    args.pop("candidate_rows", None)      # the rows no longer cross this seam
     return deliver_nominated(**args)
 
 
@@ -70,8 +95,10 @@ def test_no_nomination_means_no_delivery():
     assert _deliver(receipt=None) is None
 
 
-def test_an_identity_absent_from_the_pool_is_refused_not_searched_for():
-    out = _deliver(candidate_rows=[])
+def test_an_identity_with_no_frozen_snapshot_is_refused_not_searched_for():
+    """2026-09-05: rows no longer cross this seam, so "absent from the pool"
+    is now "recognition froze nothing". The refusal must not become a lookup."""
+    out = _deliver(receipt=_receipt(), inject_snapshot=False)
     assert out["packet"] == ""
     assert out["receipt"]["outcome"] == "unresolved_candidate"
 
@@ -119,9 +146,13 @@ def test_the_packet_states_both_standings_as_refused():
 
 
 def test_a_mixed_container_gets_no_borrowed_whole_row_standing():
-    out = _deliver(candidate_rows=[dict(_rows()[0], source_type="telegram_exchange",
-                                        provenance_source="user_utterance",
-                                        trust_tier="lived")])
+    from core.cognition.nominated_snapshot import freeze_selected
+    snap = freeze_selected(artifact_id=CID,
+                           canonical_row=dict(_rows()[0],
+                                              source_type="telegram_exchange",
+                                              provenance_source="user_utterance",
+                                              trust_tier="lived"))
+    out = _deliver(receipt=dict(_receipt(), _selected_snapshot=snap.to_dict()))
     assert out["receipt"]["may_be_causal_root"] is False
     assert out["receipt"]["is_independently_grounded_evidence"] is False
     assert "mixed_authorship" in out["packet"]

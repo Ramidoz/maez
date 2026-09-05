@@ -1127,6 +1127,13 @@ async def run_inbound_turn(
                     )
 
                     if enabled_by_env():
+                        # D6: revision standing comes from the canonical
+                        # mechanism. An unavailable store must surface as
+                        # `unknown`, which refuses — never as "no revisions".
+                        from core.cognition.nominated_snapshot import (
+                            canonical_revision_lookup as _c1b_revision_lookup,
+                        )
+
                         _c1b_rows, _c1b_known = _c1b_read(
                             _C1BPath(_c1b_paths.logs_dir()) / _C1B_LOG
                         )
@@ -1151,6 +1158,9 @@ async def run_inbound_turn(
                             # never passed, so an incomplete population was
                             # reported as complete.
                             population_known=_c1b_known,
+                            # Amendment A: the canonical rows go to the stage
+                            # that reads them ONCE and freezes what it selects.
+                            canonical_rows=_c1b_rows,
                             enabled=True,
                             # Whatever the running daemon injected at
                             # startup, and None in every other process. The
@@ -1159,8 +1169,11 @@ async def run_inbound_turn(
                             sink_path=live_sink(),
                         )
                         # Candidate Delivery. Strictly downstream: it consumes
-                        # the identity C1 just nominated, out of the very rows
-                        # C1 was given, and never nominates, ranks or searches.
+                        # the FROZEN SNAPSHOT recognition took during its single
+                        # canonical read, and never nominates, ranks, searches,
+                        # or reopens the candidate store. The rows are no longer
+                        # handed across this seam — passing them was what made a
+                        # second read possible at all.
                         try:
                             from core.cognition.delivery_seam import (
                                 deliver_nominated as _cd_deliver,
@@ -1171,8 +1184,8 @@ async def run_inbound_turn(
                             if _cd_enabled():
                                 _cd_out = _cd_deliver(
                                     receipt=_c1b_receipt,
-                                    candidate_rows=_c1b_rows,
                                     sink_path=_cd_sink(),
+                                    revision_lookup=_c1b_revision_lookup,
                                 )
                                 if _cd_out:
                                     _delivery_packet = _cd_out["packet"]
