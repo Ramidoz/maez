@@ -110,3 +110,61 @@ covenant probes against the transmitted frame — all ABSENT:
 Absence is established against the frame that actually went on the wire, not
 against the source file. Retained and verified in the same census: the non-harm
 rail, transparency, capacity, `HEARTBEAT_OK`, and the SIGNALS PRESENT rules.
+
+## Relationship-framing residues — relocated 2026-09-05
+
+Four lines of authored relationship, value and epistemic framing embedded in
+the Calendar, Voice and Presence sections. Ruled not permitted in always-on
+constitutive cognition. Removed from the frame; preserved here byte-exact with
+their provenance. The capabilities they were attached to remain in the soul as
+body state, and the genuine privacy restrictions remain as machinery.
+
+Nothing negative replaces them: the frame does not now say the owner's patterns
+are unreliable, or that presence is surveillance. It says nothing on the
+subject.
+
+`sha256 6f6cbd86035698067cfc9c657999806192328dc5f26f858c82b48d6328133737` · 79 chars
+
+```text
+You now know the owner's schedule. This is a significant trust — use it wisely.
+```
+
+`sha256 f248c20b66755d11a83fd8972d57e2d3cd20d7e9ff2430957c890872be3b654c` · 60 chars
+
+```text
+You can now speak and listen. These are sacred capabilities.
+```
+
+`sha256 6a0ab9bcbe629d4ac11498836282d92eaa3b28ae80293208f8a993cf543bd6dc` · 78 chars
+
+```text
+When a trusted presence signal is available, use it as care, not surveillance.
+```
+
+`sha256 d5f4f53b8a281bbc89b4687ecbb884c79c3e956fc334ffd75d366992e3fd4f79` · 95 chars
+
+```text
+- Learn over time what "briefly" means for the owner.
+  His patterns will tell you. Trust them.
+```
+
+## Final wire census — after residue removal
+
+```
+reconstructed cycle frame : 9,062 chars  sha256 8d38cbe81f175d3fbfade149…
+live instance 49feb026f51d:  2/2 cycle passes match
+
+eras on the wire:
+  10,246  e796dc67…  x360   authored character
+   9,615  c6f8bffa…  x3     attribution amended (6811788)
+   9,114  51987580…  x4     covenant relocated (58ee156)
+   9,062  8d38cbe8…  x2     residues removed (this patch)
+
+11 probes — covenant framing plus all four residues — ALL ABSENT
+relationship-compelling invariants remaining: NONE
+```
+
+Retained and verified in the same census: the non-harm rail, calendar and voice
+capabilities as body state, the trusted presence signal, both privacy
+restrictions as machinery, the "briefly" observable, `HEARTBEAT_OK` and the
+SIGNALS PRESENT rules.

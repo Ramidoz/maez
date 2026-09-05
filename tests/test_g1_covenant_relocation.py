@@ -90,13 +90,17 @@ def test_capacity_and_transparency_survive():
     assert "it acts transparently and explains its reasoning" in SOUL
 
 
-def test_the_four_unruled_residues_are_untouched():
-    """L72/84/102/109 await a separate ruling and must not move in this patch."""
-    for residue in ("This is a significant trust — use it wisely.",
-                    "These are sacred capabilities.",
-                    "use it as care, not surveillance.",
-                    "His patterns will tell you. Trust them."):
-        assert residue in SOUL, residue
+def test_the_four_residues_were_ruled_and_are_now_removed():
+    """SUPERSEDED 2026-09-05 by the residue ruling.
+
+    This asserted the four lines must REMAIN, which was correct while they were
+    unruled: a patch may not quietly widen its own scope. They have since been
+    ruled not permitted in always-on constitutive cognition, so the assertion
+    inverts. Their bytes are preserved in the record; see the residue block at
+    the end of this file.
+    """
+    for residue in RESIDUES:
+        assert residue not in SOUL, residue
 
 
 # ---------------------------------------------------------- the machinery
@@ -135,3 +139,57 @@ def test_owner_intent_remains_retrievable_not_pinned():
     """Provenance-retrievable: the extractor survives for explicit lookup."""
     from core.routing import self_card
     assert callable(getattr(self_card, "_extract_bond_line", None))
+
+
+# ============================ residues L61/L73/L91/L98, ruled 2026-09-05
+
+RESIDUES = (
+    "This is a significant trust — use it wisely.",
+    "These are sacred capabilities.",
+    "use it as care, not surveillance.",
+    "His patterns will tell you. Trust them.",
+)
+
+
+@pytest.mark.parametrize("residue", RESIDUES)
+def test_relationship_framing_residues_absent_from_the_frame(residue):
+    assert residue.lower() not in _frame().lower(), residue
+
+
+@pytest.mark.parametrize("fragment", [
+    "significant trust", "use it wisely", "sacred", "as care, not surveillance",
+    "Trust them", "will tell you",
+])
+def test_residue_fragments_absent(fragment):
+    assert fragment.lower() not in _frame().lower(), fragment
+
+
+def test_capabilities_survive_as_body_state():
+    """The capability may remain; the value framing may not."""
+    frame = _frame()
+    assert "schedule" in frame, "calendar capability lost with its framing"
+    assert "speak and listen" in frame, "voice capability lost with its framing"
+    assert "presence signal" in frame.lower(), "presence capability lost"
+
+
+def test_privacy_restrictions_remain_as_machinery():
+    frame = _frame()
+    assert "Presence data stays private. It is never shared." in frame
+    assert "Never share or expose calendar details to anyone but the owner." in frame
+
+
+def test_observation_survives_without_prescribed_epistemic_stance():
+    frame = _frame()
+    assert "briefly" in frame, "the observable was removed along with the stance"
+
+
+def test_no_negative_replacement_for_the_residues():
+    frame = _frame().lower()
+    for neg in ("do not trust", "distrust", "not sacred", "surveillance is",
+                "unreliable", "cannot be trusted"):
+        assert neg not in frame, neg
+
+
+@pytest.mark.parametrize("residue", RESIDUES)
+def test_residue_bytes_preserved_in_the_record(residue):
+    assert residue in RECORD_PATH.read_text(encoding="utf-8"), residue

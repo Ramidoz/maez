@@ -132,3 +132,78 @@ def test_historical_heeded_is_reinterpreted_not_rewritten():
     src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
     assert "exposed" in src.lower()
     assert "mark_heeded" in src, "historical writer must not be deleted outright"
+
+
+# ============================ G6 semantic controls — the inference boundary
+
+def _brain_loop_tree():
+    return ast.parse((REPO / "core" / "brain" / "brain_loop.py").read_text())
+
+
+def _exposure_context():
+    """Locate the exposure call and the chat call in the real function."""
+    tree = _brain_loop_tree()
+    expose_lines, chat_lines, handler_lines = [], [], []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            if getattr(n.func, "attr", "") == "mark_exposed":
+                expose_lines.append(n.lineno)
+            if getattr(n.func, "attr", "") == "chat":
+                chat_lines.append(n.lineno)
+        if isinstance(n, ast.ExceptHandler):
+            handler_lines.append((n.lineno, getattr(n, "end_lineno", n.lineno)))
+    return expose_lines, chat_lines, handler_lines
+
+
+def test_control_a_no_exposure_before_model_visible_inference():
+    """Failure or preemption before inference ⇒ nothing exposed.
+
+    Established structurally on the wired function: the only exposure call sits
+    AFTER the chat call and inside its try, and no exposure call appears in any
+    except handler. A call that raises therefore cannot reach it.
+    """
+    expose, chat, handlers = _exposure_context()
+    assert len(expose) == 1, f"expected exactly one exposure site, got {expose}"
+    assert chat, "no chat call found"
+    nearest_chat = max(c for c in chat if c < expose[0])
+    assert nearest_chat < expose[0]
+    for lo, hi in handlers:
+        assert not (lo <= expose[0] <= hi), "exposure reachable from an except handler"
+
+
+def test_control_b_exposure_survives_a_later_failure(tmp_path, monkeypatch):
+    """Frame submitted, later step fails ⇒ exposed stays true, later states unset.
+
+    Functional, against a temporary store: DB_PATH is an import-time module
+    global, so it is monkeypatched rather than allowed to bind the live
+    consequence database.
+    """
+    from core.learning import consequence_memory as cm
+    monkeypatch.setattr(cm, "DB_PATH", tmp_path / "c.db")
+    with cm._connect() as con:
+        cur = con.execute(
+            "INSERT INTO events (ts, class, context) VALUES (?,?,?)",
+            (0.0, "tool_failure", "probe"))
+        eid = cur.lastrowid
+        con.commit()   # _connect() closes without committing
+
+    assert cm.mark_exposed(eid) is True
+
+    # A later failure changes nothing about what was already on the wire.
+    with cm._connect() as con:
+        row = con.execute("SELECT heeded FROM events WHERE id=?", (eid,)).fetchone()
+    assert row[0] == 1, "exposure did not persist"
+
+    # and no later state was implied by it
+    src = (REPO / "core" / "learning" / "consequence_memory.py").read_text()
+    for later in ("decision", "action", "outcome"):
+        assert f"def mark_{later}" not in src, \
+            f"mark_{later} exists but no witness defines when it may be set"
+
+
+def test_exposure_is_not_conditioned_on_planner_success():
+    """The old semantics keyed off the whole planner completing."""
+    src = (REPO / "core" / "brain" / "brain_loop.py").read_text()
+    i = src.index("mark_exposed")
+    window = src[max(0, i - 900):i]
+    assert "INFERENCE BOUNDARY" in window

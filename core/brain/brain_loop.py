@@ -2967,11 +2967,15 @@ def run_brain_loop(
                     stream=False, think=False,
                     options={"temperature": 0.15, "num_predict": 512},
                 )
-            text = (resp.message.content or "").strip()
-            # G6: the frame carrying these consequences has now actually been
-            # sent and returned. Exposure is recorded here and nowhere earlier.
-            # A preempted or failed call falls through to the handlers below
-            # and records nothing, which is the planner-failure control.
+            # G6, 2026-09-05: exposure is defined at the INFERENCE BOUNDARY,
+            # not by overall planner success. The frame carrying these
+            # consequences has been submitted and served the moment chat()
+            # returns — so it is recorded here, before the reply is even read.
+            #
+            # A call that raises or is preempted never reaches this line, so
+            # nothing is exposed. A failure AFTER this point leaves exposure
+            # true and every later state unset, which is correct: the bytes
+            # really were on the wire, and no decision followed.
             if _consequence_exposed_ids:
                 try:
                     from core.learning import consequence_memory as _cm_exp
@@ -2981,6 +2985,7 @@ def run_brain_loop(
                 except Exception:
                     logger.debug("consequence exposure not recorded", exc_info=True)
                 _consequence_exposed_ids = []
+            text = (resp.message.content or "").strip()
         except BrainPreempted:
             raise
         except Exception as e:
