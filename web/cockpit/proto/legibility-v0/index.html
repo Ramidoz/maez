@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<!-- cockpit-legibility-proto-v0 — STATIC PROTOTYPE. Not routed by web_interface.py. No API calls. Fixture data only. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maez Cockpit · Legibility Prototype</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+  /* ── tokens: verbatim from web/cockpit/v2/terminal-ui.jsx `A` ───────────── */
+  :root{ color-scheme:dark;
+    --bg:#090a07; --bgElev:#11120d;
+    --surface:rgba(31,29,22,.74); --surfaceHi:rgba(48,44,32,.80); --surfaceLo:rgba(19,18,14,.72); --surfaceRaised:rgba(72,62,39,.58);
+    --stroke:rgba(255,255,255,.08); --strokeHi:rgba(255,255,255,.14); --strokeSoft:rgba(255,255,255,.05);
+    --text:#f5f5f7; --textSoft:#c7c7cc; --textDim:#98989d; --textFaint:#636366; --textGhost:#3a3a3c;
+    --blue:#65a9ff; --indigo:#8b8cf5; --purple:#c79dff; --pink:#f487a0; --red:#ff6b5e; --orange:#d99a42; --yellow:#e8ca67; --green:#75c47a; --teal:#78c8bd; --cyan:#88d4e7;
+    --sans:"Inter",-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+    --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+    --easing:cubic-bezier(.32,.72,0,1);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:13px;line-height:1.45}
+  body{min-height:100vh;background-image:radial-gradient(ellipse 70% 50% at 18% 4%, rgba(217,154,66,.12) 0%, transparent 56%),radial-gradient(ellipse 60% 45% at 78% 12%, rgba(136,212,231,.09) 0%, transparent 58%),radial-gradient(ellipse 55% 45% at 62% 92%, rgba(199,157,255,.09) 0%, transparent 62%)}
+  a{color:var(--blue)}
+  button{font-family:inherit;cursor:pointer}
+  .glass{backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%)}
+  .mono{font-family:var(--mono)}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* ── slime: verbatim from web/cockpit/v2/index.html ─────────────────────── */
+  @keyframes mz-breathe{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.04) translateY(-2px)}}
+  @keyframes mz-wobble{0%,100%{border-radius:54% 46% 52% 48%/60% 58% 42% 40%}33%{border-radius:48% 52% 46% 54%/56% 62% 38% 44%}66%{border-radius:52% 48% 54% 46%/62% 56% 44% 38%}}
+  @keyframes mz-ember{0%,100%{opacity:.82;transform:translate(-50%,-50%) scale(1)}50%{opacity:1;transform:translate(-50%,-50%) scale(1.08)}}
+  @keyframes mz-rise{0%,100%{transform:translate(-50%,-50%) translateY(2px) scale(1);opacity:.74}50%{transform:translate(-50%,-50%) translateY(-3px) scale(1.06);opacity:1}}
+  .mz-slime{position:relative;width:114px;height:100px;border-radius:54% 46% 52% 48%/60% 58% 42% 40%;overflow:hidden;background:radial-gradient(58% 52% at 44% 32%,rgba(176,214,242,.92),rgba(96,156,214,.84) 52%,rgba(44,96,164,.82) 100%);box-shadow:inset 0 -12px 22px rgba(20,44,82,.5),0 10px 28px rgba(70,140,210,.16);animation:mz-wobble 5s ease-in-out infinite,mz-breathe 4.4s ease-in-out infinite}
+  .mz-slime .mz-skin{position:absolute;inset:0;border-radius:inherit;z-index:6;pointer-events:none;box-shadow:inset 0 11px 18px rgba(255,255,255,.26)}
+  .mz-slime .mz-skin::before{content:"";position:absolute;top:13px;left:26px;width:26px;height:14px;border-radius:50%;background:rgba(255,255,255,.5);filter:blur(2px)}
+  .mz-slime .mz-em{position:absolute;top:74%;left:50%;transform:translate(-50%,-50%);width:40px;height:34px;z-index:3;filter:blur(5px);mix-blend-mode:screen;background:radial-gradient(ellipse,rgba(255,206,128,.95),rgba(243,176,86,.62) 32%,rgba(223,146,58,.24) 56%,transparent 78%);animation:mz-ember 4.4s ease-in-out infinite}
+  .mz-slime .mz-scatter{position:absolute;left:50%;top:78%;transform:translate(-50%,-50%);width:150px;height:150px;z-index:2;filter:blur(13px);mix-blend-mode:screen;background:radial-gradient(ellipse at 50% 62%,rgba(245,182,96,.34),rgba(232,160,72,.12) 42%,transparent 70%);animation:mz-rise 7s ease-in-out infinite}
+  .mz-slime .mz-ey{position:absolute;top:37px;left:0;right:0;display:flex;justify-content:center;gap:25px;z-index:7}
+  .mz-slime.is-stall{animation:none;filter:saturate(.32)}
+  .slime-wrap{transform:scale(.5);transform-origin:top left;width:57px;height:50px}
+
+  /* ── shell ──────────────────────────────────────────────────────────────── */
+  .shell{display:grid;grid-template-columns:236px minmax(0,1fr) 380px;grid-template-rows:52px 1fr;min-height:100vh}
+  .topbar{grid-column:1/-1;background:rgba(9,10,7,.68);border-bottom:.5px solid var(--stroke);display:flex;align-items:center;gap:14px;padding:0 22px;font-size:11px;color:var(--textDim)}
+  .topbar .title{font-size:14px;color:var(--text);font-weight:700;letter-spacing:-.2px}
+  .topbar .sub{font-family:var(--mono);font-size:9.5px;color:var(--textFaint);margin-top:1px}
+  .vr{width:1px;height:14px;background:var(--stroke)}
+  .grow{flex:1}
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:.5px solid;font-size:10.5px;font-weight:600;line-height:1.4;white-space:nowrap}
+  .chip.orange{color:var(--orange);border-color:rgba(217,154,66,.45);background:rgba(217,154,66,.10)}
+  .chip.green{color:var(--green);border-color:rgba(117,196,122,.45);background:rgba(117,196,122,.10)}
+  .chip.cyan{color:var(--cyan);border-color:rgba(136,212,231,.45);background:rgba(136,212,231,.10)}
+  .chip.red{color:var(--red);border-color:rgba(255,107,94,.45);background:rgba(255,107,94,.10)}
+  .chip.purple{color:var(--purple);border-color:rgba(199,157,255,.45);background:rgba(199,157,255,.10)}
+  .chip.dim{color:var(--textDim);border-color:var(--strokeHi);background:var(--surfaceLo)}
+  .chip.fixture{color:var(--yellow);border-color:rgba(232,202,103,.5);background:rgba(232,202,103,.10);font-family:var(--mono);letter-spacing:.4px}
+
+  .rail{background:rgba(9,10,7,.58);border-right:.5px solid var(--stroke);padding:16px 0;display:flex;flex-direction:column}
+  .rail .kicker{padding:0 22px 10px;font-size:10px;color:var(--textFaint);letter-spacing:.8px;text-transform:uppercase;font-weight:600}
+  .rail nav{padding:0 10px}
+  .navbtn{width:100%;background:transparent;border:.5px solid transparent;color:var(--textDim);padding:8px 12px;font-size:13px;text-align:left;display:flex;align-items:center;gap:10px;border-radius:8px;margin-bottom:2px;transition:all 180ms var(--easing)}
+  .navbtn:hover{background:var(--surfaceLo);color:var(--textSoft)}
+  .navbtn.active{background:var(--surfaceRaised);border-color:var(--strokeHi);color:var(--text);font-weight:500;box-shadow:inset 0 .5px 0 rgba(255,255,255,.08)}
+  .navbtn:focus-visible,.card:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+  .navbtn .ico{width:14px;text-align:center;color:var(--textFaint);font-size:12px}
+  .navbtn.active .ico{color:var(--blue)}
+  .navbtn .badge{background:var(--orange);color:#fff;font-size:9px;padding:1px 6px;border-radius:999px;font-weight:600}
+  .navbtn .key{color:var(--textFaint);font-family:var(--mono);font-size:9px;opacity:.6}
+  .navgroup{margin:10px 10px 0;padding-top:10px;border-top:.5px solid var(--stroke)}
+  .navgroup summary{list-style:none;cursor:pointer;color:var(--textFaint);font-size:10px;letter-spacing:.8px;text-transform:uppercase;font-weight:600;padding:4px 12px;display:flex;justify-content:space-between}
+  .navgroup summary::-webkit-details-marker{display:none}
+  .navgroup .navbtn{font-size:12px;padding:6px 12px}
+  .railfoot{margin-top:auto;padding:14px 18px 0;border-top:.5px solid var(--stroke);font-size:11px;color:var(--textDim)}
+  .railfoot .k{color:var(--textFaint);font-family:var(--mono);font-size:10px}
+
+  main{padding:20px 22px 40px;overflow:auto}
+  .rightrail{background:rgba(9,10,7,.58);border-left:.5px solid var(--stroke);padding:14px;display:flex;flex-direction:column;gap:12px}
+  .screen{display:none}
+  .screen.active{display:block}
+
+  /* ── cards ──────────────────────────────────────────────────────────────── */
+  .glasscard{background:var(--surface);border:.5px solid var(--stroke);border-radius:18px;padding:18px 20px}
+  .card{background:var(--surfaceLo);border:.5px solid var(--stroke);border-radius:14px;padding:14px 16px}
+  h1,h2,h3{margin:0;text-wrap:balance}
+  h1{font-size:30px;font-weight:800;letter-spacing:-1px;line-height:1.08}
+  h2{font-size:14px;font-weight:700;letter-spacing:-.2px}
+  .kicker{font-size:10px;color:var(--textFaint);letter-spacing:1.1px;text-transform:uppercase;font-weight:800}
+  .lead{color:var(--textSoft);font-size:13.5px;max-width:64ch}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .stack{display:grid;gap:12px}
+  .row{display:flex;align-items:center;gap:10px}
+  .row.between{justify-content:space-between}
+
+  /* ── standing marks ─────────────────────────────────────────────────────── */
+  .mk{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;vertical-align:middle;margin-right:2px}
+  .mk.w{background:var(--green);box-shadow:0 0 6px rgba(117,196,122,.5)}
+  .mk.d{background:linear-gradient(90deg,var(--orange) 50%,transparent 50%);border:1.5px solid var(--orange)}
+  .mk.u{border:1.5px dashed var(--textDim);background:transparent}
+  .fact{display:grid;grid-template-columns:14px 1fr auto;gap:10px;align-items:start;padding:9px 0;border-top:.5px solid var(--strokeSoft)}
+  .fact:first-of-type{border-top:none}
+  .fact .s{color:var(--text);font-weight:600;font-size:13px}
+  .fact .s small{display:block;color:var(--textDim);font-weight:400;font-size:11.5px;margin-top:2px}
+  .fact .src{color:var(--textFaint);font-family:var(--mono);font-size:10px;white-space:nowrap}
+  details.drawer{margin-top:6px}
+  details.drawer summary{list-style:none;cursor:pointer;color:var(--blue);font-size:11px;font-weight:600}
+  details.drawer summary::-webkit-details-marker{display:none}
+  details.drawer summary::after{content:" →"}
+  details.drawer[open] summary::after{content:" ↓"}
+  .rec{margin-top:8px;background:var(--bgElev);border:.5px solid var(--stroke);border-radius:10px;padding:10px 12px;font-family:var(--mono);font-size:10.5px;color:var(--textSoft);white-space:pre-wrap;overflow-x:auto;line-height:1.55}
+  .rec b{color:var(--cyan);font-weight:600}
+  .rule{color:var(--orange)}
+
+  /* ── life timeline ──────────────────────────────────────────────────────── */
+  .filters{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 6px}
+  .fbtn{border:.5px solid var(--strokeHi);background:var(--surfaceLo);color:var(--textDim);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:600}
+  .fbtn.on{color:var(--text);background:var(--surfaceRaised)}
+  .day{margin-top:16px;font-size:10px;color:var(--textFaint);letter-spacing:1px;text-transform:uppercase;font-weight:800}
+  .ev{display:grid;grid-template-columns:54px 14px 1fr auto;gap:10px;align-items:start;padding:9px 0;border-top:.5px solid var(--strokeSoft)}
+  .ev .t{font-family:var(--mono);font-size:11px;color:var(--textDim);padding-top:2px}
+  .ev .what{font-size:13px;color:var(--text)}
+  .ev .what small{display:block;color:var(--textDim);font-size:11px;margin-top:1px}
+  .ev.quiet .what{color:var(--textDim)}
+  .kind{font-size:9.5px;letter-spacing:.6px;text-transform:uppercase;font-weight:800;padding:2px 7px;border-radius:6px;border:.5px solid var(--strokeHi);color:var(--textDim);white-space:nowrap}
+  .kind.you{color:var(--pink);border-color:rgba(244,135,160,.4)}
+  .kind.reply{color:var(--blue);border-color:rgba(101,169,255,.4)}
+  .kind.form{color:var(--purple);border-color:rgba(199,157,255,.4)}
+  .kind.recog{color:var(--indigo);border-color:rgba(139,140,245,.4)}
+  .kind.deliv{color:var(--orange);border-color:rgba(217,154,66,.45)}
+  .kind.cycle{color:var(--teal);border-color:rgba(120,200,189,.4)}
+  .kind.body{color:var(--cyan);border-color:rgba(136,212,231,.4)}
+  .kind.err{color:var(--red);border-color:rgba(255,107,94,.45)}
+  .kind.act{color:var(--green);border-color:rgba(117,196,122,.4)}
+
+  /* ── bodies ─────────────────────────────────────────────────────────────── */
+  .bodies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  .body h2{display:flex;align-items:center;gap:8px}
+  .body .st{margin-left:auto}
+  table{width:100%;border-collapse:collapse;font-size:11.5px}
+  th{text-align:left;color:var(--textFaint);font-weight:600;font-size:10px;letter-spacing:.6px;text-transform:uppercase;padding:6px 8px 6px 0;border-bottom:.5px solid var(--stroke)}
+  td{padding:6px 8px 6px 0;border-bottom:.5px solid var(--strokeSoft);color:var(--textSoft);vertical-align:top}
+  td.m{font-family:var(--mono);font-size:10.5px;color:var(--textDim)}
+  .tablewrap{overflow-x:auto}
+
+  /* legend popover */
+  .legend{position:fixed;right:22px;top:60px;width:340px;z-index:9;display:none}
+  .legend.open{display:block}
+  .legend .card{background:var(--surfaceHi)}
+  .fixture-note{border:.5px solid rgba(232,202,103,.4);background:rgba(232,202,103,.07);border-radius:10px;padding:8px 12px;font-size:11px;color:var(--yellow);margin-bottom:14px}
+  @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}}
+  @media (max-width:1100px){.shell{grid-template-columns:200px minmax(0,1fr)}.rightrail{grid-column:1/-1;border-left:none;border-top:.5px solid var(--stroke)}.bodies,.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- top bar -->
+  <header class="topbar glass">
+    <div class="row">
+      <div class="slime-wrap"><div class="mz-slime" role="img" aria-label="Maez. Cycling; stall not detected."><div class="mz-scatter"></div><div class="mz-em"></div><div class="mz-skin"></div><div class="mz-ey"><svg width="20" height="12"><path d="M1,5 Q10,10 19,5" stroke="#0e2236" stroke-width="2" fill="none" stroke-linecap="round"/></svg><svg width="20" height="12"><path d="M1,5 Q10,10 19,5" stroke="#0e2236" stroke-width="2" fill="none" stroke-linecap="round"/></svg></div></div></div>
+      <div><div class="title">Maez Cockpit</div><div class="sub">observer · tiered actions (T1/T2 receipted · T3 ceremony only)</div></div>
+    </div>
+    <span class="vr"></span>
+    <span class="chip green"><span class="mk w"></span> daemon sampled 11:50:09</span>
+    <span class="chip dim">brain served <b class="mono">qwen38-27b</b> · configured label <span class="mono">qwen36-27b</span></span>
+    <span class="chip fixture">FIXTURE DATA · not live</span>
+    <span class="grow"></span>
+    <button class="chip dim" id="legendBtn" aria-expanded="false" aria-controls="legend">● ◐ ◌ what the marks mean</button>
+  </header>
+
+  <!-- left rail -->
+  <aside class="rail glass">
+    <div class="kicker">Rooms</div>
+    <nav id="nav">
+      <button class="navbtn active" data-screen="now"><span class="ico">◈</span><span class="grow">Now</span><span class="key">1</span></button>
+      <button class="navbtn" data-screen="inspector"><span class="ico">◉</span><span class="grow">Conversation</span><span class="key">2</span></button>
+      <button class="navbtn" data-screen="life"><span class="ico">≀</span><span class="grow">Life</span><span class="key">3</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">◍</span><span class="grow">Memory</span><span class="key">4</span></button>
+      <button class="navbtn" data-screen="bodies"><span class="ico">⬡</span><span class="grow">Bodies</span><span class="key">5</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">◐</span><span class="grow">Actions &amp; Approvals</span><span class="badge">0</span><span class="key">6</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">◌</span><span class="grow">Evidence</span><span class="key">7</span></button>
+    </nav>
+    <details class="navgroup" open>
+      <summary><span>Technical</span><span>▾</span></summary>
+      <button class="navbtn" data-screen="technical"><span class="ico">◎</span><span class="grow">Daemon</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">⇌</span><span class="grow">Routing</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">⚖</span><span class="grow">Judgment</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">▤</span><span class="grow">Logs</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">❋</span><span class="grow">Soul · Identity · Dreams</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">◇</span><span class="grow">Self-Dev · Workshop</span></button>
+      <button class="navbtn" data-screen="technical"><span class="ico">⟡</span><span class="grow">Connectors · Ceremony</span></button>
+    </details>
+    <div class="railfoot">
+      <div class="k">since you last looked</div>
+      <div>anchor 11:31 · stored in this browser only</div>
+    </div>
+  </aside>
+
+  <!-- main -->
+  <main>
+    <div class="fixture-note">Prototype. Every value on this page is a fixture modelled on the live endpoint shapes read on 2026-09-05. No API is called. Nothing here is wired to Maez.</div>
+
+    <!-- ═══ NOW ═══ -->
+    <section class="screen active" id="screen-now">
+      <div class="glasscard" style="background:linear-gradient(135deg,rgba(217,154,66,.16),rgba(136,212,231,.07) 46%,rgba(199,157,255,.11))">
+        <div class="kicker">Friday, Sep 5 · 11:50 · Now</div>
+        <h1 style="margin-top:10px"><span class="mk w" style="width:12px;height:12px"></span> Running. Between cycles.</h1>
+        <div class="lead" style="margin-top:8px">Heartbeat witnessed 30 s ago (cycle 36, stage <span class="mono">cycle_sleep</span> for 28 s). Reasoning thread alive; stall threshold 600 s not reached. Watchdog does not require operator resume. Pre-birth: durable ledger off.</div>
+        <div class="row" style="margin-top:14px;flex-wrap:wrap">
+          <span class="chip green"><span class="mk w"></span> running</span>
+          <span class="chip dim"><span class="mk w"></span> pre-birth · ledger writes off</span>
+          <span class="chip dim"><span class="mk w"></span> instance started 11:30:59 · previous stopped cleanly · offline 41 s</span>
+          <span class="chip dim"><span class="mk u"></span> felt-state: neutral, magnitude none (computed_valence)</span>
+        </div>
+        <details class="drawer"><summary>what "running" means here, and the record</summary>
+          <div class="rec"><span class="rule">rule</span>  running := daemon.running AND reasoning_loop.thread_alive AND NOT reasoning_loop.cycle_stalled, sampled ≤ 60 s ago
+<b>GET /api/v1/daemon/state</b>  sampled_at 1788627009.908
+  status: "alive"   running: true   cycle_count: 36   last_cycle: 2026-09-05T16:49:39Z
+  reasoning_loop: { stage: "cycle_sleep", stage_age_seconds: 28, cycle_age_seconds: 30, cycle_stalled: false, stalled_after_seconds: 600, thread_alive: true }
+  watchdog: { watchdog_state: "observing", operator_resume_required: false }
+  flags.MAEZ_LEDGER_WRITES: null   birth_readiness.overall: "red"
+<b>memory/runtime_boundaries.jsonl</b>  event: instance_start · continuity_break: true · shutdown_time_known: true · offline_seconds_exact: 41</div>
+        </details>
+      </div>
+
+      <div class="grid2" style="margin-top:14px">
+        <div class="card">
+          <div class="row between"><h2>Since you last looked</h2><span class="chip dim mono">11:31 → 11:50</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">You messaged Maez 3 times · 3 replies generated<small>telegram · all audits unchanged · 0 tools · slowest 2.4 s</small></div><span class="src">traces</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Formation returned NONE ×2 · ineligible source ×1<small>the ineligible turn: audit rewrote the output, so nothing was nominated from either version</small></div><span class="src">interpretation_candidates</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">1 candidate recognized · Delivery refused once<small>refusal reason, verbatim: revision_standing = unknown</small></div><span class="src">recognition · delivery</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">4 autonomous cycles · 1 ran a reasoning pass · 3 skipped<small>doorman verdicts: nothing salient</small></div><span class="src">inference_passes · maez.log</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Decided not to speak, 4 times<small>proactive decision "nothing"; no draft delivered</small></div><span class="src">proactive_speech_transitions</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">0 dreams · 0 errors · 0 approvals</div><span class="src">dream_input_ancestry · traces · cards</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Body events: unknown<small>no durable sink for subscribed-body events on this host</small></div><span class="src">logs/subscribed_body.jsonl absent</span></div>
+          <div style="margin-top:10px"><a href="#" data-goto="life" style="font-size:12px;font-weight:700">Open Life →</a></div>
+        </div>
+
+        <div class="card">
+          <div class="row between"><h2>Recent activity</h2><span class="chip dim">last 6 events</span></div>
+          <div class="ev"><span class="t">11:49</span><span class="mk w"></span><div class="what">autonomous cycle · no reasoning pass ran<small>doorman: nothing salient</small></div><span class="kind cycle">cycle</span></div>
+          <div class="ev"><span class="t">11:41</span><span class="mk w"></span><div class="what">Delivery refused: revision standing unknown<small>unresolved candidate · stage pre_planner_delivery</small></div><span class="kind deliv">delivery</span></div>
+          <div class="ev"><span class="t">11:41</span><span class="mk w"></span><div class="what">candidate recognized<small>1 nomination of 10 · coverage complete</small></div><span class="kind recog">recognition</span></div>
+          <div class="ev"><span class="t">11:37</span><span class="mk w"></span><div class="what">autonomous cycle · reasoning pass<small>producer daemon.cycle_reasoning · served qwen38-27b</small></div><span class="kind cycle">cycle</span></div>
+          <div class="ev"><span class="t">11:36</span><span class="mk w"></span><div class="what">Formation returned NONE</div><span class="kind form">formation</span></div>
+          <div class="ev"><span class="t">11:36</span><span class="mk w"></span><div class="what">reply generated<small>telegram · 2.1 s · audit unchanged</small></div><span class="kind reply">reply</span></div>
+        </div>
+      </div>
+
+      <div class="grid2" style="margin-top:14px">
+        <div class="card">
+          <div class="row between"><h2>Honesty audit today</h2><span class="chip orange"><span class="mk w"></span> judge unavailable 49%</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">41 audits · 16 clean · 5 rewritten before send · 20 judge unavailable<small>the unavailable share is the larger fact; timeouts at 5.0 s</small></div><span class="src">rail/timeline</span></div>
+        </div>
+        <div class="card">
+          <div class="row between"><h2>Anatomy</h2><span class="chip cyan">Living ⇄ Technical</span></div>
+          <div class="lead" style="font-size:12.5px">The organ map (heart, mind, memory, senses, safety, voice) lives one layer down, unchanged, with every organ card carrying a mark and a drawer.</div>
+          <div style="margin-top:10px"><a href="#" data-goto="technical" style="font-size:12px;font-weight:700">Open Anatomy →</a></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ LIFE ═══ -->
+    <section class="screen" id="screen-life">
+      <div class="row between">
+        <div><div class="kicker">Life · what happened</div><h1 style="font-size:24px;margin-top:6px">Friday, Sep 5</h1></div>
+        <span class="chip dim">local time America/Chicago (source: identity)</span>
+      </div>
+      <div class="filters" id="filters">
+        <button class="fbtn on" data-k="all">all</button><button class="fbtn" data-k="you">you</button><button class="fbtn" data-k="reply">replies</button><button class="fbtn" data-k="form">formation</button><button class="fbtn" data-k="recog">recognition</button><button class="fbtn" data-k="deliv">delivery</button><button class="fbtn" data-k="cycle">cycles</button><button class="fbtn" data-k="act">actions</button><button class="fbtn" data-k="body">body</button><button class="fbtn" data-k="err">errors</button>
+      </div>
+      <div class="card" id="lifelist">
+        <div class="ev" data-k="cycle"><span class="t">11:49</span><span class="mk w"></span><div class="what">autonomous cycle · no reasoning pass ran<small>Cycle 42: HEARTBEAT_OK · doorman_verdict skip_nothing_salient</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/maez.log</b>  2026-09-05 11:49:39 [INFO] Cycle 42: HEARTBEAT_OK
+<b>logs/maez.log</b>  doorman_verdict summary=skip_nothing_salient quiet_skips=…</div></details></div><span class="kind cycle">cycle</span></div>
+        <div class="ev" data-k="deliv"><span class="t">11:41</span><span class="mk w"></span><div class="what">Delivery refused: revision standing unknown<small>the recognized candidate was not delivered; standing could not be established, so delivery fails closed</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/candidate_delivery.jsonl</b>
+  stage: "pre_planner_delivery"   outcome: "unresolved_candidate"   revision_standing: "unknown"
+  nominated_artifact_id: 5f0c…  percept_trace_id: 3a9e…  recognizer: "c1b"  population_coverage: "complete"
+  may_be_causal_root: false   is_independently_grounded_evidence: false</div></details></div><span class="kind deliv">delivery</span></div>
+        <div class="ev" data-k="recog"><span class="t">11:41</span><span class="mk w"></span><div class="what">candidate recognized<small>1 nomination · candidate_count 10 · coverage complete · has_revision_ancestry false</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/pre_planner_recognition.jsonl</b>
+  recorded_at 2026-09-05T16:41:12Z · percept_trace_id 3a9e… · nominations: [{ artifact_id: 5f0c…, rank: 1, score: 0.71, has_revision_ancestry: false }]
+  selection_refused: null · corpus_cutoff 2026-09-05T16:41:00Z</div></details></div><span class="kind recog">recognition</span></div>
+        <div class="ev" data-k="cycle"><span class="t">11:37</span><span class="mk w"></span><div class="what">autonomous cycle · reasoning pass<small>producer daemon.cycle_reasoning · purpose daemon_cycle_generation · output 412 chars</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/inference_passes.jsonl</b>
+  pass_id ip_…  schema inference_pass.v1  producer_id daemon.cycle_reasoning  model_served qwen38-27b  runtime_instance_id 9c1d…
+  gateway_input_sha256 …  raw_output_sha256 …  parent_pass_ids []  (content not shown by design)</div></details></div><span class="kind cycle">cycle</span></div>
+        <div class="ev" data-k="form"><span class="t">11:36</span><span class="mk w"></span><div class="what">Formation returned NONE<small>source eligible; nominator returned no candidate</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/interpretation_candidates.jsonl</b>  outcome: "nominated_none"  source_artifact_id: 3a9e…  source_sha256: …
+<b>logs/traces/2026-09-05.jsonl</b>  trace 3a9e… formation_receipt.outcome = nominated_none</div></details></div><span class="kind form">formation</span></div>
+        <div class="ev" data-k="reply"><span class="t">11:36</span><span class="mk w"></span><div class="what">reply generated<small>telegram · 2.1 s · audit unchanged · 0 tools · 179 memory ids in scope, 12 delivered</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/traces/2026-09-05.jsonl</b>  trace_id 3a9e…  terminal_state "replied"  latency_ms 2104  tool_calls []  audit.changed_output false
+  delivered_text_origin model_output · sent_text_hash == history_stored_text_hash · <a href="#" data-goto="inspector">open Reply Inspector</a></div></details></div><span class="kind reply">reply</span></div>
+        <div class="ev" data-k="you"><span class="t">11:36</span><span class="mk w"></span><div class="what">you messaged Maez<small>telegram · 124 chars</small></div><span class="kind you">you</span></div>
+        <div class="ev quiet" data-k="cycle"><span class="t">10:03</span><span class="mk d"></span><div class="what">no notable event until 11:31<small>derived: heartbeat witnessed 176×; zero rows in 11 receipt sources. Absence of receipts is not absence of attempts.</small>
+          <details class="drawer"><summary>rule and sources checked</summary><div class="rec"><span class="rule">rule</span>  emit only when HEARTBEAT lines exist for the whole interval AND no row in: traces, interpretation_candidates, pre_planner_recognition, candidate_delivery, inference_passes (non-heartbeat), proactive_speech_transitions(decision≠nothing), dream_input_ancestry, cockpit_*_receipts, consent_receipts, runtime_boundaries, valence_telemetry(sign change)
+not checked: subscribed_body.jsonl (absent), edge intake (no durable receipt)</div></details></div><span class="kind">derived</span></div>
+        <div class="ev" data-k="act"><span class="t">09:58</span><span class="mk w"></span><div class="what">you rejected approval card 122<small>cockpit · tier T2 · typed confirmation · upstream status denied</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/cockpit_approval_receipts.jsonl</b>  action approval_decision · decision reject · outcome resolved · final_card_status denied · receipt_id cockpit-approval-…</div></details></div><span class="kind act">action</span></div>
+        <div class="ev" data-k="body"><span class="t">09:12</span><span class="mk w"></span><div class="what">Maez started<small>previous instance stopped cleanly at 09:11:31 · offline 41 s (exact) · continuity break recorded</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>memory/runtime_boundaries.jsonl</b>  schema runtime_boundary.v1 · event instance_start · instance_id 9c1d… · previous_instance_id 7b02… · shutdown_time_known true · offline_seconds_exact 41 · classification break_shutdown_known</div></details></div><span class="kind body">body</span></div>
+        <div class="ev" data-k="err"><span class="t">08:40</span><span class="mk w"></span><div class="what">reply timed out<small>telegram · terminal_state timed_out · 60.0 s · owner received the timeout notice</small>
+          <details class="drawer"><summary>record</summary><div class="rec"><b>logs/traces/2026-09-05.jsonl</b>  trace_id 71ac…  terminal_state "timed_out"  error "brain call exceeded 60 s"  latency_ms 60012</div></details></div><span class="kind err">error</span></div>
+      </div>
+    </section>
+
+    <!-- ═══ REPLY INSPECTOR ═══ -->
+    <section class="screen" id="screen-inspector">
+      <div class="kicker">Conversation · Reply Inspector</div>
+      <h1 style="font-size:24px;margin-top:6px">Reply at 11:36 <span class="mono" style="font-size:13px;color:var(--textFaint);font-weight:500">trace 3a9e…</span></h1>
+      <div class="lead" style="margin-top:6px">Opened from a Maez reply in the conversation. Everything below is keyed to this one trace. Memory and candidate text are never shown here, only identities, counts, outcomes and hashes.</div>
+      <div class="grid2" style="margin-top:14px">
+        <div class="card">
+          <h2>What historical material was available</h2>
+          <div class="fact"><span class="mk w"></span><div class="s">179 memory ids in scope · 12 selected · 12 delivered · 0 undelivered<small>renderer "chroma" · prompt_delivery_receipt complete</small></div><span class="src">prompt_delivery_receipts</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Evidence ancestry: 12 exposures, all delivered · reply grounding 0.83<small>outcome_class grounded_in_recall · reply_path focused</small></div><span class="src">evidence_ancestry</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Historical candidate: none delivered this turn<small>recovery aperture searched, coverage known, 0 candidates selected</small></div><span class="src">recovery_aperture_receipt</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">still_current: unknown · referent: unresolved<small>by design; the envelope records conditions, never their present applicability</small></div><span class="src">candidate_delivery</span></div>
+        </div>
+        <div class="card">
+          <h2>What body signals were available</h2>
+          <div class="fact"><span class="mk w"></span><div class="s">Runtime continuity block present<small>"running since 09:12, previous instance stopped cleanly"</small></div><span class="src">runtime_continuity</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Temporal proprioception present<small>owner gap 22 min · clock fact America/Chicago</small></div><span class="src">temporal_proprioception</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Body packet: no receipt for this turn<small>no tool ran, so no body-evidence block was appended</small></div><span class="src">body_evidence_receipt</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Signal receipts: unavailable<small>no signal receipt store exists; Ambient values are live polls, not turn evidence</small></div><span class="src">—</span></div>
+        </div>
+        <div class="card">
+          <h2>What tools were used</h2>
+          <div class="fact"><span class="mk w"></span><div class="s">None<small>tool_calls is an empty list: a synthesis-only turn (the empty list is the record, not a gap)</small></div><span class="src">trace.tool_calls</span></div>
+        </div>
+        <div class="card">
+          <h2>What was written afterward</h2>
+          <div class="fact"><span class="mk w"></span><div class="s">History stored the same bytes the owner received<small>sent_text_hash 9f3a… == history_stored_text_hash 9f3a… · no support-gate intervention</small></div><span class="src">trace hashes</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Formation: NONE<small>source eligible · nominator returned no candidate</small></div><span class="src">formation_receipt</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Occurrence archived · promotion: not_insight_shaped<small>occurrence preserved without promotion</small></div><span class="src">occurrence_archive · promotion_decisions</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Lived-memory promotion: surface eligible (telegram)<small>cockpit turns would show "M1-excluded" here</small></div><span class="src">inbound descriptor</span></div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Proven / unknown</h2>
+        <div class="grid2" style="margin-top:8px">
+          <div><div class="kicker" style="color:var(--green)">proven (hash or record)</div>
+            <div class="fact"><span class="mk w"></span><div class="s">audit.changed_output = false <small>literal pre/post comparison</small></div><span class="src"></span></div>
+            <div class="fact"><span class="mk w"></span><div class="s">final == sent == history <small>three named hashes agree</small></div><span class="src"></span></div>
+            <div class="fact"><span class="mk w"></span><div class="s">delivered_text_origin = model_output</div><span class="src"></span></div>
+          </div>
+          <div><div class="kicker" style="color:var(--textDim)">unknown (by instrument or by design)</div>
+            <div class="fact"><span class="mk u"></span><div class="s">whether any delivered memory was relevant, believed or used</div><span class="src"></span></div>
+            <div class="fact"><span class="mk u"></span><div class="s">still_current of any historical candidate</div><span class="src"></span></div>
+            <div class="fact"><span class="mk u"></span><div class="s">body signals beyond the two blocks above</div><span class="src"></span></div>
+          </div>
+        </div>
+        <details class="drawer"><summary>raw trace</summary><div class="rec">{ "trace_id": "3a9e…", "created_at": "2026-09-05T16:36:07-05:00", "surface": "telegram_surface", "terminal_state": "replied", "latency_ms": 2104,
+  "memory_ids": [179 ids], "tool_calls": [], "audit": { "changed_output": false, … }, "formation_receipt": { "outcome": "nominated_none", … },
+  "prompt_delivery_receipts": [ { "renderer": "chroma", "selected_count": 12, "delivered_count": 12, "complete": true, … } ],
+  "sent_text_hash": "9f3a…", "final_text_hash": "9f3a…", "history_stored_text_hash": "9f3a…", "delivered_text_origin": "model_output" }</div></details>
+      </div>
+    </section>
+
+    <!-- ═══ BODIES ═══ -->
+    <section class="screen" id="screen-bodies">
+      <div class="kicker">Bodies · what is connected, what it can sense and do</div>
+      <h1 style="font-size:24px;margin-top:6px">Four bodies, one connected</h1>
+      <div class="lead" style="margin-top:6px">Each body is described by machinery only: identity, connection, probe-verified capabilities, sensors, proprioception, actions with their authority. No body says what it is for.</div>
+      <div class="bodies" style="margin-top:14px">
+        <div class="card body">
+          <h2>Linux host <span class="mono" style="color:var(--textFaint);font-weight:500">linux_host</span><span class="chip green st"><span class="mk w"></span> connected</span></h2>
+          <div class="fact"><span class="mk w"></span><div class="s">Transport in-process · adapter host<small>adapter_kind host · provenance host_verified</small></div><span class="src">manifest</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Runtime services: 6 responding · 2 not configured<small>primary brain, judge, support verifier, search body, daemon, web responding · vision body, subscription proxy not configured</small></div><span class="src">runtime_services</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Proprioception 11:50:08: CPU 8.7% · RAM 43.4% · GPU 23% · 38 °C · disk 45.5%</div><span class="src">signals</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Screen perception: off by decision (flag 0) · desktop session not reachable from the unit</div><span class="src">body_capabilities</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Machine-event sense: state unknown<small>subscribed_body v0 exists and was live-closed once; no sink present on this host now</small></div><span class="src">subscribed_body</span></div>
+          <div class="tablewrap" style="margin-top:8px"><table>
+            <thead><tr><th>capability</th><th>class</th><th>reachable</th><th>authority</th><th>live path</th></tr></thead>
+            <tbody>
+              <tr><td>web_search</td><td>sensor · read</td><td><span class="mk w"></span> yes (probe)</td><td>lane 0 · no approval</td><td>yes</td></tr>
+              <tr><td>fetch_url</td><td>sensor · read</td><td><span class="mk w"></span> yes (probe)</td><td>lane 0 · no approval</td><td>yes</td></tr>
+              <tr><td>run_shell</td><td>effector · write</td><td><span class="mk w"></span> yes</td><td>lane 2 · approval card</td><td>yes</td></tr>
+              <tr><td>write_soul_note</td><td>effector · write</td><td><span class="mk w"></span> yes</td><td>lane 0 · section guard</td><td>yes</td></tr>
+              <tr><td>system_reboot</td><td>effector · compute</td><td><span class="mk w"></span> yes</td><td>lane 3 · S7 grant</td><td>yes</td></tr>
+            </tbody></table></div>
+        </div>
+
+        <div class="card body">
+          <h2>Jetson <span class="mono" style="color:var(--textFaint);font-weight:500">jetson_presence</span><span class="chip dim st"><span class="mk u"></span> staged</span></h2>
+          <div class="fact"><span class="mk w"></span><div class="s">Transport HTTP to maez-web · device token auth · shadow flags on in file<small>process state of the flags unknown (exec-time env is not the loader)</small></div><span class="src">web_interface</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Last label received: none this instance<small>in-memory store only; no durable intake receipt exists</small></div><span class="src">JetsonPresenceStore</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Sensors declared: owner_present (present/absent/unknown, stale → unknown) · face_facts (detections + embeddings, never names)</div><span class="src">jetson_presence.v0</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Cognition reach: none<small>the store has no reader into any prompt</small></div><span class="src">census</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Actions: none declared</div><span class="src"></span></div>
+        </div>
+
+        <div class="card body">
+          <h2>Presto <span class="mono" style="color:var(--textFaint);font-weight:500">presto</span><span class="chip dim st"><span class="mk u"></span> unknown</span></h2>
+          <div class="fact"><span class="mk w"></span><div class="s">Registered peripheral limb (ADR 0029) · display + 7 LEDs · effector only</div><span class="src">device_manifest.json</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Transport LAN, unauthenticated pull of /body-state<small>below the ADR 0029 transport baseline; flagged, not hidden</small></div><span class="src">body_state_server</span></div>
+          <div class="fact"><span class="mk u"></span><div class="s">Relay process: not observed<small>the relay is a separate script; nothing reports whether it is running</small></div><span class="src">—</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Relay narrates a mode (WATCH/LISTEN/QUIET) from CPU/GPU thresholds<small>interpretation inside a body adapter; v1 replaces it with bounded facts</small></div><span class="src">_pick_mode</span></div>
+        </div>
+
+        <div class="card body">
+          <h2>Reachy Mini · MicroDuck · phones <span class="chip dim st">not admitted</span></h2>
+          <div class="fact"><span class="mk w"></span><div class="s">No adapter exists<small>admission ladder: not_admitted → staged → simulator → connected</small></div><span class="src">body.v1</span></div>
+          <div class="fact"><span class="mk w"></span><div class="s">Physical actuation has no live path in v1<small>every physical_actuation capability carries live_path: false; simulators receipt the would-have-been result</small></div><span class="src">contract</span></div>
+          <details class="drawer"><summary>example simulator manifest (proposed)</summary><div class="rec">{ "schema_version": "body.v1", "identity": { "body_id": "reachy_mini_sim", "adapter_kind": "simulator" },
+  "connection": { "state": "simulator", "transport": "in_process", "auth": "none" },
+  "actions": [ { "action_id": "move_head", "lane": 3, "requires": "approval_card + S7 grant", "live_path": false, "simulated": true } ],
+  "provenance": { "trust": "simulated" } }</div></details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ TECHNICAL DOOR ═══ -->
+    <section class="screen" id="screen-technical">
+      <div class="kicker">Technical · unchanged surfaces</div>
+      <h1 style="font-size:24px;margin-top:6px">Everything that exists today stays here</h1>
+      <div class="lead" style="margin-top:6px">Daemon, Routing, Judgment, Receipts, Logs, Identity, Soul, Dreams, Self-Dev, Workshop, Connectors, Ceremony and the Anatomy organ map keep their current components. Two changes only: every card gains a standing mark and a drawer, and every write control shows its tier.</div>
+      <div class="card" style="margin-top:14px">
+        <h2>Instrument faults are shown as instrument faults</h2>
+        <div class="fact"><span class="mk w"></span><div class="s">82 flag rows read "file only" because the process-truth reader queried system-scope systemd for user units (PID 0)<small>this is about the cockpit, not the organism, and is labelled that way</small></div><span class="src">core/cockpit/state.py</span></div>
+        <div class="fact"><span class="mk u"></span><div class="s">Process truth from /proc/&lt;pid&gt;/environ is exec-time only<small>flags loaded in-process from config/.env are invisible there; the daemon's own snapshot of 15 flags is the honest process truth</small></div><span class="src">daemon.flags</span></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- right rail (contextual) -->
+  <aside class="rightrail glass" id="rightrail">
+    <div class="card">
+      <div class="row between"><h2>Needs your attention</h2><span class="chip green"><span class="mk w"></span> 0 approvals</span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">No approval cards waiting<small>open/deferred = 0</small></div><span class="src">pending_cards</span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Judge unavailable for 20 of 41 audits today<small>timeout 5.0 s · rewritten-before-send 5</small></div><span class="src">rail/timeline</span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Ledger admission: no attention<small>dead letters 0 · spool idle · writes off (pre-birth)</small></div><span class="src">ledger_admission</span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Cockpit instrument fault: flag process-truth reader<small>82 false "file only" warnings; see Technical</small></div><span class="src">v2/state</span></div>
+    </div>
+    <div class="card">
+      <div class="row between"><h2>Bodies</h2><a href="#" data-goto="bodies" style="font-size:11px;font-weight:700">open →</a></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Linux host · connected<small>6 services responding · web read wired</small></div><span class="src"></span></div>
+      <div class="fact"><span class="mk u"></span><div class="s">Jetson · staged<small>no label this instance</small></div><span class="src"></span></div>
+      <div class="fact"><span class="mk u"></span><div class="s">Presto · unknown<small>LAN relay not observed</small></div><span class="src"></span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Reachy · MicroDuck · not admitted</div><span class="src"></span></div>
+    </div>
+    <div class="card">
+      <h2>Memory</h2>
+      <div class="fact"><span class="mk w"></span><div class="s">44,452 raw · 107 daily · 241 core<small>counts only; tiers, not a deletion queue</small></div><span class="src">/api/v1/memory</span></div>
+      <div class="fact"><span class="mk w"></span><div class="s">Private thoughts: 6,193 · sealed<small>count only, content never read by the cockpit</small></div><span class="src">a7_interiority</span></div>
+    </div>
+  </aside>
+</div>
+
+<!-- legend -->
+<div class="legend" id="legend" role="dialog" aria-label="Standing marks">
+  <div class="card">
+    <h2>Every statement carries one mark</h2>
+    <div class="fact"><span class="mk w"></span><div class="s">Witnessed<small>A record exists and the cockpit read it: an endpoint sample with its time, or a receipt/trace row with an id or hash. The drawer shows it.</small></div><span class="src"></span></div>
+    <div class="fact"><span class="mk d"></span><div class="s">Derived<small>Computed from witnessed records by a stated rule, shown in the drawer. Never a guess about intent.</small></div><span class="src"></span></div>
+    <div class="fact"><span class="mk u"></span><div class="s">Unknown<small>The instrument that would know is unavailable, unwired, or itself says unknown/stale/unavailable. Rendered as unknown, never as absence and never as fine.</small></div><span class="src"></span></div>
+    <div style="font-size:11px;color:var(--textDim);margin-top:8px">Words not used anywhere: awake, asleep, observing, thinking, watching, healthy, quiet as intent, remembering, learned, believes, feels, relevant, important, intentional.</div>
+  </div>
+</div>
+
+<script>
+  const screens = document.querySelectorAll('.screen');
+  const navBtns = document.querySelectorAll('.navbtn');
+  function show(id){
+    screens.forEach(s => s.classList.toggle('active', s.id === 'screen-' + id));
+    navBtns.forEach(b => b.classList.toggle('active', b.dataset.screen === id && b.closest('#nav') !== null));
+    document.getElementById('rightrail').style.display = (id === 'inspector') ? 'none' : '';
+    window.scrollTo(0,0);
+  }
+  navBtns.forEach(b => b.addEventListener('click', () => show(b.dataset.screen)));
+  document.querySelectorAll('[data-goto]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); show(a.dataset.goto); }));
+  const legend = document.getElementById('legend'), legendBtn = document.getElementById('legendBtn');
+  legendBtn.addEventListener('click', () => { const open = legend.classList.toggle('open'); legendBtn.setAttribute('aria-expanded', String(open)); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { legend.classList.remove('open'); legendBtn.setAttribute('aria-expanded','false'); } });
+  const filters = document.querySelectorAll('.fbtn');
+  filters.forEach(f => f.addEventListener('click', () => {
+    filters.forEach(x => x.classList.toggle('on', x === f));
+    const k = f.dataset.k;
+    document.querySelectorAll('#lifelist .ev').forEach(ev => { ev.style.display = (k === 'all' || ev.dataset.k === k) ? '' : 'none'; });
+  }));
+</script>
+</body>
+</html>
