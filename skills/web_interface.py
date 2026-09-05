@@ -6092,9 +6092,12 @@ def api_workshop_apply(session_id: str):
     Body: {"diff": "<unified diff text>", "reviewed": true}
     Returns: {applied, target, backup, stdout, stderr, error?}
 
-    Same privilege boundary as the rest of /api/v1/workshop — 127.0.0.1
-    only, no auth layer. Destructive: writes to disk. Reversible via
-    the returned backup path.
+    PARKED 2026-09-05. See the block below the docstring.
+
+    CORRECTED: this said "127.0.0.1 only, no auth layer". The endpoint IS
+    owner-gated — it is in _API_V1_OWNER_GATED_ENDPOINTS and before_request
+    enforces it. Web auth was never the gap. The gap is that the only
+    AUTHORITY predicate is a caller-supplied `reviewed` boolean.
 
     **Covenant gate** (audit Tier-2, 2026-05-04): the request body
     must include `reviewed: true`. Without it, apply_diff refuses
@@ -6103,6 +6106,38 @@ def api_workshop_apply(session_id: str):
     setting the flag — the gate is server-enforced so a future UI
     bug can't silently bypass diff review.
     """
+    # PARKED 2026-09-05 — inadequately gated live code-edit path.
+    #
+    # Four-axis reading, established independently:
+    #   web auth  : PRESENT. The docstring's "no auth layer" is STALE — this
+    #               endpoint is in _API_V1_OWNER_GATED_ENDPOINTS and the
+    #               before_request gate runs. The Body report's "no auth"
+    #               allegation is wrong here, as it was for C1.
+    #   authority : ABSENT. The only predicate distinguishing an authorised
+    #               edit from any other request is `reviewed`, a boolean the
+    #               CALLER sets in its own request body. No S7, no
+    #               ActionEngine, no decision separate from the requester.
+    #   receipt   : PARTIAL. apply_diff logs a session turn and returns a
+    #               backup path; there is no authority receipt.
+    #   actuator  : REAL. `subprocess patch` writes files under the repo root.
+    #
+    # The owner gate treats loopback-without-cookie as the physical owner, so
+    # any local process satisfies auth and then asserts its own review. A
+    # self-certifying flag is not an authority decision, and this path edits
+    # code.
+    #
+    # Parked, not redesigned. core.workshop.apply_diff and every other workshop
+    # route are untouched; only this actuator entry point refuses.
+    return jsonify({
+        "applied": False,
+        "parked": True,
+        "error": (
+            "workshop apply is parked: its only authority predicate is a "
+            "caller-supplied `reviewed` flag, which cannot distinguish an "
+            "authorised code edit from any other request"
+        ),
+    }), 409
+
     try:
         body = request.get_json(silent=True) or {}
         diff_text = (body.get("diff") or "").strip()
