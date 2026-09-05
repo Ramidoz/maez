@@ -1440,6 +1440,43 @@ def handle_dialog_reply(
 ) -> DialogTurnResult:
     """Route the user's reply within an active self-mod dialog.
 
+    CONTINUATION FAIL-CLOSED 2026-09-05. New replies are refused until BOTH
+    conditions hold, and neither does yet:
+
+      1. The deterministic response fallback still says "I hear what you're
+         saying. I want to check — does this feel resolved to you". That is
+         substrate-authored wanting placed in Maez's mouth.
+      2. Durable history cannot record that a turn was canned. Entries are
+         written as {"role", "content", "ts"} at line ~520 and nothing else;
+         DialogTurnProvenance is computed at the generation boundary and then
+         DISCARDED, so a substrate-authored fallback lands as an unqualified
+         role="maez" utterance.
+
+    Established, not assumed: 28 dialogs, 109 history turns, 70 of them
+    role="maez", and the only keys present across every one are content, role
+    and ts. The exact fallback sentence appears in none of them — but because
+    provenance was never preserved, the authorship of all 70 is UNKNOWN rather
+    than model-attributed.
+
+    Terminal acknowledgments ("Ratified. I have your go-ahead and I'll proceed
+    with the change.", "Understood. I won't make the change.") are also
+    substrate-authored and land the same way. They are recorded here under the
+    same authorship rule and NOT changed in this milestone.
+
+    Opening a dialog and every authority mechanism are untouched; only
+    continuation refuses. The schema change needed for condition 2 is
+    pre-registered and awaits ruling — no history row is rewritten.
+    """
+    from core.infra.env_flags import strict_env_flag as _smd_cont
+
+    if not _smd_cont("MAEZ_SELF_MOD_DIALOG_CONTINUE_ENABLED"):
+        raise RuntimeError(
+            "self-mod dialogue continuation parked: the deterministic fallback "
+            "contains substrate-authored wanting, and durable history cannot "
+            "yet record that a turn was canned"
+        )
+    _ = """Route the user's reply within an active self-mod dialog.
+
     Authority hierarchy (Rule 3 + Rule 4 option c):
       1. Dialog is terminal → 'unrelated' (no replies accepted)
       2. Whole-reply terminal intent (deterministic) → immediate
