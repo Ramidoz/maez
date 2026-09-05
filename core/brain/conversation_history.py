@@ -140,24 +140,57 @@ def _split_exchange(
     # that carry no metadata — exact identity against the substrate's own
     # constants classifies it. Rendering only: the stored bytes are never
     # touched.
+    #
+    # Authorship Continuity Pass (2026-09-05). This used to replace the
+    # whole reply whenever authorship was not model_output — including
+    # when authorship was merely UNKNOWN. That protected the attribution
+    # by destroying the record: 45,755 archived rows predate the origin
+    # instrument and are not corrupt, they are silent. `render_history_reply`
+    # keeps the delivered text and the Maez-side delivery role, and states
+    # that nobody recorded who wrote it. Substrate-authored replies are
+    # still replaced, because there the first-person wording itself is the
+    # false claim.
     try:
         from core.cognition.delivered_origin import (
-            must_not_render_as_maez,
+            render_history_reply,
             resolve_origin,
-            substrate_event_text,
         )
 
         origin = resolve_origin(
             declared=declared_origin, delivered_text=assistant_msg
         )
-        # Covers substrate origins AND authorship-unknown. A producer that
-        # never typed itself fails visibly here rather than having its
-        # text quietly become Maez's autobiography.
-        if must_not_render_as_maez(origin):
-            return user_msg, substrate_event_text(origin)
+        return user_msg, render_history_reply(assistant_msg, origin)
     except Exception:  # pragma: no cover - never break history threading
         pass
     return user_msg, assistant_msg
+
+
+def declared_origin_of_entry(entry: dict | None) -> str | None:
+    """Authorship stamped on a chat-history entry, by either route.
+
+    Adapter entries stamp it at the top level; rows read back from the raw
+    archive carry it inside `metadata`, because that is where the store
+    keeps it. Reading only the first route meant every STORED substrate
+    reply fell through to identity matching and, not being one of the two
+    literals that path knows, was rendered as Maez's own speech (proven
+    2026-09-02). Returns None — never a manufactured value — when the
+    entry carries nothing, so the caller decides what absence means.
+    """
+    if not isinstance(entry, dict):
+        return None
+    from core.cognition.delivered_origin import _ORIGIN_METADATA_KEYS
+
+    for key in _ORIGIN_METADATA_KEYS:
+        value = str(entry.get(key) or "").strip()
+        if value:
+            return value
+    meta = entry.get("metadata")
+    if isinstance(meta, dict):
+        for key in _ORIGIN_METADATA_KEYS:
+            value = str(meta.get(key) or "").strip()
+            if value:
+                return value
+    return None
 
 
 def history_to_messages(
@@ -188,13 +221,9 @@ def history_to_messages(
         # not being one of the two literals that path knows, was
         # rendered as Maez's own speech — the exact defect the typed
         # origin exists to prevent (proven 2026-09-02).
-        _entry_meta = entry.get("metadata")
-        _declared = entry.get("delivered_text_origin")
-        if not _declared and isinstance(_entry_meta, dict):
-            _declared = _entry_meta.get("delivered_text_origin")
         pair = _split_exchange(
             entry.get("content") or "",
-            _declared,
+            declared_origin_of_entry(entry),
         )
         if pair is None:
             continue

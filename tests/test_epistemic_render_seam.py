@@ -30,9 +30,15 @@ class TheLabelStatesStoredFactsOnly(unittest.TestCase):
             "provenance_source": "introspection",
             "trust_tier": "lived",
         })
+        # Authorship Continuity Pass (2026-09-05): the label gained a
+        # fourth stored field. `provenance_source` says what KIND of
+        # material a record is and never said who wrote it, so a
+        # substrate-composed row and a Maez-composed row both rendered
+        # `provenance=introspection` and arrived here identical.
         self.assertEqual(
             label,
-            "type=proactive_opinion provenance=introspection trust=lived",
+            "type=proactive_opinion provenance=introspection trust=lived "
+            "authorship=unknown",
         )
 
     def test_p2_no_interpretation_is_added(self):
@@ -42,8 +48,14 @@ class TheLabelStatesStoredFactsOnly(unittest.TestCase):
             "provenance_source": "introspection",
             "trust_tier": "lived",
         })
-        for gloss in ("Maez", "own", "inference", "unverified", "speculation"):
-            self.assertNotIn(gloss.lower(), label.lower())
+        # Whole words, not substrings: the stored value `unknown` contains
+        # "own" and is a recorded fact, not a gloss. Substring matching
+        # would fail the label for saying exactly what the row says.
+        import re as _re
+
+        words = set(_re.findall(r"[a-z_]+", label.lower()))
+        for gloss in ("maez", "own", "inference", "unverified", "speculation"):
+            self.assertNotIn(gloss, words)
 
     def test_p3_absent_metadata_renders_unknown_and_is_never_guessed(self):
         """73.5% of the archive has no provenance — this is the common case."""

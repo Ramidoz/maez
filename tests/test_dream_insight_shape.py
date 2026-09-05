@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+import os
 from unittest import mock
 
 
@@ -27,7 +28,9 @@ class DreamInsightShapeTests(unittest.TestCase):
                 db_path=str(db_path),
             )
             response = SimpleNamespace(message=SimpleNamespace(content=text))
-            with mock.patch("core.llm_client.chat", return_value=response), mock.patch.object(
+            with mock.patch.dict(
+                os.environ, {"MAEZ_DREAM_SYNTHESIS_ENABLED": "1"}
+            ), mock.patch("core.llm_client.chat", return_value=response), mock.patch.object(
                 dream_state,
                 "_emit_dream_consolidation_telemetry",
                 side_effect=lambda **kwargs: telemetry.append(kwargs),

@@ -29,7 +29,11 @@ class StoreSeamTests(unittest.TestCase):
         kwargs = daemon.memory.store.call_args.kwargs
         self.assertEqual(kwargs["cycle"], 42)
         self.assertEqual(kwargs["snapshot"], {"time_of_day": "x"})
-        self.assertEqual(kwargs["metadata"], {"m": 1})
+        # Authorship Continuity Pass (2026-09-05): the seam now records who
+        # wrote the thought. The caller's own keys are untouched.
+        self.assertEqual(
+            kwargs["metadata"], {"m": 1, "text_origin": "unknown"}
+        )
         self.assertEqual(kwargs["provenance_source"], "introspection")
         self.assertEqual(kwargs["trust_tier"], "lived")
         self.assertNotIn("metabolic_durable_reason", kwargs.get("metadata", {}))

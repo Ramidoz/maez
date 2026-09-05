@@ -1162,7 +1162,10 @@ def dialogue_anchor_items(
     *,
     limit_pairs: int = 3,
 ) -> list[EvidenceItemSeed]:
-    from core.brain.conversation_history import _split_exchange
+    from core.brain.conversation_history import (
+        _split_exchange,
+        declared_origin_of_entry,
+    )
 
     # Per-entry parsing (held-now C5/B6): each history entry is one
     # exchange, so parsing entry-by-entry keeps the entry's metadata
@@ -1173,7 +1176,14 @@ def dialogue_anchor_items(
     for entry in chat_history or []:
         if not isinstance(entry, dict):
             continue
-        parsed = _split_exchange(entry.get("content") or "")
+        # Authorship Continuity Pass (2026-09-05). The entry's metadata was
+        # already in hand here and the origin was simply not passed, so this
+        # renderer — the one that builds the historical-evidence anchors the
+        # focused path actually sends — resolved every stored reply by
+        # identity matching alone.
+        parsed = _split_exchange(
+            entry.get("content") or "", declared_origin_of_entry(entry)
+        )
         if parsed is None:
             continue
         user_msg, assistant_msg = parsed

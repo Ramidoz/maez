@@ -205,7 +205,11 @@ from core.cognition.delivered_origin import (
     ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _DELIVERED_GUARD_REPLACEMENT,
     ORIGIN_UNKNOWN as _DELIVERED_UNKNOWN,
     ORIGIN_SUBSTRATE_ROLE_VIOLATION as _DELIVERED_ROLE_VIOLATION,
+    compose_origin as _compose_origin,
 )
+# Same constant, named for the AUTHORSHIP axis. A private cycle thought
+# is never delivered, so `_DELIVERED_*` would name the wrong fact.
+_ORIGIN_UNKNOWN = _DELIVERED_UNKNOWN
 
 StoreSpec = collections.namedtuple(
     "StoreSpec",
@@ -6551,13 +6555,36 @@ class MaezDaemon:
         snap: dict,
         mem_metadata: dict,
         events: CycleEvents,
+        *,
+        text_origin: str = _ORIGIN_UNKNOWN,
     ) -> str:
+        """Persist the cycle's thought together with who wrote it.
+
+        Authorship Continuity Pass (2026-09-05). The chain into this seam
+        is `model output -> self-claim audit -> possibly replaced text`,
+        and the audit's verdict is known one frame above. It was dropped
+        here, so a cycle thought the audit had short-circuited into a
+        substrate sentence landed in raw memory looking exactly like
+        Maez's own reflection — and raw memory is what Dream generalises
+        over.
+
+        `text_origin`, not `delivered_text_origin`: nobody was sent this.
+        The delivery axis has nothing to say about a private thought, and
+        borrowing its field name would assert a delivery that never
+        happened. Both keys mean authorship and both are read by
+        `stored_origin`.
+
+        Default UNKNOWN. A future caller that forgets to type itself
+        records an honest absence rather than inheriting Maez's voice.
+        """
+        metadata = dict(mem_metadata or {})
+        metadata["text_origin"] = str(text_origin or _ORIGIN_UNKNOWN)
         if not strict_env_flag("MAEZ_METABOLIC_MEMORY"):
             self.memory.store(
                 full_thought,
                 cycle=self.cycle_count,
                 snapshot=snap,
-                metadata=mem_metadata,
+                metadata=metadata,
                 provenance_source="introspection",
                 trust_tier="lived",
             )
@@ -6565,7 +6592,6 @@ class MaezDaemon:
 
         durable, reason = evaluate_durability(events)
         if durable:
-            metadata = dict(mem_metadata or {})
             metadata["metabolic_durable_reason"] = reason
             self.memory.store(
                 full_thought,
@@ -6581,7 +6607,7 @@ class MaezDaemon:
             text=full_thought,
             cycle=self.cycle_count,
             ts=time.time(),
-            meta={"snapshot": snap, "metadata": dict(mem_metadata or {})},
+            meta={"snapshot": snap, "metadata": metadata},
         )
         return "ephemeral"
 
@@ -7047,6 +7073,7 @@ class MaezDaemon:
         return reply
 
     def _reason(self, snap: dict, *, stale_fields: set | None = None) -> str | None:
+        self._last_reason_text_origin = _ORIGIN_UNKNOWN
         """Run a single reasoning cycle against the local model.
 
         Args:
@@ -7614,7 +7641,16 @@ class MaezDaemon:
             self._route_capability_nomination(content, response)
         except Exception as _cap_e:
             logger.debug("capability nomination handling failed: %s", _cap_e)
-        return content if content else "(empty response)"
+        # Authorship Continuity Pass (2026-09-05). "(empty response)" is a
+        # substrate placeholder for a model that returned nothing. Stored
+        # untyped it became a cycle thought indistinguishable from one Maez
+        # actually had. The producing branch types itself here, at the
+        # moment it decides, so nothing downstream compares wording.
+        if content:
+            self._last_reason_text_origin = _DELIVERED_MODEL_OUTPUT
+            return content
+        self._last_reason_text_origin = _DELIVERED_SUBSTRATE_FALLBACK
+        return "(empty response)"
 
 
     def _route_capability_nomination(self, content: str, response) -> None:
@@ -13042,6 +13078,9 @@ class MaezDaemon:
                         self.cycle_count,
                         sorted(stale),
                     )
+                # Cleared per cycle: a stale verdict from the previous
+                # cycle must never describe this cycle's text.
+                self._last_reason_text_origin = _ORIGIN_UNKNOWN
                 _lean_idle_result = self._maybe_run_lean_idle_heartbeat(
                     snap,
                     _cycle_doorman_gate,
@@ -13091,6 +13130,9 @@ class MaezDaemon:
                 # if screen/calendar signals are present,
                 # narration is grounded and passes through; if absent,
                 # activity_claim fires and rewrites.
+                _cycle_text_origin = getattr(
+                    self, "_last_reason_text_origin", _ORIGIN_UNKNOWN
+                )
                 try:
                     self._mark_cycle_stage("response_audit")
                     _audit_transcript_parts = []
@@ -13145,6 +13187,17 @@ class MaezDaemon:
                         ),
                     )
                     _buffer_cycle_audit_flags(_audit_result)
+                    # The audit reports what IT did, on the premise that
+                    # what reached it was model output. `_reason` says
+                    # whether that premise held. Composing the two is what
+                    # keeps a substrate placeholder from being laundered
+                    # into Maez's own words by an audit that left it alone.
+                    _cycle_text_origin = _compose_origin(
+                        input_origin=_cycle_text_origin,
+                        stage_origin=getattr(
+                            _audit_result, "text_origin", _ORIGIN_UNKNOWN
+                        ),
+                    )
                     if _audit_result.rewritten:
                         logger.info(
                             "Cycle %d: audit rewrote fabrication (kinds=%s)",
@@ -13212,6 +13265,7 @@ class MaezDaemon:
                     snap,
                     mem_metadata,
                     _cycle_metabolic_events,
+                    text_origin=_cycle_text_origin,
                 )
 
                 # Broadcast cycle end with thought to UI

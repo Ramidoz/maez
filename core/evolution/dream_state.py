@@ -52,6 +52,18 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from core.infra.env_flags import strict_env_flag
+
+
+def _dream_synthesis_enabled() -> bool:
+    """Dream's model call. Parked unless the flag is explicitly present.
+
+    Fail-closed by absence: an unset flag is the safe state, so a config
+    that never mentions Dream cannot silently re-arm it.
+    """
+    return strict_env_flag("MAEZ_DREAM_SYNTHESIS_ENABLED")
+
 from typing import Any, Optional
 
 
@@ -538,6 +550,33 @@ class DreamState:
             "observations, not abstract categories.\n\n"
             "If nothing genuinely new emerges — respond with exactly: NOTHING"
         )
+
+        # 2b. Authorship Continuity Pass (2026-09-05) — synthesis fail-close.
+        #
+        # Dream reads `recent_raw` and hands those records to the model as
+        # material to generalise over. While the shared renderer dropped
+        # authorship, a substrate-delivered sentence and Maez's own words
+        # arrived in this prompt indistinguishable, and Dream's whole job
+        # is to find a pattern ACROSS records — the one operation that
+        # turns an attribution error into a durable inference about
+        # itself. Exposure with dropped provenance is proven, so synthesis
+        # fails closed by absence of the flag while the renderer is
+        # repaired.
+        #
+        # Scheduling, cooldown, the memory window, telemetry and input
+        # assembly all still run: the park removes the model call, not
+        # Dream's life. Selection and content policy are untouched.
+        if not _dream_synthesis_enabled():
+            logger.info("dream: synthesis parked (renderer repair in progress)")
+            _emit_dream_consolidation_telemetry(
+                started_mono=started_mono,
+                inputs_count=len(docs),
+                outputs_count=0,
+                rails_blocked=0,
+                status="skipped",
+                reason="synthesis_parked",
+            )
+            return None
 
         # 3. Call llm_client (11r: routes through MAEZ_LLM_BACKEND — ollama
         # or llama.cpp CUDA. Fixes 11o bug where dream_state imported ollama

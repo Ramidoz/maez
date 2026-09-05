@@ -42,9 +42,16 @@ class HistoryToMessages(unittest.TestCase):
         self.assertEqual(self._convert([]), [])
 
     def test_single_cleaned_exchange_splits_into_pair(self):
+        # Authorship Continuity Pass (2026-09-05). These tests are about
+        # the SHAPE of the split, so they now declare the origin their
+        # rows would really carry. An entry that declares nothing is
+        # authorship-unknown and renders with that stated — covered by
+        # its own test below rather than by silently changing what these
+        # ones mean.
         entry = {
             "content": "Rohit: what is meta-harness?\n"
                        "Maez: a framework from Stanford IRIS Lab.",
+            "delivered_text_origin": "model_output",
         }
         out = self._convert([entry])
         self.assertEqual(len(out), 2)
@@ -59,8 +66,10 @@ class HistoryToMessages(unittest.TestCase):
 
     def test_multiple_exchanges_in_order(self):
         entries = [
-            {"content": "Rohit: hi\nMaez: hello"},
-            {"content": "Rohit: ok?\nMaez: yes"},
+            {"content": "Rohit: hi\nMaez: hello",
+             "delivered_text_origin": "model_output"},
+            {"content": "Rohit: ok?\nMaez: yes",
+             "delivered_text_origin": "model_output"},
         ]
         out = self._convert(entries)
         self.assertEqual(len(out), 4)
@@ -143,8 +152,10 @@ class HistoryToMessages(unittest.TestCase):
         # the parser must not hardcode any one name. Prove it by
         # roundtripping a non-Rohit exchange.
         entries = [
-            {"content": "Friend: hello there\nMaez: hi back"},
-            {"content": "Alex: what's up?\nMaez: not much"},
+            {"content": "Friend: hello there\nMaez: hi back",
+             "delivered_text_origin": "model_output"},
+            {"content": "Alex: what's up?\nMaez: not much",
+             "delivered_text_origin": "model_output"},
         ]
         out = self._convert(entries)
         self.assertEqual(len(out), 4)
@@ -152,6 +163,12 @@ class HistoryToMessages(unittest.TestCase):
         self.assertEqual(out[1], {"role": "assistant", "content": "hi back"})
         self.assertEqual(out[2], {"role": "user", "content": "what's up?"})
         self.assertEqual(out[3], {"role": "assistant", "content": "not much"})
+
+    def test_an_entry_declaring_no_origin_is_authorship_unknown(self):
+        out = self._convert([{"content": "Rohit: hi\nMaez: hello"}])
+        self.assertEqual(out[0], {"role": "user", "content": "hi"})
+        self.assertIn("AUTHORSHIP UNKNOWN", out[1]["content"])
+        self.assertIn("hello", out[1]["content"])
 
     def test_empty_user_or_assistant_rejected(self):
         entries = [

@@ -53,11 +53,20 @@ def _entry(user, assistant, origin=None):
 
 class NormalReplyTests(unittest.TestCase):
     def test_model_reply_is_rendered_as_maez_speech(self):
-        messages = history_to_messages([_entry("say hello", "hello")])
+        # Amended 2026-09-05: a row renders as Maez's own words because its
+        # producer recorded that it was, not because nothing contradicts it.
+        messages = history_to_messages(
+            [_entry("say hello", "hello", origin=ORIGIN_MODEL_OUTPUT)]
+        )
         self.assertEqual(messages[0]["content"], "say hello")
         self.assertEqual(messages[1]["role"], "assistant")
         self.assertEqual(messages[1]["content"], "hello")
         self.assertNotIn("SUBSTRATE", messages[1]["content"])
+
+    def test_an_untyped_row_is_not_rendered_as_maez_speech(self):
+        messages = history_to_messages([_entry("say hello", "hello")])
+        self.assertIn("AUTHORSHIP UNKNOWN", messages[1]["content"])
+        self.assertIn("hello", messages[1]["content"])
 
     def test_ordinary_text_is_never_reattributed(self):
         """The safe default: anything not written by the substrate stays
@@ -75,12 +84,17 @@ class SynthesisErrorFallbackTests(unittest.TestCase):
     def test_next_dialogue_anchor_never_attributes_it_to_maez(self):
         messages = history_to_messages([_entry(QUESTION, BRAIN_FALLBACK)])
         rendered = messages[1]["content"]
-        self.assertIn("SUBSTRATE DELIVERY EVENT", rendered)
-        self.assertIn("Maez did not author it", rendered)
-        # The sentence itself must not be re-presented as Maez speech.
-        self.assertNotIn(BRAIN_FALLBACK, rendered)
-        # And it must not put first-person words in Maez's mouth.
-        self.assertNotIn("I hit", rendered)
+        self.assertIn("AUTHORSHIP UNKNOWN", rendered)
+        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", rendered)
+        # Amended 2026-09-05. This row has no stored origin, so the honest
+        # answer about its author is "unknown" — the same for the 13:27
+        # fallback as for any other untyped row. What the defect required
+        # was that the sentence stop arriving labelled as Maez's previous
+        # answer, and that still holds: the render says explicitly it must
+        # not be read as something Maez said. The text is kept, because
+        # deleting it would suppress history to protect a claim about it.
+        self.assertIn("must not be read as something Maez said", rendered)
+        self.assertIn(BRAIN_FALLBACK, rendered)
 
     def test_delivered_text_remains_recorded_verbatim(self):
         """The record of what the owner saw is history and stands. Only
@@ -153,7 +167,8 @@ class LegacyPoisonedRowTests(unittest.TestCase):
         entry = _entry(QUESTION, BRAIN_FALLBACK)          # no metadata
         self.assertNotIn("delivered_text_origin", entry)
         messages = history_to_messages([entry])
-        self.assertIn("SUBSTRATE DELIVERY EVENT", messages[1]["content"])
+        self.assertIn("AUTHORSHIP UNKNOWN", messages[1]["content"])
+        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", messages[1]["content"])
 
     def test_recognition_affects_rendering_not_stored_bytes(self):
         entry = _entry(QUESTION, BRAIN_FALLBACK)
@@ -163,8 +178,9 @@ class LegacyPoisonedRowTests(unittest.TestCase):
 
     def test_anchor_text_also_reattributes(self):
         anchor = latest_dialogue_anchor_text([_entry(QUESTION, BRAIN_FALLBACK)])
-        self.assertIn("SUBSTRATE DELIVERY EVENT", anchor)
-        self.assertNotIn("I hit a local brain error", anchor)
+        self.assertIn("AUTHORSHIP UNKNOWN", anchor)
+        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", anchor)
+        self.assertIn("must not be read as something Maez said", anchor)
 
 
 class FocusedRecallSequenceTests(unittest.TestCase):
@@ -181,14 +197,22 @@ class FocusedRecallSequenceTests(unittest.TestCase):
         assistant_turns = [m["content"] for m in messages if m["role"] == "assistant"]
         self.assertEqual(len(assistant_turns), 2)
         for turn in assistant_turns:
-            self.assertIn("SUBSTRATE DELIVERY EVENT", turn)
-            self.assertNotIn(BRAIN_FALLBACK, turn)
+            self.assertIn("AUTHORSHIP UNKNOWN", turn)
+            self.assertIn("must not be read as something Maez said", turn)
 
         # And the focused working set, built from the same history, must
-        # not carry it as Maez's prior answer either.
+        # not carry it as Maez's prior answer either. Amended 2026-09-05:
+        # the test of that is what the anchor SAYS about the turn, not
+        # whether the sentence appears. Both anchors are prefixed
+        # "Maez: ", so the annotation has to travel inside the anchor
+        # text — and it does.
         items = dialogue_anchor_items(history, limit_pairs=3)
         rendered = " ".join(getattr(i, "text", "") for i in items)
-        self.assertNotIn("I hit a local brain error", rendered)
+        self.assertIn("I hit a local brain error", rendered)
+        self.assertEqual(rendered.count("AUTHORSHIP UNKNOWN"), 2)
+        self.assertEqual(
+            rendered.count("must not be read as something Maez said"), 2
+        )
 
 
 class CannedAndUnknownOriginTests(unittest.TestCase):
@@ -269,7 +293,11 @@ class CannedAndUnknownOriginTests(unittest.TestCase):
         messages = history_to_messages([entry])
         rendered = messages[1]["content"]
         self.assertIn("AUTHORSHIP UNKNOWN", rendered)
-        self.assertNotIn("some new reply", rendered)
+        # Amended 2026-09-05. Unknown authorship withdraws the claim about
+        # WHO wrote the row; it is not grounds to delete what was
+        # delivered. Suppressing the content would protect the attribution
+        # by destroying the record.
+        self.assertIn("some new reply", rendered)
         # Delivered text retained untouched.
         self.assertEqual(entry["content"], before)
         self.assertIn("some new reply", entry["content"])
@@ -299,15 +327,26 @@ class CannedAndUnknownOriginTests(unittest.TestCase):
             "model_output must be stamped at each model-produced selection",
         )
 
-    def test_legacy_rows_are_not_swept_into_unknown(self):
-        """A row with no declared origin at all is legacy; identity still
-        governs it, so ordinary old replies stay Maez's words."""
+    def test_legacy_rows_are_unknown_and_keep_their_content(self):
+        """Superseded 2026-09-05 by the Authorship Continuity Pass.
+
+        This test used to assert the opposite: that an untyped row was
+        Maez's words because identity matching did not recognise it as
+        substrate text. That inverted the burden of proof — the origin
+        instrument postdates the archive, so an untyped row is evidence of
+        nothing about authorship.
+
+        What must NOT happen is the other error: treating unknown
+        authorship as a reason to suppress the row. The content and the
+        Maez-side delivery role both survive; only the claim about who
+        wrote it is withdrawn."""
         self.assertEqual(
             resolve_origin(declared=None, delivered_text="Four."),
-            ORIGIN_MODEL_OUTPUT,
+            ORIGIN_UNKNOWN,
         )
         messages = history_to_messages([_entry("2+2?", "Four.")])
-        self.assertEqual(messages[1]["content"], "Four.")
+        self.assertIn("Four.", messages[1]["content"])
+        self.assertIn("AUTHORSHIP UNKNOWN", messages[1]["content"])
 
 
 class ContextBudgetUnaffectedTests(unittest.TestCase):

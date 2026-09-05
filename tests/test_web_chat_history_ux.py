@@ -37,6 +37,10 @@ class WebChatHistoryNormalizationTests(unittest.TestCase):
                     "role": "assistant",
                     "content": "I'm here.",
                     "timestamp": "2026-06-17T22:00:00+00:00",
+                    # Authorship Continuity Pass (2026-09-05): the reader
+                    # gained an authorship channel it never had. A record
+                    # whose producer typed nothing is unknown, not Maez.
+                    "origin": "unknown",
                 },
             ],
         )
@@ -70,6 +74,7 @@ class WebChatHistoryNormalizationTests(unittest.TestCase):
                     "role": "assistant",
                     "content": "The web search returned sparse results.",
                     "timestamp": "2026-06-17T22:01:30+00:00",
+                    "origin": "unknown",
                 }
             ],
         )

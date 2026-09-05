@@ -107,6 +107,28 @@ class ActionClaimMismatch:
     reason: str
 
 
+# Authorship Continuity Pass (2026-09-05). The stage that transformed the
+# text is the only stage that knows what it did to it. Recording the
+# verdict HERE, in the branch that made the decision, is what makes a
+# later wording comparison unnecessary — and a later wording comparison
+# is exactly the inference this pass forbids.
+from core.cognition.delivered_origin import (
+    ORIGIN_MODEL_OUTPUT as _O_MODEL,
+    ORIGIN_MODEL_REWRITTEN as _O_REWRITTEN,
+    ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _O_GUARD,
+    ORIGIN_UNKNOWN as _O_UNKNOWN,
+)
+
+
+def _origin_for_rewrite_mode(mode: str) -> str:
+    """Authorship of a `_RewriteOutcome`, given model-authored input."""
+    if mode == "shortcircuit":
+        return _O_GUARD
+    if mode == "sentence":
+        return _O_REWRITTEN
+    return _O_MODEL
+
+
 @dataclass
 class AuditResult:
     text: str
@@ -116,6 +138,10 @@ class AuditResult:
     skipped_reason: Optional[str] = None
     action_mismatch: Optional[ActionClaimMismatch] = None
     fabrication_receipt_ids: Optional[list[int]] = None
+    # Authorship of `text`, on the premise that the text handed to
+    # audit() was the model's own. Callers whose input was NOT model
+    # output compose this with what they know via `compose_origin`.
+    text_origin: str = _O_UNKNOWN
 
 
 # Slice 3.0b (2026-05-07): the post-hoc audit must accept the new
@@ -1198,7 +1224,9 @@ def audit(
         signals_present / signals_absent: signal manifest consumed by judge.
     """
     if not text or not text.strip():
-        return AuditResult(text=text, rewritten=False, mode="noop")
+        return AuditResult(
+            text=text, rewritten=False, mode="noop", text_origin=_O_MODEL
+        )
 
     sentinel_cleanup: Optional[_RewriteOutcome] = None
     if _contains_old_rewrite_sentinel(text):
@@ -1217,6 +1245,7 @@ def audit(
                 rewritten=True,
                 mode=sentinel_cleanup.mode,
                 flags=[],
+                text_origin=_origin_for_rewrite_mode(sentinel_cleanup.mode),
             )
         # Old sentinels are removed as a pre-clean step, not as proof the
         # survivor is safe. Any remaining text still takes the normal audit path
@@ -1230,6 +1259,7 @@ def audit(
             rewritten=sentinel_cleanup is not None,
             mode="noop",
             skipped_reason="tool_continuation",
+            text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
         )
 
     action_flags = check_action_narration_claims(
@@ -1265,6 +1295,7 @@ def audit(
             mode="action_claim_mismatch",
             flags=action_flags,
             action_mismatch=mismatch,
+            text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
         )
     _observe_perception_claim_support(
         text,
@@ -1282,6 +1313,7 @@ def audit(
             rewritten=sentinel_cleanup is not None,
             mode="noop",
             skipped_reason="env_disabled",
+            text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
         )
 
     rail_flags = check_completion_claims(
@@ -1305,6 +1337,9 @@ def audit(
             rewritten=True,
             mode="completion_rail",
             flags=rail_flags,
+            text_origin=(
+                _O_GUARD if result_text != rail_outcome.text else _O_REWRITTEN
+            ),
         )
 
     # Cheap pre-filter: very short / purely-hedging replies can't
@@ -1312,7 +1347,12 @@ def audit(
     # Fail-safe: any uncertainty falls through to the full judge.
     if _looks_obviously_clean(text):
         _emit(surface=surface, flags=[], mode="prefilter_clean")
-        return AuditResult(text=text, rewritten=sentinel_cleanup is not None, mode="noop")
+        return AuditResult(
+            text=text,
+            rewritten=sentinel_cleanup is not None,
+            mode="noop",
+            text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+        )
 
     flags, judge_available = _find_flags(
         text,
@@ -1335,6 +1375,7 @@ def audit(
             rewritten=sentinel_cleanup is not None,
             mode=mode,
             skipped_reason=None if judge_available else "judge_unavailable",
+            text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
         )
 
     outcome = _rewrite_detailed(text, flags)
@@ -1352,6 +1393,7 @@ def audit(
         mode=outcome.mode,
         flags=flags,
         fabrication_receipt_ids=fabrication_receipt_ids or None,
+        text_origin=_origin_for_rewrite_mode(outcome.mode),
     )
 
 

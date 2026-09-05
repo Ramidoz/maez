@@ -185,20 +185,44 @@ _OWNER_DAEMON_EXCHANGE_RE = re.compile(
 )
 
 
-def _chat_history_message(role: str, content: str, timestamp: str) -> dict | None:
+from core.cognition.delivered_origin import stored_origin as _stored_origin
+
+
+def _chat_history_message(
+    role: str, content: str, timestamp: str, origin: str | None = None
+) -> dict | None:
     text = (content or "").strip()
     if not text:
         return None
     normalized_role = "user" if role == "user" else "assistant"
-    return {"role": normalized_role, "content": text, "timestamp": timestamp}
+    message = {"role": normalized_role, "content": text, "timestamp": timestamp}
+    if normalized_role == "assistant":
+        # Authorship Continuity Pass (2026-09-05). This reader had no
+        # channel for authorship at all: it took three strings and the
+        # stored origin was dropped at the call boundary, so a substrate
+        # error fallback and Maez's own words left here identical. The
+        # role stays "assistant" — the delivery fact is real and stands —
+        # and authorship travels beside it as its own field rather than
+        # as invented prose in the content.
+        from core.cognition.delivered_origin import ORIGIN_UNKNOWN
+
+        message["origin"] = str(origin or "").strip() or ORIGIN_UNKNOWN
+    return message
 
 
-def _normalize_chat_history_record(role: str, content: str, timestamp: str) -> list[dict]:
+def _normalize_chat_history_record(
+    role: str, content: str, timestamp: str, origin: str | None = None
+) -> list[dict]:
     """Return display-ready chat turns for one stored history record.
 
     Older web/daemon records sometimes persisted the owner and Maez reply as one
     combined storage string. Split those at the server boundary so the browser
     receives real turns instead of rendering storage scaffolding as owner text.
+
+    `origin` is the authorship recorded by the producer for the Maez-side
+    turn. Absent, it is UNKNOWN — never model_output. The owner turn never
+    receives it: it is the OWNER's speech, and stamping the reply's
+    authorship onto it would fabricate a second claim from one fact.
     """
 
     text = (content or "").strip()
@@ -211,21 +235,25 @@ def _normalize_chat_history_record(role: str, content: str, timestamp: str) -> l
             continue
         messages = [
             _chat_history_message("user", match.group("user"), timestamp),
-            _chat_history_message("assistant", match.group("reply"), timestamp),
+            _chat_history_message("assistant", match.group("reply"), timestamp, origin),
         ]
         return [msg for msg in messages if msg is not None]
 
     maez_only = re.match(r"^\s*Maez\s*:\s*(?P<reply>.*?)\s*$", text, re.IGNORECASE | re.DOTALL)
     if maez_only:
-        message = _chat_history_message("assistant", maez_only.group("reply"), timestamp)
+        message = _chat_history_message(
+            "assistant", maez_only.group("reply"), timestamp, origin
+        )
         return [message] if message else []
 
-    message = _chat_history_message(role, text, timestamp)
+    message = _chat_history_message(role, text, timestamp, origin)
     return [message] if message else []
 
 
-def _parse_owner_exchange(content: str, timestamp: str) -> list[dict]:
-    return _normalize_chat_history_record("assistant", content, timestamp)
+def _parse_owner_exchange(
+    content: str, timestamp: str, origin: str | None = None
+) -> list[dict]:
+    return _normalize_chat_history_record("assistant", content, timestamp, origin)
 
 
 def _load_private_owner_history() -> list[dict]:
@@ -237,6 +265,7 @@ def _load_private_owner_history() -> list[dict]:
                 _parse_owner_exchange(
                     exchange.get("content", ""),
                     meta.get("timestamp", ""),
+                    _stored_origin(meta),
                 )
             )
     except Exception as e:
@@ -7525,6 +7554,7 @@ def chat():
         ORIGIN_MODEL_OUTPUT as _ORIGIN_MODEL_OUTPUT,
         ORIGIN_SUBSTRATE_ERROR_FALLBACK as _ORIGIN_SUBSTRATE_ERROR_FALLBACK,
         ORIGIN_UNKNOWN as _ORIGIN_UNKNOWN,
+        compose_origin as _compose_web_origin,
     )
 
     _web_reply_origin = _ORIGIN_UNKNOWN
@@ -7593,6 +7623,8 @@ def chat():
                     options={"temperature": 0.7, "num_predict": 4096},
                 )
             reply = (resp.message.content or "").strip()
+            if reply:
+                _web_reply_origin = _ORIGIN_MODEL_OUTPUT
         logger.debug("Web chat raw response: %r", reply[:100] if reply else "EMPTY")
         if not reply:
             simple_msgs = [
@@ -7635,6 +7667,7 @@ def chat():
     _web_audit_ran = False
     _web_audit_changed = False
     _web_pre_audit_reply = reply
+    _web_audit_outcome: dict = {}
     try:
         from core.safety.audited_output import audit_assistant_text
 
@@ -7644,9 +7677,22 @@ def chat():
             signals_present=_web_signals_present,
             signals_absent=_web_signals_absent,
             evidence_envelope=_evidence_envelope,
+            outcome=_web_audit_outcome,
         )
         _web_audit_ran = True
         _web_audit_changed = _web_pre_audit_reply != reply
+        # A5, 2026-09-05: origin is derived after the FINAL transformation.
+        # The audit sits between generation and storage and may replace the
+        # reply outright, so a verdict recorded at inference would describe
+        # text the owner never saw. The audit reports what it did; what
+        # reached it is composed in, so a substrate fallback the audit left
+        # alone is not promoted to model authorship.
+        _web_reply_origin = _compose_web_origin(
+            input_origin=_web_reply_origin,
+            stage_origin=str(
+                _web_audit_outcome.get("text_origin") or _ORIGIN_UNKNOWN
+            ),
+        )
     except Exception as _e:
         logger.warning("self-claim audit failed on /chat: %s", _e)
 
@@ -7784,6 +7830,7 @@ def history():
                             meta.get("role", "?"),
                             doc,
                             meta.get("timestamp", ""),
+                            _stored_origin(meta),
                         )
                     )
             except Exception:

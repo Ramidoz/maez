@@ -433,17 +433,33 @@ def _audit_telegram_reply(
     return reply
 
 
+from core.cognition.delivered_origin import (
+    ORIGIN_MODEL_OUTPUT as _TG_ORIGIN_MODEL_OUTPUT,
+    ORIGIN_SUBSTRATE_ERROR_FALLBACK as _TG_ORIGIN_SUBSTRATE_FALLBACK,
+    ORIGIN_UNKNOWN as _TG_ORIGIN_UNKNOWN,
+    compose_origin as _tg_compose_origin,
+)
+
+
 def _audit_telegram_reply_with_status(
     text: str,
     surface: str,
     *,
     evidence_envelope: dict | None = None,
+    origin_out: dict | None = None,
 ) -> tuple[str, bool, bool]:
-    """Return audited text plus whether audit ran and rewrote output."""
+    """Return audited text plus whether audit ran and rewrote output.
+
+    `origin_out`, when given, receives the audit's own verdict on who
+    authored the returned text under the key `text_origin`. Reported by
+    the branch that made the decision — never reconstructed later from
+    wording. Additive: existing callers pass nothing and are unaffected.
+    """
     if not text:
         return text, False, False
     try:
         from core.self_claim_audit import audit as _sc_audit
+        from core.cognition.delivered_origin import ORIGIN_UNKNOWN
 
         r = _sc_audit(
             text,
@@ -451,9 +467,20 @@ def _audit_telegram_reply_with_status(
             evidence_envelope=evidence_envelope,
         )
         audited_text = r.text if r.rewritten else text
+        if origin_out is not None:
+            origin_out["text_origin"] = str(
+                getattr(r, "text_origin", "") or ORIGIN_UNKNOWN
+            )
         return audited_text, True, bool(r.rewritten)
     except Exception as e:
         logger.warning("self-claim audit failed on %s: %s", surface, e)
+        if origin_out is not None:
+            # The audit did not run, so the text leaves exactly as it
+            # arrived: whatever reached this helper is what the caller
+            # still holds.
+            from core.cognition.delivered_origin import ORIGIN_MODEL_OUTPUT
+
+            origin_out["text_origin"] = ORIGIN_MODEL_OUTPUT
         return text, False, False
 
 
@@ -3698,6 +3725,12 @@ class TelegramVoice:
         import re as _re
         import time as _time
 
+        # Authorship of whatever this turn ends up storing. UNKNOWN until a
+        # branch that actually produced text says otherwise, so a path that
+        # types nothing records an honest absence rather than inheriting
+        # Maez's voice from a branch it never took.
+        _telegram_reply_origin = _TG_ORIGIN_UNKNOWN
+
         _s4_result = guard_owner_text(
             user_text,
             surface="telegram_legacy_owner",
@@ -3745,10 +3778,14 @@ class TelegramVoice:
             if response:
                 await _reply_text(update, response)
                 # 5x.B Pass 1: bond transcript; mixed-origin (see 5x.D).
+                # `response` came from `_execute_intent`, a deterministic
+                # handler. No model produced it, so it is not Maez speaking
+                # however much the transcript shape says "Maez replied".
                 self.memory.store_telegram(
                     f"the owner asked: {user_text}\nMaez replied: {response}",
                     provenance_source="user_utterance",
                     trust_tier="lived",
+                    delivered_text_origin=_TG_ORIGIN_SUBSTRATE_FALLBACK,
                     origin_surface="telegram_legacy",
                     chat_id=(
                         str(update.effective_chat.id)
@@ -4267,16 +4304,33 @@ class TelegramVoice:
                 full_reply,
                 flags=_re.DOTALL,
             ).strip()
-            full_reply = full_reply or "(no response)"
+            if full_reply:
+                _telegram_reply_origin = _TG_ORIGIN_MODEL_OUTPUT
+            else:
+                full_reply = "(no response)"
+                _telegram_reply_origin = _TG_ORIGIN_SUBSTRATE_FALLBACK
             # Structural self-claim audit — catches the Maelstrom-class
             # fabrications before they reach Telegram. This path was
             # missing audit (only dialog/terminal/fallback replies were
             # audited), which is why the 2026-04-19 "Maelstrom merge"
             # turns escaped on this surface. Silent on audit failure.
+            _telegram_audit_origin: dict = {}
             reply, _telegram_audit_ran, _telegram_audit_changed = _audit_telegram_reply_with_status(
                 full_reply,
                 surface="telegram_text",
                 evidence_envelope=_evidence_envelope,
+                origin_out=_telegram_audit_origin,
+            )
+            # Derived after the final transformation. The audit sits
+            # between generation and both delivery and storage, so a
+            # verdict taken at inference would describe text the owner
+            # never saw.
+            _telegram_reply_origin = _tg_compose_origin(
+                input_origin=_telegram_reply_origin,
+                stage_origin=str(
+                    _telegram_audit_origin.get("text_origin")
+                    or _TG_ORIGIN_UNKNOWN
+                ),
             )
 
             for part in split_long_message(reply):
@@ -4297,6 +4351,7 @@ class TelegramVoice:
         except Exception as e:
             logger.error("Telegram reasoning failed: %s", e)
             full_reply = f"Reasoning error: {e}"
+            _telegram_reply_origin = _TG_ORIGIN_SUBSTRATE_FALLBACK
             # T2.A (2026-05-04 audit): the terminal-fallback branch
             # was sending reply_text() WITHOUT going through the
             # honesty-audit gate. The b672a2d AST regression guard
@@ -4311,7 +4366,7 @@ class TelegramVoice:
                 evidence_envelope=_evidence_envelope,
             )
             await _reply_text(update, reply)
-            return reply
+            return reply  # substrate fallback; nothing is stored on this path
 
         logger.info("Telegram reply: %s", reply[:100])
 
@@ -4398,6 +4453,7 @@ class TelegramVoice:
             f"the owner asked: {user_text}\nMaez replied: {reply}",
             provenance_source="user_utterance",
             trust_tier="lived",
+            delivered_text_origin=_telegram_reply_origin,
             origin_surface="telegram_legacy",
             chat_id=str(_chat_id) if _chat_id else "telegram_legacy",
         )

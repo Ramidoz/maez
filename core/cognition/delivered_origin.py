@@ -228,23 +228,37 @@ def resolve_origin(
 
     `declared` is what the producing path recorded at the moment it
     produced the text. When present it is authoritative — this is the
-    "do not infer later what the producer already knows" rule.
+    "do not infer later what the producer already knows" rule. When
+    absent the answer is UNKNOWN, and no amount of reading the text
+    changes that.
     """
     if declared and declared != ORIGIN_UNKNOWN:
         return declared
+
+    # Authorship Continuity Pass (2026-09-05). Absence is UNKNOWN. Until
+    # today this line returned `model_output`, so the canonical accessor
+    # itself performed the manufacture the rest of the module exists to
+    # prevent: 1,397 of 1,642 threaded rows — 85.1% — became Maez's
+    # autobiography on the strength of a field nobody had written yet.
+    #
+    # The structural fact is plain. The origin instrument was introduced
+    # later than the archive. A row that predates it carries no evidence
+    # of authorship at all, and silence is not testimony.
+    #
+    # Identity matching survives as a DIAGNOSTIC only. It reads exact
+    # strings this codebase wrote, which is honest as far as it goes, but
+    # recognising a sentence is not the same as a producer having recorded
+    # what it did — and a heuristic that can decide provenance is a
+    # heuristic that will eventually decide it wrongly. It is logged and
+    # thrown away.
     identified = classify_delivered_text(delivered_text)
     if identified != ORIGIN_MODEL_OUTPUT:
-        # Identity recognised substrate text regardless of what was (not)
-        # declared.
-        return identified
-    if declared == ORIGIN_UNKNOWN:
-        # A modern row whose producer never typed itself. Do NOT promote
-        # that to model_output: absence of provenance is not evidence
-        # that Maez authored it.
-        return ORIGIN_UNKNOWN
-    # declared is None -> a legacy row written before typing existed.
-    # Identity found nothing substrate-authored, so it is Maez's words.
-    return ORIGIN_MODEL_OUTPUT
+        logger.debug(
+            "delivered_origin: untyped row matches a substrate literal "
+            "(%s); reported as unknown, not as provenance",
+            identified,
+        )
+    return ORIGIN_UNKNOWN
 
 
 def history_write_chain(*, pre_gate_text: str, stored_text: str,
@@ -282,3 +296,140 @@ def history_write_chain(*, pre_gate_text: str, stored_text: str,
         "stored_artifact_id": str(stored_artifact_id or ""),
         "bytes_changed": pre != post,
     }
+
+
+# ---------------------------------------------------------------------------
+# Authorship Continuity Pass (2026-09-05)
+#
+# TWO AXES, HELD APART
+#
+#     delivered on Maez's side of an exchange -> a DELIVERY fact
+#     authored by the model                   -> an AUTHORSHIP fact
+#
+# A stored row can establish the first while the second is genuinely
+# UNKNOWN, and the whole class of defects this module chases comes from
+# reading one as the other. Everything below refuses that collapse:
+# delivery role survives, authorship is stated, and neither is inferred
+# from the other.
+# ---------------------------------------------------------------------------
+
+# Metadata keys that carry authorship. `delivered_text_origin` is written
+# by paths that SEND text to the owner; `text_origin` by paths that store
+# text nobody was sent (a cycle thought). Both answer "who wrote this",
+# which is why one accessor reads both — and why neither is allowed to
+# imply the delivery axis.
+_ORIGIN_METADATA_KEYS = ("delivered_text_origin", "text_origin")
+
+
+def stored_origin(metadata: dict | None) -> str:
+    """Authorship recorded on a stored row, or UNKNOWN.
+
+    Absence is answered with UNKNOWN and never with `model_output`. The
+    archive predates the origin instrument; a row written before the
+    instrument existed carries no evidence of authorship at all, and
+    reading its silence as "Maez wrote it" is the manufacture this pass
+    exists to stop.
+    """
+    meta = metadata or {}
+    for key in _ORIGIN_METADATA_KEYS:
+        value = str(meta.get(key) or "").strip()
+        if value:
+            return value
+    return ORIGIN_UNKNOWN
+
+
+def compose_origin(*, input_origin: str, stage_origin: str) -> str:
+    """Authorship after a stage that transformed text it did not produce.
+
+    A stage reports what IT did, on the assumption that what reached it
+    was the model's own words. When that assumption is false the stage's
+    verdict must not launder the input:
+
+        model input      -> the stage's verdict stands
+        non-model input  -> only a further substrate replacement can
+                            change the answer; nothing a stage does can
+                            promote substrate or unknown material into
+                            model authorship.
+    """
+    incoming = (input_origin or ORIGIN_UNKNOWN).strip() or ORIGIN_UNKNOWN
+    verdict = (stage_origin or ORIGIN_UNKNOWN).strip() or ORIGIN_UNKNOWN
+    if incoming == ORIGIN_MODEL_OUTPUT:
+        return verdict
+    if verdict in SUBSTRATE_ORIGINS:
+        # The stage replaced the text outright, so its own authorship is
+        # the whole truth about the result regardless of what came in.
+        return verdict
+    return incoming
+
+
+_UNKNOWN_AUTHORSHIP_PREFACE = (
+    "[DELIVERY EVENT, AUTHORSHIP UNKNOWN: this text was delivered on "
+    "Maez's side of the exchange, and that much is recorded. No producer "
+    "recorded who composed it, so it must not be read as something Maez "
+    "said, and nothing here claims the substrate wrote it either. The "
+    "text as delivered follows.]"
+)
+
+# Said, never acted on. This line exists because the alternative — letting
+# the resemblance set the origin — is how a heuristic becomes a record.
+_IDENTITY_RESEMBLANCE_DIAGNOSTIC = (
+    "[DIAGNOSTIC, NOT PROVENANCE: this text is byte-identical to a "
+    "sentence the substrate itself emits. That is a resemblance between "
+    "strings, not a record of who wrote this row, and nothing here "
+    "establishes that the substrate composed it.]"
+)
+
+_REWRITTEN_AUTHORSHIP_PREFACE = (
+    "[TRANSFORMED SUBSET: Maez composed this reply and a substrate audit "
+    "then removed part of it before delivery. The words that remain are "
+    "Maez's; what was removed is not recoverable here, so this is not a "
+    "complete record of what Maez expressed.]"
+)
+
+_SUPPORTED_AUTHORSHIP_PREFACE = (
+    "[COMPOSITE: Maez composed this reply and the substrate appended "
+    "caveat sentences of its own before delivery. Maez's words and the "
+    "substrate's are both present and are not separated here.]"
+)
+
+
+def render_history_reply(text: str, origin: str) -> str:
+    """The one contract for showing a stored Maez-side reply to cognition.
+
+    Every consumer that threads stored replies back into a prompt calls
+    this, so a new consumer cannot quietly invent a sixth rendering of
+    authorship.
+
+        model_output    -> verbatim; Maez said it
+        model_rewritten -> content kept, the transformation stated
+        composite       -> content kept, the co-authorship stated
+        substrate_*     -> content replaced; Maez did not write it and
+                           its first-person wording is not Maez's
+        unknown         -> content kept, delivery role kept, authorship
+                           explicitly unknown
+
+    The UNKNOWN case is the one this pass added. Deleting a row's content
+    because nobody recorded its author would suppress history to protect
+    a claim about it — the archive predates the instrument, and 45,755
+    rows are not corrupt merely because they are silent about authorship.
+    """
+    body = text or ""
+    resolved = (origin or ORIGIN_UNKNOWN).strip() or ORIGIN_UNKNOWN
+    if resolved == ORIGIN_UNKNOWN:
+        # The heuristic is allowed to SAY what it noticed; it is not
+        # allowed to decide provenance. Before this pass the same
+        # observation was silently converted into a stored-looking
+        # origin. Here it is stated as what it is — a resemblance
+        # between bytes — and the authorship verdict stays unknown.
+        parts = [_UNKNOWN_AUTHORSHIP_PREFACE]
+        if classify_delivered_text(body) != ORIGIN_MODEL_OUTPUT:
+            parts.append(_IDENTITY_RESEMBLANCE_DIAGNOSTIC)
+        parts.append(body)
+        return "\n".join(parts)
+    if resolved in SUBSTRATE_ORIGINS:
+        return substrate_event_text(resolved)
+    if resolved == ORIGIN_MODEL_REWRITTEN:
+        return f"{_REWRITTEN_AUTHORSHIP_PREFACE}\n{body}"
+    if resolved == ORIGIN_MODEL_OUTPUT_WITH_SUBSTRATE_SUPPORT:
+        return f"{_SUPPORTED_AUTHORSHIP_PREFACE}\n{body}"
+    return body

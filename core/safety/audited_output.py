@@ -188,8 +188,26 @@ def audit_assistant_text(
             # erase the refusal wording and make the safety boundary less
             # legible while adding no grounding value.
             if outcome is not None:
-                outcome.update({"mode": "guard_substitution",
-                                "rewritten": True, "flag_count": 0})
+                from core.cognition.delivered_origin import (
+                    ORIGIN_MODEL_REWRITTEN,
+                    ORIGIN_SUBSTRATE_GUARD_REPLACEMENT,
+                )
+
+                # A whole-reply substitution is the substrate speaking. A
+                # partial scrub removed a span and left Maez's own words
+                # around it — calling that "substrate authored" would strip
+                # authorship FROM Maez, the inverse of the defect.
+                outcome.update({
+                    "mode": "guard_substitution",
+                    "rewritten": True,
+                    "flag_count": 0,
+                    "scope": "whole_reply" if _full_category else "partial_scrub",
+                    "text_origin": (
+                        ORIGIN_SUBSTRATE_GUARD_REPLACEMENT
+                        if _full_category
+                        else ORIGIN_MODEL_REWRITTEN
+                    ),
+                })
             return _strip_backstage_labels(text)
         logger.info(
             "final_text_origin surface=%s origin=model_output "
@@ -265,8 +283,11 @@ def audit_assistant_text(
             surface, exc,
         )
         if outcome is not None:
+            from core.cognition.delivered_origin import ORIGIN_MODEL_OUTPUT
+
             outcome.update({"mode": "audit_error", "rewritten": False,
-                            "flag_count": 0})
+                            "flag_count": 0,
+                            "text_origin": ORIGIN_MODEL_OUTPUT})
         return _strip_backstage_labels(text)
 
     # AuditResult.text is the rewritten form when rewritten=True, else
@@ -278,6 +299,9 @@ def audit_assistant_text(
                 "mode": str(getattr(result, "mode", "noop") or "noop"),
                 "rewritten": bool(getattr(result, "rewritten", False)),
                 "flag_count": len(getattr(result, "flags", ()) or ()),
+                # Typed by the audit branch that made the decision, not
+                # reconstructed here from wording.
+                "text_origin": str(getattr(result, "text_origin", "") or "unknown"),
             }
         )
     _buffer_audit_flags(getattr(result, "flags", ()) or ())

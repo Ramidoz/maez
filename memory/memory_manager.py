@@ -1404,10 +1404,19 @@ def epistemic_label(meta: dict | None) -> str:
     def _v(key: str) -> str:
         value = str(meta.get(key) or "").strip()
         return value or "unknown"
+    # Authorship Continuity Pass (2026-09-05). `provenance_source` says
+    # what KIND of material this is; it has never said WHO WROTE the text.
+    # A Maez-side reply the substrate composed and a Maez-side reply Maez
+    # composed both stored `provenance_source=user_utterance`, so the two
+    # arrived here indistinguishable. Authorship is now its own field,
+    # read from the stored value and never inferred from the content.
+    from core.cognition.delivered_origin import stored_origin
+
     return (
         f"type={_v('type')} "
         f"provenance={_v('provenance_source')} "
-        f"trust={_v('trust_tier')}"
+        f"trust={_v('trust_tier')} "
+        f"authorship={stored_origin(meta)}"
     )
 
 
@@ -1815,14 +1824,25 @@ class MemoryManager:
         provenance_extra = _provenance_metadata(
             provenance_source, trust_tier
         )
-        # 2026-08-30: WHO produced the delivered text. Additive and
-        # optional — rows without it are legacy and read as Maez's own
-        # words, which is the safe default. The delivered text itself is
-        # stored verbatim; only the attribution travels alongside it.
-        # See core.cognition.delivered_origin.
-        if delivered_text_origin:
-            provenance_extra = dict(provenance_extra or {})
-            provenance_extra["delivered_text_origin"] = str(delivered_text_origin)
+        # WHO produced the delivered text. See core.cognition.delivered_origin.
+        #
+        # Authorship Continuity Pass (2026-09-05). This used to omit the
+        # field entirely when a caller passed nothing, and the reader then
+        # treated the gap as "Maez's own words, the safe default". That was
+        # backwards twice over: omission is silence, not testimony, and a
+        # shared helper that converts a caller's forgetfulness into an
+        # authorship claim makes every future callsite a liability. New
+        # rows now say `unknown` out loud. What a caller does not know, the
+        # archive does not assert.
+        #
+        # Rows written before today keep exactly the metadata they were
+        # written with — nothing here backfills or rewrites history.
+        from core.cognition.delivered_origin import ORIGIN_UNKNOWN
+
+        provenance_extra = dict(provenance_extra or {})
+        provenance_extra["delivered_text_origin"] = str(
+            delivered_text_origin or ORIGIN_UNKNOWN
+        )
         egress_origin_extra = _egress_origin_metadata(egress_origin_class)
         if not content:
             return ""
