@@ -1365,10 +1365,15 @@ class TelegramVoice:
 
                 if summary:
                     # 5x.B Pass 1: Maez self-narrating card outcome.
+                    # Authorship, 2026-09-05: `summary` is an f-string this
+                    # module composes from card state. No model produced it,
+                    # so "Maez self-narrating" describes the row's subject,
+                    # not its author.
                     self.memory.store_telegram(
                         summary,
                         provenance_source="introspection",
                         trust_tier="lived",
+                        delivered_text_origin=_TG_ORIGIN_SUBSTRATE_FALLBACK,
                         origin_surface="telegram_legacy",
                         chat_id=(
                             str(update.effective_chat.id)
@@ -1519,10 +1524,13 @@ class TelegramVoice:
                             "Waiting for the owner to choose a different direction."
                         )
                         # 5x.B Pass 1: Maez self-narrating recovery outcome.
+                        # Authorship, 2026-09-05: composed here from the
+                        # attempt chain, not by any model call.
                         self.memory.store_telegram(
                             summary_for_memory,
                             provenance_source="introspection",
                             trust_tier="lived",
+                            delivered_text_origin=_TG_ORIGIN_SUBSTRATE_FALLBACK,
                             origin_surface="telegram_legacy",
                             chat_id=(
                                 str(update.effective_chat.id)

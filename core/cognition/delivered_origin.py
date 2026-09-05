@@ -370,15 +370,6 @@ _UNKNOWN_AUTHORSHIP_PREFACE = (
     "text as delivered follows.]"
 )
 
-# Said, never acted on. This line exists because the alternative — letting
-# the resemblance set the origin — is how a heuristic becomes a record.
-_IDENTITY_RESEMBLANCE_DIAGNOSTIC = (
-    "[DIAGNOSTIC, NOT PROVENANCE: this text is byte-identical to a "
-    "sentence the substrate itself emits. That is a resemblance between "
-    "strings, not a record of who wrote this row, and nothing here "
-    "establishes that the substrate composed it.]"
-)
-
 _REWRITTEN_AUTHORSHIP_PREFACE = (
     "[TRANSFORMED SUBSET: Maez composed this reply and a substrate audit "
     "then removed part of it before delivery. The words that remain are "
@@ -416,16 +407,20 @@ def render_history_reply(text: str, origin: str) -> str:
     body = text or ""
     resolved = (origin or ORIGIN_UNKNOWN).strip() or ORIGIN_UNKNOWN
     if resolved == ORIGIN_UNKNOWN:
-        # The heuristic is allowed to SAY what it noticed; it is not
-        # allowed to decide provenance. Before this pass the same
-        # observation was silently converted into a stored-looking
-        # origin. Here it is stated as what it is — a resemblance
-        # between bytes — and the authorship verdict stays unknown.
-        parts = [_UNKNOWN_AUTHORSHIP_PREFACE]
+        # Owner ruling, 2026-09-05. The resemblance is logged, never
+        # rendered. An earlier form of this function put the observation
+        # into the model-visible frame — which kept it out of the origin
+        # field but let it reach interpretation anyway, and a heuristic
+        # that reaches interpretation is a heuristic that influences
+        # authorship by the back door. It is an audit and cockpit
+        # diagnostic; the model frame carries the unknown verdict and the
+        # delivered text, and nothing else.
         if classify_delivered_text(body) != ORIGIN_MODEL_OUTPUT:
-            parts.append(_IDENTITY_RESEMBLANCE_DIAGNOSTIC)
-        parts.append(body)
-        return "\n".join(parts)
+            logger.debug(
+                "delivered_origin: unknown-origin row resembles a substrate "
+                "literal; diagnostic only, not rendered and not provenance"
+            )
+        return f"{_UNKNOWN_AUTHORSHIP_PREFACE}\n{body}"
     if resolved in SUBSTRATE_ORIGINS:
         return substrate_event_text(resolved)
     if resolved == ORIGIN_MODEL_REWRITTEN:

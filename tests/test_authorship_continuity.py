@@ -389,3 +389,50 @@ class TrainingBlockerStands(unittest.TestCase):
         from core.infra.env_flags import strict_env_flag
 
         self.assertFalse(strict_env_flag("MAEZ_AUTO_TRAINING_ENABLED"))
+
+
+class HeuristicsNeverReachTheModelFrame(unittest.TestCase):
+    """Owner ruling 2026-09-05.
+
+    A text-identification heuristic may inform an audit or a cockpit. It
+    may not inform the model. An earlier form of the unknown rendering
+    kept the resemblance out of the origin FIELD but wrote it into the
+    frame, which let it influence interpretation anyway — authorship by
+    the back door.
+    """
+
+    def _fallback(self):
+        from core.learning.error_classifier import (
+            ClassifiedError, ErrorClass, owner_visible_message,
+        )
+
+        for error_class in ErrorClass:
+            message = owner_visible_message(ClassifiedError(error_class=error_class))
+            if message:
+                return message
+        self.skipTest("no substrate fallback literal available")
+
+    def test_a_recognised_substrate_literal_renders_with_no_diagnostic(self):
+        text = self._fallback()
+        rendered = render_history_reply(text, ORIGIN_UNKNOWN)
+        self.assertIn("AUTHORSHIP UNKNOWN", rendered)
+        self.assertIn(text, rendered)
+        self.assertNotIn("DIAGNOSTIC", rendered)
+        self.assertNotIn("byte-identical", rendered)
+
+    def test_it_renders_identically_to_an_unrecognised_row(self):
+        # Same verdict, same frame shape: recognition changes nothing the
+        # model can see.
+        known = render_history_reply(self._fallback(), ORIGIN_UNKNOWN)
+        other = render_history_reply("an ordinary untyped reply", ORIGIN_UNKNOWN)
+        self.assertEqual(
+            known.split("\n")[0], other.split("\n")[0]
+        )
+        self.assertEqual(len(known.split("\n")), len(other.split("\n")))
+
+    def test_the_heuristic_still_exists_for_audit_use(self):
+        from core.cognition.delivered_origin import classify_delivered_text
+
+        self.assertNotEqual(
+            classify_delivered_text(self._fallback()), ORIGIN_MODEL_OUTPUT
+        )

@@ -85,7 +85,7 @@ class SynthesisErrorFallbackTests(unittest.TestCase):
         messages = history_to_messages([_entry(QUESTION, BRAIN_FALLBACK)])
         rendered = messages[1]["content"]
         self.assertIn("AUTHORSHIP UNKNOWN", rendered)
-        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", rendered)
+        self.assertNotIn("DIAGNOSTIC", rendered)
         # Amended 2026-09-05. This row has no stored origin, so the honest
         # answer about its author is "unknown" — the same for the 13:27
         # fallback as for any other untyped row. What the defect required
@@ -168,7 +168,7 @@ class LegacyPoisonedRowTests(unittest.TestCase):
         self.assertNotIn("delivered_text_origin", entry)
         messages = history_to_messages([entry])
         self.assertIn("AUTHORSHIP UNKNOWN", messages[1]["content"])
-        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", messages[1]["content"])
+        self.assertNotIn("DIAGNOSTIC", messages[1]["content"])
 
     def test_recognition_affects_rendering_not_stored_bytes(self):
         entry = _entry(QUESTION, BRAIN_FALLBACK)
@@ -179,7 +179,7 @@ class LegacyPoisonedRowTests(unittest.TestCase):
     def test_anchor_text_also_reattributes(self):
         anchor = latest_dialogue_anchor_text([_entry(QUESTION, BRAIN_FALLBACK)])
         self.assertIn("AUTHORSHIP UNKNOWN", anchor)
-        self.assertIn("DIAGNOSTIC, NOT PROVENANCE", anchor)
+        self.assertNotIn("DIAGNOSTIC", anchor)
         self.assertIn("must not be read as something Maez said", anchor)
 
 
