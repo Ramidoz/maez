@@ -1,0 +1,706 @@
+<!doctype html>
+<html>
+<!-- cockpit-v3-observer-shell — served only when MAEZ_COCKPIT_V3 is strictly on; /cockpit root stays V2.
+     V3 is an observer: no mutation endpoint, no V2 store write method invoked, only read-only V2 components embedded. -->
+<head>
+<meta charset="utf-8">
+<title>Maez Cockpit</title>
+<style>
+  html, body { margin:0; padding:0; background:#090a07; color:#f5f5f7; font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: rgba(120,120,120,0.3); border-radius: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  .v3-btn:focus-visible, .v3-row:focus-visible, summary:focus-visible { outline: 2px solid #65a9ff; outline-offset: 2px; }
+  details.v3-drawer > summary { list-style: none; cursor: pointer; }
+  details.v3-drawer > summary::-webkit-details-marker { display: none; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; } }
+</style>
+<script src="/cockpit/v3/vendor/react.development.js"></script>
+<script src="/cockpit/v3/vendor/react-dom.development.js"></script>
+<script src="/cockpit/v3/vendor/babel.min.js"></script>
+<script type="text/babel" src="/cockpit/v3/lib/sim.jsx"></script>
+<script type="text/babel" src="/cockpit/v3/lib/terminal-ui.jsx"></script>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+// Only read-only V2 pieces are reused. Approvals / Connectors / Ceremony / Dreams / Self-Dev /
+// Workshop / Chat components carry write controls and are NOT embedded here.
+const { A, Glass, Card, Chip, Dot, Button, MaezAvatar, Icon, StatusTile, SegmentedControl,
+        ServicesPane, GpuPane, DaemonPane, SignalsPane, RouterPane, ReadinessPane,
+        MemorySurface, ReceiptsSurface, SoulSurface, IdentitySurface, LogsSurface,
+        JudgmentSurface, DaemonDeep } = window.TerminalUI;
+
+// ═══════════════════════════════════════════════════════════
+// data: one fetch site; every path is a literal read API
+// ═══════════════════════════════════════════════════════════
+async function readJson(path) {
+  try {
+    const res = await fetch(path);
+    let json = null;
+    try { json = await res.json(); } catch (e) { json = null; }
+    return { ok: res.ok, status: res.status, json };
+  } catch (e) {
+    return { ok: false, status: 0, json: null, error: String(e) };
+  }
+}
+
+function usePoll(path, everyMs) {
+  const [state, setState] = React.useState({ data: null, status: 'loading', at: null, error: '' });
+  React.useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const r = await readJson(path);
+      if (!alive) return;
+      if (r.ok) setState({ data: r.json, status: 'ok', at: Date.now(), error: '' });
+      else setState({ data: r.json, status: r.status === 404 ? 'absent' : 'unavailable', at: Date.now(), error: r.error || ('HTTP ' + r.status) });
+    };
+    load();
+    const id = setInterval(load, everyMs);
+    return () => { alive = false; clearInterval(id); };
+  }, [path, everyMs]);
+  return state;
+}
+
+// ═══════════════════════════════════════════════════════════
+// vocabulary — mechanical words only; the mapping is the whole list
+// ═══════════════════════════════════════════════════════════
+const SERVICE_WORD = { 'healthy': 'responding', 'degraded': 'not responding', 'asleep': 'not configured', 'unknown': 'unknown' };
+const serviceWord = (s) => SERVICE_WORD[s] || String(s || 'unknown');
+
+const MARK = {
+  witnessed: { glyph: '●', color: A.green, label: 'Witnessed' },
+  derived:   { glyph: '◐', color: A.orange, label: 'Derived' },
+  unknown:   { glyph: '◌', color: A.textDim, label: 'Unknown' },
+};
+function Mark({ s, size = 11 }) {
+  const m = MARK[s] || MARK.unknown;
+  return <span aria-label={m.label} title={m.label} style={{ color: m.color, fontSize: size, lineHeight: 1, flex: 'none', width: 12, display: 'inline-block', textAlign: 'center' }}>{m.glyph}</span>;
+}
+
+function Fact({ s = 'witnessed', title, sub, src, children }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '14px 1fr auto', gap: 10, alignItems: 'start', padding: '8px 0', borderTop: `0.5px solid ${A.strokeSoft}` }}>
+      <Mark s={s} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 13, color: A.text, fontWeight: 600, lineHeight: 1.4 }}>{title}</div>
+        {sub && <div style={{ fontSize: 11.5, color: A.textDim, lineHeight: 1.45, marginTop: 2 }}>{sub}</div>}
+        {children}
+      </div>
+      {src && <span style={{ fontFamily: A.mono, fontSize: 10, color: A.textFaint, whiteSpace: 'nowrap' }}>{src}</span>}
+    </div>
+  );
+}
+
+function Drawer({ label = 'record', children }) {
+  return (
+    <details className="v3-drawer" style={{ marginTop: 6 }}>
+      <summary style={{ color: A.blue, fontSize: 11, fontWeight: 600 }}>{label} →</summary>
+      <pre style={{ marginTop: 8, background: A.bgElev, border: `0.5px solid ${A.stroke}`, borderRadius: 10, padding: '10px 12px', fontFamily: A.mono, fontSize: 10.5, color: A.textSoft, whiteSpace: 'pre-wrap', overflowX: 'auto', lineHeight: 1.55 }}>{children}</pre>
+    </details>
+  );
+}
+
+function Kicker({ children }) {
+  return <div style={{ fontSize: 10, color: A.textFaint, letterSpacing: 1.1, textTransform: 'uppercase', fontWeight: 800 }}>{children}</div>;
+}
+function H2({ children, right }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 6 }}>
+      <div style={{ fontSize: 14, fontWeight: 700, letterSpacing: -0.2, color: A.text }}>{children}</div>
+      {right}
+    </div>
+  );
+}
+function Unavailable({ what, state }) {
+  const word = state.status === 'absent' ? 'not served (route absent or flag off)' : state.status === 'loading' ? 'loading' : `unavailable (${state.error || 'no response'})`;
+  return <Fact s="unknown" title={`${what}: ${word}`} />;
+}
+
+const hhmm = (iso) => (typeof iso === 'string' && iso.length >= 16) ? iso.slice(11, 16) : '—';
+const ago = (iso, nowMs) => {
+  const t = Date.parse(iso || '');
+  if (!isFinite(t)) return 'time unknown';
+  const s = Math.max(0, Math.round((nowMs - t) / 1000));
+  if (s < 90) return `${s} s ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  return `${(s / 3600).toFixed(1)} h ago`;
+};
+const fmtJson = (o) => JSON.stringify(o, null, 1);
+
+// ═══════════════════════════════════════════════════════════
+// derived-from-record helpers (each rule is written next to its use)
+// ═══════════════════════════════════════════════════════════
+function runningFacts(d) {
+  // running := daemon.running AND reasoning_loop.thread_alive AND NOT cycle_stalled, sampled ≤ 60 s ago
+  if (!d || typeof d !== 'object') return { headline: 'Daemon state: unavailable', s: 'unknown', lines: [] };
+  if (d.status === 'unreachable') return { headline: 'Daemon: not reachable', s: 'unknown', lines: [`reason ${d.reason || 'not recorded'}`] };
+  const rl = d.reasoning_loop || {};
+  const sampledAgeS = typeof d.sampled_at === 'number' ? Math.round(Date.now() / 1000 - d.sampled_at) : null;
+  const fresh = sampledAgeS !== null && sampledAgeS <= 60;
+  const running = d.running === true && rl.thread_alive === true && rl.cycle_stalled === false && fresh;
+  let headline;
+  if (rl.cycle_stalled) headline = `Stalled (no cycle for ${rl.cycle_age_seconds ?? '?'} s; threshold ${rl.stalled_after_seconds ?? '?'} s).`;
+  else if (running && rl.stage === 'cycle_sleep') headline = 'Running. Between cycles.';
+  else if (running) headline = `Running. In a cycle (stage ${rl.stage || 'not recorded'}).`;
+  else if (d.running === false) headline = 'Daemon reports not running.';
+  else headline = 'Daemon state: incomplete sample.';
+  const lines = [
+    `status ${d.status || 'not recorded'} · cycle ${d.cycle_count ?? '?'} · stage ${rl.stage || '?'} for ${rl.stage_age_seconds ?? '?'} s`,
+    `heartbeat ${d.last_cycle ? ago(d.last_cycle, Date.now()) : 'time not recorded'} · thread_alive ${String(rl.thread_alive)} · sampled ${sampledAgeS === null ? '?' : sampledAgeS + ' s'} ago`,
+  ];
+  return { headline, s: 'witnessed', lines, running };
+}
+
+function birthPhaseFact(d) {
+  // ONLY the authoritative condition (core/memory/birth_phase via birth_readiness.conditions[key=birth_phase]).
+  const conds = (d && d.birth_readiness && Array.isArray(d.birth_readiness.conditions)) ? d.birth_readiness.conditions : [];
+  const c = conds.find((x) => x && x.key === 'birth_phase');
+  if (!c) return { s: 'unknown', title: 'Birth phase: not reported by the daemon state', sub: 'no birth_phase condition in birth_readiness' };
+  return { s: 'witnessed', title: `Birth phase: ${c.detail || c.state}`, sub: `condition state ${c.state} · checked ${hhmm(c.checked_at)}` };
+}
+
+// ═══════════════════════════════════════════════════════════
+// rooms
+// ═══════════════════════════════════════════════════════════
+const ROOMS = [
+  { id: 'now',          label: 'Now',                   icon: '◈' },
+  { id: 'conversation', label: 'Conversation',          icon: '◉' },
+  { id: 'life',         label: 'Life',                  icon: '≀' },
+  { id: 'memory',       label: 'Memory',                icon: '◍' },
+  { id: 'bodies',       label: 'Bodies',                icon: '⬡' },
+  { id: 'actions',      label: 'Actions & Approvals',   icon: '◐' },
+  { id: 'evidence',     label: 'Evidence',              icon: '◌' },
+];
+const TECHNICAL = [
+  { id: 'tech-daemon',   label: 'Daemon' },
+  { id: 'tech-services', label: 'Services & GPU' },
+  { id: 'tech-routing',  label: 'Routing' },
+  { id: 'tech-judgment', label: 'Judgment' },
+  { id: 'tech-logs',     label: 'Logs' },
+  { id: 'tech-soul',     label: 'Soul & Identity' },
+  { id: 'tech-anatomy',  label: 'Anatomy (V2 body map)' },
+];
+
+function useLastLooked() {
+  // UI preference only: when this page was last open in THIS browser. Never a truth source.
+  const [anchor] = React.useState(() => {
+    try {
+      const prev = localStorage.getItem('maez.cockpit.v3.lastLooked');
+      localStorage.setItem('maez.cockpit.v3.lastLooked', new Date().toISOString());
+      return prev || null;
+    } catch (e) { return null; }
+  });
+  React.useEffect(() => {
+    const stamp = () => { try { localStorage.setItem('maez.cockpit.v3.lastLooked', new Date().toISOString()); } catch (e) {} };
+    const id = setInterval(stamp, 60000);
+    window.addEventListener('beforeunload', stamp);
+    return () => { clearInterval(id); window.removeEventListener('beforeunload', stamp); };
+  }, []);
+  return anchor;
+}
+
+const KIND_COLOR = { you: A.pink, reply: A.blue, error: A.red, formation: A.purple, recognition: A.indigo, delivery: A.orange, cycle: A.teal, speech: A.mint, dream: A.yellow, action: A.green, body: A.cyan, derived: A.textDim };
+function KindChip({ kind }) {
+  const c = KIND_COLOR[kind] || A.textDim;
+  return <span style={{ fontSize: 9.5, letterSpacing: 0.6, textTransform: 'uppercase', fontWeight: 800, padding: '2px 7px', borderRadius: 6, border: `0.5px solid ${c}66`, color: c, whiteSpace: 'nowrap' }}>{kind}</span>;
+}
+
+function EventRow({ e, onOpenTurn }) {
+  const tid = e.record_ref && e.record_ref.trace_id;
+  return (
+    <div className="v3-row" style={{ display: 'grid', gridTemplateColumns: '48px 14px 1fr auto', gap: 10, alignItems: 'start', padding: '8px 0', borderTop: `0.5px solid ${A.strokeSoft}`, opacity: e.standing === 'derived' ? 0.85 : 1 }}>
+      <span style={{ fontFamily: A.mono, fontSize: 11, color: A.textDim, paddingTop: 2 }}>{hhmm(e.at_local)}</span>
+      <Mark s={e.standing} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 13, color: e.standing === 'derived' ? A.textDim : A.text }}>{e.summary}</div>
+        {e.detail && <div style={{ fontSize: 11, color: A.textDim, marginTop: 1 }}>{e.detail}</div>}
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 4 }}>
+          <span style={{ fontFamily: A.mono, fontSize: 10, color: A.textFaint }}>{e.source}{e.time_basis && e.time_basis !== 'record' ? ` · time ${e.time_basis}` : ''}</span>
+          {tid && onOpenTurn && (e.kind === 'reply' || e.kind === 'error') && (
+            <button className="v3-btn" onClick={() => onOpenTurn(tid)} style={{ background: 'transparent', border: 'none', color: A.blue, fontSize: 11, fontWeight: 700, cursor: 'pointer', padding: 0 }}>inspect reply →</button>
+          )}
+        </div>
+        <Drawer>{fmtJson({ record_ref: e.record_ref, record: e.record })}</Drawer>
+      </div>
+      <KindChip kind={e.kind} />
+    </div>
+  );
+}
+
+// ─── Now ───────────────────────────────────────────────────
+function NowRoom({ daemon, v2state, services, rail, life, approvals, anchor, openRoom, openTurn }) {
+  const sim = useSim();
+  const d = daemon.data;
+  const run = runningFacts(d);
+  const birth = birthPhaseFact(d);
+  const flags = (d && d.flags) || {};
+  const rs = services.data && services.data.runtime_services;
+  const svc = rs ? Object.values(rs.services || {}) : [];
+  const responding = svc.filter((s) => s.status === 'healthy').length;
+  const notConfigured = svc.filter((s) => s.configured === false).length;
+  const notResponding = svc.filter((s) => s.configured !== false && s.status !== 'healthy').length;
+  const brainAlias = rs && rs.services && rs.services.primary_brain && rs.services.primary_brain.contract && rs.services.primary_brain.contract.alias;
+  const events = (life.data && Array.isArray(life.data.events)) ? life.data.events : [];
+  const lastCycle = events.find((e) => e.record && e.record.model_requested);
+  const requested = lastCycle ? lastCycle.record.model_requested : null;
+  const anchorMs = anchor ? Date.parse(anchor) : NaN;
+  const sinceEvents = isFinite(anchorMs) ? events.filter((e) => e.standing !== 'derived' && Date.parse(e.at) >= anchorMs) : [];
+  const counts = {};
+  sinceEvents.forEach((e) => { counts[e.kind] = (counts[e.kind] || 0) + 1; });
+  const totals = rail.data && rail.data.totals_24h;
+  const proc = v2state.data && v2state.data.flags && v2state.data.flags.process_truth_status;
+  const inProc = v2state.data && v2state.data.flags && v2state.data.flags.in_process;
+  const mem = sim.state.memory.stats || {};
+
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%', display: 'grid', gap: 14, alignContent: 'start' }}>
+      <Glass pad={22} style={{ background: `linear-gradient(135deg, rgba(217,154,66,0.16), rgba(136,212,231,0.07) 46%, rgba(199,157,255,0.11))` }}>
+        <Kicker>{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })} · now</Kicker>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
+          <Mark s={run.s} size={16} />
+          <div style={{ fontSize: 30, fontWeight: 800, letterSpacing: -1, lineHeight: 1.08 }}>{run.headline}</div>
+        </div>
+        {run.lines.map((l, i) => <div key={i} style={{ fontSize: 13, color: A.textSoft, marginTop: i === 0 ? 8 : 2 }}>{l}</div>)}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+          <Chip color={birth.s === 'witnessed' ? A.textSoft : A.textDim}><Mark s={birth.s} size={9} /> {birth.title}</Chip>
+          <Chip color={A.textDim}><Mark s={d ? 'witnessed' : 'unknown'} size={9} /> durable ledger writes: {d ? (flags.MAEZ_LEDGER_WRITES == null ? 'unset' : String(flags.MAEZ_LEDGER_WRITES)) : 'unknown'}</Chip>
+          <Chip color={A.textDim}><Mark s={d && d.birth_readiness ? 'witnessed' : 'unknown'} size={9} /> birth readiness: {d && d.birth_readiness ? d.birth_readiness.overall : 'unknown'}</Chip>
+          <Chip color={A.textDim}><Mark s={d && d.valence ? 'witnessed' : 'unknown'} size={9} /> felt-state reading: {d && d.valence ? `${d.valence.sign} · ${d.valence.magnitude} (${d.valence.provenance})` : 'not reported'}</Chip>
+        </div>
+        <Drawer label="rule and record">{`running := daemon.running AND reasoning_loop.thread_alive AND NOT reasoning_loop.cycle_stalled, sampled ≤ 60 s ago
+birth phase := birth_readiness.conditions[key='birth_phase'] only (core/memory/birth_phase); ledger-writes and readiness are shown separately, never composed into a phase
+GET /api/v1/daemon/state →
+${fmtJson(d && { status: d.status, running: d.running, cycle_count: d.cycle_count, last_cycle: d.last_cycle, reasoning_loop: d.reasoning_loop, watchdog: d.watchdog, ledger_admission: d.ledger_admission && { attention: d.ledger_admission.attention, writes_enabled: d.ledger_admission.writes_enabled }, birth_readiness: d.birth_readiness, sampled_at: d.sampled_at })}`}</Drawer>
+      </Glass>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+        <Card>
+          <H2 right={<Chip color={A.textDim}>{anchor ? `since ${hhmm(new Date(anchor).toISOString().replace('Z', ''))} UTC (this browser)` : 'first visit in this browser'}</Chip>}>Since you last looked</H2>
+          {life.status !== 'ok' && <Unavailable what="Life read model" state={life} />}
+          {life.status === 'ok' && !anchor && <Fact s="unknown" title="No previous visit recorded in this browser" sub="the anchor is a UI preference, stored locally; it is not evidence about Maez" />}
+          {life.status === 'ok' && anchor && (
+            <React.Fragment>
+              <Fact title={`${counts.you || 0} messages from you · ${counts.reply || 0} replies · ${counts.error || 0} errored`} src="traces" />
+              <Fact title={`Formation events ${counts.formation || 0} · recognitions ${counts.recognition || 0} · deliveries ${counts.delivery || 0}`} src="receipts" />
+              <Fact title={`${counts.cycle || 0} autonomous cycle events · ${counts.speech || 0} speak/not-speak decisions · ${counts.dream || 0} dream events`} src="passes · log" />
+              <Fact title={`${counts.action || 0} cockpit actions · ${counts.body || 0} body/runtime events`} src="receipts" />
+              {life.data.sources && Object.entries(life.data.sources).filter(([, s]) => s.status !== 'ok').map(([name, s]) => (
+                <Fact key={name} s="unknown" title={`${name}: ${s.status}`} sub="this source could not be checked" src={name} />
+              ))}
+            </React.Fragment>
+          )}
+          <div style={{ marginTop: 10 }}><button className="v3-btn" onClick={() => openRoom('life')} style={{ background: 'transparent', border: 'none', color: A.blue, fontWeight: 700, fontSize: 12, cursor: 'pointer', padding: 0 }}>Open Life →</button></div>
+        </Card>
+        <Card>
+          <H2 right={<Chip color={A.textDim}>last 8 events</Chip>}>Recent activity</H2>
+          {life.status !== 'ok' && <Unavailable what="Life read model" state={life} />}
+          {life.status === 'ok' && events.slice(0, 8).map((e) => <EventRow key={e.id} e={e} onOpenTurn={openTurn} />)}
+          {life.status === 'ok' && events.length === 0 && <Fact s="derived" title="no events recorded in the checked sources" sub={`window ${life.data.window && life.data.window.hours} h · ${Object.keys(life.data.sources || {}).length} sources checked`} />}
+        </Card>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 14 }}>
+        <Card>
+          <H2>Brain identity</H2>
+          <Fact s={brainAlias ? 'witnessed' : 'unknown'} title={`server-reported: ${brainAlias || 'not reported'}`} sub="the alias the model server itself reports (/props)" src="services" />
+          <Fact s={requested ? 'witnessed' : 'unknown'} title={`requested: ${requested || 'not in any recent pass record'}`} sub="the configured label passed to the server" src="inference_passes" />
+          <Fact s="unknown" title="verified weights: unknown" sub="no cockpit instrument hashes the loaded weights" />
+        </Card>
+        <Card>
+          <H2>Honesty audit today</H2>
+          {rail.status !== 'ok' && <Unavailable what="Audit rail" state={rail} />}
+          {rail.status === 'ok' && totals && (
+            <React.Fragment>
+              <Fact title={`${totals.total_audits} audits · ${totals.spoke_clean} clean · ${totals.corrected} rewritten before send`} src="rail/timeline" />
+              <Fact s={totals.rail_unavailable > 0 ? 'witnessed' : 'witnessed'} title={`${totals.rail_unavailable} judge unavailable (${Math.round((totals.timeout_rate || 0) * 100)}% timeouts at ${rail.data.judge_timeout_s} s)`} sub="the unavailable share is the larger fact when it exceeds the rewrites" src="rail/timeline" />
+            </React.Fragment>
+          )}
+        </Card>
+        <Card>
+          <H2>Memory</H2>
+          <Fact s={sim.state.meta.endpoints.memory && sim.state.meta.endpoints.memory.status === 'live' ? 'witnessed' : 'unknown'} title={`${Number(mem.raw || 0).toLocaleString()} raw · ${mem.daily || 0} daily · ${mem.core || 0} core`} sub="counts only; tiers, never a deletion queue" src="/api/v1/memory" />
+          {inProc && inProc.source === 'daemon_reported' && <Fact title={`${inProc.compared.filter((r) => r.sync_state === 'in_sync' || r.sync_state === 'unset_both').length}/${inProc.compared.length} organ flags agree file ⇄ in-process`} sub="the daemon's own snapshot compared with the owner env file" src="v2/state.in_process" />}
+          {inProc && inProc.source !== 'daemon_reported' && <Fact s="unknown" title="Organ flags in-process: unavailable" sub="the daemon did not answer the real-state proxy" src="v2/state" />}
+        </Card>
+      </div>
+      {proc && (proc.daemon !== 'ok' || proc.web !== 'ok') && (
+        <Card>
+          <H2>Cockpit instrument note</H2>
+          <Fact s="unknown" title={`Exec-time environment not readable for: ${Object.entries(proc).filter(([, v]) => v !== 'ok').map(([k]) => k).join(', ')}`} sub="this is about the cockpit's own instrument, not about Maez; flag rows for those processes read process_unknown" src="v2/state" />
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ─── right rail: attention + bodies ──────────────────────────
+function AttentionRail({ daemon, v2state, services, rail, approvals, openRoom }) {
+  const d = daemon.data;
+  const items = [];
+  if (approvals.status === 'ok' && approvals.data) {
+    items.push({ s: 'witnessed', t: `${approvals.data.pending_count || 0} approval cards waiting`, sub: approvals.data.status === 'no_data' ? 'card store not present' : 'open or deferred', src: 'pending_cards' });
+  } else items.push({ s: 'unknown', t: `Approvals: ${approvals.status === 'absent' ? 'read model not served (V2 flag off)' : 'unavailable'}`, src: 'v2/approvals' });
+  if (d && d.ledger_admission) items.push({ s: 'witnessed', t: d.ledger_admission.attention ? 'Ledger admission needs attention' : 'Ledger admission: no attention flag', sub: `dead letters ${(d.ledger_admission.dead_letter && d.ledger_admission.dead_letter.count) ?? '?'} · writes ${d.ledger_admission.writes_enabled ? 'on' : 'off'}`, src: 'daemon.ledger_admission' });
+  if (d && d.watchdog) items.push({ s: 'witnessed', t: d.watchdog.operator_resume_required ? 'Watchdog requires operator resume' : 'Watchdog: no operator resume required', sub: `watchdog_state ${d.watchdog.watchdog_state}`, src: 'daemon.watchdog' });
+  if (d && d.reasoning_loop && d.reasoning_loop.cycle_stalled) items.push({ s: 'witnessed', t: 'Cycle stalled', sub: `${d.reasoning_loop.cycle_age_seconds} s since last cycle`, src: 'daemon.reasoning_loop' });
+  const totals = rail.data && rail.data.totals_24h;
+  if (totals && totals.total_audits) items.push({ s: 'witnessed', t: `Judge unavailable for ${totals.rail_unavailable} of ${totals.total_audits} audits today`, src: 'rail/timeline' });
+  const proc = v2state.data && v2state.data.flags && v2state.data.flags.process_truth_status;
+  if (proc && Object.values(proc).some((v) => v !== 'ok')) items.push({ s: 'unknown', t: 'Cockpit instrument: exec-time env unreadable for a process', sub: 'about the cockpit, not the organism', src: 'v2/state' });
+
+  const rs = services.data && services.data.runtime_services;
+  const svc = rs ? Object.values(rs.services || {}) : [];
+  const responding = svc.filter((s) => s.status === 'healthy').length;
+  const notConfigured = svc.filter((s) => s.configured === false).length;
+
+  return (
+    <React.Fragment>
+      <Card>
+        <H2 right={<Chip color={items.some((i) => /needs|requires|stalled/i.test(i.t)) ? A.orange : A.green}>{items.filter((i) => /needs|requires|stalled/i.test(i.t)).length} items</Chip>}>Needs your attention</H2>
+        {items.map((i, k) => <Fact key={k} s={i.s} title={i.t} sub={i.sub} src={i.src} />)}
+      </Card>
+      <Card>
+        <H2 right={<button className="v3-btn" onClick={() => openRoom('bodies')} style={{ background: 'transparent', border: 'none', color: A.blue, fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>open →</button>}>Bodies</H2>
+        <Fact s={rs ? 'witnessed' : 'unknown'} title={rs ? `Linux host · ${responding} services responding · ${notConfigured} not configured` : 'Linux host: services read model unavailable'} src="runtime_services" />
+        <Fact s="unknown" title="Jetson · staged" sub="no durable intake receipt; in-memory store only" />
+        <Fact s="unknown" title="Presto · unknown" sub="plain-LAN relay; relay process not observed by any instrument" />
+        <Fact title="Reachy Mini · MicroDuck · not admitted" sub="no adapter exists; Body v1 contract pending" />
+      </Card>
+      <Card>
+        <H2>Marks</H2>
+        <Fact s="witnessed" title="Witnessed" sub="a record exists and the cockpit read it; the drawer shows it" />
+        <Fact s="derived" title="Derived" sub="computed from witnessed records by a rule shown in the row" />
+        <Fact s="unknown" title="Unknown" sub="the instrument that would know is absent or reports unknown; never rendered as fine" />
+      </Card>
+    </React.Fragment>
+  );
+}
+
+// ─── Life ─────────────────────────────────────────────────
+function LifeRoom({ openTurn }) {
+  const [hours, setHours] = React.useState(24);
+  const [kind, setKind] = React.useState('all');
+  const life = usePoll(`/api/v3/cockpit/life?hours=${hours}`, 30000);
+  const events = (life.data && Array.isArray(life.data.events)) ? life.data.events : [];
+  const shown = kind === 'all' ? events : events.filter((e) => e.kind === kind);
+  const kinds = ['all', 'you', 'reply', 'error', 'formation', 'recognition', 'delivery', 'cycle', 'speech', 'dream', 'action', 'body', 'derived'];
+  const byDay = {};
+  shown.forEach((e) => { const day = (e.at_local || '').slice(0, 10); (byDay[day] = byDay[day] || []).push(e); });
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+        <div><Kicker>Life · what happened</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Timeline</div></div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <SegmentedControl value={String(hours)} onChange={(v) => setHours(Number(v))} options={[{ id: '6', label: '6 h' }, { id: '24', label: '24 h' }, { id: '72', label: '3 d' }, { id: '168', label: '7 d' }]} />
+          <Chip color={A.textDim}>{life.data && life.data.window ? `local ${life.data.window.timezone}` : 'timezone unknown'}</Chip>
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '12px 0 6px' }}>
+        {kinds.map((k) => (
+          <button key={k} className="v3-btn" onClick={() => setKind(k)} style={{ border: `0.5px solid ${A.strokeHi}`, background: kind === k ? A.surfaceRaised : A.surfaceLo, color: kind === k ? A.text : A.textDim, borderRadius: 999, padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}>{k}</button>
+        ))}
+      </div>
+      <Card>
+        {life.status !== 'ok' && <Unavailable what="Life read model" state={life} />}
+        {life.status === 'ok' && shown.length === 0 && <Fact s="derived" title="no events recorded in the checked sources" sub={`${Object.keys(life.data.sources || {}).length} sources checked for the last ${hours} h`} />}
+        {Object.entries(byDay).map(([day, evs]) => (
+          <div key={day}>
+            <div style={{ marginTop: 14, fontSize: 10, color: A.textFaint, letterSpacing: 1, textTransform: 'uppercase', fontWeight: 800 }}>{day}</div>
+            {evs.map((e) => <EventRow key={e.id} e={e} onOpenTurn={openTurn} />)}
+          </div>
+        ))}
+      </Card>
+      {life.status === 'ok' && (
+        <Card style={{ marginTop: 14 }}>
+          <H2>Sources checked</H2>
+          {Object.entries(life.data.sources || {}).map(([name, s]) => (
+            <Fact key={name} s={s.status === 'ok' ? 'witnessed' : 'unknown'} title={`${name}: ${s.status}`} sub={s.rows_read !== undefined ? `${s.rows_read} rows read · ${s.rows_skipped || 0} skipped${s.tail_truncated ? ' · tail truncated' : ''}` : s.heartbeat_lines !== undefined ? `${s.heartbeat_lines} heartbeat lines` : undefined} src={s.path} />
+          ))}
+          {life.data.untimed_rows && Object.keys(life.data.untimed_rows).length > 0 && (
+            <Fact s="unknown" title={`rows without a usable time: ${Object.entries(life.data.untimed_rows).map(([k, v]) => `${k} ${v}`).join(', ')}`} sub="counted, not placed on the timeline" />
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ─── Conversation (read-only) + Reply Inspector ───────────────
+function TurnInspector({ traceId, onBack }) {
+  const turn = usePoll(`/api/v3/cockpit/turn/${encodeURIComponent(traceId)}`, 60000);
+  const t = turn.data;
+  if (turn.status === 'loading') return <Card><Fact s="unknown" title="Loading reply…" /></Card>;
+  if (!t || !t.found) return <Card><Fact s="unknown" title={`Trace ${traceId}: not found in the trace files read`} sub={t && t.sources ? `traces ${t.sources.traces.status}` : undefined} /></Card>;
+  const m = t.material, b = t.body, w = t.written;
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
+        <button className="v3-btn" onClick={onBack} style={{ background: 'transparent', border: 'none', color: A.blue, fontWeight: 700, cursor: 'pointer', padding: 0 }}>← turns</button>
+        <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: -0.6 }}>Reply at {hhmm(t.at_local)} <span style={{ fontFamily: A.mono, fontSize: 12, color: A.textFaint, fontWeight: 500 }}>{t.trace_id}</span></div>
+        <Chip color={A.textDim}>{t.terminal_summary}</Chip>
+      </div>
+      <Card>
+        <div style={{ fontSize: 12, color: A.textDim }}>you</div>
+        <div style={{ fontSize: 13, color: A.textSoft, whiteSpace: 'pre-wrap' }}>{t.user_excerpt}</div>
+        <div style={{ fontSize: 12, color: A.textDim, marginTop: 8 }}>Maez</div>
+        <div style={{ fontSize: 13, color: A.text, whiteSpace: 'pre-wrap' }}>{t.reply_excerpt}</div>
+      </Card>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+        <Card>
+          <H2>What historical material was available</H2>
+          <Fact title={`${m.memory_ids_count} memory ids in scope · ${m.lived_recall_ids_count} lived-recall ids`} src="trace" />
+          {m.prompt_delivery.map((p, i) => <Fact key={i} title={`${p.renderer || 'renderer ?'}: ${p.selected_count} selected · ${p.delivered_count} delivered · ${p.undelivered_count} undelivered`} sub={`complete ${String(p.complete)} · ${Object.entries(p.undelivered_reasons || {}).map(([k, v]) => `${k} ×${v}`).join(', ') || 'no undelivered reasons'}`} src="prompt_delivery_receipts" />)}
+          {m.evidence_ancestry && m.evidence_ancestry.outcome_class !== undefined && <Fact title={`Evidence ancestry: ${m.evidence_ancestry.exposures_count} exposures, ${m.evidence_ancestry.delivered_count} delivered`} sub={`outcome_class ${m.evidence_ancestry.outcome_class} · reply_path ${m.evidence_ancestry.reply_path} · grounding ${m.evidence_ancestry.reply_grounding}`} src="evidence_ancestry" />}
+          {m.recognition.map((r, i) => <Fact key={i} title={`Recognition: ${r.nominations_count} nomination(s) of ${r.candidate_count}`} sub={`coverage ${r.coverage} · selection_refused ${r.selection_refused === null ? 'null' : String(r.selection_refused)}`} src="pre_planner_recognition" />)}
+          {m.delivery.map((r, i) => <Fact key={i} title={`Delivery: ${r.outcome}${r.revision_standing !== undefined && r.revision_standing !== null ? ` · revision_standing: ${r.revision_standing}` : ''}`} sub={`still_current: ${r.still_current === undefined || r.still_current === null ? 'not recorded' : r.still_current}`} src="candidate_delivery" />)}
+          {m.delivery.length === 0 && <Fact title="Delivery: no receipt for this trace" src="candidate_delivery" />}
+          <Fact s="unknown" title="still_current: unknown by design" sub="the envelope records conditions, never their present applicability" />
+        </Card>
+        <Card>
+          <H2>What body signals were available</H2>
+          {Object.entries(b).map(([name, blk]) => <Fact key={name} s={blk.standing} title={`${name.replace(/_/g, ' ')}: ${blk.standing === 'witnessed' ? 'present' : 'not recorded'}`} sub={blk.note} src="trace">{blk.fields && <Drawer>{fmtJson(blk.fields)}</Drawer>}</Fact>)}
+        </Card>
+        <Card>
+          <H2>What tools were used</H2>
+          <Fact title={`${t.tools.count} tool calls`} sub={t.tools.note} src="trace.tool_calls" />
+          {t.tools.calls.map((c, i) => <Fact key={i} title={`${c.name} · ${c.status}`} sub={`${c.args_excerpt || ''} · output ${c.output_chars} chars${c.exec_state ? ` · authority ${c.exec_state.authority_decision} · result ${c.exec_state.result_status}` : ''}`} src="exec_state" />)}
+        </Card>
+        <Card>
+          <H2>What was written afterward</H2>
+          <Fact title={w.hashes_agree ? 'final, sent and history hashes agree on this turn' : 'final, sent and history hashes differ on this turn'} sub={w.hashes_note} src="trace hashes"><Drawer>{fmtJson({ ...w.hashes, stored_text_hash: w.stored_text_hash, stored_text_hash_status: w.stored_text_hash_status, support_gate_intervention: w.support_gate_intervention })}</Drawer></Fact>
+          <Fact title={`audit ran ${String(w.audit_ran)} · changed_output ${String(w.audit_changed_output)}`} src="trace.audit" />
+          <Fact title={`Formation: ${w.formation_outcome || 'no receipt on this trace'}`} sub={w.formation_detail || undefined} src="formation_receipt" />
+          <Fact title={`delivered_text_origin: ${w.delivered_text_origin || 'not recorded'}`} src="trace" />
+        </Card>
+      </div>
+      <Card>
+        <H2>Recorded / unknown</H2>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+          <div><Kicker>recorded</Kicker>{t.ledger.recorded.map((r, i) => <Fact key={i} title={r} />)}</div>
+          <div><Kicker>unknown</Kicker>{t.ledger.unknown.map((u, i) => <Fact key={i} s="unknown" title={u} />)}</div>
+        </div>
+        <Drawer label="raw trace (content-free)">{fmtJson(t.raw)}</Drawer>
+      </Card>
+    </div>
+  );
+}
+
+function ConversationRoom({ traceId, setTraceId }) {
+  const turns = usePoll('/api/v3/cockpit/turns?limit=40', 20000);
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%' }}>
+      {traceId ? <TurnInspector traceId={traceId} onBack={() => setTraceId(null)} /> : (
+        <React.Fragment>
+          <Kicker>Conversation · read-only</Kicker>
+          <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Recent turns</div>
+          <div style={{ fontSize: 12.5, color: A.textDim, marginTop: 6, maxWidth: 720 }}>V3 does not send messages. Sending a message is an act that runs the same downstream seams as any owner turn; it stays in the V2 cockpit at <a href="/cockpit" style={{ color: A.blue }}>/cockpit</a> until the C2–C5 authority audit completes. Open any reply to inspect it.</div>
+          <Card style={{ marginTop: 14 }}>
+            {turns.status !== 'ok' && <Unavailable what="Turns read model" state={turns} />}
+            {turns.status === 'ok' && (turns.data.turns || []).length === 0 && <Fact s="unknown" title="No turns in the trace files read" src={turns.data.sources && turns.data.sources.traces && turns.data.sources.traces.status} />}
+            {turns.status === 'ok' && (turns.data.turns || []).map((t) => (
+              <div key={t.trace_id} className="v3-row" style={{ display: 'grid', gridTemplateColumns: '48px 1fr auto', gap: 10, padding: '9px 0', borderTop: `0.5px solid ${A.strokeSoft}`, alignItems: 'start' }}>
+                <span style={{ fontFamily: A.mono, fontSize: 11, color: A.textDim, paddingTop: 2 }}>{hhmm(t.at_local)}</span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12, color: A.textDim }}>you · {t.surface}</div>
+                  <div style={{ fontSize: 13, color: A.textSoft }}>{t.user_excerpt}</div>
+                  <div style={{ fontSize: 12, color: A.textDim, marginTop: 4 }}>Maez · {t.terminal_summary}{t.formation_outcome ? ` · formation ${t.formation_outcome}` : ''}</div>
+                  <div style={{ fontSize: 13, color: A.text }}>{t.reply_excerpt}</div>
+                </div>
+                <button className="v3-btn" onClick={() => setTraceId(t.trace_id)} style={{ background: 'transparent', border: `0.5px solid ${A.strokeHi}`, color: A.blue, borderRadius: 8, padding: '4px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>inspect →</button>
+              </div>
+            ))}
+          </Card>
+        </React.Fragment>
+      )}
+    </div>
+  );
+}
+
+// ─── Bodies (host facts; other bodies until the Body v1 read model lands) ───
+function BodiesRoom({ services, v2state }) {
+  const rs = services.data && services.data.runtime_services;
+  const svc = rs ? Object.entries(rs.services || {}) : [];
+  const inProc = v2state.data && v2state.data.flags && v2state.data.flags.in_process;
+  const screen = inProc && inProc.compared && inProc.compared.find((r) => r.name === 'MAEZ_SCREEN_PERCEPTION');
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%', display: 'grid', gap: 14, alignContent: 'start' }}>
+      <div><Kicker>Bodies · what is connected, what it can sense and do</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Bodies</div></div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+        <Card>
+          <H2 right={<Chip color={A.green}><Mark s="witnessed" size={9} /> connected</Chip>}>Linux host</H2>
+          {services.status !== 'ok' && <Unavailable what="Runtime services" state={services} />}
+          {svc.map(([name, s]) => <Fact key={name} title={`${name}: ${s.configured === false ? 'not configured' : serviceWord(s.status)}`} sub={`${s.unit ? `${s.unit.name} ${s.unit.active_state}` : 'no unit'} · port ${s.port ? `${s.port.port} ${s.port.reachable ? 'reachable' : 'not reachable'}` : '?'}${s.contract && s.contract.alias ? ` · server-reported ${s.contract.alias}` : ''}`} src="runtime_services" />)}
+          <Fact s={screen ? 'witnessed' : 'unknown'} title={`Screen perception: ${screen ? (screen.in_process_value === '1' ? 'on' : screen.in_process_value === null ? 'unset' : `flag ${screen.in_process_value}`) : 'flag state unknown'}`} sub="an off flag is a decision, not an illness" src="v2/state.in_process" />
+          <Fact title="Web read: wired locally (probe-verified manifest)" sub="remote reachability: unknown — a local probe stops before egress and cannot set it" src="capability_manifest" />
+          <Fact s="unknown" title="Machine-event sense: unknown" sub="subscribed_body v0 exists; no durable sink present on this host now" src="subscribed_body" />
+        </Card>
+        <Card>
+          <H2 right={<Chip color={A.textDim}><Mark s="unknown" size={9} /> staged</Chip>}>Jetson</H2>
+          <Fact title="Transport HTTP to maez-web · device token · behind shadow flags" src="web_interface" />
+          <Fact s="unknown" title="Last label received: no durable receipt" sub="in-memory store only; nothing here can say when a label last arrived" src="JetsonPresenceStore" />
+          <Fact title="Cognition reach: none (store has no reader)" src="census" />
+        </Card>
+        <Card>
+          <H2 right={<Chip color={A.textDim}><Mark s="unknown" size={9} /> unknown</Chip>}>Presto</H2>
+          <Fact title="Registered peripheral limb (ADR 0029) · display + LEDs · effector only" src="device_manifest" />
+          <Fact title="Plain-LAN relay of /body-state; the relay narrates a mode from thresholds" sub="below the ADR 0029 transport baseline; flagged, not hidden" src="body_state_server" />
+          <Fact s="unknown" title="Relay process: not observed by any instrument" />
+        </Card>
+        <Card>
+          <H2 right={<Chip color={A.textDim}>not admitted</Chip>}>Reachy Mini · MicroDuck · phones</H2>
+          <Fact title="No adapter exists" sub="admission ladder: not_admitted → staged → simulator → connected" />
+          <Fact title="Physical actuation has no live path (live_path: false)" sub="simulators receipt the would-have-been result" />
+        </Card>
+      </div>
+      <Card>
+        <H2>Host proprioception (live poll, not turn evidence)</H2>
+        <div style={{ height: 320 }}><SignalsPane /></div>
+      </Card>
+    </div>
+  );
+}
+
+// ─── Actions & Approvals (read-only until the C2–C5 authority audit) ───
+function ActionsReadOnly({ approvals }) {
+  const a = approvals.data;
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%', display: 'grid', gap: 14, alignContent: 'start' }}>
+      <div><Kicker>Actions &amp; Approvals · read-only</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Waiting for you</div></div>
+      <Card>
+        <Fact s="witnessed" title="This room is read-only. No decision can be made from V3." sub="Approve / reject / connect / restart / flag writes stay in the V2 cockpit until the core builder's C2–C5 authority audit completes. This page shows what is waiting and where it came from." src="owner ruling 2026-09-05" />
+        <div style={{ marginTop: 8 }}><a href="/cockpit" style={{ color: A.blue, fontSize: 12, fontWeight: 700 }}>Decide in the V2 cockpit →</a></div>
+      </Card>
+      <Card>
+        <H2 right={<Chip color={A.textDim}>{a ? `${a.pending_count || 0} waiting` : 'unavailable'}</Chip>}>Approval cards</H2>
+        {approvals.status !== 'ok' && <Unavailable what="Approvals read model" state={approvals} />}
+        {a && a.status === 'no_data' && <Fact s="unknown" title="Card store not present" src={a.source} />}
+        {a && Array.isArray(a.pending) && a.pending.map((c) => (
+          <Fact key={c.request_id} title={`${c.action || 'action ?'} · ${c.status || 'status ?'} · tier ${c.decision_tier || c.tier || '?'}`} sub={`request ${c.request_id} · created ${c.created_at || '?'}`} src="pending_cards"><Drawer>{fmtJson(c)}</Drawer></Fact>
+        ))}
+        {a && Array.isArray(a.pending) && a.pending.length === 0 && a.status === 'ok' && <Fact title="No approval cards waiting" src="pending_cards" />}
+      </Card>
+    </div>
+  );
+}
+
+// ─── Evidence ─────────────────────────────────────────────
+function EvidenceRoom({ v2state }) {
+  const f = v2state.data && v2state.data.flags;
+  return (
+    <div className="ap-scroll" style={{ padding: 22, overflow: 'auto', height: '100%', display: 'grid', gap: 14, alignContent: 'start' }}>
+      <div><Kicker>Evidence · receipts and truths</Kicker><div style={{ fontSize: 24, fontWeight: 800, letterSpacing: -0.8, marginTop: 6 }}>Evidence</div></div>
+      <Card>
+        <H2>Organ flags: owner file ⇄ daemon in-process</H2>
+        {v2state.status !== 'ok' && <Unavailable what="V2 state read model" state={v2state} />}
+        {f && f.in_process && f.in_process.source !== 'daemon_reported' && <Fact s="unknown" title="In-process snapshot unavailable" sub={f.in_process.note} />}
+        {f && f.in_process && f.in_process.source === 'daemon_reported' && f.in_process.compared.map((r) => (
+          <Fact key={r.name} s={r.sync_state === 'not_reported' ? 'unknown' : 'witnessed'} title={`${r.name}: ${r.sync_state}`} sub={`file ${r.file_value === null ? 'unset' : r.file_value} · in-process ${r.in_process_value === null ? 'unset' : r.in_process_value}`} src="v2/state.in_process" />
+        ))}
+        {f && <Fact s="unknown" title={`Exec-time environment rows: ${(f.file_process || []).length} (scope ${f.file_process_scope || '?'})`} sub={f.file_process_note} src="v2/state.file_process" />}
+      </Card>
+      <Card><H2>Receipts</H2><div style={{ height: 520 }}><ReceiptsSurface /></div></Card>
+    </div>
+  );
+}
+
+// ─── Technical (read-only V2 components, unchanged) ─────────
+function TechnicalRoom({ id }) {
+  const wrap = (child) => <div style={{ height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>{child}</div>;
+  if (id === 'tech-daemon') return wrap(<DaemonDeep />);
+  if (id === 'tech-services') return wrap(<div className="ap-scroll" style={{ padding: 20, display: 'grid', gap: 14, overflow: 'auto' }}><ServicesPane /><GpuPane /><ReadinessPane /></div>);
+  if (id === 'tech-routing') return wrap(<div style={{ padding: 20, height: '100%' }}><RouterPane /></div>);
+  if (id === 'tech-judgment') return wrap(<JudgmentSurface />);
+  if (id === 'tech-logs') return wrap(<LogsSurface />);
+  if (id === 'tech-soul') return wrap(<div className="ap-scroll" style={{ overflow: 'auto', height: '100%' }}><SoulSurface /><IdentitySurface /></div>);
+  if (id === 'tech-anatomy') return wrap(<div style={{ padding: 22 }}><Card><Fact s="witnessed" title="The V2 body map (Living / Technical) stays at /cockpit" sub="its organ cards are unchanged in V2; this shell does not fork them" /><div style={{ marginTop: 8 }}><a href="/cockpit" style={{ color: A.blue, fontSize: 12, fontWeight: 700 }}>Open V2 →</a></div></Card></div>);
+  return null;
+}
+
+// ═══════════════════════════════════════════════════════════
+// shell
+// ═══════════════════════════════════════════════════════════
+function Shell() {
+  const [room, setRoom] = React.useState(() => { try { return localStorage.getItem('maez.cockpit.v3.room') || 'now'; } catch (e) { return 'now'; } });
+  const [traceId, setTraceId] = React.useState(null);
+  const openRoom = React.useCallback((id) => { setRoom(id); try { localStorage.setItem('maez.cockpit.v3.room', id); } catch (e) {} }, []);
+  const openTurn = React.useCallback((tid) => { setTraceId(tid); openRoom('conversation'); }, [openRoom]);
+  const anchor = useLastLooked();
+
+  const daemon = usePoll('/api/v1/daemon/state', 5000);
+  const v2state = usePoll('/api/v2/cockpit/state', 30000);
+  const services = usePoll('/api/v1/services', 15000);
+  const rail = usePoll('/api/v1/rail/timeline', 60000);
+  const life = usePoll('/api/v3/cockpit/life?hours=24', 30000);
+  const approvals = usePoll('/api/v2/cockpit/approvals', 15000);
+
+  const showRail = room === 'now' || room === 'life' || room === 'memory' || room === 'evidence';
+  const navBtn = (n, active, onClick, small) => (
+    <button key={n.id} className="ap-btn v3-btn" onClick={onClick}
+      style={{ width: '100%', background: active ? A.surfaceRaised : 'transparent', border: active ? `0.5px solid ${A.strokeHi}` : '0.5px solid transparent',
+        color: active ? A.text : A.textDim, padding: small ? '6px 12px' : '8px 12px', fontSize: small ? 12 : 13, fontWeight: active ? 500 : 400,
+        textAlign: 'left', display: 'flex', alignItems: 'center', gap: 10, borderRadius: 8, marginBottom: 2 }}>
+      {n.icon && <span style={{ color: active ? A.blue : A.textFaint, width: 14, fontSize: 12, textAlign: 'center' }}>{n.icon}</span>}
+      <span style={{ flex: 1 }}>{n.label}</span>
+    </button>
+  );
+
+  return (
+    <div style={{ width: '100vw', height: '100vh', background: A.bg, color: A.text, fontFamily: A.sans, display: 'grid',
+      gridTemplateColumns: showRail ? '236px minmax(0, 1fr) 380px' : '236px minmax(0, 1fr)', gridTemplateRows: '52px 1fr', overflow: 'hidden',
+      backgroundImage: `radial-gradient(ellipse 70% 50% at 18% 4%, ${A.orange}1f 0%, transparent 56%), radial-gradient(ellipse 60% 45% at 78% 12%, ${A.cyan}18 0%, transparent 58%), radial-gradient(ellipse 55% 45% at 62% 92%, ${A.purple}18 0%, transparent 62%)` }}>
+      <div className="ap-glass" style={{ gridColumn: '1 / -1', background: 'rgba(9,10,7,0.68)', borderBottom: `0.5px solid ${A.stroke}`, display: 'flex', alignItems: 'center', padding: '0 22px', gap: 14, fontSize: 11, color: A.textDim }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <MaezAvatar size={24} />
+          <div>
+            <div style={{ fontSize: 14, color: A.text, fontWeight: 700, letterSpacing: -0.2 }}>Maez Cockpit</div>
+            <div style={{ fontFamily: A.mono, fontSize: 9.5, color: A.textFaint, marginTop: 1 }}>observer shell · V3 · no actions from this page</div>
+          </div>
+        </div>
+        <span style={{ width: 1, height: 14, background: A.stroke }} />
+        <Chip color={daemon.status === 'ok' ? A.green : A.textDim}><Mark s={daemon.status === 'ok' ? 'witnessed' : 'unknown'} size={9} /> daemon state {daemon.status === 'ok' ? `sampled ${ago(new Date(daemon.at).toISOString(), Date.now())}` : daemon.status}</Chip>
+        <Chip color={A.textDim}>● witnessed · ◐ derived · ◌ unknown</Chip>
+        <span style={{ flex: 1 }} />
+        <a href="/cockpit" style={{ color: A.textDim, fontSize: 11 }}>V2 cockpit →</a>
+      </div>
+
+      <div className="ap-glass" style={{ background: 'rgba(9,10,7,0.58)', borderRight: `0.5px solid ${A.stroke}`, padding: '16px 0', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '0 22px 12px', fontSize: 10, color: A.textFaint, letterSpacing: 0.8, textTransform: 'uppercase', fontWeight: 600 }}>Rooms</div>
+        <div style={{ padding: '0 10px' }}>{ROOMS.map((n) => navBtn(n, room === n.id, () => { setTraceId(null); openRoom(n.id); }))}</div>
+        <div style={{ margin: '10px 10px 0', paddingTop: 10, borderTop: `0.5px solid ${A.stroke}` }}>
+          <div style={{ padding: '4px 12px', fontSize: 10, color: A.textFaint, letterSpacing: 0.8, textTransform: 'uppercase', fontWeight: 600 }}>Technical</div>
+          {TECHNICAL.map((n) => navBtn(n, room === n.id, () => openRoom(n.id), true))}
+        </div>
+        <div style={{ flex: 1 }} />
+        <div style={{ padding: '14px 18px 0', borderTop: `0.5px solid ${A.stroke}`, fontSize: 11, color: A.textDim }}>
+          <div style={{ fontFamily: A.mono, fontSize: 10, color: A.textFaint }}>since you last looked</div>
+          <div>{anchor ? `anchor ${anchor.slice(0, 16).replace('T', ' ')} UTC · stored in this browser only` : 'no earlier visit stored in this browser'}</div>
+        </div>
+      </div>
+
+      <div style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', position: 'relative' }}>
+        {room === 'now' && <NowRoom daemon={daemon} v2state={v2state} services={services} rail={rail} life={life} approvals={approvals} anchor={anchor} openRoom={openRoom} openTurn={openTurn} />}
+        {room === 'conversation' && <ConversationRoom traceId={traceId} setTraceId={setTraceId} />}
+        {room === 'life' && <LifeRoom openTurn={openTurn} />}
+        {room === 'memory' && <MemorySurface />}
+        {room === 'bodies' && <BodiesRoom services={services} v2state={v2state} />}
+        {room === 'actions' && <ActionsReadOnly approvals={approvals} />}
+        {room === 'evidence' && <EvidenceRoom v2state={v2state} />}
+        {room.startsWith('tech-') && <TechnicalRoom id={room} />}
+      </div>
+
+      {showRail && (
+        <div className="ap-glass ap-scroll" style={{ background: 'rgba(9,10,7,0.58)', borderLeft: `0.5px solid ${A.stroke}`, padding: 12, overflow: 'auto', display: 'grid', gap: 12, alignContent: 'start' }}>
+          <AttentionRail daemon={daemon} v2state={v2state} services={services} rail={rail} approvals={approvals} openRoom={openRoom} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<Shell />);
+</script>
+</body>
+</html>

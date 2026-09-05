@@ -1267,6 +1267,64 @@ def api_cockpit_v2_state():
     )
 
 
+# ── Cockpit V3 read routes ────────────────────────────────────────────
+#
+# Slices 2–4 of the accepted cockpit-legibility direction (2026-09-05).
+# Every V3 route is READ-ONLY, owner-private, and behaves as if it does not
+# exist unless MAEZ_COCKPIT_V3 is strictly on. There is no V3 write route;
+# Actions & Approvals render read-only until the C2–C5 authority audit.
+
+
+def _cockpit_v3_off():
+    return jsonify({"ok": False, "status": "refused", "reason": "cockpit_v3_off"}), 404
+
+
+@app.route("/api/v3/cockpit/life")
+def api_cockpit_v3_life():
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return _cockpit_v3_off()
+    if not _owner_private_auth_ok():
+        return _owner_private_auth_required_response()
+    from core.cockpit import life as _life
+
+    try:
+        hours = int(request.args.get("hours", "24"))
+    except ValueError:
+        hours = 24
+    hours = max(1, min(hours, 24 * 14))
+    return jsonify(_life.build_life(hours=hours))
+
+
+@app.route("/api/v3/cockpit/turns")
+def api_cockpit_v3_turns():
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return _cockpit_v3_off()
+    if not _owner_private_auth_ok():
+        return _owner_private_auth_required_response()
+    from core.cockpit import turn as _turn
+
+    try:
+        limit = int(request.args.get("limit", "20"))
+    except ValueError:
+        limit = 20
+    limit = max(1, min(limit, 200))
+    return jsonify(_turn.list_turns(limit=limit))
+
+
+@app.route("/api/v3/cockpit/turn/<trace_id>")
+def api_cockpit_v3_turn(trace_id: str):
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return _cockpit_v3_off()
+    if not _owner_private_auth_ok():
+        return _owner_private_auth_required_response()
+    from core.cockpit import turn as _turn
+
+    payload = _turn.build_turn(trace_id=str(trace_id)[:64])
+    if not payload.get("found"):
+        return jsonify(payload), 404
+    return jsonify(payload)
+
+
 def _daemon_in_process_flags_snapshot():
     """The daemon's own flag snapshot, or None when it did not answer.
 
@@ -1942,6 +2000,46 @@ def cockpit_v2_static(filename: str):
     if not strict_env_flag("MAEZ_COCKPIT_V2"):
         return "not found", 404
     return _serve_cockpit_asset(COCKPIT_V2_DIR, filename)
+
+
+# ── Cockpit V3 (observer shell) ──────────────────────────────────────
+# Served ONLY when MAEZ_COCKPIT_V3 is strictly on; `/cockpit` root is
+# untouched by this flag. V3 reuses the V2 vendor bundles and the V2 store
+# and read-only components by URL instead of forking them.
+
+COCKPIT_V3_DIR = str(Path(COCKPIT_DIR) / "v3")
+_COCKPIT_V3_LIB_ALLOWED = frozenset({"sim.jsx", "terminal-ui.jsx"})
+
+
+@app.route("/cockpit/v3/")
+@app.route("/cockpit/v3/index.html")
+def cockpit_v3_index():
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return "not found", 404
+    return _serve_cockpit_asset(COCKPIT_V3_DIR, "index.html")
+
+
+@app.route("/cockpit/v3/vendor/<path:filename>")
+def cockpit_v3_vendor(filename: str):
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return "not found", 404
+    return _serve_cockpit_asset(str(Path(COCKPIT_V2_DIR) / "vendor"), filename)
+
+
+@app.route("/cockpit/v3/lib/<path:filename>")
+def cockpit_v3_lib(filename: str):
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return "not found", 404
+    if filename not in _COCKPIT_V3_LIB_ALLOWED:
+        return "not found", 404
+    return _serve_cockpit_asset(COCKPIT_V2_DIR, filename)
+
+
+@app.route("/cockpit/v3/<path:filename>")
+def cockpit_v3_static(filename: str):
+    if not strict_env_flag("MAEZ_COCKPIT_V3"):
+        return "not found", 404
+    return _serve_cockpit_asset(COCKPIT_V3_DIR, filename)
 
 
 @app.route("/cockpit/<path:filename>")
