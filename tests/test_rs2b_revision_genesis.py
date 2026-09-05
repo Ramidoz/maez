@@ -32,6 +32,17 @@ def store(tmp_path):
     return p
 
 
+def _canonical_digest(aid, text):
+    """C1: the producer's contract, never a restated sha256(text).
+
+    Fixtures that hand-authored a plain text hash were how the invented
+    convention went unnoticed — they agreed with the verifier instead of the
+    store.
+    """
+    from core.learning.interpretation_candidate import _digest
+    return _digest({"candidate_id": aid, "text": text})
+
+
 def _lookup(aid, formed_at, sink):
     from core.cognition.nominated_snapshot import canonical_revision_lookup
     return canonical_revision_lookup(aid, formed_at, sink_path=sink)
@@ -124,7 +135,7 @@ def test_genesis_never_enters_a_delivered_envelope(store, tmp_path):
            "provenance_source": "user_utterance", "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": POST,
                          "source_finalized_at": POST,
-                         "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
+                         "content_digest": _canonical_digest(AID, text)}}
     snap = freeze_selected(artifact_id=AID, canonical_row=row)
     receipt = {"percept_trace_id": "t", "percept_text_sha256": "a", "coverage": "complete",
                "recognizer": "R-lex",
@@ -149,7 +160,7 @@ def test_the_live_ic_candidate_predating_genesis_is_not_special_cased(store, tmp
            "provenance_source": "user_utterance", "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": PRE,
                          "source_finalized_at": PRE,
-                         "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
+                         "content_digest": _canonical_digest(AID, text)}}
     snap = freeze_selected(artifact_id=AID, canonical_row=row)
     receipt = {"percept_trace_id": "t", "percept_text_sha256": "a", "coverage": "complete",
                "recognizer": "R-lex",

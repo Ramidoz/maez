@@ -40,8 +40,19 @@ def _receipt(**kw):
 # deliveries saying "content: not recorded in the candidate store". A fixture
 # that cannot express the content cannot catch its absence, so the canonical
 # text is real here and its digest is computed from it.
+def _canonical_digest(aid, text):
+    """C1: the producer's contract, never a restated sha256(text).
+
+    Fixtures that hand-authored a plain text hash were how the invented
+    convention went unnoticed — they agreed with the verifier instead of the
+    store.
+    """
+    from core.learning.interpretation_candidate import _digest
+    return _digest({"candidate_id": aid, "text": text})
+
+
 TEXT = "the owner said the reboot mattered because the session was mid-write"
-DIGEST = hashlib.sha256(TEXT.encode("utf-8")).hexdigest()
+DIGEST = _canonical_digest(CID, TEXT)
 
 
 def _rows():

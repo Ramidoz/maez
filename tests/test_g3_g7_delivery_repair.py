@@ -21,8 +21,15 @@ TEXT = "the owner said the reboot mattered because the session was mid-write"
 AID = "ic-6f026a7b8581"          # the real 15-char scheme-qualified form (D8)
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _digest(text: str, aid: str = AID) -> str:
+    """C1: the producer's canonical contract, never a restated sha256(text).
+
+    Fixtures that hand-authored a plain text hash were how the invented
+    convention survived — they agreed with the verifier instead of the store.
+    """
+    from core.learning.interpretation_candidate import _digest as _canon
+
+    return _canon({"candidate_id": aid, "text": text})
 
 
 def _canonical_row(text=TEXT, aid=AID, digest=None):
@@ -37,7 +44,7 @@ def _canonical_row(text=TEXT, aid=AID, digest=None):
         "source_artifact_id": "tg-123",
         "detail": "",                       # the field the old readers used
         "candidate": {"text": text,
-                      "content_digest": digest or _digest(text),
+                      "content_digest": digest or _digest(text, aid),
                       "derived_at": "2026-09-01T10:00:01+00:00"},
     }
 
@@ -78,7 +85,7 @@ def test_amendment_a_snapshot_binds_identity_and_digest_into_the_receipt():
     snap = freeze_selected(artifact_id=AID, canonical_row=_canonical_row())
     b = snap.binding()
     assert b["artifact_id"] == AID
-    assert b["text_sha256"] == _digest(TEXT)
+    assert b["content_digest"] == _digest(TEXT)
     assert "text" not in b, "the interpretation text must not enter a receipt"
 
 
@@ -287,10 +294,12 @@ def test_d10_claim_boundary_is_stated_in_the_organ():
 
 # -------------------------------------------------- the 17 receipts, untouched
 
-def test_the_seventeen_receipts_are_byte_identical():
+def test_the_seventeen_historical_receipts_are_byte_identical():
+    """PREFIX integrity: delivery ran live and appended four natural rows."""
     p = REPO / "logs" / "candidate_delivery.jsonl"
-    assert len(p.read_text().strip().splitlines()) == 17
-    assert hashlib.sha256(p.read_bytes()).hexdigest() == (
+    lines = p.read_bytes().splitlines(keepends=True)
+    assert len(lines) >= 17
+    assert hashlib.sha256(b"".join(lines[:17])).hexdigest() == (
         "371b85139abb56a8cf1bb5c2a6ddfc02c076dd8c5418a4c22c1286439b27288e")
 
 
@@ -304,11 +313,21 @@ def test_candidate_delivery_gate_matches_config():
     import os
     from core.cognition.delivery_seam import enabled_by_env
     from core.infra.secrets import load_ordinary_config_for_process
-    os.environ.pop("MAEZ_CANDIDATE_DELIVERY_ENABLED", None)
-    load_ordinary_config_for_process()
-    cfg = (REPO / "config" / ".env").read_text()
-    expected = "MAEZ_CANDIDATE_DELIVERY_ENABLED=1" in cfg
-    assert enabled_by_env() is expected
+
+    # Restore the process environment afterwards. Loading the REAL config here
+    # leaked every flag into os.environ for the whole session, and a later test
+    # asserting a gate is "off by default" then read the live value — an
+    # order-dependent failure that passed in isolation.
+    before = dict(os.environ)
+    try:
+        os.environ.pop("MAEZ_CANDIDATE_DELIVERY_ENABLED", None)
+        load_ordinary_config_for_process()
+        cfg = (REPO / "config" / ".env").read_text()
+        expected = "MAEZ_CANDIDATE_DELIVERY_ENABLED=1" in cfg
+        assert enabled_by_env() is expected
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
 
 
 # ------------------------------- recognition performs the single canonical read
@@ -326,7 +345,7 @@ def test_recognition_freezes_the_selection_and_binds_its_digest(tmp_path):
         canonical_rows=[row])
     assert r["nominations"], "nothing nominated"
     assert r["selection_binding"]["artifact_id"] == AID
-    assert r["selection_binding"]["text_sha256"] == _digest(TEXT)
+    assert r["selection_binding"]["content_digest"] == _digest(TEXT)
     assert r["_selected_snapshot"]["text"] == TEXT
 
 

@@ -218,7 +218,7 @@ def deliver_nominated(*, receipt, sink_path, revision_lookup=None):
     try:
         delivered = build_delivered_candidate(
             artifact_id=snap.artifact_id,
-            content_sha256=snap.stored_digest,
+            content_sha256=snap.content_digest,
             original_producer=snap.producer,
             # Absent stays absent. Nothing here invents a provenance from a
             # producer label, a type or a piece of text.
@@ -256,7 +256,7 @@ def deliver_nominated(*, receipt, sink_path, revision_lookup=None):
         "provenance_source": delivered["provenance_source"],
         "trust_tier": delivered["trust_tier"],
         "revision_count": len(delivered["revision_envelope"]),
-        "content_sha256": snap.text_sha256,
+        "content_sha256": snap.content_digest,
         "packet_sha256": _sha(packet),
         "packet_chars": len(packet),
     })

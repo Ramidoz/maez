@@ -30,7 +30,6 @@ canonical source is the point.
 """
 from __future__ import annotations
 
-import hashlib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -47,8 +46,22 @@ class SnapshotRefused(ValueError):
     """The selected candidate could not be frozen or could not be trusted."""
 
 
-def _sha(text: str) -> str:
-    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+# C1, 2026-09-05. The ONE canonical digest, imported from the producer that
+# defines it. This module previously computed plain sha256(text) — an
+# independently invented convention that refused genuine producer rows, because
+# the real contract hashes a STRUCTURE: sha256 of canonical JSON over
+# {candidate_id, text}. The candidate id participates, binding identity to
+# content so text cannot be silently reattached to another identity.
+#
+# It is imported rather than reimplemented on purpose. Two computations of "the
+# same" digest is exactly how the two conventions drifted apart, and the
+# fixtures then agreed with the verifier instead of with the store.
+from core.learning.interpretation_candidate import _digest as canonical_digest
+
+
+def _content_digest(*, candidate_id: str, text: str) -> str:
+    return canonical_digest({"candidate_id": str(candidate_id or ""),
+                             "text": str(text or "")})
 
 
 @dataclass(frozen=True)
@@ -57,8 +70,8 @@ class FrozenCandidate:
 
     artifact_id: str
     text: str
-    text_sha256: str
-    stored_digest: str
+    # One value under the canonical contract, not two conventions.
+    content_digest: str
     produced_at: str = ""
     producer: str = ""
     source_type: str = ""
@@ -80,8 +93,7 @@ class FrozenCandidate:
         """Identity and digests only. Never the text."""
         return {
             "artifact_id": self.artifact_id,
-            "text_sha256": self.text_sha256,
-            "stored_digest": self.stored_digest,
+            "content_digest": self.content_digest,
             "frozen_at": self.frozen_at,
         }
 
@@ -116,20 +128,20 @@ def freeze_selected(*, artifact_id: str, canonical_row: dict) -> FrozenCandidate
         )
 
     stored_digest = str(inner.get("content_digest") or "")
-    actual = _sha(text)
+    actual = _content_digest(candidate_id=aid, text=text)
     if not stored_digest:
         raise SnapshotRefused(f"{aid}: canonical row carries no content digest")
     if stored_digest != actual:
         raise SnapshotRefused(
-            f"{aid}: stored digest {stored_digest[:16]}… does not verify against "
-            f"candidate.text ({actual[:16]}…); refusing rather than reconstructing"
+            f"{aid}: stored digest {stored_digest[:16]}… does not verify under the "
+            f"canonical contract ({actual[:16]}…); refusing rather than "
+            "reconstructing"
         )
 
     return FrozenCandidate(
         artifact_id=aid,
         text=text,
-        text_sha256=actual,
-        stored_digest=stored_digest,
+        content_digest=stored_digest,
         produced_at=str(inner.get("derived_at") or row.get("nominated_at") or ""),
         producer=str(row.get("nominator_identity") or ""),
         source_type=str(row.get("source_type") or ""),
@@ -162,11 +174,11 @@ def verify_integrity(snapshot) -> FrozenCandidate:
         raise SnapshotRefused("snapshot carries no identity")
     if not snap.text.strip():
         raise SnapshotRefused(f"{snap.artifact_id}: snapshot text is empty")
-    actual = _sha(snap.text)
-    if actual != snap.text_sha256 or actual != snap.stored_digest:
+    actual = _content_digest(candidate_id=snap.artifact_id, text=snap.text)
+    if actual != snap.content_digest:
         raise SnapshotRefused(
-            f"{snap.artifact_id}: snapshot text no longer matches its frozen "
-            f"digest; refusing without consulting the live store"
+            f"{snap.artifact_id}: snapshot no longer verifies under the canonical "
+            "contract; refusing without consulting the live store"
         )
     return snap
 

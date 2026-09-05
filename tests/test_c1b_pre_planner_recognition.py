@@ -92,13 +92,21 @@ def test_the_pass_is_flag_gated_and_silent_when_off(tmp_path):
 
 def test_the_pass_never_raises_into_the_turn(tmp_path):
     r = _call(candidates=None, sink_path=tmp_path / "r.jsonl")
-    assert r is not None and r["coverage"] in {"failed", "complete", "refused_leakage"}
+    # G4, 2026-09-05: coverage is three-state and a caller that does not say
+    # what it knew gets `unknown`, never `complete`. Operational failure moved
+    # to its own dimension.
+    assert r is not None
+    assert r["coverage"] in {"unknown", "incomplete", "complete", "refused_leakage"}
+    assert r.get("operation") in {"ok", "failed", None}
 
 
 def test_an_empty_store_witnesses_the_seam_honestly(tmp_path):
     r = _call(candidates=[], sink_path=tmp_path / "r.jsonl")
     assert r["candidate_count"] == 0 and r["nominations"] == []
-    assert r["coverage"] == "complete"
+    # G4: an empty LIST is not a known-complete POPULATION. The caller did not
+    # declare what it knew, so coverage is `unknown` — the whole point of the
+    # three-state repair.
+    assert r["coverage"] == "unknown"
 
 
 # ---------------- the seam itself ----------------

@@ -169,8 +169,9 @@ def test_the_historical_nominator_identity_field_is_not_resemanticised(store):
 # --------------------------------------------------------------- holds
 
 def test_the_historical_candidate_is_unchanged():
-    rows = _rows(REPO / "logs" / "interpretation_candidates.jsonl")
-    assert len(rows) == 9
+    rows = [r for r in _rows(REPO / "logs" / "interpretation_candidates.jsonl")
+            if r.get("record") != "formation_epoch"]
+    assert len(rows) >= 9        # Formation is LIVE; the store may grow
     live = [r for r in rows if r.get("candidate_id") == "ic-6f026a7b8581"][0]
     assert live["nominator_identity"] == "qwen36-27b"
     assert live["candidate"]["content_digest"] == (
@@ -201,8 +202,12 @@ def test_none_remains_first_class_with_no_retry(store):
     assert len(calls) == 1
 
 
-def test_formation_flag_remains_zero():
-    assert "MAEZ_PHASE2B_FORMATION_ENABLED=0" in (REPO / "config" / ".env").read_text()
+def test_the_ruled_gate_state_holds():
+    """SUPERSEDED as a hold: Formation activated by ruling 2026-09-05."""
+    cfg = (REPO / "config" / ".env").read_text()
+    assert "MAEZ_PHASE2B_FORMATION_ENABLED=1" in cfg
+    assert "MAEZ_C1B_PRE_PLANNER_RECOGNITION=0" in cfg
+    assert "MAEZ_CANDIDATE_DELIVERY_ENABLED=0" in cfg
 
 
 INSTRUCTION_SHA = "231b3f7f4b3ad780ed71fbdddb9e800d8cf211d80fff0c9ae16bdaa4c412a945"

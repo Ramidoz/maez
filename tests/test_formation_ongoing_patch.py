@@ -17,6 +17,17 @@ PRE = "2026-09-05T09:00:00+00:00"
 POST = "2026-09-05T18:00:00+00:00"
 
 
+def _canonical_digest(aid, text):
+    """C1: the producer's contract, never a restated sha256(text).
+
+    Fixtures that hand-authored a plain text hash were how the invented
+    convention went unnoticed — they agreed with the verifier instead of the
+    store.
+    """
+    from core.learning.interpretation_candidate import _digest
+    return _digest({"candidate_id": aid, "text": text})
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """Isolated formation store."""
@@ -207,7 +218,7 @@ def test_f10_snapshot_uses_source_origin_not_candidacy_time():
            "provenance_source": "user_utterance", "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": POST,
                          "source_finalized_at": PRE,
-                         "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
+                         "content_digest": _canonical_digest("ic-abc123456789", text)}}
     snap = freeze_selected(artifact_id="ic-abc123456789", canonical_row=row)
     assert snap.source_finalized_at == PRE, "coverage time must be source origin"
     assert snap.produced_at == POST, "envelope time stays candidacy time"
@@ -231,7 +242,7 @@ def test_f10_delivery_uses_source_origin_for_coverage(tmp_path):
            "trust_tier": "lived",
            "candidate": {"text": text, "derived_at": POST,
                          "source_finalized_at": PRE,     # BEFORE the epoch
-                         "content_digest": hashlib.sha256(text.encode()).hexdigest()}}
+                         "content_digest": _canonical_digest("ic-abc123456789", text)}}
     snap = freeze_selected(artifact_id=aid, canonical_row=row)
     receipt = {"percept_trace_id": "t", "percept_text_sha256": "a",
                "coverage": "complete", "recognizer": "R-lex",
@@ -246,18 +257,32 @@ def test_f10_delivery_uses_source_origin_for_coverage(tmp_path):
 
 # ------------------------------------------------------------- untouched
 
-def test_the_existing_candidate_and_receipts_are_untouched():
+def test_the_nine_historical_candidate_rows_are_untouched():
+    """Formation is LIVE by ruling, so the store may grow: it also carries the
+    activation epoch, and may carry naturally formed candidates. The nine
+    historical rows are the invariant, not the row count."""
     import hashlib
-    cand = REPO / "logs" / "interpretation_candidates.jsonl"
-    assert len(cand.read_text().strip().splitlines()) == 9
-    rec = REPO / "logs" / "candidate_delivery.jsonl"
-    assert hashlib.sha256(rec.read_bytes()).hexdigest() == (
+    rows = [json.loads(l) for l in
+            (REPO / "logs" / "interpretation_candidates.jsonl").read_text().splitlines()
+            if l.strip()]
+    receipts = [r for r in rows if r.get("record") != "formation_epoch"]
+    assert len(receipts) >= 9
+    live = [r for r in receipts if r.get("candidate_id") == "ic-6f026a7b8581"]
+    assert len(live) == 1
+    assert live[0]["candidate"]["content_digest"] == (
+        "479a2be17d21a19388ff4b0458daf893dbb685e24402fb5f0617992d85c39f32")
+    lines = (REPO / "logs" / "candidate_delivery.jsonl").read_bytes().splitlines(keepends=True)
+    assert hashlib.sha256(b"".join(lines[:17])).hexdigest() == (
         "371b85139abb56a8cf1bb5c2a6ddfc02c076dd8c5418a4c22c1286439b27288e")
 
 
-def test_formation_flag_remains_off_in_config():
+def test_the_ruled_gate_state_holds():
+    """SUPERSEDED as a hold: Formation was activated by ruling 2026-09-05, and
+    Recognition and Delivery were disabled for the C1/C2 repair."""
     cfg = (REPO / "config" / ".env").read_text()
-    assert "MAEZ_PHASE2B_FORMATION_ENABLED=0" in cfg
+    assert "MAEZ_PHASE2B_FORMATION_ENABLED=1" in cfg
+    assert "MAEZ_C1B_PRE_PLANNER_RECOGNITION=0" in cfg
+    assert "MAEZ_CANDIDATE_DELIVERY_ENABLED=0" in cfg
 
 
 def test_f9_a_realistic_occurrence_after_activation_can_form(store):
