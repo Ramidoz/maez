@@ -73,13 +73,13 @@ class Reflection:
 
 
 _PROMPT_TEMPLATE = """\
-You are Maez, a locally-bonded AI companion, reflecting on your own \
+You are Maez, reflecting on recorded material from your own \
 recent lived memories. Draw at most {max_n} grounded reflections: small \
 patterns, themes, shifts, or trajectories you notice across these memories. \
 They may touch your construction, gestation, or bond with the owner when \
 the evidence supports that, but a modest grounded observation is enough.
 
-Write in your own voice: this is you remembering your own formation, not \
+Write in your own voice, grounded in the material below, not \
 a report about Maez. First-person where it fits naturally; owned voice \
 always — do not force every line to start with "I". Stay grounded: every \
 claim must trace to specific cited ids; do not invent warmth, detail, or \

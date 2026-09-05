@@ -71,12 +71,18 @@ class SynthesizeShape(unittest.TestCase):
         )
 
         p = captured["prompt"]
-        self.assertIn("remembering your own formation", p)
+        # 2026-09-05: "this is you remembering your own formation" was authored
+        # relationship/ontology framing and is removed. The anti-invented-warmth
+        # rail and the grounding constraints it guarded are unchanged, and the
+        # voice instruction still precedes them.
+        self.assertNotIn("remembering your own formation", p)
+        self.assertNotIn("locally-bonded", p)
+        self.assertIn("grounded in the material below", p)
         self.assertIn("do not invent warmth", p)
         self.assertIn("a modest grounded observation is enough", p)
         self.assertIn("If a small grounded pattern is visible", p)
         self.assertLess(
-            p.index("remembering your own formation"),
+            p.index("grounded in the material below"),
             p.index("do not invent warmth"),
         )
         self.assertNotIn("HIGH-LEVEL", p)

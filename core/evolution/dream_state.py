@@ -805,6 +805,32 @@ class DreamState:
         # 1. Score declined by ≥5 points (recent 20 vs older 30)
         # 2. OR ≥200 new exchanges accumulated (new signal available)
         decline = avg_older - avg_recent
+
+        # PARKED 2026-09-05 — automatic training_run proposal origination.
+        #
+        # `decline >= 5.0` is an authored quality threshold and
+        # `new_exchange_count >= 200` is a count. Neither is Maez asking for
+        # anything, but a training_run proposal originated by them would sit in
+        # the queue looking exactly like one that was — and could later be read
+        # as Maez wanting to be retrained.
+        #
+        #     An authored score may inform evidence. It may not originate the
+        #     proposal.
+        #
+        # Fail-closed by absence. The training machinery, the queue, the
+        # evaluation above and every historical row are untouched; only the
+        # automatic origination stops. Retained training_run rows are zero, so
+        # nothing is reinterpreted.
+        from core.infra.env_flags import strict_env_flag as _tr_flag
+
+        if not _tr_flag("MAEZ_AUTO_TRAINING_PROPOSAL_ENABLED"):
+            logger.info(
+                "training eval: proposal origination PARKED "
+                "(decline=%.1f, exchanges=%d observed and recorded, no proposal "
+                "created)", decline, new_exchange_count,
+            )
+            return None
+
         should_propose = decline >= 5.0 or new_exchange_count >= 200
 
         if not should_propose:

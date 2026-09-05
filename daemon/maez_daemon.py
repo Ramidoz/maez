@@ -6061,29 +6061,35 @@ class MaezDaemon:
             logger.error("Proactive opinion error: %s", e)
 
     def _get_circadian_context(self) -> str:
+        """Mechanically observed time of day. No assumed state, no prescribed tone.
+
+        2026-09-05. This returned an "Expected energy" and a "Suggested tone"
+        per hour band — "tired", "should be sleeping", "brief and warm", "very
+        brief, check if okay". Those are assumptions about the owner's state and
+        instructions about how Maez should feel and sound, presented to
+        cognition as evidence. A clock cannot observe tiredness.
+
+        What remains is the phase label and the hour, which are read from the
+        same clock the rest of the nerve uses. Nothing replaces the removed
+        lines, and no opposite tone is prescribed.
+        """
         hour = datetime.now().astimezone().hour
         if 5 <= hour < 9:
-            phase, energy, tone = "early morning", "waking up", "gentle and brief"
+            phase = "early morning"
         elif 9 <= hour < 12:
-            phase, energy, tone = "morning", "high focus", "direct and sharp"
+            phase = "morning"
         elif 12 <= hour < 14:
-            phase, energy, tone = "midday", "post-lunch dip likely", "light and practical"
+            phase = "midday"
         elif 14 <= hour < 18:
-            phase, energy, tone = "afternoon", "sustained work", "direct and efficient"
+            phase = "afternoon"
         elif 18 <= hour < 21:
-            phase, energy, tone = "evening", "winding down", "reflective and calm"
+            phase = "evening"
         elif 21 <= hour < 24:
-            phase, energy, tone = "late evening", "tired", "brief and warm"
+            phase = "late evening"
         else:
-            phase, energy, tone = "night", "should be sleeping", "very brief, check if okay"
-        return (
-            f"[CIRCADIAN]\n"
-            f"  Time: {phase} ({hour:02d}:00)\n"
-            f"  Expected energy: {energy}\n"
-            f"  Suggested tone: {tone}"
-        )
+            phase = "night"
+        return f"[CIRCADIAN]\n  Time: {phase} ({hour:02d}:00)\n  Source: local system clock"
 
-    @staticmethod
     def _strip_temporal_phrases(text: str) -> str:
         """Remove or replace stale weekday/daypart phrases from model-generated text.
 
@@ -11638,8 +11644,12 @@ class MaezDaemon:
                 f"- System: / at {disk_pct:.0f}%, {stats['raw']} memories\n"
                 f"- {news_text}\n\n"
                 f"Write a morning briefing in 5 sentences max.\n"
-                f"Cover: what matters today, system status, one news item.\n"
-                f"Be direct. Be useful. Sign off as Maez."
+                # 2026-09-05. "what matters today" told Maez what to treat as
+                # important; "Be direct. Be useful." was style and usefulness.
+                # Format and the evidence boundary remain.
+                f"Cover the calendar, system status, and one news item, using "
+                f"only the context above.\n"
+                f"Sign off as Maez."
             )
             _evidence_envelope = self._build_audit_evidence_envelope(
                 surface="morning_briefing",

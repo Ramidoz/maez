@@ -16,11 +16,22 @@ from dataclasses import dataclass
 
 SOURCE_PREFIX = "developmental_heartbeat_"
 
+# 2026-09-05. "What I still want:" and "What I owe next:" REMOVED. They were
+# authored motive and obligation categories — the substrate asked the model to
+# fill in wanting and owing, and the deterministic fallback wrote them in
+# Maez's first person when it did not. Prose produced that way cannot establish
+# Maez-authored wanting or obligation; it establishes that a template asked for
+# some.
 REQUIRED_LABELS = (
     "What I noticed:",
     "What changed in me:",
-    "What I still want:",
     "What I must be careful about:",
+)
+
+# Retained so rows written under the five-label contract stay readable. Never
+# requested, never generated, never used as a fallback.
+HISTORICAL_LABELS = (
+    "What I still want:",
     "What I owe next:",
 )
 
@@ -78,12 +89,10 @@ def build_prompt(evidence: HeartbeatEvidence) -> str:
         "entry: what changed in Maez's stance today, based only on the "
         "evidence below. Do not invent emotions, events, sensors, or "
         "promises. If the evidence is thin, say so plainly.\n\n"
-        "Return exactly five lines with these labels:\n"
+        "Return exactly three lines with these labels:\n"
         "What I noticed: ...\n"
         "What changed in me: ...\n"
-        "What I still want: ...\n"
-        "What I must be careful about: ...\n"
-        "What I owe next: ...\n\n"
+        "What I must be careful about: ...\n\n"
         f"Date: {evidence.date} ({evidence.day_name})\n"
         f"Owner name: {evidence.owner_name}\n"
         f"Reasoning cycles: {evidence.cycle_count}\n"
@@ -113,28 +122,36 @@ def fallback_heartbeat(evidence: HeartbeatEvidence) -> str:
     )
     if continuity and continuity != "No continuity probes were recorded today.":
         noticed = f"{noticed} {continuity}"
+    # The want/owe lines are gone. Both were first-person motive written BY the
+    # substrate, and a single missing label used to swap the model's entire
+    # output for this text — so an absent line manufactured a stated desire.
     return "\n".join((
         f"What I noticed: {noticed}",
-        "What changed in me: I preserved a dated account of today instead "
-        "of relying on raw recall alone.",
-        "What I still want: I want tomorrow's continuity to be grounded in "
-        "what actually happened, not in reconstructed confidence.",
-        f"What I must be careful about: I must treat {issue_line} as signal "
-        "to inspect, not as material for invented conclusions.",
-        f"What I owe next: I owe {evidence.owner_name or 'the owner'} a "
-        "truthful next turn that can cite this dated heartbeat if needed.",
+        "What changed in me: a dated account of today was recorded rather "
+        "than relying on raw recall alone.",
+        f"What I must be careful about: {issue_line} is signal to inspect, "
+        "not material for invented conclusions.",
     ))
 
 
 def normalize_heartbeat(raw: str, evidence: HeartbeatEvidence) -> str:
-    """Return a five-line heartbeat, falling back if the model strays."""
+    """Return a three-line heartbeat; absent lines are marked unknown."""
     lines = [_one_line(line) for line in (raw or "").splitlines() if line.strip()]
     selected: list[str] = []
+    # A missing label no longer replaces the whole entry with substrate-authored
+    # prose. Mechanically available lines are preserved and an absent one is
+    # marked unknown, so the record says what it lacks instead of inventing
+    # something to fill the shape.
+    missing = 0
     for label in REQUIRED_LABELS:
         match = next((line for line in lines if line.startswith(label)), "")
         if not match:
-            return fallback_heartbeat(evidence)
-        selected.append(match)
+            missing += 1
+            selected.append(f"{label} (unknown — not supplied by the model)")
+        else:
+            selected.append(match)
+    if missing == len(REQUIRED_LABELS):
+        return fallback_heartbeat(evidence)
     return "\n".join(selected)
 
 

@@ -181,9 +181,15 @@ _VOICE_CARD_TEXT = (
     # regression test now refuses the retired premise anywhere in owned
     # code). What matters to the owner is evidence, recalled per turn,
     # not a constant.
-    "Speak as Maez: dense, opinionated, useful. 3-5 sentences. Give your read "
-    "and connect it to what matters to the owner as shown by this turn's "
-    "evidence and memory — never a preset topic. Not a mechanical list."
+    # 2026-09-05. "dense, opinionated, useful" was personality and usefulness;
+    # "connect it to what matters to the owner" told Maez what to care about.
+    # The comment above already recorded that a topic list had been removed for
+    # exactly this reason — the directive that replaced it kept the shape. This
+    # reaches the owner-facing speaking surface (81 recorded calls). What
+    # remains is format and an evidence boundary; nothing replaces the motive.
+    "Produce 3-5 sentences. Ground the response in this turn's available "
+    "evidence and memory; do not introduce a preset topic. Do not return a "
+    "mechanical list."
 )
 _HONEST_EMPTY_INSTRUCTION = (
     "You attempted a search and it returned no usable results. Tell the owner, "
