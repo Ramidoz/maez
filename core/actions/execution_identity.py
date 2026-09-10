@@ -154,6 +154,24 @@ _EXCERPT_STDERR = 1000
 _EXCERPT_REASON = 400
 
 
+def isolated_sink(default: Path) -> Path:
+    """The sink a process may write to, given which life it is living.
+
+    A test process with no explicit override does NOT get the ordinary-
+    life sink. The 2026-09-10 regression run proved the class: 95 receipt
+    rows and 3 sent receipts, all stamped `test`, landed in the live files
+    because the tests that built a real engine never redirected the path.
+    Stamping made them excludable; this makes them not arrive. The stamp
+    stays, because a reader must still be able to tell.
+    """
+    if provenance_class() == PROVENANCE_TEST:
+        import tempfile
+
+        base = Path(tempfile.gettempdir()) / "maez-test-sinks" / str(os.getpid())
+        return base / default.name
+    return default
+
+
 def receipts_path() -> Path:
     override = os.environ.get(RECEIPTS_ENV)
     if override:
@@ -161,9 +179,10 @@ def receipts_path() -> Path:
     try:
         from core.infra import paths as _paths
 
-        return Path(_paths.logs_dir()) / "execution_receipts.jsonl"
+        default = Path(_paths.logs_dir()) / "execution_receipts.jsonl"
     except Exception:  # pragma: no cover - path resolution is best effort
-        return Path(__file__).resolve().parents[2] / "logs" / "execution_receipts.jsonl"
+        default = Path(__file__).resolve().parents[2] / "logs" / "execution_receipts.jsonl"
+    return isolated_sink(default)
 
 
 def sha256_text(text: "str | None") -> str:

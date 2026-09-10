@@ -610,7 +610,9 @@ def _sent_receipt_path() -> Path:
     override = os.environ.get("MAEZ_TELEGRAM_EGRESS_SENT_LOG")
     if override:
         return Path(override)
-    return _diagnostic_path().with_name("telegram_egress_sent.jsonl")
+    from core.actions.execution_identity import isolated_sink
+
+    return isolated_sink(_diagnostic_path().with_name("telegram_egress_sent.jsonl"))
 
 
 def _diagnostic_row(
@@ -692,11 +694,15 @@ def _diagnostic_path() -> Path:
         return Path(override)
     try:
         from core.infra import paths as _paths
-
-        return _paths.logs_dir() / "telegram_egress_diagnostics.jsonl"
+        default = _paths.logs_dir() / "telegram_egress_diagnostics.jsonl"
     except Exception:
-        return Path(__file__).resolve().parents[2] / "logs" / "telegram_egress_diagnostics.jsonl"
+        default = Path(__file__).resolve().parents[2] / "logs" / "telegram_egress_diagnostics.jsonl"
+    # Identity Spine V0: 831 historical rows in this file are `test:*`
+    # writes from suites that never redirected it. Same repair as the
+    # receipts sink — a test process without an override writes elsewhere.
+    from core.actions.execution_identity import isolated_sink
 
+    return isolated_sink(default)
 
 def _request_id() -> str:
     return f"tg-{int(time.time() * 1000)}-{secrets.token_hex(4)}"

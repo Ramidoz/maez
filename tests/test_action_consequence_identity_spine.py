@@ -345,6 +345,19 @@ class ProvenanceIsolation(_Isolated):
         for r in _rows(self.egress) + _rows(self.sent):
             self.assertEqual(r["provenance_class"], "test")
 
+    def test_a_test_process_without_override_never_reaches_the_live_sinks(self):
+        from core.actions.execution_identity import provenance_class, receipts_path
+        from core.egress.telegram_egress import _diagnostic_path, _sent_receipt_path
+        from core.infra import paths as _paths
+
+        live = str(_paths.logs_dir())
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("MAEZ_EXECUTION_RECEIPTS_LOG", "MAEZ_TELEGRAM_EGRESS_LOG", "MAEZ_TELEGRAM_EGRESS_SENT_LOG")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(provenance_class(), "test")
+            for p in (receipts_path(), _diagnostic_path(), _sent_receipt_path()):
+                self.assertFalse(str(p).startswith(live), f"test process would write into live sink {p}")
+
     def test_ordinary_life_filter_rejects_test_rows(self):
         from core.actions.witness import is_ordinary_life
         self.assertFalse(is_ordinary_life({"provenance_class": "test"}))
