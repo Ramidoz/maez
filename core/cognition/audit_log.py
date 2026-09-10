@@ -232,6 +232,8 @@ class AuditLog:
             )
             if "session_id" not in cols:
                 conn.execute("ALTER TABLE audit_log ADD COLUMN session_id TEXT")
+            if "action_root_id" not in cols:
+                conn.execute("ALTER TABLE audit_log ADD COLUMN action_root_id TEXT")
 
             # 3. Indexes come LAST so CREATE INDEX on memory_phase /
             #    session_id is safe on both fresh and migrated DBs.
@@ -250,8 +252,15 @@ class AuditLog:
         injection_matches: list | None,
         verdict: Any,
         policy_rule_id: str | None = None,
+        action_root_id: str | None = None,
     ) -> str:
-        """Insert a new audit row. Returns the request_id."""
+        """Insert a new audit row. Returns the request_id.
+
+        `action_root_id` (Identity Spine V0) is the execution root the
+        action was proposed under. The audit row corroborates that root;
+        `request_id` stays the audit's own key and never becomes a second
+        lived transition.
+        """
         request_id = secrets.token_hex(12)
         ts = time.time()
 
@@ -319,7 +328,7 @@ class AuditLog:
                     injection_buckets, injection_severity,
                     judge_raw, parse_error, latency_ms, nonce, policy_rule_id,
                     outcome, outcome_ts, outcome_notes,
-                    memory_phase
+                    memory_phase, action_root_id
                 ) VALUES (
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
@@ -327,7 +336,7 @@ class AuditLog:
                     ?, ?,
                     ?, ?, ?, ?, ?,
                     NULL, NULL, NULL,
-                    ?
+                    ?, ?
                 )
                 """,
                 (
@@ -346,6 +355,7 @@ class AuditLog:
                     # The DEFAULT stays in the schema as a harmless fallback.
                     _phase_for_stamp(consumer="audit_log.record",
                         dormant_default=MEMORY_PHASE_GESTATION),
+                    action_root_id,
                 ),
             )
             if cur.rowcount != 1:

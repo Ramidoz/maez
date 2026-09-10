@@ -436,6 +436,9 @@ def _transcript_to_tool_call_dict(item: tuple) -> dict:
         ),
         "output_summary": _percept if status == "ok" else "",
         "error_summary": _percept if status != "ok" else "",
+        # No exec_state means no producer typed this call. UNKNOWN stays
+        # empty; nothing here mints an identity after the fact.
+        "call_id": "",
     }
 
 
@@ -1438,7 +1441,8 @@ _MAX_EXCHANGE_CHARS = 800
 
 
 def _record_tool_failure(action: str, params: dict, error: str,
-                          *, surface: str = "brain_loop") -> None:
+                          *, surface: str = "brain_loop",
+                          execution_root_id: str = "") -> None:
     """Persist a tool_failure to consequence_memory so future Maez
     can retrieve similar past failures when proposing similar
     actions. Fail-safe: any exception in the recorder is swallowed —
@@ -1462,6 +1466,8 @@ def _record_tool_failure(action: str, params: dict, error: str,
             feedback="",  # future Maez fills this on retrieval via LLM if needed
             surface=surface,
             tags=tags,
+            # Identity Spine V0: the consequence row corroborates the root.
+            extra={"execution_root_id": execution_root_id} if execution_root_id else None,
         )
     except Exception:
         pass  # intentionally silent; logging already happened
@@ -3077,11 +3083,17 @@ def run_brain_loop(
         from core.actions.action_identity import (
             execution_fingerprint as _exec_fp,
         )
+        from core.actions.execution_identity import new_root_id as _new_root_id
         from core.actions.action_identity import (
             fingerprint_summary as _exec_summary,
         )
 
         _fingerprint = _exec_fp(action, params)
+        # Identity Spine V0: one root per planned call, minted before authority
+        # and before dedup, so a refused or suppressed attempt keeps its
+        # identity. The fingerprint stays what it was — the dedup identity —
+        # and is recorded beside the root, never in place of it.
+        _call_root = _new_root_id()
         _prior = _seen_keys.get(_fingerprint)
         if _prior is not None:
             # Say only what is structurally known. The earlier request
@@ -3099,6 +3111,9 @@ def run_brain_loop(
             # it keeps "never attempted" and "attempted and blocked"
             # distinguishable in the trace and the body packet.
             transcript.append((action, params, dup_msg, False, {
+                "call_id": _call_root,
+                "execution_root_id": _call_root,
+                "execution_fingerprint": _fingerprint,
                 "authority_decision": "unknown",
                 "execution_started": False,
                 "execution_completed": False,
@@ -3150,11 +3165,22 @@ def run_brain_loop(
                     user_id=user_id,
                     chat_id=str(chat_id),
                     channel="telegram_text",
+                    execution_root_id=_call_root,
                 )
             except Exception as e:
                 logger.warning("pipeline dispatch %s failed: %s", action, e)
                 msg = f"ERROR: {e}"
-                transcript.append((action, params, msg, False))
+                transcript.append((action, params, msg, False, {
+                    "call_id": _call_root,
+                    "execution_root_id": _call_root,
+                    "execution_fingerprint": _fingerprint,
+                    "authority_decision": "unknown",
+                    "execution_started": False,
+                    "execution_completed": False,
+                    "result_status": "dispatch_error",
+                    "failure_phase": "dispatch",
+                    "failure_reason": str(e),
+                }))
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
                 continue
 
@@ -3181,7 +3207,9 @@ def run_brain_loop(
                         # 2026-09-02 cognitive ancestry. The call's stable
                         # identity, and the inference pass whose OUTPUT was
                         # parsed into it — artifact flow, never timing.
-                        "call_id": _fingerprint,
+                        "call_id": _call_root,
+                        "execution_root_id": _call_root,
+                        "execution_fingerprint": _fingerprint,
                         "produced_by_pass_id": str(getattr(resp, "pass_id", "") or ""),
                     },
                 ))
@@ -3191,7 +3219,7 @@ def run_brain_loop(
                     )
 
                     _attach_descendants(
-                        str(getattr(resp, "pass_id", "") or ""), [_fingerprint]
+                        str(getattr(resp, "pass_id", "") or ""), [_call_root]
                     )
                 except Exception:
                     pass
@@ -3227,6 +3255,9 @@ def run_brain_loop(
                 # dedicated marker string (rendered by _format_transcript)
                 # as "⏳" so rule #4 in the final prompt can reason off it.
                 transcript.append((action, params, msg, "pending", {
+                    "call_id": _call_root,
+                    "execution_root_id": _call_root,
+                    "execution_fingerprint": _fingerprint,
                     "authority_decision": "pending",
                     "execution_started": False,
                     "execution_completed": False,
@@ -3259,6 +3290,9 @@ def run_brain_loop(
             else:  # REFUSED_COVENANT / REFUSED_AUDIT / ERROR
                 msg = f"REFUSED: {presult.message}"
                 transcript.append((action, params, msg, False, {
+                    "call_id": _call_root,
+                    "execution_root_id": _call_root,
+                    "execution_fingerprint": _fingerprint,
                     "authority_decision": "refused",
                     "execution_started": False,
                     "execution_completed": False,
@@ -3286,21 +3320,46 @@ def run_brain_loop(
                 action, params,
                 legacy_reason,
                 tier=tier,
+                action_id=_call_root,
             )
         except Exception as e:
             logger.warning("jarvis dispatch %s failed: %s", action, e)
             msg = f"ERROR: {e}"
-            transcript.append((action, params, msg, False))
+            transcript.append((action, params, msg, False, {
+                "call_id": _call_root,
+                "execution_root_id": _call_root,
+                "execution_fingerprint": _fingerprint,
+                "authority_decision": "unknown",
+                "execution_started": False,
+                "execution_completed": False,
+                "result_status": "dispatch_error",
+                "failure_phase": "dispatch",
+                "failure_reason": str(e),
+            }))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
             # Record to consequence_memory so future Maez can retrieve
             # past failures for similar actions. Fail-safe — the log
             # line above is still the primary signal.
-            _record_tool_failure(action, params, str(e), surface="brain_loop/dispatch")
+            _record_tool_failure(action, params, str(e), surface="brain_loop/dispatch",
+                                 execution_root_id=_call_root)
             continue
 
         _exec_state = (
             result.exec_state() if hasattr(result, "exec_state") else None
         )
+        if isinstance(_exec_state, dict):
+            _exec_state = dict(_exec_state)
+            # The engine already names the root it received; the fingerprint
+            # rides beside it as the dedup identity.
+            _exec_state.setdefault("call_id", _call_root)
+            _exec_state.setdefault("execution_root_id", _call_root)
+            _exec_state["execution_fingerprint"] = _fingerprint
+        elif _exec_state is None:
+            _exec_state = {
+                "call_id": _call_root,
+                "execution_root_id": _call_root,
+                "execution_fingerprint": _fingerprint,
+            }
         if result.success:
             from core.infra.bounded_text import (
                 PLANNER_EVIDENCE_BUDGET as _EVIDENCE_BUDGET,
@@ -3326,6 +3385,7 @@ def run_brain_loop(
             _record_tool_failure(
                 action, params, result.error or "(no error text)",
                 surface="brain_loop/action",
+                execution_root_id=_call_root,
             )
 
     if not transcript and consent_intent is not None and return_structured:

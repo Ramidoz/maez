@@ -96,6 +96,8 @@ class ToolCall:
     # artifact flow, not timing. Both "" on pre-ancestry rows.
     call_id: str = ""
     produced_by_pass_id: str = ""
+    # Identity Spine V0: dedup identity, kept apart from the execution root.
+    execution_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -287,6 +289,12 @@ class Trace:
     latency_ms: int = 0
     terminal_state: str = ""
     error: str = ""
+    # Identity Spine V0. `turn_root_id` is the full identity every record
+    # written during this turn shares (egress rows, routing observations);
+    # when a turn root is bound it IS the trace_id. `execution_root_ids`
+    # lists the roots of the tool calls this turn executed or attempted.
+    turn_root_id: str = ""
+    execution_root_ids: list[str] = field(default_factory=list)
 
     # A generous safety bound. Replies run a few thousand characters and
     # trace rows already average ~8 KB, so retaining the delivered reply
@@ -316,8 +324,12 @@ class Trace:
 
     @classmethod
     def start(cls, *, surface: str, user_text: str = "") -> "Trace":
+        from core.actions.execution_identity import current_turn_root
+
+        bound = current_turn_root()
         return cls(
-            trace_id=new_trace_id(),
+            trace_id=bound or new_trace_id(),
+            turn_root_id=bound,
             created_at=_now_iso(),
             surface=surface,
             # Cap user_text in the trace so a multi-MB paste doesn't

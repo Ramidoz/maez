@@ -11101,6 +11101,14 @@ class MaezDaemon:
                     "them): %s", _tc_exc,
                 )
                 _trace.tool_calls = []
+            # Identity Spine V0: the roots this turn executed or attempted.
+            try:
+                _trace.execution_root_ids = sorted({
+                    str(getattr(tc, "call_id", "") or "")
+                    for tc in _trace.tool_calls
+                } - {""})
+            except Exception:
+                _trace.execution_root_ids = []
             _final_hash = _trace_hash_text(reply)
             _trace.final_text_hash = _final_hash
             # F10, 2026-09-05. The moment the reply became immutable — the

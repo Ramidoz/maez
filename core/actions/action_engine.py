@@ -50,6 +50,12 @@ from core.memory.cycle_recall_context import has_untrusted as _crc_has_untrusted
 logger = logging.getLogger("maez")
 
 _quality_tracker = QualityTracker()
+from core.actions.execution_identity import (  # noqa: E402
+    build_execution_receipt as _build_execution_receipt,
+    new_root_id as _new_root_id,
+    record_execution_receipt as _record_execution_receipt,
+    sha256_file as _sha256_file,
+)
 
 
 def _valid_fetch_mapping(payload: object) -> bool:
@@ -743,6 +749,7 @@ class ActionResult:
     def __init__(self, action: str, tier: int, success: bool,
                  output: str = "", error: str = "", duration: float = 0,
                  *,
+                 execution_root_id: str = "",
                  authority_decision: str = AUTHORITY_UNKNOWN,
                  execution_started: bool = False,
                  execution_completed: bool = False,
@@ -755,6 +762,9 @@ class ActionResult:
         self.output = output
         self.error = error
         self.duration = duration
+        # Identity Spine V0: the one root this execution is known by, from
+        # the moment it was proposed to the receipt that records it.
+        self.execution_root_id = str(execution_root_id or "")
         # Typed state. Defaults keep every legacy constructor working;
         # `_execute_action` always sets them explicitly.
         self.authority_decision = authority_decision
@@ -767,6 +777,9 @@ class ActionResult:
     def exec_state(self) -> dict:
         """Typed state as a plain dict, for transcript/packet carriage."""
         return {
+            "execution_root_id": self.execution_root_id,
+            # `call_id` is the trace's name for the same identity.
+            "call_id": self.execution_root_id,
             "authority_decision": self.authority_decision,
             "execution_started": bool(self.execution_started),
             "execution_completed": bool(self.execution_completed),
@@ -1074,7 +1087,9 @@ class ActionEngine:
     def queue_action(self, action: str, params: dict, reasoning: str,
                      tier: int) -> str:
         """Queue an action for deferred execution (next cycle)."""
-        action_id = str(uuid.uuid4())[:8]
+        # Identity Spine V0: a full root, minted here and carried unchanged
+        # to the terminal result. The old 8-char prefix died at QUEUED.
+        action_id = _new_root_id()
         entry = {
             "id": action_id,
             "action": action,
@@ -1154,8 +1169,10 @@ class ActionEngine:
         start = time.time()
         # Generate ID for Tier 0 direct executions (not queued)
         if not action_id:
-            action_id = str(uuid.uuid4())[:8]
+            action_id = _new_root_id()
             _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
+        self._last_shell_result = None
+        self._last_state_transition = None
 
         # Session 11z: deterministic covenant gate runs BEFORE the
         # audit LLM (item 3 of Project A). Survival instincts first.
@@ -1167,10 +1184,15 @@ class ActionEngine:
             )
             self._covenant_gate(action, params)
         except ForbiddenActionError as e:
-            self._log_action(tier, action, reasoning, params, f"COVENANT_REFUSED: {e}")
+            self._log_action(tier, action, reasoning, params, f"COVENANT_REFUSED: {e} ({action_id})")
             _covenant_log(action, params, reasoning, str(e))
+            self._receipt(action_id, action, params, tier, start,
+                          authority_decision=AUTHORITY_REFUSED, execution_started=False,
+                          execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
+                          failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
             return ActionResult(
                 action, tier, False, error=str(e),
+                execution_root_id=action_id,
                 authority_decision=AUTHORITY_REFUSED,
                 execution_started=False,
                 execution_completed=False,
@@ -1261,11 +1283,16 @@ class ActionEngine:
             execution_started = True
             output = method(**params)
             duration = time.time() - start
-            self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]}", duration)
+            self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'executed')
             _trust_tracker.record_outcome(action, 'executed')
+            self._receipt(action_id, action, params, tier, start,
+                          authority_decision=AUTHORITY_PERMITTED, execution_started=True,
+                          execution_completed=True, result_status=RESULT_SUCCESS,
+                          output=str(output))
             return ActionResult(
                 action, tier, True, output=str(output), duration=duration,
+                execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,
                 execution_started=True,
                 execution_completed=True,
@@ -1285,14 +1312,20 @@ class ActionEngine:
             if e.stdout:
                 parts.append(f"stdout: {e.stdout}")
             diag = "\n".join(parts)
-            self._log_action(tier, action, reasoning, params, f"SHELL_FAIL: {diag[:200]}", duration)
+            self._log_action(tier, action, reasoning, params, f"SHELL_FAIL: {diag[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'failed')
             _trust_tracker.record_outcome(action, 'failed')
+            self._receipt(action_id, action, params, tier, start,
+                          authority_decision=AUTHORITY_PERMITTED, execution_started=True,
+                          execution_completed=False, result_status=RESULT_RUNTIME_ERROR,
+                          failure_phase=PHASE_RUNTIME, failure_reason=diag,
+                          output=e.stdout)
             return ActionResult(
                 action, tier, False,
                 output=e.stdout,  # LLM can still see the stdout context
                 error=diag,       # card + memory see the full diag
                 duration=duration,
+                execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,
                 execution_started=True,
                 execution_completed=False,
@@ -1304,9 +1337,14 @@ class ActionEngine:
             # A path/covenant guard inside the handler itself. Authority
             # refused; the handler was entered but produced nothing.
             duration = time.time() - start
-            self._log_action(tier, action, reasoning, params, f"ERROR: {e}", duration)
+            self._log_action(tier, action, reasoning, params, f"ERROR: {e} ({action_id})", duration)
+            self._receipt(action_id, action, params, tier, start,
+                          authority_decision=AUTHORITY_REFUSED, execution_started=execution_started,
+                          execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
+                          failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
             return ActionResult(
                 action, tier, False, error=str(e), duration=duration,
+                execution_root_id=action_id,
                 authority_decision=AUTHORITY_REFUSED,
                 execution_started=execution_started,
                 execution_completed=False,
@@ -1316,13 +1354,20 @@ class ActionEngine:
             )
         except Exception as e:
             duration = time.time() - start
-            self._log_action(tier, action, reasoning, params, f"ERROR: {e}", duration)
+            self._log_action(tier, action, reasoning, params, f"ERROR: {e} ({action_id})", duration)
+            self._receipt(action_id, action, params, tier, start,
+                          authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
+                          execution_completed=False,
+                          result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
+                          failure_phase=(PHASE_RUNTIME if execution_started else PHASE_DISPATCH),
+                          failure_reason=str(e))
             # `execution_started` separates "no such action / bad params,
             # nothing ran" from "it ran and raised". The 2026-08-30
             # read_file case is the latter: authority permitted it, the
             # handler opened the file, and decoding failed afterwards.
             return ActionResult(
                 action, tier, False, error=str(e), duration=duration,
+                execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,
                 execution_started=execution_started,
                 execution_completed=False,
@@ -1339,6 +1384,27 @@ class ActionEngine:
     # ------------------------------------------------------------------ #
     #  Session 11z primitives — run_shell and write_any_file                #
     # ------------------------------------------------------------------ #
+
+    def _receipt(self, action_id, action, params, tier, start, **fields) -> None:
+        """Write the execution receipt — the canonical WC1/WC3 root record.
+
+        The shell result and any state transition are read from the
+        per-execution stash the primitives fill; nothing is reconstructed
+        from the returned string. Never raises into the execution path.
+        """
+        try:
+            shell = getattr(self, "_last_shell_result", None) or {}
+            row = _build_execution_receipt(
+                execution_root_id=action_id, action=action, params=params, tier=tier,
+                started_at=start, ended_at=time.time(),
+                returncode=shell.get("returncode"),
+                stdout=shell.get("stdout"), stderr=shell.get("stderr"),
+                state_transition=getattr(self, "_last_state_transition", None),
+                **fields,
+            )
+            _record_execution_receipt(row)
+        except Exception:
+            logger.debug("execution receipt not written", exc_info=True)
 
     def run_shell(self, cmd: str, reason: str) -> ActionResult:
         """Run any shell command. No allowlists. Covenant gate + audit
@@ -1411,6 +1477,13 @@ class ActionEngine:
         # the marker truncated away and slip through the rail.
         full_out = result.stdout or ""
         full_err = result.stderr or ""
+        # Identity Spine V0: the execution channel's own answer, kept whole
+        # for the receipt regardless of what the returned string keeps.
+        self._last_shell_result = {
+            "returncode": int(result.returncode),
+            "stdout": full_out,
+            "stderr": full_err,
+        }
         out = full_out.strip()[:4000]
         err = full_err.strip()[:1500]
         if result.returncode != 0:
@@ -1562,10 +1635,18 @@ class ActionEngine:
                 raise ForbiddenActionError(
                     f"Write to covenant-protected path refused: {path}"
                 )
+        pre_sha = _sha256_file(p)
         if p.exists():
             self._backup_file(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
+        # WC3: the exact target with pre/post content identity, recorded
+        # by the hand that changed it.
+        self._last_state_transition = {
+            "target_path": str(p),
+            "pre_sha256": pre_sha,
+            "post_sha256": _sha256_file(p),
+        }
         return f"Written: {p} ({len(content)} chars)"
 
     # ------------------------------------------------------------------ #

@@ -1750,6 +1750,14 @@ class BasePlatformAdapter(ABC):
         This allows new messages to be processed even while an agent is running,
         enabling interruption support.
         """
+        # Identity Spine V0: one turn root per inbound event, bound for this
+        # task so the trace, routing observation and egress rows written
+        # while handling it share a full identity.
+        try:
+            from core.actions.execution_identity import start_turn_root
+            start_turn_root()
+        except Exception:
+            pass
         if not self._message_handler:
             return
         
@@ -1862,6 +1870,12 @@ class BasePlatformAdapter(ABC):
 
     async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
         """Background task that actually processes the message."""
+        # Identity Spine V0: this task IS the turn; bind its root here.
+        try:
+            from core.actions.execution_identity import start_turn_root
+            start_turn_root()
+        except Exception:
+            pass
         # Track delivery outcomes for the processing-complete hook
         delivery_attempted = False
         delivery_succeeded = False

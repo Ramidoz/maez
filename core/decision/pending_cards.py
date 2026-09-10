@@ -217,6 +217,8 @@ class CardRecord:
     audit_summary: str = ""
     audit_answers: dict = field(default_factory=dict)
     audit_request_id: Optional[str] = None
+    # Identity Spine V0: the execution root the card corroborates.
+    execution_root_id: Optional[str] = None
 
     intent_category: Optional[str] = None
     lane: Optional[str] = None
@@ -289,6 +291,7 @@ def _row_to_record(row: sqlite3.Row) -> CardRecord:
         audit_summary=row["audit_summary"] or "",
         audit_answers=_loads(row["audit_answers_json"], {}),
         audit_request_id=row["audit_request_id"],
+        execution_root_id=(row["execution_root_id"] if "execution_root_id" in row.keys() else None),
         intent_category=row["intent_category"],
         lane=row["lane"],
         state_hash=row["state_hash"],
@@ -392,6 +395,10 @@ class PendingCardStore:
                 )
             except Exception:
                 pass  # column already exists
+            try:
+                conn.execute("ALTER TABLE pending_cards ADD COLUMN execution_root_id TEXT")
+            except Exception:
+                pass  # column already exists
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -423,6 +430,7 @@ class PendingCardStore:
         channel: str = "telegram_text",
         chat_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        execution_root_id: Optional[str] = None,
     ) -> CardRecord:
         request_id = secrets.token_hex(12)
         now = time.time()
@@ -520,7 +528,7 @@ class PendingCardStore:
                     intent_category, lane,
                     state_hash, state_fields_json,
                     channel, channel_message_id, chat_id, user_id,
-                    remind_at, defer_reason, defer_count
+                    remind_at, defer_reason, defer_count, execution_root_id
                 ) VALUES (
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
@@ -530,7 +538,7 @@ class PendingCardStore:
                     ?, ?,
                     ?, ?,
                     ?, NULL, ?, ?,
-                    NULL, NULL, 0
+                    NULL, NULL, 0, ?
                 )
                 """,
                 (
@@ -547,6 +555,7 @@ class PendingCardStore:
                     intent_category, lane,
                     state_hash, json.dumps(state_fields) if state_fields else None,
                     channel, chat_id, user_id,
+                    execution_root_id,
                 ),
             )
         return self.get(request_id)  # type: ignore[return-value]

@@ -197,6 +197,31 @@ class PipelineStatus(str, Enum):
     ERROR               = "error"                # pipeline itself failed
 
 
+from core.actions.execution_identity import new_root_id as _new_root_id  # noqa: E402
+
+
+def _root_kwargs(engine, root_id) -> dict:
+    """Identity Spine V0: hand the execution root to engines that can take it.
+
+    The real engine accepts `action_id` and records the receipt under it.
+    An engine whose `_execute_action` does not name the parameter — a
+    test double, an older adapter — is called exactly as before, so a
+    double that proves wiring keeps proving it. Decided by signature,
+    never by catching a TypeError after the call was already made.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(engine._execute_action).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "action_id" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return {"action_id": str(root_id or "")}
+    return {}
+
+
 @dataclass
 class PipelineResult:
     status: PipelineStatus
@@ -206,6 +231,9 @@ class PipelineResult:
     classification: Optional[ClassificationResult] = None
     injection_matches: list[InjectionMatch] = field(default_factory=list)
     audit_request_id: Optional[str] = None
+    # Identity Spine V0: the execution root this action is known by, whether
+    # it ran inline, waits on a card, or was refused before reaching either.
+    execution_root_id: Optional[str] = None
     execution_success: Optional[bool] = None
     execution_output: Optional[str] = None
     execution_error: Optional[str] = None
@@ -389,6 +417,32 @@ class DecisionPipeline:
     #  handle_action                                                  #
     # -------------------------------------------------------------- #
 
+    def _with_execution_root(method):
+        """Identity Spine V0.
+
+        The execution root is minted here — the earliest boundary the
+        pipeline owns — unless the planner already minted one for this
+        call. Every result leaves carrying it, including a refusal that
+        never reached authority: an attempt keeps its identity. A
+        decorator rather than a wrapper method so the audited source of
+        `handle_action` stays the source that runs.
+        """
+        import functools
+
+        @functools.wraps(method)
+        def _run(self, *, execution_root_id=None, **kwargs):
+            root = str(execution_root_id or "") or _new_root_id()
+            result = method(self, execution_root_id=root, **kwargs)
+            try:
+                if getattr(result, "execution_root_id", None) in (None, ""):
+                    result.execution_root_id = root
+            except Exception:
+                pass
+            return result
+
+        return _run
+
+    @_with_execution_root
     def handle_action(
         self,
         *,
@@ -398,6 +452,7 @@ class DecisionPipeline:
         user_id: str = "rohit",
         chat_id: Optional[str] = None,
         channel: str = "telegram_text",
+        execution_root_id: str = "",
     ) -> PipelineResult:
         params = dict(params or {})
         plain_english = params.pop("plain_english", None)  # LLM-authored human description, not a command param
@@ -459,6 +514,7 @@ class DecisionPipeline:
             classification=classification,
             injection_matches=injection_matches,
             verdict=verdict,
+            action_root_id=execution_root_id,
         )
 
         # Pipeline-level injection override: even if the verdict from
@@ -662,6 +718,7 @@ class DecisionPipeline:
             audit_verdict=verdict,
             audit_request_id=audit_req_id,
             classification=classification,
+            execution_root_id=execution_root_id,
             state_fields=_drop_volatile(state_fields),
             channel=channel,
             chat_id=chat_id,
@@ -852,7 +909,8 @@ class DecisionPipeline:
         """Run a Lane 0 action inline through the ActionEngine."""
         try:
             result = self.action_engine._execute_action(
-                action, params, f"pipeline: {reason[:140]}", tier=0
+                action, params, f"pipeline: {reason[:140]}", tier=0,
+                **_root_kwargs(self.action_engine, execution_root_id),
             )
             ok = bool(getattr(result, "success", False))
             out = str(getattr(result, "output", "") or "")
@@ -2135,6 +2193,10 @@ class DecisionPipeline:
             result = self.action_engine._execute_action(
                 card.action, engine_execute_params,
                 f"card:{card.request_id}", tier=0,
+                **_root_kwargs(
+                    self.action_engine,
+                    getattr(card, "execution_root_id", None) or _new_root_id(),
+                ),
                 s7_execution_grant=execution_grant if s7_required else None,
                 s7_authorization_params=execute_params if s7_required else None,
             )
@@ -2499,8 +2561,10 @@ if __name__ == "__main__":
             tier=2,
             s7_authorized=False,
             s7_execution_grant=None,
+            action_id="",
+            s7_authorization_params=None,
         ):
-            del s7_authorized, s7_execution_grant
+            del s7_authorized, s7_execution_grant, action_id, s7_authorization_params
             self.calls.append({"action": action, "params": params, "tier": tier})
             if "fail" in str(params.get("cmd", "")):
                 return _FakeResult(False, "", "simulated failure")

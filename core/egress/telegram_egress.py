@@ -371,6 +371,7 @@ async def send_telegram_async(
     except TypeError:
         msg = await bot.send_message(chat_id=envelope.chat_id, text=text)
     message_id = getattr(msg, "message_id", None)
+    await _write_sent_receipt(envelope, message_id)
     return TelegramEgressResult(
         sent=True,
         decision=decision,
@@ -414,7 +415,9 @@ async def call_telegram_method_async(
     if decision.decision == "redact":
         kwargs_dict = _kwargs_with_sanitized_payload(envelope, decision, kwargs_dict)
     method = getattr(target, method_name)
-    return await method(**kwargs_dict)
+    result = await method(**kwargs_dict)
+    await _write_sent_receipt(envelope, getattr(result, "message_id", None))
+    return result
 
 
 def _legacy_shadow_allowed(
@@ -559,6 +562,57 @@ async def _write_diagnostic(
             raise
 
 
+async def _write_sent_receipt(
+    envelope: TelegramEgressEnvelope,
+    message_id: object,
+) -> None:
+    """Identity Spine V0: what the transport actually returned.
+
+    The API hands back a message_id on every successful send; until now it
+    was read and dropped. This row binds it to the same `request_id` the
+    decision row carries, so the sent artifact can be joined to its cause
+    by identity rather than by clock. Never raises: the message is already
+    delivered and a receipt failure must not be mistaken for a send failure.
+    """
+    if message_id is None:
+        return
+    try:
+        from core.actions.execution_identity import current_turn_root, provenance_class
+
+        key = load_or_create_telemetry_key()
+        chat_digest = hmac.new(key, str(envelope.chat_id).encode("utf-8"), hashlib.sha256).hexdigest()
+        row = {
+            "schema_version": "telegram-egress-sent-v1",
+            "timestamp": time.time(),
+            "request_id": envelope.request_id,
+            "message_id": str(message_id),
+            "turn_root_id": current_turn_root(),
+            "provenance_class": provenance_class(),
+            "chat_id_digest": f"hmac-sha256:{chat_digest}",
+            "message_kind": envelope.message_kind,
+            "source_ref": envelope.source_ref,
+        }
+        path = _sent_receipt_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    except Exception:
+        pass
+
+
+def _sent_receipt_path() -> Path:
+    """Sent receipts live beside the decision diagnostics, not inside them.
+
+    The decision file is one schema per line and existing consumers read
+    it that way; the transport receipt is a second schema keyed by the same
+    `request_id`, so it gets its own file and the join is by identity.
+    """
+    override = os.environ.get("MAEZ_TELEGRAM_EGRESS_SENT_LOG")
+    if override:
+        return Path(override)
+    return _diagnostic_path().with_name("telegram_egress_sent.jsonl")
+
+
 def _diagnostic_row(
     envelope: TelegramEgressEnvelope,
     decision: EgressDecision,
@@ -579,10 +633,16 @@ def _diagnostic_row(
         str(envelope.chat_id).encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
+    from core.actions.execution_identity import current_turn_root, provenance_class
+
     return {
         "schema_version": "telegram-egress-diagnostic-v1",
         "timestamp": time.time(),
         "request_id": envelope.request_id,
+        # Identity Spine V0: the turn this send belongs to, and which life
+        # the writing process is living. Both mechanical, neither inferred.
+        "turn_root_id": current_turn_root(),
+        "provenance_class": provenance_class(),
         "bot_route": envelope.bot_route,
         "audience_class": envelope.audience_class,
         "chat_id_digest": f"hmac-sha256:{chat_digest}",

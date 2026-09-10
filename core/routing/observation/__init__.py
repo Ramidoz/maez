@@ -8,6 +8,9 @@ modify dispatcher specs, or alter synthesis prompts.
 
 from __future__ import annotations
 
+# Identity Spine V0: the turn root, when the producer is inside a turn.
+from core.actions.execution_identity import turn_root_or_none as _turn_root_or_none  # noqa: E402
+
 from dataclasses import dataclass
 from enum import StrEnum
 import os
@@ -548,6 +551,7 @@ def record_dispatcher_turn_observation(
             "closed_refusal" if legal_refusal else _outcome_quality(status, evidence_block_count)
         ),
         latency_ms=elapsed_ms,
+        turn_id=_turn_root_or_none(),
         empty_reason=empty_reason,
         error_class=error_class,
     )
@@ -584,6 +588,7 @@ def record_dispatcher_refusal_observation(
         spec_match_reason=match.reason,
         outcome_quality="closed_refusal",
         latency_ms=elapsed_ms,
+        turn_id=_turn_root_or_none(),
     )
 
 
@@ -604,6 +609,7 @@ def record_legacy_web_search_observation(
     request_class_version: str | None = None,
 ) -> str:
     return _default_store().record_legacy_web_search_observation(
+        turn_id=_turn_root_or_none(),
         user_text=user_text,
         surface=surface,
         chat_id=chat_id,
