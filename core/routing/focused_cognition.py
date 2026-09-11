@@ -341,16 +341,21 @@ class EvidenceItem:
     authorship: str | None = None
     maez_line_authorship: str | None = None
     ancestry_key: str | None = None
-    root_id: str | None = None
-    root_label: str | None = None
-    root_resolution: str | None = None
+    ancestry_resolution: str | None = None
+    in_view_ids: tuple = ()
+    in_view_labels: tuple = ()
+    derived_from_ids: tuple = ()
+    derived_from_labels: tuple = ()
+    derivation_contract: str | None = None
+    derivation_source_ids: tuple = ()
 
 
 def _standing_segment(item: "EvidenceItem") -> str:
-    from core.cognition.evidence_standing import authorship_segment, root_segment
+    from core.cognition.evidence_standing import ancestry_segment, authorship_segment
     return (
         authorship_segment(item.authorship, item.maez_line_authorship)
-        + root_segment(item.root_resolution, item.root_label, item.local_label)
+        + ancestry_segment(item.ancestry_resolution, item.in_view_labels,
+                           item.derived_from_labels, item.derivation_contract)
     )
 
 
@@ -587,7 +592,7 @@ class GroundednessVerdict:
     # whose every citation is a Maez-authored item, and how many distinct
     # independent-by-class roots the reply cites at all. The verdict is
     # unchanged by these.
-    self_authored_only_sentences: int = 0
+    independence_not_established_sentences: int = 0
     independent_roots_cited: int = 0
 
 
@@ -1766,6 +1771,8 @@ def assemble_working_set(
                         origin_provenance,
                         getattr(item, "delivered_text_origin", None),
                         getattr(item, "content_hash16", None),
+                        getattr(item, "derivation_contract", None),
+                        tuple(getattr(item, "derivation_source_ids", None) or ()),
                     )
                 raw_items.append(
                     (
@@ -2056,13 +2063,14 @@ def assemble_working_set(
 
 
 def _apply_evidence_standing(items, standing_by_durable: dict, ancestry_index):
-    """Stamp authorship and root standing onto the built items.
+    """Stamp authorship and ancestry standing onto the built items.
 
     Authorship comes from the row facts captured beside the recall item;
     a row that exists but declares nothing is `unknown` (rendered), an item
     with no row at all (transcript path, fresh, web) carries no standing
-    (silent, bytes unchanged). Roots resolve through the ancestry index,
-    loaded lazily and only when some item has a join key.
+    (silent, bytes unchanged). Exposure ancestry resolves through the
+    ancestry index, loaded lazily and only when some self-authored item has
+    a join key; proven derivation comes from the row's own contract.
     """
     from core.cognition import evidence_standing as _es
 
@@ -2074,32 +2082,40 @@ def _apply_evidence_standing(items, standing_by_durable: dict, ancestry_index):
         if facts is None or item.source_type not in ("memory_context", "memory_evidence"):
             stamped.append(item)
             continue
-        row_type, provenance_source, delivered_origin, content_hash16 = facts
+        row_type, provenance_source, delivered_origin, content_hash16, contract, sources = facts
         a = _es.authorship_of(
             row_type=row_type, provenance_source=provenance_source,
             delivered_text_origin=delivered_origin,
         )
         kind, line = (a.kind, a.maez_line) if a is not None else (_es.AUTHOR_UNKNOWN, None)
         stamped.append(replace(item, authorship=kind, maez_line_authorship=line,
-                               ancestry_key=content_hash16))
+                               ancestry_key=content_hash16, derivation_contract=contract,
+                               derivation_source_ids=tuple(sources or ())))
     items = stamped
     index = ancestry_index
-    if index is None and any(i.ancestry_key for i in items if _es.is_maez_authored(i.authorship, i.maez_line_authorship)):
+    if index is None and any(
+        i.ancestry_key and not i.derivation_contract
+        for i in items if _es.is_maez_authored(i.authorship, i.maez_line_authorship)
+    ):
         try:
             from core.cognition.evidence_ancestry_index import default_index
             index = default_index()
         except Exception:  # pragma: no cover - the index is observational
             logger.debug("evidence ancestry index unavailable", exc_info=True)
             index = None
-    roots = _es.resolve_roots(items, index)
+    standing = _es.resolve_ancestry(items, index)
     final = []
     for item in items:
-        r = roots.get(str(item.durable_id))
+        r = standing.get(str(item.durable_id))
         if r is None:
             final.append(item)
             continue
-        final.append(replace(item, root_id=r.root_id, root_label=r.root_label,
-                             root_resolution=r.resolution))
+        final.append(replace(
+            item, ancestry_resolution=r.resolution,
+            in_view_ids=r.in_view_ids, in_view_labels=r.in_view_labels,
+            derived_from_ids=r.derived_from_ids, derived_from_labels=r.derived_from_labels,
+            derivation_contract=r.derivation_contract or item.derivation_contract,
+        ))
     return final, _es.standing_summary(final)
 
 
@@ -2873,18 +2889,22 @@ def check_groundedness(
     )
     reply_grounding = grounded_sentences / total_sentences if total_sentences else 0.0
 
-    from core.cognition.evidence_standing import (
-        ROOT_INDEPENDENT_BY_CLASS, is_maez_authored,
-    )
+    from core.cognition.evidence_standing import RES_INDEPENDENT_BY_CLASS
     by_label = {item.local_label: item for item in working_set.items}
-    self_only = 0
+    # Conservative for grounding: a sentence whose every citation is a
+    # stamped, not-proven-independent item is LABELLED independence not
+    # established — never asserted to share a root.
+    not_established = 0
     for sentence in sentences:
         labels = [l for l in cited_labels(sentence) if l in by_label]
-        if labels and all(is_maez_authored(by_label[l].authorship, by_label[l].maez_line_authorship) for l in labels):
-            self_only += 1
+        if labels and all(
+            by_label[l].authorship is not None
+            and by_label[l].ancestry_resolution != RES_INDEPENDENT_BY_CLASS
+            for l in labels
+        ):
+            not_established += 1
     independent_roots = {
-        by_label[l].root_id or l for l in matched
-        if by_label[l].root_resolution == ROOT_INDEPENDENT_BY_CLASS
+        l for l in matched if by_label[l].ancestry_resolution == RES_INDEPENDENT_BY_CLASS
     }
 
     if not cited:
@@ -2901,7 +2921,7 @@ def check_groundedness(
         reply_grounding=reply_grounding,
         grounded_sentences=grounded_sentences,
         total_sentences=total_sentences,
-        self_authored_only_sentences=self_only,
+        independence_not_established_sentences=not_established,
         independent_roots_cited=len(independent_roots),
     )
 

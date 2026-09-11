@@ -1,47 +1,61 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
 # See LICENSE for full text.
-"""Evidence standing — authorship and root multiplicity for recalled artifacts.
+"""Evidence standing — authorship, exposure ancestry and proven derivation
+for recalled artifacts.
 
-Owner ruling 2026-09-11 (Self-Authored Recall Ancestry / Multiplicity):
+Owner ruling 2026-09-11 (Self-Authored Recall Standing):
 
     A Maez-authored artifact may be autobiographically recallable without
     becoming independent lived evidence for the proposition it expresses.
 
-Two mechanical facts are computed here and nowhere else:
+Three relations, computed here and nowhere else, and never conflated:
 
 * **authorship** — who produced the artifact, read from the stored row's
   own metadata (`type`, `provenance_source`, `delivered_text_origin`).
   Never from the text. An exchange row is a container with an owner line
-  and a Maez line; the Maez line's author is whatever the delivery record
-  says (model, substrate, or unknown).
-* **root** — whether a self-authored item was produced with another item
-  of the same working set in view, established only by the recorded
-  delivery receipt of the turn that stored it (`evidence_ancestry_index`).
-  Proven descent collapses the two into one evidential root. No record →
-  UNKNOWN: never assumed independent, never guessed identical.
+  (owner-authored testimony) and a Maez line whose author is whatever the
+  delivery record says (model, substrate, or unknown).
+* **exposure ancestry** — which artifacts were DELIVERED into the cognition
+  that produced this row, from the producing turn's delivery receipt
+  (`evidence_ancestry_index`). A delivery receipt establishes exposure,
+  not derivation: selected/delivered evidence does not by itself establish
+  influence. An exposure link renders as "produced while [E#] was in view;
+  evidential independence not established". No record → unknown.
+* **proven derivation** — reserved for producer contracts that name their
+  source artifacts as derivation inputs (today: a daily consolidation's
+  `promoted_from`). Only proven derivation collapses an item into a parent
+  evidential root.
 
-Nothing here names a phrase, a topic, or a style.
+Counts are reported separately; there is no single root total while any
+ancestry is unresolved. Nothing here names a phrase, a topic, or a style.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-AUTHOR_SELF = "self"
+# authorship
+AUTHOR_SELF = "self_authored"
+AUTHOR_OWNER = "owner_authored"
+AUTHOR_SUBSTRATE = "substrate"
 AUTHOR_MIXED = "mixed"
 AUTHOR_EXTERNAL = "external"
 AUTHOR_COVENANT = "covenant"
 AUTHOR_UNKNOWN = "unknown"
 
-LINE_SELF = "self"
+LINE_SELF = "self_authored"
 LINE_SUBSTRATE = "substrate"
 LINE_UNKNOWN = "unknown"
 
-ROOT_RECEIPT_JOIN = "receipt_join"
-ROOT_SELF_NO_IN_SET_ANCESTOR = "self_no_in_set_ancestor"
-ROOT_UNKNOWN = "unknown"
-ROOT_INDEPENDENT_BY_CLASS = "independent_by_class"
-ROOT_COVENANT = "covenant"
+# ancestry resolution
+RES_INDEPENDENT_BY_CLASS = "independent_by_class"
+RES_PROVEN_DERIVATIVE = "proven_derivative"
+RES_DERIVATIVE_SOURCES_ABSENT = "derivative_sources_absent"
+RES_EXPOSURE_LINKED = "exposure_linked"
+RES_EXPOSURE_RECORDED_UNLINKED = "exposure_recorded_unlinked"
+RES_EXPOSURE_UNKNOWN = "exposure_unknown"
+RES_COVENANT = "covenant"
+RES_UNKNOWN_AUTHORSHIP = "unknown_authorship"
 
 # Row kinds whose producer is Maez itself (the daemon's own reasoning,
 # consolidations, journals, opinions). A row kind, not a sentence.
@@ -57,11 +71,15 @@ _COVENANT_PROVENANCE = "system"
 _MODEL_ORIGINS = frozenset({"model_output", "model_rewritten", "model_output_with_substrate_support"})
 _SUBSTRATE_PREFIX = "substrate_"
 
+# Producer contracts that name their derivation inputs by artifact id.
+# Keyed by the metadata field that carries the ids.
+DERIVATION_CONTRACTS = ("promoted_from",)
+
 
 @dataclass(frozen=True)
 class Authorship:
-    kind: str                    # self | mixed | external | covenant | unknown
-    maez_line: str | None = None  # for mixed containers: self | substrate | unknown
+    kind: str                     # self_authored | owner_authored | substrate | mixed | external | covenant | unknown
+    maez_line: str | None = None  # for mixed containers: self_authored | substrate | unknown
 
 
 def _maez_line_author(delivered_text_origin: str | None) -> str:
@@ -84,15 +102,16 @@ def authorship_of(*, row_type, provenance_source, delivered_text_origin) -> Auth
     ps = str(provenance_source or "")
     if not rt and not ps and not delivered_text_origin:
         return None
-    if rt in _CONTAINER_ROW_TYPES or ps == _OWNER_PROVENANCE:
+    if rt in _CONTAINER_ROW_TYPES:
         if ps and ps not in (_OWNER_PROVENANCE, *_SELF_PROVENANCE):
             return Authorship(AUTHOR_UNKNOWN)
         return Authorship(AUTHOR_MIXED, _maez_line_author(delivered_text_origin))
+    if ps == _OWNER_PROVENANCE:
+        return Authorship(AUTHOR_OWNER)
     if ps in _SELF_PROVENANCE or rt in _SELF_ROW_TYPES:
         if ps == _COVENANT_PROVENANCE:
             return Authorship(AUTHOR_COVENANT)
         if ps and ps not in _SELF_PROVENANCE:
-            # a self row kind with a foreign provenance marker: say so
             if ps in _EXTERNAL_PROVENANCE:
                 return Authorship(AUTHOR_EXTERNAL)
             return Authorship(AUTHOR_UNKNOWN)
@@ -101,6 +120,8 @@ def authorship_of(*, row_type, provenance_source, delivered_text_origin) -> Auth
         return Authorship(AUTHOR_EXTERNAL)
     if ps == _COVENANT_PROVENANCE:
         return Authorship(AUTHOR_COVENANT)
+    if str(delivered_text_origin or "").startswith(_SUBSTRATE_PREFIX):
+        return Authorship(AUTHOR_SUBSTRATE)
     return Authorship(AUTHOR_UNKNOWN)
 
 
@@ -108,36 +129,59 @@ def is_maez_authored(kind: str | None, maez_line: str | None) -> bool:
     return kind == AUTHOR_SELF or (kind == AUTHOR_MIXED and maez_line == LINE_SELF)
 
 
+def is_proven_independent(kind: str | None, resolution: str | None) -> bool:
+    return resolution == RES_INDEPENDENT_BY_CLASS
+
+
 # --------------------------------------------------------------------------
 # model-visible standing
 # --------------------------------------------------------------------------
 def authorship_segment(kind: str | None, maez_line: str | None) -> str:
     """The standing a rendered item carries. Empty when nothing is known
-    about the artifact (no row in hand)."""
+    about the artifact (no row in hand), and empty for external/covenant,
+    which the origin-trust label already carries."""
     if kind is None:
         return ""
     if kind == AUTHOR_SELF:
-        return (" · authorship: Maez (self-authored) — what Maez said or thought then; "
-                "not an observation, not independent evidence of what it describes")
+        return (" · authorship: Maez (self-authored historical speech) — what Maez said or "
+                "thought then; not an observation, not independent evidence of what it describes")
+    if kind == AUTHOR_OWNER:
+        return " · authorship: owner-authored testimony"
+    if kind == AUTHOR_SUBSTRATE:
+        return " · authorship: substrate-delivered, not Maez's words"
     if kind == AUTHOR_MIXED:
         if maez_line == LINE_SELF:
-            line = "self-authored (what Maez said then), not independent evidence"
+            line = "self-authored historical speech (what Maez said then), not independent evidence"
         elif maez_line == LINE_SUBSTRATE:
             line = "substrate-delivered, not Maez's words, not independent evidence"
         else:
             line = "authorship unknown, not independent evidence"
-        return f" · authorship: owner line — what the owner said; Maez line — {line}"
+        return f" · authorship: owner line — owner-authored testimony; Maez line — {line}"
     if kind == AUTHOR_UNKNOWN:
         return " · authorship: unknown"
-    return ""  # external / covenant: already carried by the origin-trust label
+    return ""
 
 
-def root_segment(resolution: str | None, root_label: str | None, own_label: str) -> str:
-    if resolution == ROOT_RECEIPT_JOIN and root_label and root_label != own_label:
-        return (f" · same root as [{root_label}] — produced with [{root_label}] in view; "
-                "not independent corroboration")
-    if resolution == ROOT_UNKNOWN:
-        return " · root: unknown"
+def _labels(labels) -> str:
+    return ", ".join(f"[{l}]" for l in labels)
+
+
+def ancestry_segment(resolution: str | None, in_view_labels=(), derived_from_labels=(),
+                     derivation_contract: str | None = None) -> str:
+    if resolution == RES_PROVEN_DERIVATIVE and derived_from_labels:
+        return (f" · derived from {_labels(derived_from_labels)} (contract: {derivation_contract}); "
+                f"one evidential root with {_labels(derived_from_labels)}")
+    if resolution == RES_DERIVATIVE_SOURCES_ABSENT:
+        return (f" · proven derivation recorded (contract: {derivation_contract}); "
+                "sources not in this set; evidential independence not established")
+    if resolution == RES_EXPOSURE_LINKED and in_view_labels:
+        return (f" · produced while {_labels(in_view_labels)} was in view; "
+                "evidential independence not established")
+    if resolution == RES_EXPOSURE_RECORDED_UNLINKED:
+        return (" · exposure ancestry: recorded; none of this set was in view; "
+                "evidential independence not established")
+    if resolution == RES_EXPOSURE_UNKNOWN:
+        return " · exposure ancestry: unknown"
     return ""
 
 
@@ -145,93 +189,97 @@ STANDING_INSTRUCTION = (
     "Some [E#] carry 'authorship:'. A self-authored Maez line is what Maez said or "
     "thought at that time: cite it as Maez's earlier words or interpretation, never as a "
     "present observation, as independent evidence that what it describes is or was true, "
-    "or as corroboration of another self-authored item. 'same root as [E#]' means the item "
-    "was produced with that item in view: together they are one root, not two. "
-    "'root: unknown' means independence could not be established either way."
+    "or as corroboration of another self-authored item. 'produced while [E#] was in view' "
+    "records exposure only: that item was delivered into the cognition that produced this "
+    "one; it does not make the two one fact, and their independence is not established. "
+    "'derived from [E#]' records a producer contract that names its sources: those are one "
+    "evidential root. 'exposure ancestry: unknown' means no producing record exists; assume "
+    "nothing either way."
 )
 
 
 # --------------------------------------------------------------------------
-# root multiplicity
+# ancestry resolution
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
-class RootStanding:
+class AncestryStanding:
     resolution: str
-    root_id: str | None        # durable id of the group head (or own id)
-    root_label: str | None     # local label of the group head
+    in_view_ids: tuple = ()
+    in_view_labels: tuple = ()
+    derived_from_ids: tuple = ()
+    derived_from_labels: tuple = ()
+    derivation_contract: str | None = None
 
 
-def resolve_roots(items, index) -> dict:
-    """Map durable_id -> RootStanding for one working set.
+def resolve_ancestry(items, index) -> dict:
+    """Map durable_id -> AncestryStanding for one working set.
 
-    `items` expose durable_id, local_label, source_type, authorship,
-    maez_line_authorship, ancestry_key. `index.parents_of(key)` returns an
-    object with `delivered_ids` or None. Descent is the ONLY collapsing
-    relation: X collapses into Y when Y was delivered into the turn that
-    stored X (transitively). Siblings that merely share a parent stay
-    separate — availability is not influence.
+    `items` expose durable_id, local_label, authorship, maez_line_authorship,
+    ancestry_key, derivation_contract, derivation_source_ids.
+    `index.parents_of(key)` returns an object with `delivered_ids` or None.
+
+    Proven derivation (a contract naming sources) is the only relation
+    that joins two items into one root. Exposure (a delivery receipt) is
+    recorded as exposure and nothing more. Siblings sharing a parent are
+    never joined to each other.
     """
     by_id = {str(i.durable_id): i for i in items}
-    parents: dict[str, frozenset | None] = {}
-    out: dict[str, RootStanding] = {}
-
-    def _is_self(i) -> bool:
-        return is_maez_authored(getattr(i, "authorship", None), getattr(i, "maez_line_authorship", None))
-
+    out: dict[str, AncestryStanding] = {}
     for i in items:
         did = str(i.durable_id)
         kind = getattr(i, "authorship", None)
-        if _is_self(i):
-            key = getattr(i, "ancestry_key", None)
-            p = index.parents_of(key) if (key and index is not None) else None
-            parents[did] = frozenset(p.delivered_ids) if p is not None else None
-        elif kind == AUTHOR_COVENANT:
-            out[did] = RootStanding(ROOT_COVENANT, did, i.local_label)
-        elif kind == AUTHOR_UNKNOWN or (kind == AUTHOR_MIXED and getattr(i, "maez_line_authorship", None) != LINE_SELF):
-            out[did] = RootStanding(ROOT_UNKNOWN, None, None)
+        line = getattr(i, "maez_line_authorship", None)
+        if kind == AUTHOR_COVENANT:
+            out[did] = AncestryStanding(RES_COVENANT)
+            continue
+        if kind == AUTHOR_UNKNOWN or (kind == AUTHOR_MIXED and line != LINE_SELF):
+            out[did] = AncestryStanding(RES_UNKNOWN_AUTHORSHIP)
+            continue
+        if not is_maez_authored(kind, line):
+            out[did] = AncestryStanding(RES_INDEPENDENT_BY_CLASS)
+            continue
+        contract = getattr(i, "derivation_contract", None)
+        sources = tuple(str(x) for x in (getattr(i, "derivation_source_ids", None) or ()))
+        if contract and sources:
+            present = tuple(s for s in sources if s in by_id and s != did)
+            if present:
+                out[did] = AncestryStanding(
+                    RES_PROVEN_DERIVATIVE, derived_from_ids=present,
+                    derived_from_labels=tuple(by_id[s].local_label for s in present),
+                    derivation_contract=contract)
+            else:
+                out[did] = AncestryStanding(RES_DERIVATIVE_SOURCES_ABSENT, derivation_contract=contract)
+            continue
+        key = getattr(i, "ancestry_key", None)
+        parents = index.parents_of(key) if (key and index is not None) else None
+        if parents is None:
+            out[did] = AncestryStanding(RES_EXPOSURE_UNKNOWN)
+            continue
+        in_view = tuple(p for p in parents.delivered_ids if p in by_id and p != did)
+        if in_view:
+            out[did] = AncestryStanding(
+                RES_EXPOSURE_LINKED, in_view_ids=in_view,
+                in_view_labels=tuple(by_id[p].local_label for p in in_view))
         else:
-            out[did] = RootStanding(ROOT_INDEPENDENT_BY_CLASS, did, i.local_label)
-
-    def _head(did: str, seen: frozenset) -> tuple[str, str] | None:
-        """(head_id, resolution) for a self-authored item, or None when unknown."""
-        p = parents.get(did)
-        if p is None:
-            return None
-        ancestors = [a for a in p if a in parents and a != did and a not in seen]
-        if not ancestors:
-            return did, ROOT_SELF_NO_IN_SET_ANCESTOR
-        # follow the first provable ancestor; ties are still one root each
-        a = sorted(ancestors)[0]
-        up = _head(a, seen | {did})
-        if up is None:
-            return a, ROOT_RECEIPT_JOIN
-        return up[0], ROOT_RECEIPT_JOIN
-
-    for did in parents:
-        h = _head(did, frozenset())
-        if h is None:
-            out[did] = RootStanding(ROOT_UNKNOWN, None, None)
-        else:
-            head_id, res = h
-            out[did] = RootStanding(res, head_id, by_id[head_id].local_label if head_id in by_id else None)
+            out[did] = AncestryStanding(RES_EXPOSURE_RECORDED_UNLINKED)
     return out
 
 
 def standing_summary(items) -> dict:
-    """Counts of ROOTS, never of artifacts. Unknown is never a root."""
+    """Separate counts. No single root total is reported while any
+    ancestry is unresolved — that number would be a guess."""
+    res = [getattr(i, "ancestry_resolution", None) for i in items]
     self_items = [i for i in items if is_maez_authored(getattr(i, "authorship", None), getattr(i, "maez_line_authorship", None))]
-    res = [getattr(i, "root_resolution", None) for i in items]
-    heads = {getattr(i, "root_id", None) for i in items
-             if getattr(i, "root_resolution", None) in (ROOT_RECEIPT_JOIN, ROOT_SELF_NO_IN_SET_ANCESTOR)}
-    independent = sum(1 for r in res if r == ROOT_INDEPENDENT_BY_CLASS)
     return {
-        "schema_version": "evidence_standing.v1",
+        "schema_version": "evidence_standing.v2",
         "standing_bearing_items": sum(1 for i in items if getattr(i, "authorship", None) is not None),
+        "proven_independent_roots": sum(1 for r in res if r == RES_INDEPENDENT_BY_CLASS),
         "self_authored_items": len(self_items),
-        "collapsed_into_ancestor": sum(1 for i in items if getattr(i, "root_resolution", None) == ROOT_RECEIPT_JOIN),
-        "root_unknown": sum(1 for r in res if r == ROOT_UNKNOWN),
-        "independent_by_class": independent,
-        "covenant": sum(1 for r in res if r == ROOT_COVENANT),
-        "self_authored_roots": len(heads),
-        "evidential_roots": independent + len(heads),
+        "exposure_linked_items": sum(1 for r in res if r == RES_EXPOSURE_LINKED),
+        "proven_derivative_items": sum(1 for r in res if r == RES_PROVEN_DERIVATIVE),
+        "independence_unknown_items": sum(
+            1 for r in res if r in (RES_EXPOSURE_UNKNOWN, RES_EXPOSURE_RECORDED_UNLINKED,
+                                    RES_DERIVATIVE_SOURCES_ABSENT, RES_UNKNOWN_AUTHORSHIP)),
+        "no_producing_trace_items": sum(1 for r in res if r == RES_EXPOSURE_UNKNOWN),
+        "covenant_items": sum(1 for r in res if r == RES_COVENANT),
     }

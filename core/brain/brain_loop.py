@@ -252,6 +252,23 @@ def _recall_citation_render_v2_enabled() -> bool:
     )
 
 
+def _derivation_contract_of(meta: dict) -> tuple:
+    """(contract, source_ids) when the row's producer named its inputs by
+    artifact id; (None, None) otherwise. Read from metadata only."""
+    from core.cognition.evidence_standing import DERIVATION_CONTRACTS
+    for key in DERIVATION_CONTRACTS:
+        raw = meta.get(key)
+        if raw is None or raw == "":
+            continue
+        if isinstance(raw, (list, tuple)):
+            ids = tuple(str(x).strip() for x in raw if str(x).strip())
+        else:
+            ids = tuple(x.strip() for x in str(raw).split(",") if x.strip())
+        if ids:
+            return key, ids
+    return None, None
+
+
 def recall_partitions_to_items(partition: dict, *, role_source_type: str):
     """Convert recall partitions into structured dispatcher RecallItems.
 
@@ -292,6 +309,7 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
                 if date_value:
                     temporal_provenance["date"] = str(date_value)[:10]
         text = _llm_client.sanitize_prompt_text(str(row.get("content") or ""))
+        _derivation = _derivation_contract_of(meta)
         items.append(
             RecallItem(
                 text=text,
@@ -309,6 +327,8 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
                     str(meta.get("delivered_text_origin")) if meta.get("delivered_text_origin") else None
                 ),
                 content_hash16=_trace_hash_text(str(row.get("content") or "")) or None,
+                derivation_contract=_derivation[0],
+                derivation_source_ids=_derivation[1],
             )
         )
     return tuple(items)

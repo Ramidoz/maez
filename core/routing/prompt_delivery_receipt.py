@@ -116,8 +116,10 @@ class ItemDelivery:
     # and which evidential root it belongs to. Observational.
     authorship: str | None = None
     maez_line_authorship: str | None = None
-    root_id: str | None = None
-    root_resolution: str | None = None
+    ancestry_resolution: str | None = None
+    in_view_ids: tuple = ()          # exposure: delivered into the producing cognition
+    derived_from_ids: tuple = ()     # proven derivation: named by a producer contract
+    derivation_contract: str | None = None
 
 
 @dataclass(frozen=True)
@@ -226,8 +228,10 @@ def build_receipt(
             canonical_id=getattr(item, "canonical_id", None),
             authorship=getattr(item, "authorship", None),
             maez_line_authorship=getattr(item, "maez_line_authorship", None),
-            root_id=getattr(item, "root_id", None),
-            root_resolution=getattr(item, "root_resolution", None),
+            ancestry_resolution=getattr(item, "ancestry_resolution", None),
+            in_view_ids=tuple(getattr(item, "in_view_ids", ()) or ()),
+            derived_from_ids=tuple(getattr(item, "derived_from_ids", ()) or ()),
+            derivation_contract=getattr(item, "derivation_contract", None),
         ))
     for item, reason in undelivered_items:
         item_id, basis = item_identity(item)

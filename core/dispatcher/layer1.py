@@ -79,6 +79,11 @@ class RecallItem:
     row_type: str | None = None
     delivered_text_origin: str | None = None
     content_hash16: str | None = None
+    # A producer contract that names its derivation inputs by artifact id
+    # (e.g. a daily consolidation's `promoted_from`). Only this relation may
+    # collapse an item into a parent evidential root.
+    derivation_contract: str | None = None
+    derivation_source_ids: tuple | None = None
 
 
 @dataclass(frozen=True)
