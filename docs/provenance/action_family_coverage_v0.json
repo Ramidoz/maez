@@ -1,0 +1,194 @@
+{
+  "families": [
+    {
+      "description": "planner TOOL_CALL executed through ActionEngine._execute_action inside an owner turn",
+      "execution_identity_coverage": "root",
+      "family": "engine.tool_call",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/brain/brain_loop.py: per parsed call, before dedup and authority",
+      "terminal_receipt": "logs/execution_receipts.jsonl (execution-receipt-v1); trace tool_calls[].call_id",
+      "wc_possible": [
+        "WC1",
+        "WC3"
+      ]
+    },
+    {
+      "description": "autonomous cycle actions queued and executed by ActionEngine (tier 0/1)",
+      "execution_identity_coverage": "root",
+      "family": "engine.queued_cycle_action",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/actions/action_engine.py: queue_action / _execute_action entry",
+      "terminal_receipt": "logs/execution_receipts.jsonl; logs/actions.log terminal line names the root",
+      "wc_possible": [
+        "WC1",
+        "WC3"
+      ]
+    },
+    {
+      "description": "run_shell / write_any_file through the decision pipeline and an owner-approved card",
+      "execution_identity_coverage": "root",
+      "family": "engine.card_gated_action",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/decision/decision_pipeline.py: handle_action entry (or the planner's call root)",
+      "terminal_receipt": "logs/execution_receipts.jsonl; pending_cards.execution_root_id and audit_log.action_root_id corroborate",
+      "wc_possible": [
+        "WC1",
+        "WC3"
+      ]
+    },
+    {
+      "description": "every Telegram send: owner replies, proactive opinions, dream proposals, briefings, public replies, engine notices \u2014 all through core/egress/telegram_egress",
+      "execution_identity_coverage": "root",
+      "family": "egress.telegram_send",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/egress/telegram_egress.py: TelegramEgressEnvelope construction (no turn required)",
+      "terminal_receipt": "logs/telegram_egress_sent.jsonl (telegram-egress-sent-v1: sent with API message_id, or transport_error); decision row in telegram_egress_diagnostics.jsonl corroborates by request_id",
+      "wc_possible": [
+        "WC1"
+      ]
+    },
+    {
+      "description": "wondering/want probes executed via tool_loop.run_shell outside the engine",
+      "execution_identity_coverage": "root",
+      "family": "wondering.probe",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "daemon/wondering_cycle.py: run_probe_with_identity / record_probe_refusal",
+      "terminal_receipt": "logs/execution_receipts.jsonl (action=wondering_probe); wondering_probes.execution_root_id corroborates",
+      "wc_possible": [
+        "WC1"
+      ]
+    },
+    {
+      "description": "Maez-authored capability nomination routed to an engine public entry (Capability Access v0)",
+      "execution_identity_coverage": "root",
+      "family": "capability.nomination",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "engine call for executed nominations (route_nomination carries the engine root); record_refusal mints for refused ones",
+      "terminal_receipt": "logs/capability_access.jsonl (ExecutionReceipt.execution_root_id) + logs/execution_receipts.jsonl for executed ones",
+      "wc_possible": [
+        "WC1"
+      ]
+    },
+    {
+      "description": "cloud model calls through the subscription proxy (Claude/OpenRouter adapters)",
+      "execution_identity_coverage": "root",
+      "family": "http.subscription_proxy",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/subscription_proxy/server.py: chat_completions entry",
+      "terminal_receipt": "memory/subscription_proxy.db calls.execution_root_id with status/reply in row",
+      "wc_possible": [
+        "WC1"
+      ]
+    },
+    {
+      "description": "/v1/fast-reply forwarding to the staging fast-lane service",
+      "execution_identity_coverage": "unknown",
+      "family": "http.fast_reply_adapter",
+      "missing_reason": "the audit record is composed by a separate service process that this slice does not touch; the adapter mints no root and the record carries request_sha256 only",
+      "reachable": true,
+      "root_minted_at": "",
+      "terminal_receipt": "memory/fast_reply_audit.jsonl written by the fast-lane service process",
+      "wc_possible": []
+    },
+    {
+      "description": "GitHub limb ingest \u2192 body memory admission",
+      "execution_identity_coverage": "root",
+      "family": "ingest.github",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "core/information_limb/github_v1.py: fetch_batch_id at handle_ingest (identity field is named fetch_batch_id, not execution_root_id)",
+      "terminal_receipt": "memory/github_v1.db github_provider_mirror.body_memory_id",
+      "wc_possible": [
+        "WC2"
+      ]
+    },
+    {
+      "description": "Reddit limb fetch \u2192 raw store rows",
+      "execution_identity_coverage": "unknown",
+      "family": "ingest.reddit",
+      "missing_reason": "the fetch attempt mints no identity; only the fetched artifact carries an external id",
+      "reachable": true,
+      "root_minted_at": "",
+      "terminal_receipt": "raw store rows with reddit_post_id (externally minted)",
+      "wc_possible": []
+    },
+    {
+      "description": "backup + restore drill (systemd timer, outside the daemon process)",
+      "execution_identity_coverage": "root",
+      "family": "reflex.backup",
+      "missing_reason": "",
+      "reachable": true,
+      "root_minted_at": "scripts/maez_backup.sh: snapshot path (identity is the path, minted outside Python)",
+      "terminal_receipt": "logs/backup.log + logs/backup_drill_*.json with sha256 checks",
+      "wc_possible": [
+        "WC3"
+      ]
+    },
+    {
+      "description": "maez-watchdog.service: liveness check and service-card notification; restarts are systemd Restart=on-failure, not a Maez action",
+      "execution_identity_coverage": "unknown",
+      "family": "reflex.watchdog",
+      "missing_reason": "the watchdog only reads is-active and notifies; the restart itself is performed by systemd outside any Maez process",
+      "reachable": true,
+      "root_minted_at": "",
+      "terminal_receipt": "journal only",
+      "wc_possible": []
+    },
+    {
+      "description": "self-modification dialog execution (S7 ceremony)",
+      "execution_identity_coverage": "unknown",
+      "family": "self_mod.dialog_execution",
+      "missing_reason": "continuation parked (MAEZ_SELF_MOD_DIALOG_CONTINUE_ENABLED false); no execution path is live",
+      "reachable": false,
+      "root_minted_at": "",
+      "terminal_receipt": "self_mod_dialogs.execution_output (never populated)",
+      "wc_possible": []
+    },
+    {
+      "description": "nightly evolution deploy/rollback",
+      "execution_identity_coverage": "unknown",
+      "family": "evolution.nightly",
+      "missing_reason": "parked fail-closed upstream of validate_behavior/deploy_improvement",
+      "reachable": false,
+      "root_minted_at": "",
+      "terminal_receipt": "evolution_track (pre/post hashes on historical rows)",
+      "wc_possible": [
+        "WC3"
+      ]
+    },
+    {
+      "description": "cockpit approve / workshop apply",
+      "execution_identity_coverage": "unknown",
+      "family": "cockpit.mutation",
+      "missing_reason": "parked (409) pending the C2\u2013C5 ruling",
+      "reachable": false,
+      "root_minted_at": "",
+      "terminal_receipt": "",
+      "wc_possible": []
+    },
+    {
+      "description": "read-only subprocess probes (git rev-parse, systemctl is-active, timedatectl, camera presence child)",
+      "execution_identity_coverage": "unknown",
+      "family": "sensing.subprocess_probe",
+      "missing_reason": "sensing only: these change nothing outside cognition and are not ACTED",
+      "reachable": true,
+      "root_minted_at": "",
+      "terminal_receipt": "",
+      "wc_possible": []
+    }
+  ],
+  "invariants": [
+    "execution_root_id presence proves the identity of an attempt only",
+    "a turn_root_id is never required to mint an execution root",
+    "executed populations are drawn from terminal evidence + witness class, never root presence"
+  ],
+  "schema_version": "action-family-coverage-v0",
+  "witness_contract": "docs/provenance/WITNESSED_CONSEQUENCE_V1.md"
+}

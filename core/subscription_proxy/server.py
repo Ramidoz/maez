@@ -194,6 +194,8 @@ def _db() -> Iterator[sqlite3.Connection]:
         ("egress_shadow_mode", "INTEGER NOT NULL DEFAULT 0"),
         ("egress_origin_classes", "TEXT"),
         ("egress_provenance_mode", "TEXT"),
+        # Identity Spine V0 closure: the proxied call is an attempted action.
+        ("execution_root_id", "TEXT"),
     ):
         try:
             con.execute(f"ALTER TABLE calls ADD COLUMN {col} {ddl}")
@@ -243,6 +245,7 @@ def _record(
     egress_provenance_mode: str | None = None,
     prompt_preview_override: str | None = None,
     reply_preview_override: str | None = None,
+    execution_root_id: str = "",
 ) -> None:
     """Persist one proxy-call row.
 
@@ -284,9 +287,10 @@ def _record(
                 "trust_tier, training_eligible, provenance_version, "
                 "egress_decision, egress_reason_codes, "
                 "egress_content_digest, egress_shadow_mode, "
-                "egress_origin_classes, egress_provenance_mode) "
+                "egress_origin_classes, egress_provenance_mode, "
+                "execution_root_id) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+                "?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     time.time(), adapter, caller, model, model_used,
                     prompt_fingerprint, len(prompt), len(reply),
@@ -303,6 +307,7 @@ def _record(
                     1 if egress_shadow_mode else 0,
                     egress_origin_classes,
                     egress_provenance_mode,
+                    str(execution_root_id or ""),
                 ),
             )
             con.commit()
@@ -671,6 +676,10 @@ def _redact_enforced() -> bool:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    # Identity Spine V0 closure: one root per proxied call, minted at entry.
+    from core.actions.execution_identity import new_root_id as _new_root_id
+
+    _exec_root = _new_root_id()
     try:
         body = await request.json()
     except Exception:
@@ -774,6 +783,7 @@ async def chat_completions(request: Request):
             _enforced_reason = "origin_downgrade"
     if _enforced_reason is not None:
         _record(
+            execution_root_id=_exec_root,
             adapter=adapter.name, caller=caller, model=model_in,
             model_used=None, prompt=prompt, reply="",
             input_toks=None, output_toks=None,
@@ -822,6 +832,7 @@ async def chat_completions(request: Request):
             )
             if reconstructed is None:
                 _record(
+                    execution_root_id=_exec_root,
                     adapter=adapter.name, caller=caller, model=model_in,
                     model_used=None, prompt=prompt, reply="",
                     input_toks=None, output_toks=None,
@@ -854,6 +865,7 @@ async def chat_completions(request: Request):
                 "%s call failed (caller=%s): %s", adapter.name, caller, e,
             )
             _record(
+                execution_root_id=_exec_root,
                 adapter=adapter.name, caller=caller, model=model_in,
                 model_used=None, prompt=prompt, reply="",
                 input_toks=None, output_toks=None,
@@ -874,6 +886,7 @@ async def chat_completions(request: Request):
         duration_s = time.time() - t0
         reply_preview = _safe_reply_preview(result.reply)
         _record(
+            execution_root_id=_exec_root,
             adapter=adapter.name, caller=caller, model=model_in,
             model_used=result.model_used, prompt=prompt, reply=result.reply,
             input_toks=result.input_toks, output_toks=result.output_toks,

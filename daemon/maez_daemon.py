@@ -7684,9 +7684,18 @@ class MaezDaemon:
             return
         if nomination is None:
             return
-        receipt = _cr.route_nomination(
-            nomination=nomination, engine=self.actions,
-            manifest_capabilities=names)
+        try:
+            receipt = _cr.route_nomination(
+                nomination=nomination, engine=self.actions,
+                manifest_capabilities=names)
+        except _cr.RoutingRefused as refused:
+            # Identity Spine V0 closure: a nomination refused at routing is
+            # still an attempt Maez made; it keeps a root and no consequence.
+            _cr.record_refusal(producer_pass_id=pass_id, reason=str(refused),
+                               capability=str(getattr(nomination, "capability", "") or ""))
+            logger.info("Cycle %d: capability routing refused: %s",
+                        self.cycle_count, refused)
+            return
         _cr.record_receipt(receipt)
         self._capability_result_context = _cr.render_result_for_cognition(receipt)
         logger.info(

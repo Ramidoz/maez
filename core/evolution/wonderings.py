@@ -300,6 +300,17 @@ class Wonderings:
             # web surface can all hit the same DB at boot). Wrap the
             # ALTERs in try/except OperationalError so the second
             # process's "duplicate column" raise is benign.
+            # Identity Spine V0 closure: a probe is an attempted action and
+            # carries its own execution root, turn or no turn.
+            probe_cols = {
+                row[1] for row in c.execute("PRAGMA table_info(wondering_probes)").fetchall()
+            }
+            if "execution_root_id" not in probe_cols:
+                try:
+                    c.execute("ALTER TABLE wondering_probes ADD COLUMN execution_root_id TEXT")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
             existing_cols = {
                 row[1]
                 for row in c.execute(
@@ -715,6 +726,7 @@ class Wonderings:
         evidence_tied: bool,
         deferred: bool = False,
         pending_card_id: Optional[int] = None,
+        execution_root_id: Optional[str] = None,
     ) -> int:
         """Persist a probe + its learning. Updates wondering state per
         the deferred/tied flags. Does NOT call validate_learning itself —
@@ -726,8 +738,9 @@ class Wonderings:
                 INSERT INTO wondering_probes
                   (wondering_id, created_at, cmd, stdout, stderr,
                    stdout_excerpt, returncode, learning,
-                   evidence_tied, deferred, pending_card_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   evidence_tied, deferred, pending_card_id,
+                   execution_root_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wondering_id, time.time(), cmd,
@@ -737,6 +750,7 @@ class Wonderings:
                     1 if evidence_tied else 0,
                     1 if deferred else 0,
                     pending_card_id,
+                    execution_root_id,
                 ),
             )
             probe_id = cur.lastrowid

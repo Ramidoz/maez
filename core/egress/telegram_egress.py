@@ -8,6 +8,8 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field, replace
+
+from core.actions.execution_identity import new_root_id as _new_root_id
 from pathlib import Path
 from typing import Any, Iterator, Literal, Mapping
 
@@ -57,6 +59,11 @@ class TelegramEgressEnvelope:
     request_id: str
     metadata: Mapping[str, object] = field(default_factory=dict)
     allow_legacy_shadow_send: bool = False
+    # Identity Spine V0 closure: the identity of THIS send attempt, minted
+    # when the envelope is built — the earliest boundary that owns it — and
+    # independent of any owner turn. `request_id` stays transport identity
+    # and corroborates; it is not a second lived root.
+    execution_root_id: str = field(default_factory=_new_root_id)
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,7 @@ class TelegramEgressResult:
     reason_codes: tuple[str, ...] = ()
     maez_visible_diagnostic: None = None
     raw_response: Mapping[str, object] = field(default_factory=dict)
+    execution_root_id: str = ""
 
 
 def legacy_text_envelope(
@@ -344,6 +352,7 @@ async def send_telegram_async(
             sent=False,
             decision=decision,
             reason_codes=decision.reason_codes,
+            execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
         )
 
     decision = _decide_envelope(envelope)
@@ -353,6 +362,7 @@ async def send_telegram_async(
             sent=False,
             decision=decision,
             reason_codes=decision.reason_codes,
+            execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
         )
 
     if envelope.message_kind in {"transport_control", "typing", "reaction", "callback_answer"}:
@@ -360,6 +370,7 @@ async def send_telegram_async(
             sent=True,
             decision=decision,
             reason_codes=decision.reason_codes,
+            execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
         )
 
     text = decision.sanitized_text()
@@ -367,9 +378,13 @@ async def send_telegram_async(
         text = _content_text(envelope)
 
     try:
-        msg = await bot.send_message(chat_id=int(envelope.chat_id), text=text)
-    except TypeError:
-        msg = await bot.send_message(chat_id=envelope.chat_id, text=text)
+        try:
+            msg = await bot.send_message(chat_id=int(envelope.chat_id), text=text)
+        except TypeError:
+            msg = await bot.send_message(chat_id=envelope.chat_id, text=text)
+    except Exception as exc:
+        await _write_sent_receipt(envelope, None, failure=f"{type(exc).__name__}: {exc}")
+        raise
     message_id = getattr(msg, "message_id", None)
     await _write_sent_receipt(envelope, message_id)
     return TelegramEgressResult(
@@ -378,6 +393,7 @@ async def send_telegram_async(
         message_id=str(message_id) if message_id is not None else None,
         reason_codes=decision.reason_codes,
         raw_response={"message_id": message_id} if message_id is not None else {},
+        execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
     )
 
 
@@ -400,6 +416,7 @@ async def call_telegram_method_async(
             sent=False,
             decision=decision,
             reason_codes=decision.reason_codes,
+            execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
         )
 
     kwargs_dict = dict(kwargs or {})
@@ -411,11 +428,16 @@ async def call_telegram_method_async(
             sent=False,
             decision=decision,
             reason_codes=decision.reason_codes,
+            execution_root_id=str(getattr(envelope, "execution_root_id", "") or ""),
         )
     if decision.decision == "redact":
         kwargs_dict = _kwargs_with_sanitized_payload(envelope, decision, kwargs_dict)
     method = getattr(target, method_name)
-    result = await method(**kwargs_dict)
+    try:
+        result = await method(**kwargs_dict)
+    except Exception as exc:
+        await _write_sent_receipt(envelope, None, failure=f"{type(exc).__name__}: {exc}")
+        raise
     await _write_sent_receipt(envelope, getattr(result, "message_id", None))
     return result
 
@@ -565,6 +587,8 @@ async def _write_diagnostic(
 async def _write_sent_receipt(
     envelope: TelegramEgressEnvelope,
     message_id: object,
+    *,
+    failure: str | None = None,
 ) -> None:
     """Identity Spine V0: what the transport actually returned.
 
@@ -574,7 +598,7 @@ async def _write_sent_receipt(
     by identity rather than by clock. Never raises: the message is already
     delivered and a receipt failure must not be mistaken for a send failure.
     """
-    if message_id is None:
+    if message_id is None and failure is None:
         return
     try:
         from core.actions.execution_identity import current_turn_root, provenance_class
@@ -585,7 +609,18 @@ async def _write_sent_receipt(
             "schema_version": "telegram-egress-sent-v1",
             "timestamp": time.time(),
             "request_id": envelope.request_id,
-            "message_id": str(message_id),
+            "execution_root_id": str(getattr(envelope, "execution_root_id", "") or ""),
+            # Terminal evidence of the send OPERATION. The API's own return
+            # is the channel's result (WC1 for the send). A transport error
+            # is an attempt with no consequence; it never carries a
+            # message_id and never reads as completed.
+            "execution_started": True,
+            "execution_completed": failure is None,
+            "result_status": "sent" if failure is None else "transport_error",
+            "failure_reason": (failure or "")[:400],
+            **({"message_id": str(message_id),
+                "transport_return": {"message_id": str(message_id)}}
+               if failure is None else {}),
             "turn_root_id": current_turn_root(),
             "provenance_class": provenance_class(),
             "chat_id_digest": f"hmac-sha256:{chat_digest}",
@@ -645,6 +680,7 @@ def _diagnostic_row(
         # the writing process is living. Both mechanical, neither inferred.
         "turn_root_id": current_turn_root(),
         "provenance_class": provenance_class(),
+        "execution_root_id": str(getattr(envelope, "execution_root_id", "") or ""),
         "bot_route": envelope.bot_route,
         "audience_class": envelope.audience_class,
         "chat_id_digest": f"hmac-sha256:{chat_digest}",

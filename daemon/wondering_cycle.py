@@ -40,6 +40,56 @@ except Exception:
 _cog_logger = logging.getLogger("maez.cognition")
 
 
+def run_probe_with_identity(cmd: str, *, timeout: int) -> tuple[str, str, int, str]:
+    """Identity Spine V0 closure: a wondering probe is an attempted action.
+
+    It runs through `tool_loop.run_shell`, not the ActionEngine, so until
+    now it had no execution root and no receipt. The root is minted here —
+    the boundary that owns the attempt — with no turn required, and the
+    subprocess's own return (rc/stdout/stderr) is the WC1 receipt.
+    """
+    from core.actions.execution_identity import (
+        build_execution_receipt, new_root_id, record_execution_receipt,
+    )
+    import time as _t
+
+    root = new_root_id()
+    started = _t.time()
+    stdout, stderr, rc = tool_loop.run_shell(cmd, timeout=timeout)
+    try:
+        record_execution_receipt(build_execution_receipt(
+            execution_root_id=root, action="wondering_probe", params={"cmd": cmd},
+            tier=1, authority_decision="permitted", execution_started=True,
+            execution_completed=True, result_status="success" if rc == 0 else "runtime_error",
+            failure_phase="" if rc == 0 else "runtime",
+            failure_reason="" if rc == 0 else f"exit={rc}",
+            returncode=rc, stdout=stdout, stderr=stderr,
+            started_at=started, ended_at=_t.time(),
+        ))
+    except Exception:
+        logger.debug("wondering probe receipt not written", exc_info=True)
+    return stdout, stderr, rc, root
+
+
+def record_probe_refusal(cmd: str, *, reason: str) -> str:
+    """A safety-refused probe: attempt identity, no consequence."""
+    from core.actions.execution_identity import (
+        build_execution_receipt, new_root_id, record_execution_receipt,
+    )
+
+    root = new_root_id()
+    try:
+        record_execution_receipt(build_execution_receipt(
+            execution_root_id=root, action="wondering_probe", params={"cmd": cmd},
+            tier=1, authority_decision="refused", execution_started=False,
+            execution_completed=False, result_status="authority_refused",
+            failure_phase="authority", failure_reason=reason,
+        ))
+    except Exception:
+        logger.debug("wondering probe refusal receipt not written", exc_info=True)
+    return root
+
+
 def _emit_outcome(
     *,
     wondering: Optional[dict],
@@ -299,10 +349,14 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     # 2) Safety gate — covenant + destructive dirs
     refused = tool_loop.safety_check(cmd)
     if refused:
+        # A refused probe is still an attempt Maez made; it keeps its root
+        # and gains no consequence (no returncode is invented for it).
+        _refused_root = record_probe_refusal(cmd, reason=str(refused))
         store.record_probe(
             wid, cmd=cmd, stdout="", stderr=f"refused: {refused}",
             rc=0, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
             evidence_tied=False, deferred=True,
+            execution_root_id=_refused_root,
         )
         logger.info("wondering #%d probe refused by safety: %s",
                     wid, refused)
@@ -321,6 +375,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
             rc=0, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
             evidence_tied=False, deferred=True,
             pending_card_id=card_id if isinstance(card_id, int) else None,
+            execution_root_id=_probe_root,
         )
         if store.should_block(wid):
             store.mark_blocked(
@@ -343,7 +398,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
                        cmd=cmd)
         return None
     exec_timeout = max(3, min(int(remaining - 2), tool_loop.TOOL_TIMEOUT_SEC))
-    stdout, stderr, rc = tool_loop.run_shell(cmd, timeout=exec_timeout)
+    stdout, stderr, rc, _probe_root = run_probe_with_identity(cmd, timeout=exec_timeout)
     logger.info("wondering #%d probe ran: `%s` (rc=%d, %d bytes stdout)",
                 wid, cmd[:100], rc, len(stdout))
 

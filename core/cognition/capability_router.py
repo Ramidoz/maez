@@ -45,6 +45,9 @@ class RoutingRefused(ValueError):
     """The nomination did not reach execution, and the receipt says why."""
 
 
+from core.actions.execution_identity import new_root_id as _new_root_id
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
 
@@ -65,6 +68,10 @@ class ExecutionReceipt:
     trust_tier: str
     ancestry: dict = field(default_factory=dict)
     failure_reason: str = ""
+    # Identity Spine V0 closure. Executed nominations carry the root the
+    # engine minted (the engine call is the boundary that owns the attempt);
+    # refused ones mint their own, because the naming still happened.
+    execution_root_id: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -130,6 +137,7 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
             "query_sha256": _sha(primary),
         },
         failure_reason=str(getattr(result, "failure_reason", "") or ""),
+        execution_root_id=str(getattr(result, "execution_root_id", "") or ""),
     )
 
 
@@ -227,6 +235,7 @@ def record_refusal(*, producer_pass_id: str, reason: str, capability: str = "",
             trust_tier=TRUST_UNTRUSTED,
             ancestry={"result_of_pass_id": str(producer_pass_id or "")},
             failure_reason=str(reason or ""),
+            execution_root_id=_new_root_id(),
         ),
         sink_path=sink_path,
     )

@@ -124,13 +124,49 @@ def witness_class(*, acted: dict, sensed: dict) -> Optional[str]:
     # WC1: the execution channel returned the result being recorded — an
     # exit code, or the returned output itself for channels without one.
     if sensed is acted and (
-        acted.get("returncode") is not None or acted.get("output_sha256")
+        acted.get("returncode") is not None
+        or acted.get("output_sha256")
+        or acted.get("transport_return")
     ):
         return "WC1"
     # WC2: a distinct SENSED record independently carries the same root.
     if sensed is not acted and root_of(sensed) == root:
         return "WC2"
     return None
+
+
+def attempt_witnessed(record: dict) -> bool:
+    """True when the record carries an execution root — and NOTHING more.
+
+    Root presence proves the identity of an attempt. It does not prove
+    authority, start, completion, success or any external consequence.
+    Every reader that wants those must read the terminal fields and the
+    witness class; this predicate exists so that the weaker claim has a
+    name and cannot be confused with the stronger ones.
+    """
+    return bool(root_of(record))
+
+
+def executed_transitions(records: list[dict]) -> list[dict]:
+    """The population an E1-class consumer may draw executed transitions from.
+
+    A record qualifies only when its terminal evidence says the execution
+    completed, a frozen witness class holds on it, AND it is ordinary life.
+    An authority-refused root, a started-but-unfinished root, or a
+    test-process row never enters — however present its root is.
+    """
+    out = []
+    for r in records or []:
+        if not isinstance(r, dict):
+            continue
+        if not r.get("execution_completed"):
+            continue
+        if witness_class(acted=r, sensed=r) is None:
+            continue
+        if not is_ordinary_life(r):
+            continue
+        out.append(r)
+    return out
 
 
 def is_ordinary_life(record: dict) -> bool:
