@@ -1,0 +1,50 @@
+{
+  "schema_version": "trace-quarantine-manifest-v1",
+  "created": "2026-09-11",
+  "authorized_by": "owner ruling 2026-09-11: trace-writer test-sink isolation only",
+  "file_sha256_at_manifest_time": "f40ea7c66a1a255911063481016446895e697e0bc54eb9c03c0289789f8e745a",
+  "file_rows_at_manifest_time": 11,
+  "rule": "Rows listed here are excluded mechanically by core.turn_traces.quarantine readers. They are never rewritten, deleted, or promoted to a known actor. Absence from this manifest is not evidence of ordinary-life provenance.",
+  "rows": [
+    {
+      "trace_id": "46336f64f370d995205ef6e1",
+      "created_at": "2026-09-11T03:59:15+00:00",
+      "file": "logs/traces/2026-09-11.jsonl",
+      "line_sha256": "a485b7f32e568c74c1c444126cc7aef1d81ff3aec56597334081ca8968b42543",
+      "turn_root_id": "",
+      "standing": "fixture-shaped / test-source-connected; invocation actor UNKNOWN",
+      "actor": "UNKNOWN",
+      "connected_source": "tests/test_ledger_a3_s4_closures.py emits four s4_intercept fixture traces per run through the default writer (reproduced under a redirected MAEZ_HOME, 2026-09-10 CDT); which process ran it at 2026-09-10 22:59:15 CDT is not recorded anywhere"
+    },
+    {
+      "trace_id": "20140d7ec7abfba8725fd24d",
+      "created_at": "2026-09-11T03:59:16+00:00",
+      "file": "logs/traces/2026-09-11.jsonl",
+      "line_sha256": "9dc6593df9538c5ad917356fefe7a3d82fdcdde56a7e265b9f6592b8daca9795",
+      "turn_root_id": "",
+      "standing": "fixture-shaped / test-source-connected; invocation actor UNKNOWN",
+      "actor": "UNKNOWN",
+      "connected_source": "tests/test_ledger_a3_s4_closures.py emits four s4_intercept fixture traces per run through the default writer (reproduced under a redirected MAEZ_HOME, 2026-09-10 CDT); which process ran it at 2026-09-10 22:59:15 CDT is not recorded anywhere"
+    },
+    {
+      "trace_id": "2886ef66f2b64a3895a812bd",
+      "created_at": "2026-09-11T03:59:16+00:00",
+      "file": "logs/traces/2026-09-11.jsonl",
+      "line_sha256": "932118f0b431f1941ef4ac77c5b78bf291c24793cc4bcfd91cd6a91dea0312b8",
+      "turn_root_id": "",
+      "standing": "fixture-shaped / test-source-connected; invocation actor UNKNOWN",
+      "actor": "UNKNOWN",
+      "connected_source": "tests/test_ledger_a3_s4_closures.py emits four s4_intercept fixture traces per run through the default writer (reproduced under a redirected MAEZ_HOME, 2026-09-10 CDT); which process ran it at 2026-09-10 22:59:15 CDT is not recorded anywhere"
+    },
+    {
+      "trace_id": "4b948ac014a5a7f1235df02e",
+      "created_at": "2026-09-11T03:59:16+00:00",
+      "file": "logs/traces/2026-09-11.jsonl",
+      "line_sha256": "247021b9c2ce67a06a9ce22573c3c603a50f6d0068b83208587375dc9174d955",
+      "turn_root_id": "",
+      "standing": "fixture-shaped / test-source-connected; invocation actor UNKNOWN",
+      "actor": "UNKNOWN",
+      "connected_source": "tests/test_ledger_a3_s4_closures.py emits four s4_intercept fixture traces per run through the default writer (reproduced under a redirected MAEZ_HOME, 2026-09-10 CDT); which process ran it at 2026-09-10 22:59:15 CDT is not recorded anywhere"
+    }
+  ]
+}

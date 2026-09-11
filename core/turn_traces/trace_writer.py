@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,18 +75,41 @@ class TraceWriter:
 
 _default_writer_singleton: "TraceWriter | None" = None
 
+# Explicit, authorized sink override. A research runner or smoke harness
+# that is MEANT to keep traces names the directory here; nothing else
+# bypasses provenance isolation.
+TRACES_DIR_ENV = "MAEZ_TURN_TRACES_DIR"
+
+
+def default_trace_dir() -> Path:
+    """Where this process may write turn traces.
+
+    2026-09-11: the writer used to anchor at ``<home>/logs/traces`` for
+    every process. tests/test_ledger_a3_s4_closures.py wrote four synthetic
+    s4_intercept fixture traces into the live store that way. The path now
+    goes through ``isolated_sink``: ordinary life keeps the canonical
+    directory byte-for-byte; test/research/smoke/canary/maintenance and an
+    unrecognised (``unknown``) class land in a per-process temp sink.
+    """
+    override = os.environ.get(TRACES_DIR_ENV)
+    if override:
+        return Path(override)
+    try:
+        from core.paths import home as _home
+
+        canonical = Path(_home()) / "logs" / "traces"
+    except Exception:
+        canonical = Path(__file__).resolve().parents[2] / "logs" / "traces"
+    from core.actions.execution_identity import isolated_sink
+
+    return isolated_sink(canonical)
+
 
 def default_writer() -> TraceWriter:
-    """Process-wide default writer, anchored at ``logs/traces/``
-    relative to MAEZ_HOME. Constructed lazily so tests can monkey-patch
-    or install their own writer without touching production paths."""
+    """Process-wide default writer, anchored at ``default_trace_dir()``.
+    Constructed lazily so tests can monkey-patch or install their own
+    writer without touching production paths."""
     global _default_writer_singleton
     if _default_writer_singleton is None:
-        try:
-            from core.paths import home as _home
-
-            base = Path(_home()) / "logs" / "traces"
-        except Exception:
-            base = Path(__file__).resolve().parents[2] / "logs" / "traces"
-        _default_writer_singleton = TraceWriter(base)
+        _default_writer_singleton = TraceWriter(default_trace_dir())
     return _default_writer_singleton

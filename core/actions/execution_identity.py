@@ -157,19 +157,30 @@ _EXCERPT_REASON = 400
 def isolated_sink(default: Path) -> Path:
     """The sink a process may write to, given which life it is living.
 
-    A test process with no explicit override does NOT get the ordinary-
+    A process that is not living ordinary life does NOT get the ordinary-
     life sink. The 2026-09-10 regression run proved the class: 95 receipt
     rows and 3 sent receipts, all stamped `test`, landed in the live files
     because the tests that built a real engine never redirected the path.
-    Stamping made them excludable; this makes them not arrive. The stamp
-    stays, because a reader must still be able to tell.
-    """
-    if provenance_class() == PROVENANCE_TEST:
-        import tempfile
+    On 2026-09-11 four synthetic s4_intercept fixture traces reached the
+    canonical trace store the same way. Stamping made them excludable;
+    this makes them not arrive. The stamp stays, because a reader must
+    still be able to tell.
 
-        base = Path(tempfile.gettempdir()) / "maez-test-sinks" / str(os.getpid())
-        return base / default.name
-    return default
+    Classes: `test` keeps its historical layout
+    (`<tmp>/maez-test-sinks/<pid>/`); research, smoke, canary and
+    maintenance get `<tmp>/maez-<class>-sinks/<pid>/`; an unrecognised
+    marker is `unknown` and fails closed into `<tmp>/maez-unknown-sinks/`
+    rather than being guessed as ordinary life. Only an explicit sink
+    override (handled by each sink's own path function) bypasses this.
+    """
+    cls = provenance_class()
+    if cls == PROVENANCE_ORDINARY:
+        return default
+    import tempfile
+
+    folder = "maez-test-sinks" if cls == PROVENANCE_TEST else f"maez-{cls}-sinks"
+    base = Path(tempfile.gettempdir()) / folder / str(os.getpid())
+    return base / default.name
 
 
 def receipts_path() -> Path:
