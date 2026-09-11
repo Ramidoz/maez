@@ -11126,6 +11126,12 @@ class MaezDaemon:
             # existing field carried it: the trace records created_at, and
             # candidacy time is stamped later by the nomination pass. Reading
             # either as source origin is exactly the substitution F10 forbids.
+            # 2026-09-10: `_dt` was never bound here — the only `import datetime
+            # as _dt` in this function sits ~400 lines further down, which makes
+            # the name function-local and unbound at this point. Every ordinary
+            # owner-turn trace since 153ce210 (2026-09-05) died on this line,
+            # and with it the Formation pass that follows in the same block.
+            import datetime as _dt
             _source_finalized_at = _dt.datetime.now(_dt.UTC).isoformat()
             try:
                 logger.info(
