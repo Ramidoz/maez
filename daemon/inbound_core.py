@@ -1011,6 +1011,7 @@ async def run_inbound_turn(
                     )
                     held_now_history = [
                         {
+                            "id": _row.get("id"),  # R2: canonical exchange identity
                             "content": clean_exchange(_row.get("content") or ""),
                             "metadata": dict(_row.get("metadata") or {}),
                         }

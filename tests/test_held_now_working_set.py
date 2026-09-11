@@ -191,9 +191,16 @@ class AllocatorDomainTests(unittest.TestCase):
     def test_truncated_anchor_id_matches_final_bytes(self):
         from core.routing.focused_cognition import _content_hash
 
+        from core.routing.focused_cognition import anchor_frame_header
+
         history = _hx(3, filler="y" * 700)  # below the 900 seed cap
+        # R2 (2026-09-10): each rendered anchor carries a one-line historical
+        # frame; it is REAL rendered bytes and the allocator charges it (v1
+        # renders the newest anchor twice). The margin above the floor is
+        # therefore derived from that overhead, not a bare constant.
+        frame_overhead = 2 * (len(anchor_frame_header(None)) + 1)
         ws = _ws(self.ORDINARY_Q, history, _ON,
-                 max_working_set_chars=ANCHOR_FLOOR_CHARS + 300)
+                 max_working_set_chars=ANCHOR_FLOOR_CHARS + 300 + frame_overhead)
         anchors = [i for i in ws.items if i.source_type == "dialogue_anchor"]
         self.assertTrue(anchors)
         from core.infra.bounded_text import is_truncated_view

@@ -65,10 +65,14 @@ DISPOSITION_DECLINED = "declined_incomplete_delivery"
 UNDELIVERED_NO_SLOT = "renderer_has_no_slot_for_source_type"
 UNDELIVERED_ANCHOR_CAP = "beyond_renderer_anchor_slot_count"
 UNDELIVERED_EMPTY = "empty_representation"
+# R2 (2026-09-10): a recalled row that IS an anchored exchange. The anchor
+# carries the speech with its authorship framing; the recall copy is not
+# rendered, and this row says so. Non-blocking: nothing was lost.
+UNDELIVERED_DUPLICATE_ANCHOR = "duplicate_of_dialogue_anchor"
 
 # Reasons that do not break the delivery promise. An item with no text
 # has no model-visible bytes to lose, so its absence withholds nothing.
-NON_BLOCKING_REASONS = frozenset({UNDELIVERED_EMPTY})
+NON_BLOCKING_REASONS = frozenset({UNDELIVERED_EMPTY, UNDELIVERED_DUPLICATE_ANCHOR})
 
 
 def sha256_hex(text: str | None) -> str:
@@ -106,6 +110,8 @@ class ItemDelivery:
     # The exact temporal metadata this item carried into the prompt, so the
     # claim is checkable from the record instead of recomputed later.
     memory_time: dict | None = None
+    # R2: the stored artifact this row represents, when the producer knew it.
+    canonical_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +155,34 @@ def same_selected_set(a: PromptDeliveryReceipt, b: PromptDeliveryReceipt) -> boo
     return {i.item_id for i in a.items} == {i.item_id for i in b.items}
 
 
+@dataclass(frozen=True)
+class _SuppressedItem:
+    """A recall item the working set dropped as a duplicate of an anchor."""
+    durable_id: str
+    canonical_id: str
+    source_type: str
+    text: str = ""
+    text_sha256: str = ""
+    local_label: str | None = None
+    memory_time: dict | None = None
+
+
+def suppressed_as_undelivered(working_set) -> list:
+    """R2: the working set's suppressed duplicates as (item, reason) rows."""
+    out = []
+    for s in getattr(working_set, "suppressed_duplicates", ()) or ():
+        out.append((
+            _SuppressedItem(
+                durable_id=str(s.get("canonical_id") or ""),
+                canonical_id=str(s.get("canonical_id") or ""),
+                source_type=str(s.get("source_type") or ""),
+                text_sha256=str(s.get("text_sha256") or ""),
+            ),
+            str(s.get("reason") or UNDELIVERED_DUPLICATE_ANCHOR),
+        ))
+    return out
+
+
 def build_receipt(
     *,
     renderer: str,
@@ -180,9 +214,11 @@ def build_receipt(
             delivered=True,
             content_sha256=sha256_hex((getattr(item, "text", "") or "").strip()),
             undelivered_reason=None,
+            canonical_id=getattr(item, "canonical_id", None),
         ))
     for item, reason in undelivered_items:
         item_id, basis = item_identity(item)
+        _sha = getattr(item, "text_sha256", None) or sha256_hex((getattr(item, "text", "") or "").strip())
         rows.append(ItemDelivery(
             item_id=item_id,
             id_basis=basis,
@@ -191,8 +227,9 @@ def build_receipt(
             source_type=getattr(item, "source_type", "") or "",
             selected=True,
             delivered=False,
-            content_sha256=sha256_hex((getattr(item, "text", "") or "").strip()),
+            content_sha256=_sha,
             undelivered_reason=reason,
+            canonical_id=getattr(item, "canonical_id", None),
         ))
     blocking = [r for r in rows if not r.delivered
                 and r.undelivered_reason not in NON_BLOCKING_REASONS]

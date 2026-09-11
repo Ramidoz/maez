@@ -1193,6 +1193,7 @@ class MaezMessageHandler:
                         )
                         held_now_history = [
                             {
+                                "id": _row.get("id"),  # R2: canonical exchange identity
                                 "content": _clean_exchange(
                                     _row.get("content") or ""
                                 ),

@@ -140,6 +140,19 @@ def _self_claim_hygiene_enabled() -> bool:
 
 
 _CITE_RE = re.compile(r"\[E(\d+)\]")
+
+
+def cited_labels(reply: str) -> list[str]:
+    """Every evidence label the reply references, exact or glossed.
+
+    2026-09-10: `[E10 shows ...]` was invisible to `_CITE_RE`, so the turn
+    was accounted `no_citations` while the owner saw the marker. One parser
+    (`attribution_render.parse_evidence_references`) now feeds citation
+    accounting, the label audit and the owner-visible strip alike.
+    """
+    from core.routing.attribution_render import parse_evidence_references
+
+    return sorted({r.label for r in parse_evidence_references(reply or "", ())})
 _RECALLED_RE = re.compile(r"<RECALLED\b([^>]*)>(.*?)</RECALLED>", re.DOTALL)
 _DATE_MATCH_ATTR = re.compile(r'date_match="([a-z_]+)"')
 _DATE_MATCH_LABEL_ATTR = re.compile(r'date_match_label="([^"]+)"')
@@ -320,6 +333,8 @@ class EvidenceItem:
     memory_time: dict | None = None
     origin_trust: str | None = None
     origin_provenance: str | None = None
+    # R2: the stored artifact this item represents, when known.
+    canonical_id: str | None = None
 
 
 def _authority_label(source_type: str) -> str:
@@ -439,6 +454,8 @@ def _render_evidence_lines_contained(
 
     def _txt(item: EvidenceItem) -> str:
         nonlocal web_segments
+        if item.source_type == "dialogue_anchor":
+            return f"{anchor_frame_header(item.memory_time)}\n{item.text}"
         if contain_enabled and item.source_type == "web_context":
             web_segments += 1
             web_digests.append(item.durable_id)
@@ -490,6 +507,11 @@ class EvidenceItemSeed:
     durable_id: str
     origin_trust: str | None = None
     origin_provenance: str | None = None
+    # R2 (2026-09-10): the stored exchange this anchor was cut from, and
+    # when it happened. Identity for de-duplication against recall; time so
+    # the renderer can say how old the quoted speech is.
+    canonical_id: str | None = None
+    memory_time: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -502,6 +524,9 @@ class WorkingSet:
     citation_render_version: str = "v1"
     thin_evidence: bool = False
     held_now_alloc: dict | None = None
+    # R2: recall items dropped because the same canonical exchange is already
+    # in the frame as a dialogue anchor. Receipted by renderers as undelivered.
+    suppressed_duplicates: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -890,7 +915,10 @@ def lean_delivery_complete(working_set: WorkingSet) -> tuple[bool, str]:
 
 def _lean_dialogue_anchor_text(working_set: WorkingSet) -> str:
     delivered, _undelivered = _lean_anchor_items(working_set)
-    anchors = [item.text.strip() for item in delivered]
+    anchors = [
+        f"{anchor_frame_header(getattr(item, 'memory_time', None))}\n{item.text.strip()}"
+        for item in delivered
+    ]
     if not anchors:
         return ""
     # 2026-08-31. Anchors are Maez's own prior replies, and those replies
@@ -1157,6 +1185,35 @@ def _cap_anchor_message(text: str) -> str:
     return bounded(text, _ANCHOR_MESSAGE_CAP)
 
 
+def _anchor_memory_time(meta: dict) -> dict | None:
+    """WHEN the anchored exchange happened, from its stored timestamp."""
+    try:
+        from memory.memory_manager import memory_time_for_row
+
+        return memory_time_for_row({"metadata": meta or {}}, tier="raw")
+    except Exception:
+        return None
+
+
+def anchor_frame_header(memory_time: dict | None) -> str:
+    """One line stating what a dialogue anchor IS in the model-visible frame.
+
+    R2 (2026-09-10). Before this, Maez's previous reply entered synthesis as
+    bare evidence — "User: … / Maez: …" with no marker that the Maez line is
+    quoted, past speech — and was re-synthesised as the present ("Rohit. 👋
+    / Back from the gym…" three turns running). The line below states what
+    the item is and when it happened; it says nothing about how to reply.
+    Age comes from the stored timestamp; absence renders "time unknown".
+    """
+    mt = memory_time or {}
+    age = str(mt.get("age_at_current_turn") or "")
+    when = f"{age} ago" if age and age not in ("unknown", "not applicable") else "time unknown"
+    return (
+        f"[earlier exchange, {when} — quoted; the Maez line is what Maez said then, "
+        "not current state]"
+    )
+
+
 def dialogue_anchor_items(
     chat_history: Iterable[dict] | None,
     *,
@@ -1187,7 +1244,10 @@ def dialogue_anchor_items(
         if parsed is None:
             continue
         user_msg, assistant_msg = parsed
-        pairs.append((user_msg, assistant_msg, dict(entry.get("metadata") or {})))
+        _meta = dict(entry.get("metadata") or {})
+        if entry.get("id"):
+            _meta["_canonical_id"] = str(entry.get("id"))
+        pairs.append((user_msg, assistant_msg, _meta))
 
     selected = [
         (
@@ -1200,6 +1260,9 @@ def dialogue_anchor_items(
     return [
         EvidenceItemSeed(
             source_type="dialogue_anchor",
+            # R2 (2026-09-10). The seed text stays the identity bytes (the
+            # ID-matches-bytes rule); the historical framing is added by the
+            # renderers, which know the item's time. See _anchor_frame_header.
             text=(
                 f"User: {_strip_local_citations(user_text)}\n"
                 f"Maez: {_strip_local_citations(assistant_text)}"
@@ -1208,6 +1271,8 @@ def dialogue_anchor_items(
                 f"{_strip_local_citations(user_text)}\n"
                 f"{_strip_local_citations(assistant_text)}"
             ),
+            canonical_id=(str(meta.get("_canonical_id") or "") or None),
+            memory_time=_anchor_memory_time(meta),
             # Worst-half governs (design C5/B6): a coalesced pair whose
             # reply half was self_web_claim/untrusted carries that
             # provenance so the existing exclusion predicate applies.
@@ -1693,8 +1758,27 @@ def assemble_working_set(
             None,
             anchor.origin_trust,
             anchor.origin_provenance,
-            None,
+            getattr(anchor, "memory_time", None),
         ))
+    # R2: one canonical exchange, once. A recalled row that IS one of the
+    # anchored exchanges would put the same speech in the frame twice; the
+    # anchor (with its authorship framing) is kept, the recall copy is
+    # suppressed and receipted. Nothing else is touched.
+    _anchor_canon = {a.canonical_id for a in anchors if getattr(a, "canonical_id", None)}
+    _canon_by_durable = {a.durable_id: a.canonical_id for a in anchors if getattr(a, "canonical_id", None)}
+    _suppressed: list[dict] = []
+    if _anchor_canon:
+        kept_raw = []
+        for t in raw_items:
+            if t[0] in ("memory_context", "memory_evidence") and t[2] and str(t[2]) in _anchor_canon:
+                _suppressed.append({
+                    "canonical_id": str(t[2]), "source_type": t[0],
+                    "reason": "duplicate_of_dialogue_anchor", "kept_as": "dialogue_anchor",
+                    "text_sha256": hashlib.sha256((t[1] or "").strip().encode("utf-8")).hexdigest(),
+                })
+                continue
+            kept_raw.append(t)
+        raw_items = kept_raw
 
     if date_cue:
         has_confirmed = any(
@@ -1742,6 +1826,7 @@ def assemble_working_set(
             memory_time=memory_time,
             origin_trust=origin_trust,
             origin_provenance=origin_provenance,
+            canonical_id=(_canon_by_durable.get(durable_id) if source_type == "dialogue_anchor" else None),
         )
         for index, (
             source_type,
@@ -1913,6 +1998,7 @@ def assemble_working_set(
         citation_render_version=render_version,
         thin_evidence=state.thin_evidence,
         held_now_alloc=_held_now_meta,
+        suppressed_duplicates=tuple(_suppressed),
     )
 
 
@@ -2069,6 +2155,7 @@ def focused_synthesize(
                 try:
                     _pdr = _pdr_module()
                     _d, _u = _lean_anchor_items(working_set)
+                    _u = list(_u) + _pdr.suppressed_as_undelivered(working_set)
                     declined_receipt = _pdr.build_receipt(
                         renderer=_pdr.RENDERER_LEAN,
                         prompt=lean_system,
@@ -2125,6 +2212,7 @@ def focused_synthesize(
             renderer_used = _pdr.RENDERER_FOCUSED
         if renderer_used == _pdr.RENDERER_LEAN:
             _delivered, _undelivered = _lean_anchor_items(working_set)
+            _undelivered = list(_undelivered) + _pdr.suppressed_as_undelivered(working_set)
             _components = {
                 "voice_card": voice_card_text or _VOICE_CARD_TEXT,
                 "role_statement": _ROLE_STATEMENT,
@@ -2135,7 +2223,7 @@ def focused_synthesize(
             # built from every working-set item, so its delivered set IS
             # the working set.
             _delivered = list(working_set.items or [])
-            _undelivered = []
+            _undelivered = _pdr.suppressed_as_undelivered(working_set)
             _components = {
                 "evidence_block": working_set.ordered_evidence_text or "",
             }
@@ -2221,7 +2309,7 @@ def focused_synthesize(
     )
     _t2 = _time.monotonic()
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
-    cited_ids = sorted({f"E{match.group(1)}" for match in _CITE_RE.finditer(reply)})
+    cited_ids = cited_labels(reply)
     return FocusedResult(
         reply=reply,
         cited_ids=cited_ids,
@@ -2629,7 +2717,7 @@ def synthesize_photo_turn(
         contradiction_sha256 = contradiction.sha256
         contradiction_claim_limit_exceeded = contradiction.claim_limit_exceeded
 
-    cited_ids = sorted({f"E{m.group(1)}" for m in _CITE_RE.finditer(reply)})
+    cited_ids = cited_labels(reply)
     return FocusedResult(
         reply=reply,
         cited_ids=cited_ids,
@@ -2663,7 +2751,7 @@ def _reply_sentences(reply: str) -> list[str]:
 
 
 def _sentence_is_grounded(sentence: str, valid_labels: set[str]) -> bool:
-    return any(f"E{m.group(1)}" in valid_labels for m in _CITE_RE.finditer(sentence))
+    return any(label in valid_labels for label in cited_labels(sentence))
 
 
 def check_groundedness(

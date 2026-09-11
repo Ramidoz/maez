@@ -39,6 +39,85 @@ _CITE_RE = re.compile(r"\s*\[E(\d+)\]")
 # both while still catching every observed fabrication.
 _LABEL_CANDIDATE_RE = re.compile(r"\s*\[E(\d+|[-_][A-Za-z][A-Za-z0-9_-]{0,15})\]")
 
+# 2026-09-10 ONE PARSER FOR EVERY EVIDENCE-SHAPED REFERENCE.
+#
+# THE DEFECT (proven live, 22:07 turn, trace 7fc6ba4e2cf1)
+#
+#     E10 was a legitimately issued label. Qwen wrote
+#         [E10 shows my web/search recall has been spotty recently, ...]
+#     `_LABEL_CANDIDATE_RE` requires the closing bracket right after the
+#     label, so the strip, the audit and the grounding accounting all saw
+#     nothing. The marker reached the owner; the turn was accounted as
+#     `no_citations`.
+#
+# The label namespace is unchanged (same closed shape bound: a digit or a
+# separator must follow `E`, so [ERROR], [EYE_LEVEL], [Edit: ...] and
+# ordinary bracketed prose are never references). What changes is that a
+# reference may carry a GLOSS after the label — `[E10 shows ...]`,
+# `[E3: ...]`, `[E2 - ...]` — and every consumer reads references through
+# `parse_evidence_references` instead of its own regex.
+# Issued labels are always numeric, so only a numeric body may carry a
+# gloss. A separator-shaped body ([E-self], [E-body]) is still a candidate
+# label in its exact form — and `[E-mail me later]` stays prose.
+_REFERENCE_RE = re.compile(
+    r"\s*\[E(?:"
+    r"(?P<body>\d+)(?:(?P<sep>\s*[:\u2014\u2013-]\s*|\s+)(?P<gloss>[^\[\]]*?))?"
+    r"|(?P<named>[-_][A-Za-z][A-Za-z0-9_-]{0,15})"
+    r")\s*\]"
+)
+# A gloss is meaningful only if it says something: at least one letter or
+# digit. `[E3: ]` and `[E3 -]` carry nothing and are removed whole.
+_MEANINGFUL_RE = re.compile(r"[A-Za-z0-9]")
+
+
+@dataclass(frozen=True)
+class EvidenceReference:
+    """One evidence-shaped reference as the model wrote it."""
+    label: str
+    form: str          # "exact" | "glossed"
+    issued: bool
+    gloss: str
+    span: tuple
+
+
+def parse_evidence_references(text: str, issued) -> list:
+    """Every evidence-shaped reference in `text`, in order, with standing.
+
+    `issued` is the closed set the substrate rendered for this pass; a
+    label outside it is a reference without standing (fabricated), not a
+    non-reference. Ordinary bracketed prose does not match at all.
+    """
+    issued_set = {str(l) for l in (issued or ()) if str(l).strip()}
+    out = []
+    for m in _REFERENCE_RE.finditer(text or ""):
+        label = f"E{m.group('body') or m.group('named')}"
+        gloss = (m.group("gloss") or "").strip()
+        form = "glossed" if m.group("sep") is not None else "exact"
+        out.append(EvidenceReference(
+            label=label, form=form, issued=label in issued_set,
+            gloss=gloss, span=(m.start(), m.end()),
+        ))
+    return out
+
+
+def _reference_replacement(m) -> str:
+    """What an evidence-shaped reference becomes in owner-visible text.
+
+    The marker is internal control and never survives. A meaningful gloss
+    is the model's own prose and stays — whether the label was issued or
+    not: a claim may stand as the model's claim; what may not stand is the
+    manufactured provenance around it.
+    """
+    gloss = (m.group("gloss") or "").strip()
+    if m.group("sep") is not None and _MEANINGFUL_RE.search(gloss):
+        # The model wrote an aside in brackets; the owner sees an aside in
+        # parentheses with the marker gone. Inlining the gloss instead would
+        # splice a clause predicated on the label into the host sentence
+        # ("...I can see shows my recall has been spotty").
+        lead = " " if m.group(0).startswith((" ", "\t")) else ""
+        return f"{lead}({gloss})"
+    return ""
+
 
 @dataclass(frozen=True)
 class EvidenceLabelAudit:
@@ -47,6 +126,9 @@ class EvidenceLabelAudit:
     issued_labels: tuple = ()
     used_valid_labels: tuple = ()
     fabricated_labels: tuple = ()
+    # References written in a form other than the exact `[E#]`: the label
+    # they name, how they were written, and whether the label was issued.
+    malformed_references: tuple = ()
     # False when this turn produced no delivery receipt, so the issued set
     # could not be read. Absence of provenance is not evidence of
     # fabrication, and a reader must not confuse the two.
@@ -64,6 +146,7 @@ class EvidenceLabelAudit:
             "fabricated_labels": list(self.fabricated_labels),
             "fabricated_count": len(self.fabricated_labels),
             "issued_set_available": bool(self.issued_set_available),
+            "malformed_references": [dict(r) for r in self.malformed_references],
         }
 
 
@@ -77,17 +160,19 @@ def audit_evidence_labels(
     evidence-shaped label in the text is fabricated.
     """
     issued_set = {str(label) for label in (issued or ()) if str(label).strip()}
-    used, fabricated = [], []
-    for match in _LABEL_CANDIDATE_RE.finditer(text or ""):
-        label = f"E{match.group(1)}"
-        target = used if label in issued_set else fabricated
-        if label not in target:
-            target.append(label)
+    used, fabricated, malformed = [], [], []
+    for ref in parse_evidence_references(text, issued_set):
+        target = used if ref.issued else fabricated
+        if ref.label not in target:
+            target.append(ref.label)
+        if ref.form != "exact":
+            malformed.append({"label": ref.label, "form": ref.form, "issued": ref.issued})
     return EvidenceLabelAudit(
         issued_labels=tuple(sorted(issued_set, key=_label_sort_key)),
         used_valid_labels=tuple(used),
         fabricated_labels=tuple(fabricated),
         issued_set_available=bool(issued_set_available),
+        malformed_references=tuple(malformed),
     )
 
 
@@ -103,7 +188,9 @@ def strip_evidence_labels(text: str) -> str:
     real label nor an invented one belongs in the owner's message or in
     remembered speech.
     """
-    return _LABEL_CANDIDATE_RE.sub("", text or "")
+    out = _REFERENCE_RE.sub(_reference_replacement, text or "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return re.sub(r" +([.,;:!?])", r"\1", out)
 _WEB_SUFFIX = "\n\n-- I looked at the live web for this (ask /receipts for sources)."
 
 _RECEIPTS: "OrderedDict[str, dict]" = OrderedDict()
@@ -153,7 +240,10 @@ def _sub_recording(pattern, replacement, text):
     out_parts = []
     last = 0
     for m in pattern.finditer(text):
-        repl = m.expand(replacement) if replacement else ""
+        if callable(replacement):
+            repl = replacement(m)
+        else:
+            repl = m.expand(replacement) if replacement else ""
         out_parts.append(text[last:m.start()])
         out_parts.append(repl)
         edits.append((m.start(), m.end(), len(repl)))
@@ -209,7 +299,7 @@ def render_natural_with_transform(marked_draft, *, web_evidence_present: bool):
                 input_sha256=_sha(marked_draft), output_sha256=_sha(marked_draft),
                 applied=False)
         passes = []
-        out, e1 = _sub_recording(_LABEL_CANDIDATE_RE, "", marked_draft)
+        out, e1 = _sub_recording(_REFERENCE_RE, _reference_replacement, marked_draft)
         passes.append(e1)
         out, e2 = _sub_recording(re.compile(r"[ \t]{2,}"), " ", out)
         passes.append(e2)
