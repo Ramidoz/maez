@@ -112,6 +112,12 @@ class ItemDelivery:
     memory_time: dict | None = None
     # R2: the stored artifact this row represents, when the producer knew it.
     canonical_id: str | None = None
+    # Self-authored recall standing (2026-09-11): who authored the artifact
+    # and which evidential root it belongs to. Observational.
+    authorship: str | None = None
+    maez_line_authorship: str | None = None
+    root_id: str | None = None
+    root_resolution: str | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,8 @@ class PromptDeliveryReceipt:
     # attempt declined this same turn. Asserted directly rather than
     # reconstructed from counts: equal counts do not prove equal sets.
     same_selected_set_as_attempt: bool | None = None
+    # Counts of evidential ROOTS in the delivered set (evidence_standing.v1).
+    standing: dict | None = None
 
     def to_trace_dict(self) -> dict:
         """Canonical form. FULL identities and FULL hashes.
@@ -192,6 +200,7 @@ def build_receipt(
     undelivered_items,
     disposition: str = DISPOSITION_USED,
     attempted: bool = True,
+    standing: dict | None = None,
 ) -> PromptDeliveryReceipt:
     """Assemble the receipt from PRODUCER-REPORTED delivery.
 
@@ -215,6 +224,10 @@ def build_receipt(
             content_sha256=sha256_hex((getattr(item, "text", "") or "").strip()),
             undelivered_reason=None,
             canonical_id=getattr(item, "canonical_id", None),
+            authorship=getattr(item, "authorship", None),
+            maez_line_authorship=getattr(item, "maez_line_authorship", None),
+            root_id=getattr(item, "root_id", None),
+            root_resolution=getattr(item, "root_resolution", None),
         ))
     for item, reason in undelivered_items:
         item_id, basis = item_identity(item)
@@ -242,6 +255,7 @@ def build_receipt(
         renderer=renderer,
         attempted=attempted,
         disposition=disposition,
+        standing=standing,
         prompt_sha256=prompt_sha,
         component_sha256={k: sha256_hex(v) for k, v in (components or {}).items()},
         selected_count=len(rows),

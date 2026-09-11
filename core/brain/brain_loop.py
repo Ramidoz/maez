@@ -259,6 +259,7 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
     confirmation is computed in exactly one place.
     """
     from core.dispatcher.layer1 import RecallItem
+    from core.turn_traces.trace_schema import hash_text as _trace_hash_text
 
     from datetime import datetime as _dt_cls, timezone as _tz
     from memory.memory_manager import memory_time_for_row as _memory_time
@@ -303,6 +304,11 @@ def recall_partitions_to_items(partition: dict, *, role_source_type: str):
                 memory_time=_memory_time(row, tier=tier, now=_now),
                 trust_tier=meta.get("trust_tier"),
                 provenance_source=meta.get("provenance_source"),
+                row_type=(str(meta.get("type")) if meta.get("type") else None),
+                delivered_text_origin=(
+                    str(meta.get("delivered_text_origin")) if meta.get("delivered_text_origin") else None
+                ),
+                content_hash16=_trace_hash_text(str(row.get("content") or "")) or None,
             )
         )
     return tuple(items)

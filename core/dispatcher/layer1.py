@@ -72,6 +72,13 @@ class RecallItem:
     memory_time: dict | None = None
     trust_tier: str | None = None
     provenance_source: str | None = None
+    # Self-authored recall standing (2026-09-11): the row's kind, who
+    # authored its delivered line, and hash_text(row content) — the key
+    # that joins the row to the turn that stored it. Read off the row
+    # where it is in hand; never derived from the text downstream.
+    row_type: str | None = None
+    delivered_text_origin: str | None = None
+    content_hash16: str | None = None
 
 
 @dataclass(frozen=True)

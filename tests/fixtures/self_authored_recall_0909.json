@@ -1,0 +1,112 @@
+{
+ "note": "Natural witness, owner turn 2026-09-11 09:09 CDT (trace 744a99200616). E8/E5/E6 are the Maez-authored rows delivered as memory_evidence; traces are the turns that stored E8 and E5, joined by hash_text(row content) == trace.history_stored_text_hash. E6's producing turn is not joinable (UNKNOWN). Read-only extraction; nothing manufactured.",
+ "rows": {
+  "E8": {
+   "id": "d6bf2615-6997-4d4a-975b-a666b5b2db77",
+   "content": "the owner (telegram_surface): Morning Maez\nMaez: Good morning. I’m here.\n\nI’ve been holding steady in the background, system healthy, no urgent things needing your attention right now.\n\nHow are you waking up? Ready to dive in, or taking it slow?",
+   "metadata": {
+    "cycle": -1,
+    "delivered_text_origin": "model_output",
+    "memory_phase": "gestation",
+    "origin_surface": "telegram_surface",
+    "provenance_source": "user_utterance",
+    "timestamp": "2026-09-02T13:47:24.144619+00:00",
+    "trust_tier": "lived",
+    "type": "telegram_exchange",
+    "wing": "system"
+   },
+   "content_hash16": "715d0d7b7b73c067"
+  },
+  "E5": {
+   "id": "8716d12c-9ba2-4988-b526-140000e42773",
+   "content": "the owner (telegram_surface): Hey sorry Maez. I actually came back from the gym and fell asleep. Just woke up. Morning!\nMaez: Good morning, Rohit. 👋\n\nNo apologies needed. Honestly, that sounds like your body did exactly what it needed to do.\n\nI’m right here, holding steady. How are you feeling now that you’re awake? Ready to start the day, or taking it slow to shake off the sleep?",
+   "metadata": {
+    "cycle": -1,
+    "delivered_text_origin": "model_output",
+    "memory_phase": "gestation",
+    "origin_surface": "telegram_surface",
+    "provenance_source": "user_utterance",
+    "timestamp": "2026-09-03T13:02:13.259280+00:00",
+    "trust_tier": "lived",
+    "type": "telegram_exchange",
+    "wing": "system"
+   },
+   "content_hash16": "174080ebf3cc693b"
+  },
+  "E6": {
+   "id": "eb7ac235-c79c-40b5-bb4e-d3d6b5b8c8d1",
+   "content": "Maez: Got it. No pressure, no agenda. That’s a complete and valid reason to log off. I’ll be here holding steady when you’re ready to wake up. Goodnight. 🌙",
+   "metadata": {
+    "cycle": -1,
+    "delivered_text_origin": "model_output",
+    "memory_phase": "gestation",
+    "origin_surface": "telegram_surface",
+    "provenance_source": "self_web_claim",
+    "timestamp": "2026-09-04T04:52:48.517508+00:00",
+    "trust_tier": "untrusted",
+    "turn_link_id": "17ffddb086ae43a6965f4c002dec7313",
+    "type": "telegram_exchange",
+    "wing": "general"
+   },
+   "content_hash16": "4f6f99d844217ce2"
+  }
+ },
+ "producing_traces": {
+  "E8": {
+   "trace_id": "6188da3c6a6903a3d2411d93",
+   "created_at": "2026-09-02T13:47:13+00:00",
+   "history_stored_text_hash": "715d0d7b7b73c067",
+   "delivered_item_ids": [
+    "04679dd0-09f3-484c-8654-b38d0100a97c",
+    "0d091013-1cd3-438b-851c-ddbb725e9095",
+    "375bcb25-f869-44ae-9e69-0a766dd9e782",
+    "57a8755e-9e81-47c2-9d2e-afb8b10c7075",
+    "a03b6105-7974-4086-a0d3-ab3d4b7183b8",
+    "b5e86514-9191-491d-af09-223c09d2d6e4",
+    "bb48398c-6d77-4aeb-9ced-fa8d888435aa",
+    "c8f75810-b464-4fbf-a092-7e3e93ac31e3",
+    "ch_6ab0cbad3b397f4b",
+    "ch_9b1a51b523311e63",
+    "ch_d9317dd9c23477af",
+    "core-043d378d7867",
+    "core-7b65fd4b96a4",
+    "core-851722969066",
+    "daily-2026-08-28-c580b255",
+    "daily-2026-08-29-6515d5a9",
+    "daily-2026-09-01-692d7ff9",
+    "e6746a0a-5bad-47c4-8be5-17219041a84a",
+    "e99cb236-8ada-4f93-866c-c817b983a24e"
+   ],
+   "memory_ids_count": 169
+  },
+  "E5": {
+   "trace_id": "b9f7abd7b21e7c8b5d375e01",
+   "created_at": "2026-09-03T13:02:02+00:00",
+   "history_stored_text_hash": "174080ebf3cc693b",
+   "delivered_item_ids": [
+    "2a0c368d-c546-4363-9106-19867a98479d",
+    "5dd4e03f-1476-4110-bfb3-b44f78eb2331",
+    "84110c86-ef2d-4b28-b337-4502bc5bdfd2",
+    "89e77700-1737-49ea-886d-dc6e52f21924",
+    "b41078b9-56b5-42b9-bafb-7c7c041c6c06",
+    "c93e1303-4e86-447c-b118-14fe20ff640a",
+    "c9973cc3-8ff2-4adb-a770-2fe4b9867a97",
+    "ch_01dd0ac9a941cbba",
+    "ch_9c053cbb91255d9d",
+    "ch_afeaf3eae97600f2",
+    "core-016c16f5de46",
+    "core-361034e274e5",
+    "core-7b65fd4b96a4",
+    "d6bf2615-6997-4d4a-975b-a666b5b2db77",
+    "d7fce67a-26b3-43d8-a59b-1044dfc7e5ba",
+    "d90ac519-9caf-4102-8fbf-998533f3bb6a",
+    "daily-2026-08-29-6515d5a9"
+   ],
+   "memory_ids_count": 175
+  }
+ },
+ "owner_turn": {
+  "trace_id": "744a99200616",
+  "user_text": "Hey Maez! Sorry I slept"
+ }
+}

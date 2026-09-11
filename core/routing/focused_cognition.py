@@ -335,6 +335,23 @@ class EvidenceItem:
     origin_provenance: str | None = None
     # R2: the stored artifact this item represents, when known.
     canonical_id: str | None = None
+    # Self-authored recall standing (2026-09-11). Authorship read from the
+    # stored row's metadata; root established only by the recorded delivery
+    # receipt of the turn that stored the row (evidence_ancestry_index).
+    authorship: str | None = None
+    maez_line_authorship: str | None = None
+    ancestry_key: str | None = None
+    root_id: str | None = None
+    root_label: str | None = None
+    root_resolution: str | None = None
+
+
+def _standing_segment(item: "EvidenceItem") -> str:
+    from core.cognition.evidence_standing import authorship_segment, root_segment
+    return (
+        authorship_segment(item.authorship, item.maez_line_authorship)
+        + root_segment(item.root_resolution, item.root_label, item.local_label)
+    )
 
 
 def _authority_label(source_type: str) -> str:
@@ -470,7 +487,8 @@ def _render_evidence_lines_contained(
                 f"· match: {_temporal_provenance_label(item.temporal_provenance)} "
                 f"· source: {item.source_type} · authority: {_authority_label(item.source_type)}"
                 f"{_origin_trust_segment(item.origin_trust)}"
-                f"{_self_web_claim_segment(item.origin_provenance)}\n"
+                f"{_self_web_claim_segment(item.origin_provenance)}"
+                f"{_standing_segment(item)}\n"
                 f"{_txt(item)}"
             )
             for item in items
@@ -480,7 +498,8 @@ def _render_evidence_lines_contained(
     lines = [
         f"[{item.local_label}] ({_authority_label(item.source_type)}"
         f"{_origin_trust_segment(item.origin_trust)}"
-        f"{_self_web_claim_segment(item.origin_provenance)}) {_txt(item)}"
+        f"{_self_web_claim_segment(item.origin_provenance)}"
+        f"{_standing_segment(item)}) {_txt(item)}"
         for item in items
     ]
     if items:
@@ -527,6 +546,9 @@ class WorkingSet:
     # R2: recall items dropped because the same canonical exchange is already
     # in the frame as a dialogue anchor. Receipted by renderers as undelivered.
     suppressed_duplicates: tuple = ()
+    # evidence_standing.v1: counts of evidential ROOTS in this set (never of
+    # artifacts). None when no item carried standing.
+    evidence_standing: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -561,6 +583,12 @@ class GroundednessVerdict:
     reply_grounding: float = 0.0
     grounded_sentences: int = 0
     total_sentences: int = 0
+    # Self-authored recall standing (2026-09-11), observational: sentences
+    # whose every citation is a Maez-authored item, and how many distinct
+    # independent-by-class roots the reply cites at all. The verdict is
+    # unchanged by these.
+    self_authored_only_sentences: int = 0
+    independent_roots_cited: int = 0
 
 
 @dataclass(frozen=True)
@@ -964,10 +992,21 @@ def _full_focused_system_prompt(
         )}\n\n"
         f"{_TRUST_TIER_INSTRUCTION}\n\n"
         f"{_ORIGIN_TRUST_INSTRUCTION}\n\n"
+        f"{_standing_instruction_section(working_set)}"
         f"{memory_section}"
         f"=== EVIDENCE (cite [E#]) ===\n"
         f"{working_set.ordered_evidence_text}"
     )
+
+
+def _standing_instruction_section(working_set: WorkingSet) -> str:
+    """The standing vocabulary is explained only when some item carries it,
+    so a frame without stamped rows is byte-identical to before."""
+    standing = getattr(working_set, "evidence_standing", None) or {}
+    if not standing.get("standing_bearing_items"):
+        return ""
+    from core.cognition.evidence_standing import STANDING_INSTRUCTION
+    return f"{STANDING_INSTRUCTION}\n\n"
 
 
 def _explicit_memory_question_instruction(owner_question: str) -> str:
@@ -1637,6 +1676,7 @@ def assemble_working_set(
     chat_history: Iterable[dict] | None = None,
     recall_items: Iterable | None = None,
     max_working_set_chars: int | None = None,
+    ancestry_index=None,
 ) -> WorkingSet | None:
     state = turn_evidence_state(transcript=transcript, web_context=web_context)
     dialogue_state = dialogue_continuity_state(owner_question)
@@ -1682,6 +1722,7 @@ def assemble_working_set(
     ):
         return None
     structured_recall_items = tuple(recall_items) if recall_items else None
+    _standing_by_durable: dict[str, tuple] = {}
     if (
         not state.evidence_present
         and not anchors
@@ -1718,6 +1759,14 @@ def assemble_working_set(
                 origin_trust = getattr(item, "trust_tier", None)
                 origin_provenance = getattr(item, "provenance_source", None)
                 memory_time = getattr(item, "memory_time", None)
+                if durable_id:
+                    # standing facts travel beside the 7-tuple, keyed by the row id
+                    _standing_by_durable[str(durable_id)] = (
+                        getattr(item, "row_type", None),
+                        origin_provenance,
+                        getattr(item, "delivered_text_origin", None),
+                        getattr(item, "content_hash16", None),
+                    )
                 raw_items.append(
                     (
                         source_type,
@@ -1838,6 +1887,9 @@ def assemble_working_set(
             memory_time,
         ) in enumerate(raw_items)
     ]
+    items, _evidence_standing = _apply_evidence_standing(
+        items, _standing_by_durable, ancestry_index
+    )
     render_version = _citation_render_version()
     _held_now_meta: dict | None = None
     if held_now_enabled():
@@ -1999,7 +2051,56 @@ def assemble_working_set(
         thin_evidence=state.thin_evidence,
         held_now_alloc=_held_now_meta,
         suppressed_duplicates=tuple(_suppressed),
+        evidence_standing=_evidence_standing,
     )
+
+
+def _apply_evidence_standing(items, standing_by_durable: dict, ancestry_index):
+    """Stamp authorship and root standing onto the built items.
+
+    Authorship comes from the row facts captured beside the recall item;
+    a row that exists but declares nothing is `unknown` (rendered), an item
+    with no row at all (transcript path, fresh, web) carries no standing
+    (silent, bytes unchanged). Roots resolve through the ancestry index,
+    loaded lazily and only when some item has a join key.
+    """
+    from core.cognition import evidence_standing as _es
+
+    if not standing_by_durable:
+        return items, None
+    stamped = []
+    for item in items:
+        facts = standing_by_durable.get(str(item.durable_id))
+        if facts is None or item.source_type not in ("memory_context", "memory_evidence"):
+            stamped.append(item)
+            continue
+        row_type, provenance_source, delivered_origin, content_hash16 = facts
+        a = _es.authorship_of(
+            row_type=row_type, provenance_source=provenance_source,
+            delivered_text_origin=delivered_origin,
+        )
+        kind, line = (a.kind, a.maez_line) if a is not None else (_es.AUTHOR_UNKNOWN, None)
+        stamped.append(replace(item, authorship=kind, maez_line_authorship=line,
+                               ancestry_key=content_hash16))
+    items = stamped
+    index = ancestry_index
+    if index is None and any(i.ancestry_key for i in items if _es.is_maez_authored(i.authorship, i.maez_line_authorship)):
+        try:
+            from core.cognition.evidence_ancestry_index import default_index
+            index = default_index()
+        except Exception:  # pragma: no cover - the index is observational
+            logger.debug("evidence ancestry index unavailable", exc_info=True)
+            index = None
+    roots = _es.resolve_roots(items, index)
+    final = []
+    for item in items:
+        r = roots.get(str(item.durable_id))
+        if r is None:
+            final.append(item)
+            continue
+        final.append(replace(item, root_id=r.root_id, root_label=r.root_label,
+                             root_resolution=r.resolution))
+    return final, _es.standing_summary(final)
 
 
 def _voice_card(surface: str, *, voice_card_text: str | None = None) -> str:
@@ -2234,6 +2335,7 @@ def focused_synthesize(
             delivered_items=_delivered,
             undelivered_items=_undelivered,
             disposition=_pdr.DISPOSITION_USED,
+            standing=getattr(working_set, "evidence_standing", None),
         )
         if declined_receipt is not None:
             # Asserted, not reconstructed from counts: equal counts do not
@@ -2771,6 +2873,20 @@ def check_groundedness(
     )
     reply_grounding = grounded_sentences / total_sentences if total_sentences else 0.0
 
+    from core.cognition.evidence_standing import (
+        ROOT_INDEPENDENT_BY_CLASS, is_maez_authored,
+    )
+    by_label = {item.local_label: item for item in working_set.items}
+    self_only = 0
+    for sentence in sentences:
+        labels = [l for l in cited_labels(sentence) if l in by_label]
+        if labels and all(is_maez_authored(by_label[l].authorship, by_label[l].maez_line_authorship) for l in labels):
+            self_only += 1
+    independent_roots = {
+        by_label[l].root_id or l for l in matched
+        if by_label[l].root_resolution == ROOT_INDEPENDENT_BY_CLASS
+    }
+
     if not cited:
         verdict = "no_citations"
     elif unmatched:
@@ -2785,6 +2901,8 @@ def check_groundedness(
         reply_grounding=reply_grounding,
         grounded_sentences=grounded_sentences,
         total_sentences=total_sentences,
+        self_authored_only_sentences=self_only,
+        independent_roots_cited=len(independent_roots),
     )
 
 
