@@ -1,0 +1,5 @@
+armed: 1089 existing traces; closure shape = exposure-linked self-authored item AND an in-view ancestor budgeted out
+NEW TRACE e8e252de7b80 user='Morning Maez! What you been up to?' stamped=11 summary_bearing=11 exposure_linked=2 rows_with_dropped_ancestor=2
+CLOSURE SHAPE e8e252de7b80: exposure-linked item present and an in-view ancestor budgeted out — verify wire frame + receipt
+NEW TRACE 3e02253c6618 user='Just getting settled in for Saturda stamped=9 summary_bearing=9 exposure_linked=3 rows_with_dropped_ancestor=1
+CLOSURE SHAPE 3e02253c6618: exposure-linked item present and an in-view ancestor budgeted out — verify wire frame + receipt

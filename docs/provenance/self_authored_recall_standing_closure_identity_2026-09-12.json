@@ -1,0 +1,223 @@
+{
+ "3e02253c6618": {
+  "trace_id": "3e02253c6618760f246869c14341cc46",
+  "turn_root_id": "3e02253c6618760f246869c14341cc46",
+  "created_at": "2026-09-12T15:35:41+00:00",
+  "user_text": "Just getting settled in for Saturday",
+  "receipt_id": "pdr_d4bdcf2aae1c3835",
+  "prompt_sha256": "f13627816f0022116f47e2f0fdf4b47e20eca7aaff799d9fe24044227c63443c",
+  "evidence_block_sha256": "5a6686cf0282e4f7190cd147f2265af14c0bbf94a32f2eaaae777fc3f3ec5be1",
+  "standing": {
+   "schema_version": "evidence_standing.v2",
+   "standing_bearing_items": 9,
+   "proven_independent_roots": 3,
+   "self_authored_items": 8,
+   "exposure_linked_items": 3,
+   "exposure_ancestor_undelivered_items": 0,
+   "proven_derivative_items": 0,
+   "derivative_source_undelivered_items": 0,
+   "independence_unknown_items": 5,
+   "no_producing_trace_items": 2,
+   "covenant_items": 1
+  },
+  "delivered_count": 12,
+  "final_text_hash": "a1286bcf623a3d38",
+  "sent_text_hash": "a1286bcf623a3d38",
+  "stored_text_hash": "a1286bcf623a3d38",
+  "history_stored_text_hash": "711e54d0f294a800",
+  "synthesis_pass": {
+   "pass_id": "ip_e01110167d36436b",
+   "wire_input_sha256": "972aa5535b148172e5c67ea3a739308a5b6eaa2f6c376c461b51605a7335f720",
+   "msg0_system_sha256": "f13627816f0022116f47e2f0fdf4b47e20eca7aaff799d9fe24044227c63443c",
+   "raw_output_sha256": "a1286bcf623a3d38e09a896a857394c2f4155e4aa0bf8551151f087594cce035",
+   "model_served": "qwen38-27b"
+  },
+  "egress": [
+   {
+    "execution_root_id": "98b0c266cad6b7dba9cd95e855b00f32",
+    "message_id": "4286",
+    "request_id": "tg-1789227351220-7809c7f5"
+   }
+  ],
+  "exposure_linked_rows": [
+   {
+    "label": "E8",
+    "item_id": "a21f76ef-23c5-4818-9243-3b3b2f5a3c80",
+    "resolution": "exposure_linked",
+    "in_view_ids": [
+     "34b8cb06-5cde-4c40-b5cf-26e69a27525c",
+     "7eecd081-8317-4545-92ea-1f95f229f7d9"
+    ],
+    "in_view_delivered_ids": [
+     "34b8cb06-5cde-4c40-b5cf-26e69a27525c",
+     "7eecd081-8317-4545-92ea-1f95f229f7d9"
+    ],
+    "in_view_undelivered_ids": []
+   },
+   {
+    "label": "E9",
+    "item_id": "34b8cb06-5cde-4c40-b5cf-26e69a27525c",
+    "resolution": "exposure_linked",
+    "in_view_ids": [
+     "daily-2026-08-31-06e782fb",
+     "7eecd081-8317-4545-92ea-1f95f229f7d9",
+     "193259b4-35f9-4fd4-9da6-1f3dc0826c1c",
+     "core-975000e0eea7"
+    ],
+    "in_view_delivered_ids": [
+     "daily-2026-08-31-06e782fb",
+     "7eecd081-8317-4545-92ea-1f95f229f7d9",
+     "193259b4-35f9-4fd4-9da6-1f3dc0826c1c",
+     "core-975000e0eea7"
+    ],
+    "in_view_undelivered_ids": []
+   },
+   {
+    "label": "E10",
+    "item_id": "7eecd081-8317-4545-92ea-1f95f229f7d9",
+    "resolution": "exposure_linked",
+    "in_view_ids": [
+     "daily-2026-08-31-06e782fb",
+     "core-975000e0eea7",
+     "acc3e7bd-8395-4e80-b0e1-5196ff807fce"
+    ],
+    "in_view_delivered_ids": [
+     "daily-2026-08-31-06e782fb",
+     "core-975000e0eea7"
+    ],
+    "in_view_undelivered_ids": [
+     "acc3e7bd-8395-4e80-b0e1-5196ff807fce"
+    ]
+   }
+  ],
+  "evidence_label_audit": {
+   "schema_version": "evidence_label_audit.v1",
+   "issued_labels": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5",
+    "E6",
+    "E7",
+    "E8",
+    "E9",
+    "E10",
+    "E11",
+    "E12"
+   ],
+   "used_valid_labels": [],
+   "fabricated_labels": [],
+   "fabricated_count": 0,
+   "issued_set_available": true,
+   "malformed_references": []
+  }
+ },
+ "e8e252de7b80": {
+  "trace_id": "e8e252de7b8020dc3de0bed73ac3a2ca",
+  "turn_root_id": "e8e252de7b8020dc3de0bed73ac3a2ca",
+  "created_at": "2026-09-12T15:34:57+00:00",
+  "user_text": "Morning Maez! What you been up to?",
+  "receipt_id": "pdr_eb3a53916bc323c4",
+  "prompt_sha256": "0b1ff80699cc4c7e2220ce33a1edad44a72f845de1508cdb81d4213d141e0b0c",
+  "evidence_block_sha256": "17ff214b78b5795de946ceabf4b3ac769d420b7de03312086fe9b2e42f161c65",
+  "standing": {
+   "schema_version": "evidence_standing.v2",
+   "standing_bearing_items": 11,
+   "proven_independent_roots": 3,
+   "self_authored_items": 11,
+   "exposure_linked_items": 2,
+   "exposure_ancestor_undelivered_items": 0,
+   "proven_derivative_items": 0,
+   "derivative_source_undelivered_items": 0,
+   "independence_unknown_items": 9,
+   "no_producing_trace_items": 6,
+   "covenant_items": 0
+  },
+  "delivered_count": 14,
+  "final_text_hash": "e3c2f341c2193a45",
+  "sent_text_hash": "e3c2f341c2193a45",
+  "stored_text_hash": "e3c2f341c2193a45",
+  "history_stored_text_hash": "611423bcb06ac854",
+  "synthesis_pass": {
+   "pass_id": "ip_e1df49b540864846",
+   "wire_input_sha256": "3c9b72b69918e5edf02310e9d07d3f9856805441113b1911f988d4678f94b101",
+   "msg0_system_sha256": "0b1ff80699cc4c7e2220ce33a1edad44a72f845de1508cdb81d4213d141e0b0c",
+   "raw_output_sha256": "eeae511ef9a031671e67798f588b12764b0c48da558a2d03ffd4eb25c163d68c",
+   "model_served": "qwen38-27b"
+  },
+  "egress": [
+   {
+    "execution_root_id": "cbc5919679cd2d12179d839496b60b67",
+    "message_id": "4284",
+    "request_id": "tg-1789227310311-7108eb1a"
+   }
+  ],
+  "exposure_linked_rows": [
+   {
+    "label": "E7",
+    "item_id": "d6bf2615-6997-4d4a-975b-a666b5b2db77",
+    "resolution": "exposure_linked",
+    "in_view_ids": [
+     "daily-2026-09-01-692d7ff9",
+     "core-7b65fd4b96a4"
+    ],
+    "in_view_delivered_ids": [
+     "daily-2026-09-01-692d7ff9"
+    ],
+    "in_view_undelivered_ids": [
+     "core-7b65fd4b96a4"
+    ]
+   },
+   {
+    "label": "E12",
+    "item_id": "8716d12c-9ba2-4988-b526-140000e42773",
+    "resolution": "exposure_linked",
+    "in_view_ids": [
+     "d6bf2615-6997-4d4a-975b-a666b5b2db77",
+     "c93e1303-4e86-447c-b118-14fe20ff640a",
+     "core-016c16f5de46",
+     "core-361034e274e5",
+     "core-7b65fd4b96a4"
+    ],
+    "in_view_delivered_ids": [
+     "d6bf2615-6997-4d4a-975b-a666b5b2db77"
+    ],
+    "in_view_undelivered_ids": [
+     "c93e1303-4e86-447c-b118-14fe20ff640a",
+     "core-016c16f5de46",
+     "core-361034e274e5",
+     "core-7b65fd4b96a4"
+    ]
+   }
+  ],
+  "evidence_label_audit": {
+   "schema_version": "evidence_label_audit.v1",
+   "issued_labels": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5",
+    "E6",
+    "E7",
+    "E8",
+    "E9",
+    "E10",
+    "E11",
+    "E12",
+    "E13",
+    "E14"
+   ],
+   "used_valid_labels": [
+    "E4",
+    "E8",
+    "E5"
+   ],
+   "fabricated_labels": [],
+   "fabricated_count": 0,
+   "issued_set_available": true,
+   "malformed_references": []
+  }
+ }
+}
