@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE for full text.
+"""Screen Nerve V0 — bounded segment capture. ISOLATED RESEARCH ONLY.
+
+Runs on the SYSTEM python, because `gi`/`Gst` live there and the Maez venv
+has neither. It shares one contract module with the venv verifier so the
+packing and the hashes are defined in exactly one place.
+
+Three refusals before anything is captured, in this order:
+
+1. **Provenance.** The process must declare ``MAEZ_PROVENANCE_CLASS=research``.
+   Nothing here may ever run as ordinary life.
+2. **Curtains.** BOTH the live eye's privacy curtain
+   (``~/.config/maez/screen_perception.curtain``) and this nerve's own research
+   curtain (``~/.config/maez/screen_nerve_research.curtain``) are honoured. Either
+   one drawn means no session is created and no frame is requested.
+3. **Its own grant.** The research nerve keeps its own restore token at
+   ``~/.config/maez/screen_nerve_research_restore_token``. It never reads, writes
+   or falls back to the live eye's token, and it never re-prompts on its own: the
+   first grant is a ceremony the owner performs deliberately.
+
+What it emits: one ``screen_nerve.v0`` record per delivered buffer, plus the
+retained bytes each record claims. No conversion element sits in the pipeline —
+``pipewiresrc`` negotiates directly with ``appsink``, so the recorded format IS
+the negotiated format. Nothing in this file produces, requests or stores any
+interpretation of what a frame contains.
+
+Usage (the owner's grant ceremony is the first portal run):
+
+    MAEZ_PROVENANCE_CLASS=research /usr/bin/python3 \\
+        research/digital_body_v0/capture_segment.py --source rehearsal --frames 12
+
+    MAEZ_PROVENANCE_CLASS=research /usr/bin/python3 \\
+        research/digital_body_v0/capture_segment.py --source portal --frames 10 --fps 1
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from research.digital_body_v0 import screen_nerve as sn  # noqa: E402
+
+LIVE_CURTAIN_PATH = os.path.expanduser("~/.config/maez/screen_perception.curtain")
+RESEARCH_CURTAIN_PATH = os.path.expanduser("~/.config/maez/screen_nerve_research.curtain")
+RESEARCH_TOKEN_PATH = os.path.expanduser("~/.config/maez/screen_nerve_research_restore_token")
+
+PORTAL_BUS_NAME = "org.freedesktop.portal.Desktop"
+PORTAL_OBJECT_PATH = "/org/freedesktop/portal/desktop"
+PORTAL_REQUEST_PATH = "/org/freedesktop/portal/desktop/request"
+SCREENCAST_IFACE = "org.freedesktop.portal.ScreenCast"
+REQUEST_IFACE = "org.freedesktop.portal.Request"
+PORTAL_TIMEOUT_MS = 120_000
+
+RETENTION_POLICY_ID = "policy.sensor_truth@1"
+
+
+class Refused(RuntimeError):
+    """A content-free refusal, raised before any capture is attempted."""
+
+
+# ---------------------------------------------------------------------------
+# preflight
+# ---------------------------------------------------------------------------
+def preflight() -> None:
+    cls = sn.provenance_class()
+    if cls != sn.PROVENANCE_RESEARCH:
+        raise Refused(
+            f"provenance_class={cls}; the screen nerve runs only with "
+            f"{sn.PROVENANCE_ENV}=research"
+        )
+    if os.path.exists(LIVE_CURTAIN_PATH):
+        raise Refused("curtain_drawn:live")
+    if os.path.exists(RESEARCH_CURTAIN_PATH):
+        raise Refused("curtain_drawn:research")
+
+
+def _load_research_token():
+    try:
+        with open(RESEARCH_TOKEN_PATH, encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except FileNotFoundError:
+        return None
+
+
+def _save_research_token(token: str) -> None:
+    os.makedirs(os.path.dirname(RESEARCH_TOKEN_PATH), exist_ok=True)
+    fd = os.open(RESEARCH_TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(token + "\n")
+    os.chmod(RESEARCH_TOKEN_PATH, 0o600)
+
+
+# ---------------------------------------------------------------------------
+# portal (session held open for the whole segment)
+# ---------------------------------------------------------------------------
+def _request_token(prefix: str) -> str:
+    return f"maez_nerve_{prefix}_{uuid.uuid4().hex}"
+
+
+def _request_path(connection, handle_token: str) -> str:
+    unique = connection.get_unique_name() or ""
+    sender = unique[1:] if unique.startswith(":") else unique
+    return f"{PORTAL_REQUEST_PATH}/{sender.replace('.', '_')}/{handle_token}"
+
+
+def _unwrap(value):
+    return value.unpack() if hasattr(value, "unpack") else value
+
+
+def _wait_response(connection, request_path, call):
+    from gi.repository import Gio, GLib
+
+    loop = GLib.MainLoop()
+    state = {"seen": False, "response": 2, "results": {}}
+
+    def _on_response(_c, _s, _p, _i, _sig, params, _d):
+        response, results = params.unpack()
+        state.update(seen=True, response=response, results=results or {})
+        loop.quit()
+
+    sub = connection.signal_subscribe(
+        PORTAL_BUS_NAME, REQUEST_IFACE, "Response", request_path, None,
+        Gio.DBusSignalFlags.NONE, _on_response, None,
+    )
+    timeout_id = GLib.timeout_add(PORTAL_TIMEOUT_MS, lambda: (loop.quit(), False)[1])
+    try:
+        call()
+        loop.run()
+    finally:
+        connection.signal_unsubscribe(sub)
+        try:
+            GLib.source_remove(timeout_id)
+        except Exception:
+            pass
+    if not state["seen"]:
+        raise Refused("portal_timeout")
+    if state["response"] == 1:
+        raise Refused("portal_denied")
+    if state["response"] != 0:
+        raise Refused("portal_error")
+    return state["results"]
+
+
+def _portal_request(proxy, method, params, *, handle_token):
+    from gi.repository import Gio
+
+    connection = proxy.get_connection()
+    path = _request_path(connection, handle_token)
+
+    def _call():
+        out = proxy.call_sync(method, params, Gio.DBusCallFlags.NONE, PORTAL_TIMEOUT_MS, None)
+        if out.unpack()[0] != path:
+            raise Refused("portal_handle_mismatch")
+
+    return _wait_response(connection, path, _call)
+
+
+class PortalSession:
+    """Holds the proxy so the session — and its PipeWire node — outlives the
+    whole segment. Releasing it early is what tears a live stream down."""
+
+    def __init__(self, proxy, node_id, fd, new_token, stream_props):
+        self._proxy = proxy
+        self.node_id = node_id
+        self.fd = fd
+        self.new_token = new_token
+        self.stream_props = stream_props
+
+    def close(self):
+        self._proxy = None
+
+
+def open_portal_session(*, allow_prompt: bool) -> PortalSession:
+    import gi  # noqa: F401
+    from gi.repository import Gio, GLib
+
+    proxy = Gio.DBusProxy.new_for_bus_sync(
+        Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+        PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, SCREENCAST_IFACE, None,
+    )
+    token = _load_research_token()
+    if token is None and not allow_prompt:
+        raise Refused("no_research_grant: run once with --grant to let the owner authorize")
+
+    create_token = _request_token("create")
+    results = _portal_request(
+        proxy, "CreateSession",
+        GLib.Variant("(a{sv})", ({
+            "handle_token": GLib.Variant("s", create_token),
+            "session_handle_token": GLib.Variant("s", _request_token("session")),
+        },)),
+        handle_token=create_token,
+    )
+    session_handle = _unwrap(results.get("session_handle"))
+    if not session_handle:
+        raise Refused("portal_no_session_handle")
+
+    select_token = _request_token("select")
+    options = {
+        "handle_token": GLib.Variant("s", select_token),
+        "types": GLib.Variant("u", 1),        # MONITOR
+        "multiple": GLib.Variant("b", False),
+        "cursor_mode": GLib.Variant("u", 1),  # hidden: the cursor is a host artifact
+        "persist_mode": GLib.Variant("u", 2),
+    }
+    if token:
+        options["restore_token"] = GLib.Variant("s", token)
+    _portal_request(
+        proxy, "SelectSources",
+        GLib.Variant("(oa{sv})", (session_handle, options)),
+        handle_token=select_token,
+    )
+
+    start_token = _request_token("start")
+    start = _portal_request(
+        proxy, "Start",
+        GLib.Variant("(osa{sv})", (session_handle, "", {"handle_token": GLib.Variant("s", start_token)})),
+        handle_token=start_token,
+    )
+    streams = _unwrap(start.get("streams")) or []
+    new_token = _unwrap(start.get("restore_token"))
+    if not streams:
+        raise Refused("portal_no_streams")
+    node_id = _unwrap(streams[0][0])
+    stream_props = {k: _unwrap(v) for k, v in (streams[0][1] or {}).items()}
+
+    fd_result, fd_list = proxy.call_with_unix_fd_list_sync(
+        "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (session_handle, {})),
+        0, 30_000, None, None,
+    )
+    fd = fd_list.get(fd_result.unpack()[0])
+    if new_token:
+        _save_research_token(new_token)
+    return PortalSession(proxy, node_id, fd, new_token, stream_props)
+
+
+# ---------------------------------------------------------------------------
+# the pipeline and the per-buffer record
+# ---------------------------------------------------------------------------
+_FLAG_NAMES = (
+    "DISCONT", "CORRUPTED", "GAP", "DELTA_UNIT", "DROPPABLE",
+    "HEADER", "MARKER", "RESYNC", "LIVE", "TAG_MEMORY",
+)
+
+
+def _flag_names(buf, Gst) -> list:
+    out = []
+    try:
+        flags = int(buf.mini_object.flags)
+    except Exception:
+        return out
+    for name in _FLAG_NAMES:
+        bit = getattr(Gst.BufferFlags, name, None)
+        if bit is not None and flags & int(bit):
+            out.append(name)
+    return out
+
+
+def _reference_timestamps(buf) -> list:
+    """Whatever reference-timestamp metadata the source actually attached —
+    verbatim, or an empty list. Never synthesised."""
+    try:
+        meta = buf.get_reference_timestamp_meta()
+    except Exception:
+        return []
+    if meta is None:
+        return []
+    try:
+        ref = meta.reference.to_string() if meta.reference is not None else None
+    except Exception:
+        ref = None
+    ts, _ = sn._clock(getattr(meta, "timestamp", None))
+    dur, _ = sn._clock(getattr(meta, "duration", None))
+    return [{"reference": ref, "timestamp": ts, "duration": dur}]
+
+
+def _caps_fields(caps) -> dict:
+    if caps is None:
+        return {}
+    st = caps.get_structure(0)
+    out = {"negotiated_caps": caps.to_string()}
+    ok, width = st.get_int("width")
+    out["width"] = width if ok else None
+    ok, height = st.get_int("height")
+    out["height"] = height if ok else None
+    out["pixel_format"] = st.get_string("format")
+    out["colorimetry"] = st.get_string("colorimetry")
+    out["range"] = st.get_string("chroma-site")
+    return out
+
+
+def _build_pipeline(Gst, *, source: str, fd, node_id, rehearsal_caps: str):
+    if source == "portal":
+        desc = (
+            f"pipewiresrc fd={int(fd)} path={int(node_id)} "
+            f"! appsink name=nervesink sync=false max-buffers=8 drop=false"
+        )
+    else:
+        desc = (
+            f"videotestsrc is-live=true pattern=smpte ! {rehearsal_caps} "
+            f"! appsink name=nervesink sync=false max-buffers=8 drop=false"
+        )
+    return desc, Gst.parse_launch(desc)
+
+
+def run_segment(
+    *,
+    source: str,
+    frames: int,
+    max_seconds: float,
+    retain: str,
+    rehearsal_caps: str,
+    allow_prompt: bool,
+) -> dict:
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+
+    Gst.init(None)
+
+    # The session comes FIRST. A sink created for a session we do not have
+    # leaves an orphan segment directory behind on every refusal, and then
+    # "a segment exists" stops meaning "a capture was attempted".
+    session = None
+    fd = node_id = None
+    stream_props = {}
+    if source == "portal":
+        session = open_portal_session(allow_prompt=allow_prompt)
+        fd, node_id = session.fd, session.node_id
+        stream_props = session.stream_props
+
+    segment_id = f"seg-{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    seg_dir = sn.default_sink_dir() / segment_id
+    sn.assert_isolated(seg_dir / "frames.jsonl")
+    (seg_dir / "transport").mkdir(parents=True, exist_ok=True)
+    (seg_dir / "canonical").mkdir(parents=True, exist_ok=True)
+
+    desc, pipeline = _build_pipeline(
+        Gst, source=source, fd=fd, node_id=node_id, rehearsal_caps=rehearsal_caps
+    )
+    sink = pipeline.get_by_name("nervesink")
+    sensor_id = (
+        f"screencast:node{node_id}" if source == "portal" else f"rehearsal:videotestsrc:{rehearsal_caps}"
+    )
+
+    manifest = {
+        "schema_version": sn.SCHEMA_VERSION,
+        "segment_id": segment_id,
+        "provenance_class": sn.PROVENANCE_RESEARCH,
+        "sensor_id": sensor_id,
+        "source": source,
+        "pipeline": desc,
+        "retention_policy_id": RETENTION_POLICY_ID,
+        "retain": retain,
+        "canon_pack_id": sn.CANON_PACK_ID,
+        "canon_png_codec_id": sn.CANON_PNG_CODEC_ID,
+        "gst_version": Gst.version_string(),
+        "python": platform.python_version(),
+        "host_kernel": platform.release(),
+        "started_wall_ns": time.time_ns(),
+        "started_mono_ns": time.monotonic_ns(),
+        "portal_stream_props": stream_props,
+        "requested_frames": frames,
+        "max_seconds": max_seconds,
+    }
+
+    records = []
+    status = "ok"
+    try:
+        pipeline.set_state(Gst.State.PLAYING)
+        deadline = time.monotonic() + float(max_seconds)
+        seq = 0
+        while seq < frames and time.monotonic() < deadline:
+            remaining_ns = max(0, int((deadline - time.monotonic()) * 1e9))
+            sample = sink.emit("try-pull-sample", min(remaining_ns, 5 * 10**9))
+            if sample is None:
+                if time.monotonic() >= deadline:
+                    status = "timeout"
+                    break
+                continue
+            dequeue_mono_ns = time.monotonic_ns()
+            dequeue_wall_ns = time.time_ns()
+            buf = sample.get_buffer()
+            caps = _caps_fields(sample.get_caps())
+            ok, info = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                records.append(
+                    sn.frame_record(
+                        sensor_id=sensor_id, segment_id=segment_id, sequence=seq,
+                        dequeue_mono_ns=dequeue_mono_ns, dequeue_wall_ns=dequeue_wall_ns,
+                        capture_status="error:buffer_map_failed",
+                        retention_policy_id=RETENTION_POLICY_ID,
+                        **caps,
+                    )
+                )
+                seq += 1
+                continue
+            try:
+                payload = bytes(info.data)
+            finally:
+                buf.unmap(info)
+
+            gst_segment = sample.get_segment()
+            running_time_ns = None
+            try:
+                if gst_segment is not None and buf.pts != Gst.CLOCK_TIME_NONE:
+                    running_time_ns = gst_segment.to_running_time(Gst.Format.TIME, buf.pts)
+            except Exception:
+                running_time_ns = None
+
+            clock = pipeline.get_clock()
+            stride, stride_source = sn.derive_stride(
+                buffer_size=len(payload),
+                width=caps.get("width"),
+                height=caps.get("height"),
+                pixel_format=caps.get("pixel_format"),
+            )
+            transport_hash = sn.transport_buffer_sha256(payload)
+            canonical_hash = None
+            pack_reason = "stride_unknown"
+            canonical_bytes = None
+            if stride is not None:
+                canonical_bytes, pack_reason = sn.canonical_pack(
+                    payload, width=caps["width"], height=caps["height"],
+                    stride=stride, pixel_format=caps["pixel_format"],
+                )
+                if canonical_bytes is not None:
+                    canonical_hash = sn.transport_buffer_sha256(canonical_bytes)
+
+            refs = {}
+            keep_transport = retain in ("transport", "both")
+            keep_canonical = retain in ("canonical", "both") and canonical_bytes is not None
+            if keep_transport:
+                name = f"transport/{seq:06d}.bin"
+                (seg_dir / name).write_bytes(payload)
+                refs["transport"] = name
+            if keep_canonical:
+                name = f"canonical/{seq:06d}.png"
+                (seg_dir / name).write_bytes(
+                    sn.encode_canonical_png(
+                        canonical_bytes, width=caps["width"], height=caps["height"]
+                    )
+                )
+                refs["canonical"] = name
+
+            records.append(
+                sn.frame_record(
+                    sensor_id=sensor_id,
+                    segment_id=segment_id,
+                    sequence=seq,
+                    buffer_pts_ns=buf.pts,
+                    buffer_dts_ns=buf.dts,
+                    buffer_duration_ns=buf.duration,
+                    buffer_offset=buf.offset,
+                    buffer_offset_end=buf.offset_end,
+                    buffer_flags=_flag_names(buf, Gst),
+                    running_time_ns=running_time_ns,
+                    base_time_ns=pipeline.get_base_time(),
+                    pipeline_clock_type=(clock.get_name() if clock is not None else None),
+                    source_clock_meta=(_reference_timestamps(buf) or None),
+                    dequeue_mono_ns=dequeue_mono_ns,
+                    dequeue_wall_ns=dequeue_wall_ns,
+                    stride_bytes=stride,
+                    stride_source=stride_source,
+                    buffer_size_bytes=len(payload),
+                    transport_buffer_sha256=transport_hash,
+                    canonical_pixel_sha256=canonical_hash,
+                    canonical_pack_reason=pack_reason,
+                    retained_transport=keep_transport,
+                    retained_canonical=keep_canonical,
+                    retention_policy_id=RETENTION_POLICY_ID,
+                    stored_ref=refs,
+                    capture_status="ok",
+                    negotiated_caps=caps.get("negotiated_caps"),
+                    width=caps.get("width"),
+                    height=caps.get("height"),
+                    pixel_format=caps.get("pixel_format"),
+                    colorimetry=caps.get("colorimetry"),
+                    range_=caps.get("range"),
+                )
+            )
+            seq += 1
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        if session is not None:
+            session.close()
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+    sink_path = seg_dir / "frames.jsonl"
+    for rec in records:
+        sn.write_record(rec, sink_path=sink_path)
+    manifest["ended_wall_ns"] = time.time_ns()
+    manifest["ended_mono_ns"] = time.monotonic_ns()
+    manifest["frames_written"] = len(records)
+    manifest["segment_status"] = status
+    (seg_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8"
+    )
+    return {
+        "segment_id": segment_id,
+        "segment_dir": str(seg_dir),
+        "frames_written": len(records),
+        "status": status,
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Screen Nerve V0 bounded segment (research only)")
+    parser.add_argument("--source", choices=("portal", "rehearsal"), default="rehearsal")
+    parser.add_argument("--frames", type=int, default=10)
+    parser.add_argument("--max-seconds", type=float, default=60.0)
+    parser.add_argument("--retain", choices=("transport", "canonical", "both", "none"), default="both")
+    parser.add_argument(
+        "--rehearsal-caps",
+        default="video/x-raw,format=BGRx,width=64,height=32,framerate=10/1",
+        help="caps for the rehearsal source; never touches the owner's screen",
+    )
+    parser.add_argument(
+        "--grant", action="store_true",
+        help="permit the portal consent dialog (the owner's deliberate grant ceremony)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        preflight()
+        result = run_segment(
+            source=args.source,
+            frames=args.frames,
+            max_seconds=args.max_seconds,
+            retain=args.retain,
+            rehearsal_caps=args.rehearsal_caps,
+            allow_prompt=args.grant,
+        )
+    except Refused as exc:
+        print(json.dumps({"status": "refused", "reason": str(exc)}))
+        return 2
+    except Exception as exc:  # pragma: no cover - the error name only, never its text
+        print(json.dumps({"status": "error", "reason": type(exc).__name__}))
+        return 3
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
