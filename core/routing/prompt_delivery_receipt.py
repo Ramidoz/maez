@@ -117,8 +117,12 @@ class ItemDelivery:
     authorship: str | None = None
     maez_line_authorship: str | None = None
     ancestry_resolution: str | None = None
-    in_view_ids: tuple = ()          # exposure: delivered into the producing cognition
-    derived_from_ids: tuple = ()     # proven derivation: named by a producer contract
+    in_view_ids: tuple = ()          # exposure: delivered into the producing cognition (complete)
+    in_view_delivered_ids: tuple = ()    # ... of which in the final delivered frame
+    in_view_undelivered_ids: tuple = ()  # ... of which budgeted out (receipt-only, never a label)
+    derived_from_ids: tuple = ()     # proven derivation: named by a producer contract (complete)
+    derived_from_delivered_ids: tuple = ()
+    derived_from_undelivered_ids: tuple = ()
     derivation_contract: str | None = None
 
 
@@ -230,7 +234,11 @@ def build_receipt(
             maez_line_authorship=getattr(item, "maez_line_authorship", None),
             ancestry_resolution=getattr(item, "ancestry_resolution", None),
             in_view_ids=tuple(getattr(item, "in_view_ids", ()) or ()),
+            in_view_delivered_ids=tuple(getattr(item, "in_view_delivered_ids", ()) or ()),
+            in_view_undelivered_ids=tuple(getattr(item, "in_view_undelivered_ids", ()) or ()),
             derived_from_ids=tuple(getattr(item, "derived_from_ids", ()) or ()),
+            derived_from_delivered_ids=tuple(getattr(item, "derived_from_delivered_ids", ()) or ()),
+            derived_from_undelivered_ids=tuple(getattr(item, "derived_from_undelivered_ids", ()) or ()),
             derivation_contract=getattr(item, "derivation_contract", None),
         ))
     for item, reason in undelivered_items:

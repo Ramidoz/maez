@@ -52,6 +52,11 @@ RES_INDEPENDENT_BY_CLASS = "independent_by_class"
 RES_PROVEN_DERIVATIVE = "proven_derivative"
 RES_DERIVATIVE_SOURCES_ABSENT = "derivative_sources_absent"
 RES_EXPOSURE_LINKED = "exposure_linked"
+# post-budget: the exposure is recorded, but every in-view ancestor was
+# budgeted out of the delivered frame — no label may be rendered for it
+RES_EXPOSURE_LINKED_UNDELIVERED = "exposure_linked_undelivered"
+# post-budget: proven derivation whose every named source was budgeted out
+RES_DERIVATIVE_SOURCES_UNDELIVERED = "derivative_sources_undelivered"
 RES_EXPOSURE_RECORDED_UNLINKED = "exposure_recorded_unlinked"
 RES_EXPOSURE_UNKNOWN = "exposure_unknown"
 RES_COVENANT = "covenant"
@@ -171,12 +176,18 @@ def ancestry_segment(resolution: str | None, in_view_labels=(), derived_from_lab
     if resolution == RES_PROVEN_DERIVATIVE and derived_from_labels:
         return (f" · derived from {_labels(derived_from_labels)} (contract: {derivation_contract}); "
                 f"one evidential root with {_labels(derived_from_labels)}")
+    if resolution == RES_DERIVATIVE_SOURCES_UNDELIVERED:
+        # never longer than the shortest provisional derivation text (budget safety)
+        return f" · derived (contract: {derivation_contract}) from an artifact not in this frame"
     if resolution == RES_DERIVATIVE_SOURCES_ABSENT:
         return (f" · proven derivation recorded (contract: {derivation_contract}); "
                 "sources not in this set; evidential independence not established")
     if resolution == RES_EXPOSURE_LINKED and in_view_labels:
         return (f" · produced while {_labels(in_view_labels)} was in view; "
                 "evidential independence not established")
+    if resolution == RES_EXPOSURE_LINKED_UNDELIVERED:
+        # never longer than the shortest provisional exposure text (budget safety)
+        return " · produced with an earlier artifact in view; independence not established"
     if resolution == RES_EXPOSURE_RECORDED_UNLINKED:
         return (" · exposure ancestry: recorded; none of this set was in view; "
                 "evidential independence not established")
@@ -209,6 +220,35 @@ class AncestryStanding:
     derived_from_ids: tuple = ()
     derived_from_labels: tuple = ()
     derivation_contract: str | None = None
+
+
+def finalize_against_delivered(items) -> dict:
+    """Post-budget pass. Map durable_id -> AncestryStanding recomputed
+    against EXACTLY the delivered items. Complete `in_view_ids` /
+    `derived_from_ids` are kept; labels come only from delivered items;
+    an item whose every ancestor was budgeted out keeps the fact of
+    exposure (or derivation) without any label. Nothing is added, no
+    relation is upgraded: exposure stays exposure.
+    """
+    by_id = {str(i.durable_id): i for i in items}
+    out: dict[str, AncestryStanding] = {}
+    for i in items:
+        did = str(i.durable_id)
+        res = getattr(i, "ancestry_resolution", None)
+        if res in (RES_EXPOSURE_LINKED, RES_EXPOSURE_LINKED_UNDELIVERED):
+            ids = tuple(getattr(i, "in_view_ids", ()) or ())
+            delivered = tuple(v for v in ids if v in by_id)
+            out[did] = AncestryStanding(
+                RES_EXPOSURE_LINKED if delivered else RES_EXPOSURE_LINKED_UNDELIVERED,
+                in_view_ids=ids, in_view_labels=tuple(by_id[v].local_label for v in delivered))
+        elif res in (RES_PROVEN_DERIVATIVE, RES_DERIVATIVE_SOURCES_UNDELIVERED):
+            ids = tuple(getattr(i, "derived_from_ids", ()) or ())
+            delivered = tuple(v for v in ids if v in by_id)
+            out[did] = AncestryStanding(
+                RES_PROVEN_DERIVATIVE if delivered else RES_DERIVATIVE_SOURCES_UNDELIVERED,
+                derived_from_ids=ids, derived_from_labels=tuple(by_id[v].local_label for v in delivered),
+                derivation_contract=getattr(i, "derivation_contract", None))
+    return out
 
 
 def resolve_ancestry(items, index) -> dict:
@@ -275,11 +315,14 @@ def standing_summary(items) -> dict:
         "standing_bearing_items": sum(1 for i in items if getattr(i, "authorship", None) is not None),
         "proven_independent_roots": sum(1 for r in res if r == RES_INDEPENDENT_BY_CLASS),
         "self_authored_items": len(self_items),
-        "exposure_linked_items": sum(1 for r in res if r == RES_EXPOSURE_LINKED),
+        "exposure_linked_items": sum(1 for r in res if r in (RES_EXPOSURE_LINKED, RES_EXPOSURE_LINKED_UNDELIVERED)),
+        "exposure_ancestor_undelivered_items": sum(1 for r in res if r == RES_EXPOSURE_LINKED_UNDELIVERED),
         "proven_derivative_items": sum(1 for r in res if r == RES_PROVEN_DERIVATIVE),
+        "derivative_source_undelivered_items": sum(1 for r in res if r == RES_DERIVATIVE_SOURCES_UNDELIVERED),
         "independence_unknown_items": sum(
             1 for r in res if r in (RES_EXPOSURE_UNKNOWN, RES_EXPOSURE_RECORDED_UNLINKED,
-                                    RES_DERIVATIVE_SOURCES_ABSENT, RES_UNKNOWN_AUTHORSHIP)),
+                                    RES_DERIVATIVE_SOURCES_ABSENT, RES_DERIVATIVE_SOURCES_UNDELIVERED,
+                                    RES_UNKNOWN_AUTHORSHIP)),
         "no_producing_trace_items": sum(1 for r in res if r == RES_EXPOSURE_UNKNOWN),
         "covenant_items": sum(1 for r in res if r == RES_COVENANT),
     }

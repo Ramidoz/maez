@@ -342,10 +342,14 @@ class EvidenceItem:
     maez_line_authorship: str | None = None
     ancestry_key: str | None = None
     ancestry_resolution: str | None = None
-    in_view_ids: tuple = ()
-    in_view_labels: tuple = ()
+    in_view_ids: tuple = ()                 # complete (pre-budget working set)
+    in_view_labels: tuple = ()              # DELIVERED ancestors only (post-budget)
+    in_view_delivered_ids: tuple = ()
+    in_view_undelivered_ids: tuple = ()     # receipt-only; never rendered
     derived_from_ids: tuple = ()
     derived_from_labels: tuple = ()
+    derived_from_delivered_ids: tuple = ()
+    derived_from_undelivered_ids: tuple = ()
     derivation_contract: str | None = None
     derivation_source_ids: tuple = ()
 
@@ -1968,6 +1972,11 @@ def assemble_working_set(
                 render_version=render_version,
                 containment_overhead=_containment_overhead,
             )
+            # Post-budget standing: describe exactly the delivered set.
+            # Final standing text is never longer than the provisional
+            # text the allocator charged, so this cannot push the frame
+            # over budget; the measurement below is the enforcement.
+            items = _finalize_evidence_standing(items)
             _nonce = _wc.new_nonce() if _contain else ""
             _lines, _web_segments, _web_digests = _render_evidence_lines_contained(
                 items, render_version=render_version, nonce=_nonce,
@@ -2033,6 +2042,23 @@ def assemble_working_set(
             max_chars=max_working_set_chars,
             render_version=render_version,
         )
+        items = _finalize_evidence_standing(items)
+        if max_working_set_chars is not None and max_working_set_chars > 0:
+            # Deterministic, monotone reconciliation: re-budget the
+            # finalized set (which can only shrink, never add), finalize
+            # again, until the delivered set is stable and in budget.
+            for _pass in range(len(items) + 1):
+                _est = len("\n".join(_render_evidence_lines(items, render_version=render_version))) + len(owner_question or "")
+                if _est <= max_working_set_chars:
+                    break
+                _before = [i.durable_id for i in items]
+                items = _finalize_evidence_standing(_budget_items_for_prompt(
+                    items, owner_question=owner_question,
+                    max_chars=max_working_set_chars, render_version=render_version,
+                ))
+                if [i.durable_id for i in items] == _before and _est > max_working_set_chars:
+                    logger.warning("focused working set: no stable in-budget frame after standing finalization; failing closed")
+                    return None
         from core.routing import web_containment as _wc  # local import: keep web_containment off focused_cognition's import path (no cycle; defensive)
         _contain = _wc.containment_enabled()
         _nonce = _wc.new_nonce() if _contain else ""
@@ -2048,6 +2074,11 @@ def assemble_working_set(
                 digest=_web_digest))
         total_chars = len(ordered) + len(owner_question or "")
 
+    if _evidence_standing is not None:
+        # Only post-budget standing reaches the model or the receipt: the
+        # provisional summary was sizing, never a fact about the frame.
+        from core.cognition.evidence_standing import standing_summary as _standing_summary
+        _evidence_standing = _standing_summary(items)
     return WorkingSet(
         items=items,
         ordered_evidence_text=ordered,
@@ -2060,6 +2091,43 @@ def assemble_working_set(
         suppressed_duplicates=tuple(_suppressed),
         evidence_standing=_evidence_standing,
     )
+
+
+def _finalize_evidence_standing(items):
+    """Recompute ancestry standing against EXACTLY the delivered items.
+
+    Runs after the allocator. Labels for in-view / derived-from ancestors
+    come only from items still in the frame; ancestors budgeted out are
+    kept by durable id in receipt-only fields and never rendered. Adds no
+    item, reorders nothing, upgrades no relation. Idempotent.
+    """
+    from core.cognition.evidence_standing import finalize_against_delivered
+
+    items = list(items)
+    if not any(getattr(i, "authorship", None) is not None for i in items):
+        return items
+    standing = finalize_against_delivered(items)
+    present = {str(i.durable_id) for i in items}
+    out = []
+    for item in items:
+        r = standing.get(str(item.durable_id))
+        if r is None:
+            out.append(item)
+            continue
+        out.append(replace(
+            item,
+            ancestry_resolution=r.resolution,
+            in_view_ids=r.in_view_ids,
+            in_view_labels=r.in_view_labels,
+            in_view_delivered_ids=tuple(v for v in r.in_view_ids if v in present),
+            in_view_undelivered_ids=tuple(v for v in r.in_view_ids if v not in present),
+            derived_from_ids=r.derived_from_ids,
+            derived_from_labels=r.derived_from_labels,
+            derived_from_delivered_ids=tuple(v for v in r.derived_from_ids if v in present),
+            derived_from_undelivered_ids=tuple(v for v in r.derived_from_ids if v not in present),
+            derivation_contract=r.derivation_contract or item.derivation_contract,
+        ))
+    return out
 
 
 def _apply_evidence_standing(items, standing_by_durable: dict, ancestry_index):
