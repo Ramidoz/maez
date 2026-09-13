@@ -600,3 +600,24 @@ profile, no screenshots, no Qwen, no artifact types beyond the retained HTML, no
 other channels, no canonical episode state, no memory ingestion. Linger remains a
 separately recorded deployment blocker; this run proves the research body is
 headless, not the canonical daemon.
+
+---
+
+# CLARIFICATION C — 2026-09-13, browser observation is multi-facet (prospective)
+
+A browser observation is several kinds of evidence, and none of them is the whole
+browser state:
+
+| facet | what it is evidence of | what it is not |
+|---|---|---|
+| retained response bytes | the bytes the server delivered for that request | the page after scripts ran |
+| DOM serialization (`page.content()`) | the element tree as serialized at that instant | live mutable properties — B2 showed `input.value` changing with no change in the serialization |
+| runtime DOM properties (read through a node identity) | one property of one node at that instant | the tree around it |
+| ARIA / accessibility snapshot | the interface state the browser exposes to assistive technology | ground truth of what is drawn |
+| network evidence | which requests and responses occurred | what any of them meant |
+| rendered pixels (when taken) | what was painted | which node produced which pixel |
+
+Each is preserved as the evidence it actually is, with its own identity, and a record
+never presents one facet as exhaustive. `page.content()` in particular must never be
+treated as exhaustive evidence of live mutable DOM properties. No Browser Body code
+change is required by this note.
