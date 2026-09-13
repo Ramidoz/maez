@@ -853,6 +853,96 @@ class PortalRemoteProbeContract(unittest.TestCase):
                          "the observer must not start a stream")
 
 
+class SerialTargetPreflight(unittest.TestCase):
+    """A serial worth targeting is one two independent views of the same
+    session both report. Disagreement, absence or ambiguity stops the run."""
+
+    NODE = {"type_short": "Node", "global_id": 103, "object_serial": "1433",
+            "node_name": "gnome-shell", "media_class": "Stream/Output/Video"}
+
+    def _ident(self, snap, node_id=103):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        return prp.target_identity(snap, portal_node_id=node_id)
+
+    def test_a_single_matching_node_yields_an_identity(self):
+        ident, reason = self._ident([{"type_short": "Core"}, self.NODE])
+        self.assertIsNone(reason)
+        self.assertEqual(ident, {"global_id": 103, "object_serial": "1433",
+                                 "node_name": "gnome-shell",
+                                 "media_class": "Stream/Output/Video"})
+
+    def test_absence_and_ambiguity_are_refused_not_resolved(self):
+        for snap, why in (
+            ([{"type_short": "Core"}], "no_nodes_visible"),
+            ([self.NODE, dict(self.NODE, global_id=104)], "ambiguous_2_nodes_visible"),
+            ([dict(self.NODE, global_id=999)], "visible_node_is_not_the_portal_node"),
+        ):
+            with self.subTest(why=why):
+                ident, reason = self._ident(snap)
+                self.assertIsNone(ident)
+                self.assertEqual(reason, why)
+
+    def test_two_agreeing_remotes_match(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        a, _ = self._ident([self.NODE]); b, _ = self._ident([dict(self.NODE)])
+        cmp = prp.compare_remote_identities(a, b)
+        self.assertTrue(cmp["matched"])
+        self.assertEqual(cmp["differing_fields"], [])
+
+    def test_any_differing_field_stops_the_experiment(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        for field, other in (("object_serial", "9999"), ("global_id", 104),
+                             ("node_name", "other"), ("media_class", "Stream/Input/Video")):
+            with self.subTest(field=field):
+                a, _ = self._ident([self.NODE])
+                b, _ = self._ident([dict(self.NODE, **{field: other})],
+                                   node_id=other if field == "global_id" else 103)
+                cmp = prp.compare_remote_identities(a, b)
+                self.assertFalse(cmp["matched"])
+                self.assertEqual(prp.classify_serial_outcome(
+                    preflight_matched=False, buffers=0, terminal=None,
+                    reached_streaming=False)["case"], "S5")
+
+    def test_a_missing_identity_on_either_remote_stops_it(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        a, _ = self._ident([self.NODE])
+        self.assertFalse(prp.compare_remote_identities(a, None)["matched"])
+        self.assertFalse(prp.compare_remote_identities(None, a)["matched"])
+
+    def test_the_outcome_tree_is_frozen(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        c = prp.classify_serial_outcome
+        self.assertEqual(c(preflight_matched=True, buffers=7, terminal=None,
+                           reached_streaming=True)["case"], "S1")
+        self.assertEqual(c(preflight_matched=True, buffers=0, terminal=None,
+                           reached_streaming=True)["case"], "S2")
+        self.assertEqual(c(preflight_matched=True, buffers=0,
+                           terminal={"error_message": "stream error: target not found"},
+                           reached_streaming=False)["case"], "S3")
+        self.assertEqual(c(preflight_matched=True, buffers=0,
+                           terminal={"error_message": "Internal data stream error."},
+                           reached_streaming=False)["case"], "S4")
+        self.assertEqual(c(preflight_matched=False, buffers=0, terminal=None,
+                           reached_streaming=False)["case"], "S5")
+
+    def test_the_diagnostic_sets_no_path_property(self):
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "serial_target_diagnostic.py").read_text()
+        self.assertIn("target-object=", src)
+        body = src[src.index("def _attempt"):]
+        body = body[: body.index("\ndef ")]
+        self.assertNotIn("path=", body, "target-object and path must not both be set")
+
+    def test_the_diagnostic_never_reuses_a_serial_across_sessions(self):
+        src = (REPO / "research" / "digital_body_v0" / "serial_target_diagnostic.py").read_text()
+        self.assertNotIn("1433", src, "a serial must be rediscovered, never hardcoded")
+
+    def test_the_diagnostic_does_not_touch_buffer_contents(self):
+        src = (REPO / "research" / "digital_body_v0" / "serial_target_diagnostic.py").read_text()
+        for banned in (".map(", "to_ndarray", "sha256", "write_bytes", "extract_dup"):
+            self.assertNotIn(banned, src, f"the counter must not {banned}")
+
+
 class ResearchIsolation(unittest.TestCase):
     def test_under_pytest_the_default_sink_fails_closed(self):
         # a test process is provenance class `test`, not `research`

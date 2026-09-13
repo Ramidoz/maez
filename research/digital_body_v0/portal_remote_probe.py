@@ -263,3 +263,60 @@ class PortalRemoteObserver:
     def __exit__(self, *exc):
         self.close()
         return False
+
+
+# --------------------------------------------------------------------------
+# cross-remote identity preflight
+# --------------------------------------------------------------------------
+IDENTITY_FIELDS = ("global_id", "object_serial", "node_name", "media_class")
+
+
+def target_identity(snapshot, *, portal_node_id):
+    """The identity of the portal's node as ONE remote sees it, or None.
+
+    Ambiguity is refused rather than resolved: if the remote exposes more than
+    one Node, or the portal's node is not among them, there is no single target
+    identity to report.
+    """
+    nodes = [g for g in snapshot if g.get("type_short") == "Node"]
+    if len(nodes) != 1:
+        return None, ("no_nodes_visible" if not nodes else f"ambiguous_{len(nodes)}_nodes_visible")
+    node = nodes[0]
+    if int(node["global_id"]) != int(portal_node_id):
+        return None, "visible_node_is_not_the_portal_node"
+    return {f: node.get(f) for f in IDENTITY_FIELDS}, None
+
+
+def compare_remote_identities(a, b) -> dict:
+    """Do two independently opened portal remotes agree on the target?
+
+    Disagreement, absence or ambiguity all stop the experiment before any
+    GStreamer attempt: a serial worth targeting is one that two independent
+    views of the same session both report.
+    """
+    if a is None or b is None:
+        return {"matched": False, "reason": "identity_unavailable_on_at_least_one_remote",
+                "a": a, "b": b, "differing_fields": []}
+    differing = [f for f in IDENTITY_FIELDS if a.get(f) != b.get(f)]
+    return {
+        "matched": not differing,
+        "reason": "identities_agree" if not differing else "identities_differ",
+        "a": a, "b": b, "differing_fields": differing,
+    }
+
+
+def classify_serial_outcome(*, preflight_matched, buffers, terminal, reached_streaming) -> dict:
+    """The S1-S5 tree, frozen before the run."""
+    if not preflight_matched:
+        return {"case": "S5", "meaning": "target identity differed between portal remotes; "
+                                        "stopped before GStreamer"}
+    msg = str((terminal or {}).get("error_message") or "")
+    if terminal is None and buffers > 0:
+        return {"case": "S1", "meaning": "serial target connected and buffers arrived"}
+    if terminal is None and reached_streaming and buffers == 0:
+        return {"case": "S2", "meaning": "serial target reached streaming state; no buffers arrived"}
+    if terminal is not None and "target not found" in msg:
+        return {"case": "S3", "meaning": "serial target failed with the same target not found"}
+    if terminal is not None:
+        return {"case": "S4", "meaning": "serial target failed differently"}
+    return {"case": "S2", "meaning": "no terminal error and no buffers within the bound"}

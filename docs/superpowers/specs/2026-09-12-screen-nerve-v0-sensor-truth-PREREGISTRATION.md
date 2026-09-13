@@ -582,3 +582,82 @@ buffers were seen, and the handoff callback counts without mapping, decoding,
 hashing or storing. No canonical store changed except the daemon's own
 `logs/maez.log`. The portal returned a replacement restore token and it was
 swapped in atomically at 0600; the live-eye token is untouched.
+
+---
+
+# AMENDMENT 1E — 2026-09-13, serial target — Case S3, hypothesis not supported
+
+**Status:** run and complete. One variable changed; the result is negative and
+the experiment stops there. All prior segments and reports are unchanged.
+
+## Serial provenance
+
+The serial was read from the permission-scoped PipeWire remote of the current
+session and nowhere else. It was **1620** — not the 1433 seen in the previous
+session, which is the no-reuse rule working: every session rediscovers its own
+node and its own serial. Node id and serial remain separate identities.
+
+## Cross-remote preflight — passed
+
+Two independently returned `OpenPipeWireRemote` fds were each enumerated and
+synchronised. Both reported exactly three globals and one Node:
+
+| | remote A | remote B |
+|---|---|---|
+| node id | 103 | 103 |
+| object.serial | 1620 | 1620 |
+| node.name | gnome-shell | gnome-shell |
+| media.class | Stream/Output/Video | Stream/Output/Video |
+
+`identities_agree`, no differing fields, no refusals, no core errors. So the
+run was permitted to proceed to GStreamer.
+
+## The one changed variable
+
+```
+pipewiresrc fd=9 target-object="1620" ! fakesink name=sink sync=false
+```
+
+`path` was not set, confirmed in the element's own log:
+`connect capture with path (null), target-object 1620`.
+
+## Result — Case S3
+
+Failed in **20 ms**, never left READY, state return `failure`, **0 buffers**.
+The bus carried STATE_CHANGED null→ready, STREAM_START, then the same terminal
+ERROR: `gst-resource-error-quark` code 1, "stream error: target not found",
+from `gstpipewiresrc.c(929): on_state_changed`.
+
+Side by side with the previous run:
+
+| | `path=103` | `target-object="1620"` |
+|---|---|---|
+| elapsed | 70 ms | 20 ms |
+| final state | ready | ready |
+| buffers | 0 | 0 |
+| error | target not found (code 1) | target not found (code 1) |
+
+**The serial-target hypothesis is not supported.** No retries, sleeps,
+lifecycle changes or further targeting methods were added.
+
+## One observation, not a conclusion
+
+In *both* targeting modes the PipeWire stream state sequence is identical:
+`connecting → paused → error`. The stream reaches PAUSED — connected and
+accepted — before being errored. Since both an id-based and a serial-based
+target produce the same message at the same point, the evidence no longer
+points at target resolution. What it does point at is not established here, and
+this amendment asserts nothing further.
+
+## Standing
+
+This was a research compatibility experiment. Nothing about the portal v5
+contract is claimed or rewritten, the live-eye helper is untouched, canonical
+vision is not activated, and no targeting change was kept: the nerve still
+selects `legacy_node_path` for the recorded reasons.
+
+Isolation: two files written (9,455 B narrow debug, 5,416 B report), no image
+or raw payload, `fakesink` with a pad probe that counts and never maps, decodes,
+hashes or stores. Zero buffers arrived in any case. No canonical store changed
+but the daemon's own maez.log. The research token was replaced atomically at
+0600; the live-eye token untouched.
