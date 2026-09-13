@@ -772,6 +772,87 @@ class TargetAddressing(unittest.TestCase):
         self.assertNotIn("path={", body, "no unconditional node-path targeting")
 
 
+class PortalRemoteProbeContract(unittest.TestCase):
+    """The probe reads identity, not the owner's session. Its record shape is
+    pinned here; its live behaviour is validated against a socket the probe
+    itself opens, never against the host census, which is not evidence about a
+    permission-scoped remote."""
+
+    def test_the_property_allowlist_is_narrow_and_explicit(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        self.assertEqual(
+            prp.PROP_ALLOWLIST,
+            ("object.serial", "node.name", "media.class", "node.id", "object.path"),
+        )
+        for leaky in ("application.name", "window.title", "media.title", "node.description"):
+            self.assertNotIn(leaky, prp.PROP_ALLOWLIST, leaky)
+
+    def test_a_global_record_carries_identity_and_no_interpretation(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        rec = prp.registry_global_record(
+            global_id=117, permissions=0o7, type_name="PipeWire:Interface:Node",
+            version=3, props={"object.serial": "2461", "node.name": "screencast",
+                              "media.class": "Stream/Output/Video"},
+            observed_mono_ns=42,
+        )
+        self.assertEqual(rec["record_kind"], "pw_global")
+        self.assertEqual(rec["global_id"], 117)
+        self.assertEqual(rec["type_short"], "Node")
+        self.assertEqual(rec["object_serial"], "2461")
+        self.assertEqual(rec["node_name"], "screencast")
+        self.assertEqual(rec["media_class"], "Stream/Output/Video")
+        self.assertEqual(rec["observed_mono_ns"], 42)
+        blob = json.dumps(rec).lower()
+        for banned in ("important", "interesting", "salien", "content", "title"):
+            self.assertNotIn(banned, blob, banned)
+
+    def test_a_remove_record_is_its_own_kind_with_timing(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        rec = prp.registry_remove_record(global_id=117, observed_mono_ns=99)
+        self.assertEqual((rec["record_kind"], rec["global_id"], rec["observed_mono_ns"]),
+                         ("pw_global_remove", 117, 99))
+
+    def test_node_id_and_object_serial_are_never_conflated(self):
+        from research.digital_body_v0 import portal_remote_probe as prp
+        rec = prp.registry_global_record(
+            global_id=117, permissions=0, type_name="PipeWire:Interface:Node", version=3,
+            props={"object.serial": "2461"}, observed_mono_ns=0)
+        self.assertEqual(rec["global_id"], 117)
+        self.assertEqual(rec["object_serial"], "2461")
+        self.assertNotEqual(str(rec["global_id"]), rec["object_serial"])
+
+    def test_the_probe_uses_the_documented_connect_fd_contract(self):
+        src = (REPO / "research" / "digital_body_v0" / "portal_remote_probe.py").read_text()
+        self.assertIn("pw_context_connect_fd", src)
+        self.assertIn("pw_core_sync", src, "a census must not race initial registry delivery")
+        self.assertNotIn("pw_core_steal_fd", src, "not the first implementation, by instruction")
+        self.assertNotIn("dup(", src, "one socket must not be handed to two PipeWire clients")
+
+    def test_the_probe_writes_nothing_and_starts_no_stream(self):
+        # read the code, not the prose: the docstring legitimately explains why
+        # GstPipeWireDeviceProvider was rejected
+        import ast as _ast
+        tree = _ast.parse((REPO / "research" / "digital_body_v0" / "portal_remote_probe.py").read_text())
+        imported, called = set(), set()
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Import):
+                imported.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, _ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+            elif isinstance(node, _ast.Call):
+                f = node.func
+                if isinstance(f, _ast.Name):
+                    called.add(f.id)
+                elif isinstance(f, _ast.Attribute):
+                    called.add(f.attr)
+        for banned in ("gi", "gst"):
+            self.assertNotIn(banned, {i.lower() for i in imported}, banned)
+        for banned in ("open", "write_bytes", "write_text", "mkdir"):
+            self.assertNotIn(banned, called, f"the observer must not call {banned}")
+        self.assertFalse({c for c in called if c.startswith("pw_stream")},
+                         "the observer must not start a stream")
+
+
 class ResearchIsolation(unittest.TestCase):
     def test_under_pytest_the_default_sink_fails_closed(self):
         # a test process is provenance class `test`, not `research`

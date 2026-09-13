@@ -491,3 +491,94 @@ That directly tests the remaining live question — *is the node id the portal
 handed us resolvable at the moment pipewiresrc connects* — without touching
 session lifetime, D-Bus ownership, fd duplication, pipeline timing, retries,
 the appsink, or the cadence.
+
+---
+
+# AMENDMENT 1D — 2026-09-13, portal-remote node visibility
+
+**Status:** diagnostic run and complete. **Case B.** All previous failed
+segments are preserved unchanged.
+
+## The question, and why the host census could not answer it
+
+`OpenPipeWireRemote` returns a socket onto a *permission-scoped* remote that
+exposes only the ScreenCast nodes the owner allowed. A census of the ordinary
+host daemon is not evidence about its contents, so the probe connects to the
+restricted remote itself through the normal `pw_context_connect_fd` contract
+and enumerates its registry, with a core sync completed first so the census is
+not a race against initial registry delivery.
+
+`GstPipeWireDeviceProvider` was rejected as the enumerator: it lists *devices*,
+a filtered view that could omit a ScreenCast stream node and produce a false
+"the node is absent". There is no introspection namespace for libpipewire, but
+Ubuntu's build exports the proxy methods as real symbols, so the supported C
+contract is reachable by ctypes. The layouts were validated against a socket
+the probe opened itself before any portal fd was touched.
+
+**Census method actually used: A, separate portal remotes.** The running portal
+accepted a repeat `OpenPipeWireRemote` on the same session, so the observer and
+GStreamer each held an independently returned fd. No `dup()` of one socket was
+handed to two PipeWire clients, and `pw_core_steal_fd` was not used.
+
+## The three moments
+
+**T0** — portal node id **103**, ScreenCast version 5, stream props
+`{"id":"0","source_type":1,"position":[1440,0],"size":[3440,1440]}`, addressing
+`legacy_node_path` for the two recorded reasons.
+
+**T1** — the restricted remote contained exactly **three globals**: one Core,
+one Factory, one Node. The Node is **id 103 — the portal's node**, carrying
+`object.serial = 1433`, `node.name = gnome-shell`,
+`media.class = Stream/Output/Video`, permissions 448 (rwx). Core sync completed,
+requested and done sequences matched, no core errors.
+
+**T2** — `pipewiresrc fd=9 path=103 ! fakesink`. Failed in 70 ms, never left
+READY, state return `failure`, zero buffers.
+
+## What the narrow debug added
+
+```
+connect capture with path 103, target-object (null)
+got stream state connecting
+got stream state paused          <-- connected and reached PAUSED
+got stream state error
+error: stream error: target not found
+got stream state unconnected
+```
+
+The stream **connected and reached `paused`** before erroring. This is not a
+failure to find a target at connect time. And the node never went away: zero
+`global_remove` events, and the post-attempt census still showed node 103.
+
+## Case B, refined
+
+The portal exposed the target successfully and kept exposing it. Suspicion
+moves to GStreamer's target handling and connection mechanics, exactly as the
+frozen tree says. The portal lifecycle is not changed.
+
+**A hypothesis, recorded and not concluded.** `pipewiresrc path=` is the
+deprecated property and carries the value as a node **id**; `target-object=`
+carries a **name or serial**. If server-side resolution of the id-bearing path
+has changed in PipeWire 1.6, a stream could connect, reach paused, and then be
+errored as "target not found" while the node plainly exists — which is what was
+observed. Testing that needs a serial.
+
+**And the serial is now available from an authoritative source.** Not from the
+portal's stream properties, which at interface version 5 carry none, and not
+from the host-global graph, which is out of bounds — but from the
+permission-scoped remote itself, which this instruction calls authoritative:
+node 103 carries `object.serial = 1433`.
+
+That is the obvious next single variable, and it is **not** applied here.
+Target addressing, portal lifetime and canonical vision are unchanged pending
+review.
+
+## Isolation
+
+The diagnostic wrote two files, 9,454 bytes of narrow GStreamer debug
+(`pipewiresrc:7,GST_STATES:4`, into the research directory only) and a 6,817-byte
+JSON report. No image or raw payload of any kind. The sink was `fakesink`, zero
+buffers were seen, and the handoff callback counts without mapping, decoding,
+hashing or storing. No canonical store changed except the daemon's own
+`logs/maez.log`. The portal returned a replacement restore token and it was
+swapped in atomically at 0600; the live-eye token is untouched.

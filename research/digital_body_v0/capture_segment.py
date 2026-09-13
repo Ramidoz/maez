@@ -197,14 +197,41 @@ class PortalSession:
     """Holds the proxy so the session — and its PipeWire node — outlives the
     whole segment. Releasing it early is what tears a live stream down."""
 
-    def __init__(self, proxy, node_id, fd, new_token, stream_props, screencast_version):
+    def __init__(self, proxy, node_id, fd, new_token, stream_props, screencast_version,
+                 session_handle=None):
         self._proxy = proxy
+        # retained so another PipeWire remote can be requested for the SAME
+        # session (portal contract 2A). This is not a lifetime change: the
+        # session already lived as long as the proxy did.
+        self.session_handle = session_handle
         self.node_id = node_id
         self.fd = fd
         self.new_token = new_token
         # the COMPLETE dictionary the portal returned, verbatim
         self.stream_props = stream_props
         self.screencast_version = screencast_version
+
+    def open_remote_fd(self):
+        """Another independently returned fd onto the same restricted remote.
+
+        `dup()` of one socket is a second descriptor for ONE PipeWire remote,
+        not a second remote; two clients on it is not a supported arrangement.
+        This asks the portal for a genuinely separate one. Returns None if the
+        running portal declines a repeat call.
+        """
+        from gi.repository import GLib
+
+        if self._proxy is None or not self.session_handle:
+            return None
+        try:
+            fd_result, fd_list = self._proxy.call_with_unix_fd_list_sync(
+                "OpenPipeWireRemote",
+                GLib.Variant("(oa{sv})", (self.session_handle, {})),
+                0, 30_000, None, None,
+            )
+            return fd_list.get(fd_result.unpack()[0])
+        except Exception:
+            return None
 
     def close(self):
         self._proxy = None
@@ -279,7 +306,8 @@ def open_portal_session(*, allow_prompt: bool) -> PortalSession:
     if new_token:
         # the token we presented has now been consumed; swap in its replacement
         _save_research_token(new_token)
-    return PortalSession(proxy, node_id, fd, new_token, stream_props, screencast_version)
+    return PortalSession(proxy, node_id, fd, new_token, stream_props, screencast_version,
+                         session_handle=session_handle)
 
 
 # ---------------------------------------------------------------------------
