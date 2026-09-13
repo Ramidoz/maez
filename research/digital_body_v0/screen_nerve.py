@@ -717,6 +717,93 @@ def source_offset_observations(records) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# target addressing
+# ---------------------------------------------------------------------------
+#: The portal key that carries a PipeWire object serial. EXACT key only: a
+#: serial is never derived from the node id, the mapping id, or any near-miss
+#: spelling. A guessed target is a target we cannot account for.
+PORTAL_SERIAL_KEY = "pipewire-serial"
+
+#: xdg-desktop-portal began advertising the serial contract at ScreenCast
+#: interface version 6. Below that, the absence of a serial says nothing about
+#: the host beyond "this interface does not offer one".
+SCREENCAST_SERIAL_MIN_VERSION = 6
+
+TARGET_METHOD_SERIAL = "target_object_serial"
+TARGET_METHOD_NODE_PATH = "legacy_node_path"
+
+_LEGACY_NOTE = (
+    "pipewiresrc `path` is marked deprecated by the installed element and "
+    "addresses a node id, which PipeWire may reuse; it is used here only "
+    "because the serial contract was not available"
+)
+
+
+def portal_serial(stream_props):
+    """The serial the portal supplied, as a string, or None.
+
+    Reads one exact key. Anything else — `id`, `mapping_id`, `node_id`, a
+    near-miss spelling — is a different identity and is never substituted.
+    """
+    if not isinstance(stream_props, dict):
+        return None
+    value = stream_props.get(PORTAL_SERIAL_KEY)
+    if value is None or value == "":
+        return None
+    return str(value)
+
+
+def choose_target(*, screencast_version, stream_props, node_id, supports_target_object) -> dict:
+    """Which addressing the HOST actually supports, and why.
+
+    Three independent conditions must all hold before the serial is used: the
+    portal interface advertises the contract, the portal actually supplied a
+    serial, and the installed `pipewiresrc` exposes `target-object`. Upstream
+    support proves none of them. When any fails, the legacy node path is taken
+    EXPLICITLY, with the reason recorded — it never disappears silently.
+
+    The node id is preserved in provenance either way. It and the serial are
+    different identities and are never collapsed.
+    """
+    serial = portal_serial(stream_props)
+    version = None if screencast_version is None else int(screencast_version)
+    reasons = []
+    if version is None or version < SCREENCAST_SERIAL_MIN_VERSION:
+        reasons.append(
+            f"screencast_version_below_{SCREENCAST_SERIAL_MIN_VERSION}"
+            f"(found={version})"
+        )
+    if serial is None:
+        reasons.append("no_pipewire_serial_from_portal")
+    if not supports_target_object:
+        reasons.append("pipewiresrc_lacks_target_object")
+
+    use_serial = not reasons
+    return {
+        "schema_version": "screen_nerve.target@1",
+        "method": TARGET_METHOD_SERIAL if use_serial else TARGET_METHOD_NODE_PATH,
+        "target_object": serial if use_serial else None,
+        # both identities are kept, always, and kept apart
+        "node_id": None if node_id is None else int(node_id),
+        "serial": serial,
+        "screencast_version": version,
+        "supports_target_object": bool(supports_target_object),
+        "serial_key": PORTAL_SERIAL_KEY,
+        "reason": ("all_serial_conditions_met" if use_serial else ",".join(reasons)),
+        "note": ("" if use_serial else _LEGACY_NOTE),
+        # the complete dictionary the portal returned, verbatim
+        "stream_props": dict(stream_props or {}),
+    }
+
+
+def target_pipeline_fragment(decision: dict, *, fd) -> str:
+    """The pipewiresrc arguments implied by a decision. No decision is made here."""
+    if decision.get("method") == TARGET_METHOD_SERIAL:
+        return f'fd={int(fd)} target-object="{decision["target_object"]}"'
+    return f"fd={int(fd)} path={int(decision['node_id'])}"
+
+
+# ---------------------------------------------------------------------------
 # isolation
 # ---------------------------------------------------------------------------
 def provenance_class(env=None) -> str:

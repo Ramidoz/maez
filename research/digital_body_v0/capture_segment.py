@@ -104,11 +104,28 @@ def _load_research_token():
 
 
 def _save_research_token(token: str) -> None:
-    os.makedirs(os.path.dirname(RESEARCH_TOKEN_PATH), exist_ok=True)
-    fd = os.open(RESEARCH_TOKEN_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(token + "\n")
-    os.chmod(RESEARCH_TOKEN_PATH, 0o600)
+    """Replace the research token ATOMICALLY, 0600 throughout.
+
+    A restore token is a single-use capability: the portal consumes the one we
+    present and hands back its replacement. Writing in place would leave a
+    window where the old token is gone and the new one is not yet durable, and
+    a crash there would cost a grant ceremony. The live-eye token is never
+    touched by this function or any other in this file.
+    """
+    directory = os.path.dirname(RESEARCH_TOKEN_PATH)
+    os.makedirs(directory, exist_ok=True)
+    tmp = f"{RESEARCH_TOKEN_PATH}.new.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, RESEARCH_TOKEN_PATH)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 # ---------------------------------------------------------------------------
@@ -180,12 +197,14 @@ class PortalSession:
     """Holds the proxy so the session — and its PipeWire node — outlives the
     whole segment. Releasing it early is what tears a live stream down."""
 
-    def __init__(self, proxy, node_id, fd, new_token, stream_props):
+    def __init__(self, proxy, node_id, fd, new_token, stream_props, screencast_version):
         self._proxy = proxy
         self.node_id = node_id
         self.fd = fd
         self.new_token = new_token
+        # the COMPLETE dictionary the portal returned, verbatim
         self.stream_props = stream_props
+        self.screencast_version = screencast_version
 
     def close(self):
         self._proxy = None
@@ -199,6 +218,13 @@ def open_portal_session(*, allow_prompt: bool) -> PortalSession:
         Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
         PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, SCREENCAST_IFACE, None,
     )
+    screencast_version = None
+    try:
+        v = proxy.get_cached_property("version")
+        if v is not None:
+            screencast_version = int(v.unpack())
+    except Exception:
+        screencast_version = None
     token = _load_research_token()
     if token is None and not allow_prompt:
         raise Refused("no_research_grant: run once with --grant to let the owner authorize")
@@ -251,8 +277,9 @@ def open_portal_session(*, allow_prompt: bool) -> PortalSession:
     )
     fd = fd_list.get(fd_result.unpack()[0])
     if new_token:
+        # the token we presented has now been consumed; swap in its replacement
         _save_research_token(new_token)
-    return PortalSession(proxy, node_id, fd, new_token, stream_props)
+    return PortalSession(proxy, node_id, fd, new_token, stream_props, screencast_version)
 
 
 # ---------------------------------------------------------------------------
@@ -318,10 +345,22 @@ def _caps_fields(caps) -> dict:
 _APPSINK_CONFIG = "sync=false max-buffers=1 drop=true"
 
 
-def _build_pipeline(Gst, *, source: str, fd, node_id, rehearsal_caps: str):
+def supports_target_object(Gst) -> bool:
+    """Does the INSTALLED pipewiresrc expose `target-object`? Asked of the
+    element on this host, never assumed from an upstream version."""
+    try:
+        element = Gst.ElementFactory.make("pipewiresrc", None)
+        if element is None:
+            return False
+        return element.find_property("target-object") is not None
+    except Exception:
+        return False
+
+
+def _build_pipeline(Gst, *, source: str, fd, target_decision, rehearsal_caps: str):
     if source == "portal":
         desc = (
-            f"pipewiresrc fd={int(fd)} path={int(node_id)} "
+            f"pipewiresrc {sn.target_pipeline_fragment(target_decision, fd=fd)} "
             f"! appsink name=nervesink {_APPSINK_CONFIG}"
         )
     else:
@@ -504,10 +543,19 @@ def run_segment(
     session = None
     fd = node_id = None
     stream_props = {}
+    target_decision = None
     if source == "portal":
         session = open_portal_session(allow_prompt=allow_prompt)
         fd, node_id = session.fd, session.node_id
         stream_props = session.stream_props
+        # one variable changed at a time: the addressing decision is made from
+        # what this host offers, and is recorded whichever way it falls
+        target_decision = sn.choose_target(
+            screencast_version=session.screencast_version,
+            stream_props=stream_props,
+            node_id=node_id,
+            supports_target_object=supports_target_object(Gst),
+        )
 
     segment_id = f"seg-{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
     seg_dir = sn.default_sink_dir() / segment_id
@@ -516,7 +564,8 @@ def run_segment(
     (seg_dir / "canonical").mkdir(parents=True, exist_ok=True)
 
     desc, pipeline = _build_pipeline(
-        Gst, source=source, fd=fd, node_id=node_id, rehearsal_caps=rehearsal_caps
+        Gst, source=source, fd=fd, target_decision=target_decision,
+        rehearsal_caps=rehearsal_caps,
     )
     sink = pipeline.get_by_name("nervesink")
     sensor_id = (
@@ -540,6 +589,9 @@ def run_segment(
         "started_wall_ns": time.time_ns(),
         "started_mono_ns": time.monotonic_ns(),
         "portal_stream_props": stream_props,
+        "portal_node_id": node_id,
+        "portal_screencast_version": (session.screencast_version if session else None),
+        "target_addressing": target_decision,
         "requested_slots": slots,
         "cadence_hz": cadence_hz,
         "sampling_policy": sn.SAMPLING_POLICY_ID,
@@ -781,6 +833,7 @@ def run_segment(
         "terminal_fault_type": (manifest["terminal_fault"] or {}).get("bus_message_type"),
         "planned_slots": int(slots),
         "slots_opened": slots_scheduled,
+        "target_method": (target_decision or {}).get("method"),
         "gst_video_namespace_available": GstVideo is not None,
         "status": status,
     }

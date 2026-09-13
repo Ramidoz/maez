@@ -678,6 +678,100 @@ class ThePreservedRedSegmentAnalysedRetrospectively(unittest.TestCase):
         self.assertFalse(st["sensor_truth_pass"], "zero delivered buffers")
 
 
+class TargetAddressing(unittest.TestCase):
+    """`pipewiresrc path=` is deprecated and addresses a node id, which PipeWire
+    may reuse. `target-object=` addresses a serial, which it does not. The
+    choice between them is made from what the HOST actually offers, never from
+    what upstream supports."""
+
+    PROPS_WITH_SERIAL = {"id": "0", "source_type": 1, "position": [1440, 0],
+                         "size": [3440, 1440], "pipewire-serial": "246"}
+    PROPS_NO_SERIAL = {"id": "0", "source_type": 1, "position": [1440, 0],
+                       "size": [3440, 1440]}
+
+    def test_a_supplied_serial_is_preserved_exactly(self):
+        self.assertEqual(sn.portal_serial(self.PROPS_WITH_SERIAL), "246")
+        self.assertEqual(sn.portal_serial({"pipewire-serial": 246}), "246")
+
+    def test_no_serial_is_ever_invented_from_another_field(self):
+        for props in (
+            self.PROPS_NO_SERIAL,
+            {"id": "117"},
+            {"mapping_id": "abc"},
+            {"node_id": 117},
+            {"serial": 9},           # near-miss key, not the contract
+            {"pipewire_serial": 9},  # underscore variant, not the contract
+            {},
+        ):
+            with self.subTest(props=props):
+                self.assertIsNone(sn.portal_serial(props))
+
+    def test_serial_targeting_only_when_every_condition_is_mechanically_met(self):
+        good = dict(screencast_version=6, stream_props=self.PROPS_WITH_SERIAL,
+                    node_id=117, supports_target_object=True)
+        d = sn.choose_target(**good)
+        self.assertEqual(d["method"], "target_object_serial")
+        self.assertEqual(d["target_object"], "246")
+        self.assertEqual(d["serial"], "246")
+        self.assertEqual(d["node_id"], 117)
+
+        for override, why in (
+            ({"screencast_version": 5}, "screencast_version_below_6"),
+            ({"stream_props": self.PROPS_NO_SERIAL}, "no_pipewire_serial_from_portal"),
+            ({"supports_target_object": False}, "pipewiresrc_lacks_target_object"),
+        ):
+            with self.subTest(why=why):
+                d = sn.choose_target(**{**good, **override})
+                self.assertEqual(d["method"], "legacy_node_path")
+                self.assertIsNone(d["target_object"])
+                self.assertIn(why, d["reason"])
+
+    def test_the_legacy_fallback_is_explicit_and_still_carries_the_node_id(self):
+        d = sn.choose_target(screencast_version=5, stream_props=self.PROPS_NO_SERIAL,
+                             node_id=117, supports_target_object=True)
+        self.assertEqual(d["method"], "legacy_node_path")
+        self.assertEqual(d["node_id"], 117)
+        self.assertIsNone(d["serial"])
+        self.assertTrue(d["reason"], "a fallback must say why it was taken")
+        self.assertIn("deprecated", d["note"].lower())
+
+    def test_node_id_and_serial_stay_distinct_identities(self):
+        d = sn.choose_target(screencast_version=6, stream_props={"pipewire-serial": "246"},
+                             node_id=117, supports_target_object=True)
+        self.assertEqual((d["node_id"], d["serial"]), (117, "246"))
+        self.assertNotEqual(str(d["node_id"]), d["serial"])
+        # the node id must survive in provenance even when it is not the target
+        self.assertEqual(d["method"], "target_object_serial")
+        self.assertIsNotNone(d["node_id"])
+
+    def test_the_decision_is_written_into_the_receipt(self):
+        d = sn.choose_target(screencast_version=5, stream_props=self.PROPS_NO_SERIAL,
+                             node_id=117, supports_target_object=True)
+        for key in ("method", "reason", "note", "node_id", "serial", "target_object",
+                    "screencast_version", "supports_target_object", "stream_props"):
+            self.assertIn(key, d, key)
+        self.assertEqual(d["screencast_version"], 5)
+        self.assertEqual(d["stream_props"], self.PROPS_NO_SERIAL,
+                         "the complete portal dictionary is retained, not a subset")
+        self.assertEqual(json.loads(json.dumps(d)), d)
+
+    def test_the_pipeline_fragment_matches_the_chosen_method(self):
+        serial = sn.choose_target(screencast_version=6, stream_props=self.PROPS_WITH_SERIAL,
+                                  node_id=117, supports_target_object=True)
+        legacy = sn.choose_target(screencast_version=5, stream_props=self.PROPS_NO_SERIAL,
+                                  node_id=117, supports_target_object=True)
+        self.assertEqual(sn.target_pipeline_fragment(serial, fd=8), 'fd=8 target-object="246"')
+        self.assertEqual(sn.target_pipeline_fragment(legacy, fd=8), "fd=8 path=117")
+
+    def test_the_helper_does_not_hardcode_a_target_method(self):
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "capture_segment.py").read_text()
+        self.assertIn("choose_target", src, "the helper must ask for the decision, not assume one")
+        body = src[src.index("def _build_pipeline("):]
+        body = body[: body.index("\ndef ")]
+        self.assertNotIn("path={", body, "no unconditional node-path targeting")
+
+
 class ResearchIsolation(unittest.TestCase):
     def test_under_pytest_the_default_sink_fails_closed(self):
         # a test process is provenance class `test`, not `research`

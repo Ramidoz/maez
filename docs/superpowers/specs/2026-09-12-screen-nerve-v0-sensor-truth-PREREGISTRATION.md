@@ -387,3 +387,107 @@ stride, timing and byte identities. If it fails again, the run stops at the
 witnessed terminal fault and returns the exact bus evidence — domain, code,
 message, debug string, source element and slot — instead of two minutes of
 uniform silence.
+
+---
+
+# AMENDMENT 1C — 2026-09-13, target addressing census
+
+**Status:** read-only census plus a mechanical addressing decision. No screen
+capture was run. `seg-20260913T000834-25b65034` is preserved unchanged.
+
+## What the second real session established
+
+The retry's portal ceremony succeeded and the capture path failed at once. From
+the pipeline's own bus, not the journal:
+
+```
+ERROR   src=pipewiresrc0   terminal=true
+domain  gst-resource-error-quark
+code    1
+message stream error: target not found
+debug   ../src/gst/gstpipewiresrc.c(929): on_state_changed ():
+        /GstPipeline:pipeline0/GstPipeWireSrc:pipewiresrc0
+```
+
+Timed in-process: STATE_CHANGED null→ready at +0 µs, STREAM_START at +20.7 µs,
+ERROR at **+48.6 µs**. The pipeline never reached PLAYING and no slot was ever
+opened. **This retires the mid-session-loss hypothesis**: nothing was lost after
+ten seconds; the stream never connected.
+
+## Host census, read-only, no session opened
+
+| fact | value |
+|---|---|
+| `org.freedesktop.portal.ScreenCast` version | **5** |
+| `AvailableSourceTypes` / `AvailableCursorModes` | 7 / 7 |
+| pipewire GStreamer plugin | 1.6.2, MIT |
+| `pipewiresrc path` | present, **flagged deprecated** by the installed element |
+| `pipewiresrc target-object` | **present** ("The source name/serial to connect to") |
+| `pipewiresrc fd` | present |
+| `pipewire-serial` in the portal's stream props | **absent** |
+
+The complete dictionary the portal returned was, both times:
+`{"id": "0", "source_type": 1, "position": [1440, 0], "size": [3440, 1440]}`.
+Our handling already preserved it whole; nothing was discarded. There is no
+serial in it to preserve.
+
+A read-only PipeWire node census confirms the two identities really are
+different on this host: node id 34 carries `object.serial = 58`, node id 45
+carries `object.serial = 1324`. Node ids in use at census time were 30, 31, 34,
+45, 47, 51, 54, 79, 84, 93, 108, 114, 118 — the portal's node 117 sits in that
+range and is absent once the session closes, as expected.
+
+## The addressing decision, and why it does not change today
+
+The owner's rule required **all three** conditions before switching to serial
+targeting. Two fail:
+
+| condition | this host |
+|---|---|
+| ScreenCast interface version ≥ 6 | **no** (5) |
+| portal supplies `pipewire-serial` | **no** |
+| installed `pipewiresrc` exposes `target-object` | yes |
+
+So the nerve keeps `path=<node id>` and records exactly why:
+
+```
+method  legacy_node_path
+reason  screencast_version_below_6(found=5),no_pipewire_serial_from_portal
+note    pipewiresrc `path` is marked deprecated by the installed element and
+        addresses a node id, which PipeWire may reuse; it is used here only
+        because the serial contract was not available
+```
+
+**The addressing hypothesis is therefore not actionable on this host, and is
+not eliminated either.** It cannot be tested until the portal offers a serial.
+The mechanism is in place and switches automatically if it ever does:
+with version 6 and a serial the same code emits
+`fd=<fd> target-object="<serial>"`.
+
+## What is now recorded that was not before
+
+`portal_node_id`, `portal_screencast_version`, the complete `portal_stream_props`
+(including the persistent mapping id the portal returns as `id`), and a
+`target_addressing` block carrying method, reason, note, node id, serial,
+version, whether the element supports `target-object`, and the exact serial key
+consulted. The node id and the serial are distinct fields and are never
+collapsed. No serial is ever derived from `id`, `mapping_id`, `node_id`, or a
+near-miss spelling.
+
+The research restore token is now written atomically at 0600 and treated as a
+single-use capability: the portal consumes the token we present and its
+replacement is swapped in under `os.replace`. The live-eye token is untouched by
+any code path in this file.
+
+## Exact next diagnostic, proposed, not run
+
+One new variable only: **observe the PipeWire node table at connect time.**
+Open the research session with the retained token, and before and immediately
+after the pipeline transition, enumerate PipeWire nodes read-only and record
+whether the node id the portal returned exists at that instant and what
+`object.serial` it carries. Retain nothing else, capture no frames.
+
+That directly tests the remaining live question — *is the node id the portal
+handed us resolvable at the moment pipewiresrc connects* — without touching
+session lifetime, D-Bus ownership, fd duplication, pipeline timing, retries,
+the appsink, or the cadence.
