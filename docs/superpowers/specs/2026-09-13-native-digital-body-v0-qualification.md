@@ -477,3 +477,80 @@ standing, E1, attention policy, value/reward/salience, personality,
 self-modification posture, or the creation manifest. No new live permission. No
 research event in ordinary-life sinks. Native Visual Sensor V0 keeps its status:
 research-qualified, optional, not activated. This document adds no code.
+
+---
+
+# AMENDMENT A — 2026-09-13, four common invariants (owner-directed, prospective)
+
+Frozen before any implementation. Every native-body channel, present or future, is
+bound by these four. A record that cannot satisfy one says so in its own fields; it
+never fills the gap.
+
+## A1. Body-node identity
+
+Every observation and event identifies the **body node** it was observed on.
+
+`body_node_id` is a Maez-level identity: minted once per body node, persisted with the
+body, and independent of hostname, PID, boot id, IP address and container id — all of
+which are transient and may be recorded beside it but never substitute for it. Where
+mechanically available a record also preserves:
+
+| field | meaning | example source |
+|---|---|---|
+| `backend_identity` | OS / backend the channel ran on | `uname` sysname, release, machine; backend module id |
+| `boot_id` | kernel boot identity | `/proc/sys/kernel/random/boot_id` |
+| `namespace_identity` | pid/mnt/net namespace inodes when the process is namespaced | `/proc/self/ns/*` |
+| source-native identity | the source's own id for the thing observed | inode, `InvocationID`, devpath, browser page guid |
+
+**Clock domains.** A host monotonic timestamp is scoped to `(body_node_id, boot_id)`.
+Every monotonic timestamp is written with its clock domain, and two monotonic
+timestamps from different domains are never compared as a common clock. Wall-clock
+timestamps carry their own domain (`wall:utc`). Ordering across nodes is established
+only by an explicit exchange that carries identities, never by clocks.
+
+## A2. Observation is not omniscience
+
+`SENSED` means exactly: *the named source/channel reported this observation*. It does
+not upgrade a snapshot into continuous historical truth.
+
+A polling channel preserves, in every record: the `poll_interval`; the coverage
+instants or windows actually observed; its known blindness (what it cannot see, e.g.
+processes shorter than the interval); and a `missed_event_standing: UNKNOWN` wherever
+source-native event completeness is unavailable. Absence from a poll is never
+represented as proof that an entity did not exist between polls. An event channel
+whose source provides its own sequence records that sequence and reports gaps from it;
+one whose source does not reports `source_completeness: UNKNOWN`.
+
+## A3. Topology edges require mechanical evidence
+
+Every folded edge carries an `evidence_basis` naming the record(s) and the mechanism
+that established it. Examples of admissible bases:
+
+| edge | admissible basis |
+|---|---|
+| process → socket | a source that identifies both mechanically (`/proc/<pid>/fd` → socket inode; `net_connections` rows with pid) |
+| service → process | cgroup membership, unit `MainPID`, or unit-scoped process listing |
+| browser page → frame | browser-native frame identity delivered by the browser for that page |
+| process → executable | `/proc/<pid>/exe` at observation |
+
+**Temporal adjacency alone never creates an edge.** Two records that are near each
+other in time and share no identity remain two records. Every derived edge is
+rebuildable from its source evidence by refolding, and a fold that cannot re-derive an
+edge from retained records drops it and reports the drop.
+
+## A4. Artifact identity is byte identity
+
+A path or URL is a **locator**, never an immutable artifact. Artifact ingestion binds
+every decode to the exact bytes actually read: `artifact.bytes@1` records the sha256
+and size of what was read, and decoders consume that retained identity, never a
+locator that may later resolve to different bytes.
+
+For local files the acquisition contract is **open-once / read / hash**: open one file
+descriptor, record the file identity before the read (device, inode, size, mtime,
+ctime), read to completion through that descriptor, hash the bytes, re-stat the same
+descriptor after the read, and record both identities. A change in size, mtime, ctime
+or inode across the read is recorded as `mutation_during_acquisition: true` and the
+bytes are retained but marked; the decode does not proceed on a mutated read unless
+the experiment explicitly declares that it accepts one. For fetched documents the
+identity is the retained response bytes plus the response evidence that delivered
+them.
