@@ -954,3 +954,122 @@ counter unless a later qualification needs it.
 | lossless PNG decode + repack reproduces the canonical hash | 5 / 5 |
 | distinct canonical hashes across the five frames | 5 |
 | source segment byte-identical afterwards | 7 / 7 files |
+
+---
+
+# AMENDMENT 1I — 2026-09-13, two-slot live canonical confirmation — C1
+
+Segment `direct-20260913T165348-9fcf4ba7`. Run exactly as authorized:
+
+```
+MAEZ_PROVENANCE_CLASS=research /usr/bin/python3 \
+  research/digital_body_v0/direct_sensor_truth.py \
+  --slots 2 --cadence-hz 1 --settle-seconds 3 --retain both --grant
+```
+
+No code changed between `6cc9e87` and this run. This run did not re-prove
+transport, which had already qualified on five real signals. It established
+that the corrected canonicalization path operates **prospectively during fresh
+acquisition**, not only through retrospective replay.
+
+## What the sensor did
+
+Portal ScreenCast version 5, node 94, `source_type: 1`, monitor at
+`position: [1440, 0]`, `size: [3440, 1440]`. Stream state sequence
+`unconnected → connecting → paused → streaming → paused → unconnected`, no
+error on any transition, no core error, no terminal fault.
+
+26 source buffers were delivered. 24 were `UNCOUNTED_BY_POLICY`, 0 rejected.
+Both scheduled slots opened and both were answered by fresh source buffers, 0
+missed while viable. `source_frame_loss` stays `UNKNOWN`, as always.
+
+The source offered a modifier-free `video/raw` `EnumFormat` whose size is a
+`Choice(Range)` and therefore resolves to nothing — `not_fixated_choice:Range`,
+the correct refusal for an offer. The negotiated format came back fixated:
+format `Choice(None, [Id 8])` (BGRx), size `Choice(None, [Rectangle(3440,
+1440)])`, framerate `Choice(None, [Fraction 0/1])`. All three resolved under
+`spa.fixated_value@1` to BGRx, 3440x1440, 0/1.
+
+Each buffer arrived as one `spa_data` block: type 2 (MemFd), `flags: 9`, file
+descriptor present, mapped pointer present, `maxsize: 19,814,400`, chunk
+`offset: 0`, `size: 19,814,400`, `stride: 13,760`, `flags: 0`. No SPA header
+meta was present on either buffer, so `spa_header` records
+`no_header_meta` rather than inventing a source timestamp.
+
+## The capture-time records
+
+Both records were written at capture time with every promised field, and
+neither was repaired afterwards.
+
+| Field | Both frames |
+|---|---|
+| `standing` | `SENSED` |
+| `provenance_class` | `research` |
+| `acquisition_backend` | `direct_pipewire` |
+| `width` x `height` | 3440 x 1440 |
+| `pixel_format` | BGRx |
+| `stride_bytes` | 13,760 |
+| `stride_source` | `spa_chunk.stride` |
+| `transport_payload_contract` | `pw.transport_payload@1` |
+| `transport_buffer_sha256` | null, the historical field is not reused |
+| `canon_pack_id` | `mech.canon_pack@1(rgb8)` |
+| `canonical_pack_reason` | null, no refusal |
+| retention | transport and canonical, both lossless |
+
+| Slot | `transport_payload_sha256` | `canonical_pixel_sha256` |
+|---|---|---|
+| 0 | `b1bc947d…fe27` | `3c639cf3…f41c` |
+| 1 | `c2d1fa97…8bbb` | `216d7264…3e1a` |
+
+Two distinct transport hashes, two distinct canonical hashes.
+
+## Independent offline confirmation
+
+Both signals were reloaded from disk in a separate process after the capture
+had terminated and all artifacts were preserved.
+
+| Check | Result |
+|---|---|
+| retained payload reproduces its capture-time transport hash | 2 / 2 |
+| stored negotiated format independently resolves to the same geometry | 2 / 2 |
+| stored stride provenance is `spa_chunk.stride` | 2 / 2 |
+| second canonicalization reproduces the capture-time canonical hash | 2 / 2 |
+| retained PNG decoded and repacked reproduces that same hash | 2 / 2 |
+
+Retained: 39,628,800 B of transport in 2 files, 2,005,165 B of lossless PNG in
+2 files, 41,633,965 B total. The in-process verifier independently reported
+`transport_verified: 2`, `canonical_verified: 2`, zero failures.
+
+Standings: `record_integrity_ok: true`, `capture_path_viable: true`,
+`sensor_truth_pass: true`.
+
+## Falsifiers, boundary, isolation
+
+No preregistered falsifier fired. No terminal fault, no core error, no rejected
+buffer, no missed slot, no canonicalization refusal, no fabricated timestamp,
+no stride guess.
+
+The earlier V5 segment `direct-20260913T163111-4a747fb2` was fingerprinted
+before and after this run: all seven files byte-identical. Its five original
+SENSED records keep `stride_source: video_meta`, a null canonical hash and the
+`negotiated_format_incomplete` refusal reason. That is what actually happened,
+and the MECHANICAL replay artifacts remain a separate chain.
+
+The settle-phase buffer count is unchanged and still not separable from other
+policy-unobserved buffers. The run was not modified to count them.
+
+Everything this process wrote lives under the research root. The canonical
+stores that advanced during the window (`logs/maez.log`,
+`memory/perception_cache.json`, `daemon/pending_actions.json`,
+`memory/runtime_presence.json`, `logs/subjective_duration_diagnostics.jsonl`)
+kept advancing afterwards with no research process running, and
+`maez.service` MainPID 455948 holds `logs/maez.log` open. They are the live
+daemon's ordinary cadence, not writes by this run.
+
+## Outcome — C1
+
+`NATIVE_VISUAL_SENSOR_V0_RESEARCH_QUALIFIED`. Research artifacts preserved.
+The research-only ScreenCast restore token is removed after this report is
+written; the live-eye token is untouched. A later research grant can be
+requested if future research genuinely needs one. The sensor is not activated
+in canonical Maez.
