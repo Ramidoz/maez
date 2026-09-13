@@ -121,8 +121,11 @@ def report(segment_dir) -> dict:
     ]
     sampling = manifest.get("sampling_account") or sn.sampling_account(
         records, cadence_hz=manifest.get("cadence_hz"),
-        slots_scheduled=manifest.get("requested_slots", len(records)),
+        planned_slots=manifest.get("requested_slots", len(records)),
     )
+    standings = sn.segment_standings(records, verification)
+    bus = [r for r in records if r.get("record_kind") == "bus_message"]
+    fault = sn.terminal_fault(records)
     return {
         "preregistration_id": PREREGISTRATION_ID,
         "segment_dir": str(segment_dir),
@@ -133,6 +136,10 @@ def report(segment_dir) -> dict:
         "gst_version": manifest.get("gst_version"),
         "frames_recorded": len(frames),
         "missed_samples": len(missed),
+        "standings": standings,
+        "bus_messages": len(bus),
+        "bus_evidence": bus,
+        "terminal_fault": fault,
         "gst_video_namespace_available": manifest.get("gst_video_namespace_available"),
         "sampling_account": sampling,
         "negotiated_caps": frames[0].get("negotiated_caps") if frames else None,
@@ -155,7 +162,6 @@ def report(segment_dir) -> dict:
         },
         "storage_measured": sizes,
         "falsifiers_tripped": falsified,
-        "ok": verification["ok"] and not falsified,
         "claim_scope": sn.CONTINUITY_CLAIM_SCOPE,
     }
 
@@ -166,7 +172,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     out = report(args.report)
     print(json.dumps(out, indent=1, ensure_ascii=False))
-    return 0 if out["ok"] else 1
+    return 0 if out["standings"]["sensor_truth_pass"] else 1
 
 
 if __name__ == "__main__":

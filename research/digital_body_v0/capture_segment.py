@@ -332,6 +332,82 @@ def _build_pipeline(Gst, *, source: str, fd, node_id, rehearsal_caps: str):
     return desc, Gst.parse_launch(desc)
 
 
+#: Bus message types worth recording. STATE_CHANGED is kept only for the
+#: pipeline itself; every element posts its own and the rest is noise.
+def _bus_type_name(Gst, msg) -> str:
+    try:
+        return Gst.MessageType.get_name(msg.type).replace("-", "_").upper()
+    except Exception:
+        return "UNKNOWN"
+
+
+def drain_bus(bus, Gst, *, sensor_id, segment_id, slot, pipeline) -> list:
+    """Every message the pipeline's bus has posted since the last drain.
+
+    Non-blocking. The message is recorded as GStreamer stated it — domain,
+    code, message, debug string — and nothing is concluded from it here. A
+    terminal type ends the capture path; the CAUSE of that ending is whatever
+    the message says and no more.
+    """
+    out = []
+    if bus is None:
+        return out
+    while True:
+        try:
+            msg = bus.pop()
+        except Exception:
+            break
+        if msg is None:
+            break
+        kind = _bus_type_name(Gst, msg)
+        fields = {}
+        try:
+            if kind == "ERROR":
+                err, debug = msg.parse_error()
+                fields.update(
+                    error_domain=str(getattr(err, "domain", "") or "") or None,
+                    error_code=getattr(err, "code", None),
+                    error_message=getattr(err, "message", None),
+                    debug_string=debug,
+                )
+            elif kind == "WARNING":
+                err, debug = msg.parse_warning()
+                fields.update(
+                    error_domain=str(getattr(err, "domain", "") or "") or None,
+                    error_code=getattr(err, "code", None),
+                    error_message=getattr(err, "message", None),
+                    debug_string=debug,
+                )
+            elif kind == "STATE_CHANGED":
+                if msg.src is not pipeline:
+                    continue  # element-level churn, not a pipeline transition
+                old_s, new_s, pending = msg.parse_state_changed()
+                fields.update(
+                    state_old=old_s.value_nick if hasattr(old_s, "value_nick") else str(old_s),
+                    state_new=new_s.value_nick if hasattr(new_s, "value_nick") else str(new_s),
+                    state_pending=(
+                        pending.value_nick if hasattr(pending, "value_nick") else str(pending)
+                    ),
+                )
+            elif kind not in ("EOS", "STREAM_START", "ASYNC_DONE", "NEW_CLOCK", "LATENCY"):
+                continue  # keep the record stream about the path, not chatter
+        except Exception:
+            pass
+        try:
+            src_name = msg.src.get_name() if msg.src is not None else None
+        except Exception:
+            src_name = None
+        out.append(
+            sn.bus_message_record(
+                sensor_id=sensor_id, segment_id=segment_id, sample_slot_sequence=slot,
+                bus_message_type=kind, message_src=src_name,
+                observed_mono_ns=time.monotonic_ns(), observed_wall_ns=time.time_ns(),
+                **fields,
+            )
+        )
+    return out
+
+
 def _load_gst_video():
     """The GstVideo namespace, or None. Its absence is a fact about the host,
     recorded in the manifest — never worked around by assuming a layout."""
@@ -477,8 +553,16 @@ def run_segment(
     records = []
     status = "ok"
     slots_scheduled = 0
+    terminal = None
+    bus = pipeline.get_bus()
     try:
         pipeline.set_state(Gst.State.PLAYING)
+        # startup messages belong to no slot
+        for r in drain_bus(bus, Gst, sensor_id=sensor_id, segment_id=segment_id,
+                           slot=None, pipeline=pipeline):
+            records.append(r)
+            if r["terminal"] and terminal is None:
+                terminal = r
         slot_period_ns = int(1e9 / float(cadence_hz))
         slot_window_ns = max(1, int(slot_period_ns * float(slot_window_fraction)))
         t0 = time.monotonic_ns()
@@ -490,6 +574,11 @@ def run_segment(
             if scheduled >= hard_deadline:
                 status = "bounded_by_max_seconds"
                 break
+            if terminal is not None:
+                # the path is already known dead: this slot is NEVER opened,
+                # and is therefore not a sensory opportunity at all
+                status = "terminal_stream_fault"
+                break
             slots_scheduled += 1
             now = time.monotonic_ns()
             if now < scheduled:
@@ -498,7 +587,20 @@ def run_segment(
             slot_deadline = min(scheduled + slot_window_ns, hard_deadline)
             wait_ns = max(0, slot_deadline - opened)
 
-            sample = sink.emit("try-pull-sample", wait_ns)
+            for r in drain_bus(bus, Gst, sensor_id=sensor_id, segment_id=segment_id,
+                               slot=slot, pipeline=pipeline):
+                records.append(r)
+                if r["terminal"] and terminal is None:
+                    terminal = r
+
+            sample = sink.emit("try-pull-sample", wait_ns) if terminal is None else None
+
+            for r in drain_bus(bus, Gst, sensor_id=sensor_id, segment_id=segment_id,
+                               slot=slot, pipeline=pipeline):
+                records.append(r)
+                if r["terminal"] and terminal is None:
+                    terminal = r
+
             if sample is None:
                 records.append(
                     sn.missed_sample_record(
@@ -509,9 +611,18 @@ def run_segment(
                         slot_deadline_mono_ns=slot_deadline,
                         slot_opened_mono_ns=opened,
                         slot_closed_mono_ns=time.monotonic_ns(),
-                        miss_class="missed_sample",
+                        # a slot that yielded nothing while the path was still
+                        # viable is a different fact from a slot that yielded
+                        # nothing because the path had just died
+                        miss_class=(
+                            "stream_fault_during_slot" if terminal is not None
+                            else "missed_sample"
+                        ),
                     )
                 )
+                if terminal is not None:
+                    status = "terminal_stream_fault"
+                    break
                 continue
 
             dequeue_mono_ns = time.monotonic_ns()
@@ -621,6 +732,11 @@ def run_segment(
                 )
             )
             delivery_seq += 1
+            if terminal is not None:
+                # a real buffer arrived AND the path died in the same window:
+                # both facts are recorded, and the run ends here
+                status = "terminal_stream_fault"
+                break
     finally:
         pipeline.set_state(Gst.State.NULL)
         if session is not None:
@@ -643,9 +759,16 @@ def run_segment(
         1 for r in records if r.get("record_kind") == "missed_sample"
     )
     manifest["segment_status"] = status
-    manifest["sampling_account"] = sn.sampling_account(
-        records, cadence_hz=cadence_hz, slots_scheduled=slots_scheduled
+    manifest["planned_slots"] = int(slots)
+    manifest["slots_opened"] = slots_scheduled
+    manifest["bus_messages"] = sum(
+        1 for r in records if r.get("record_kind") == "bus_message"
     )
+    manifest["terminal_fault"] = sn.terminal_fault(records)
+    manifest["sampling_account"] = sn.sampling_account(
+        records, cadence_hz=cadence_hz, planned_slots=int(slots)
+    )
+    manifest["standings"] = sn.segment_standings(records, sn.verify_segment(seg_dir))
     (seg_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8"
     )
@@ -654,7 +777,10 @@ def run_segment(
         "segment_dir": str(seg_dir),
         "frames_written": manifest["frames_written"],
         "missed_samples": manifest["missed_samples"],
-        "slots_scheduled": slots_scheduled,
+        "bus_messages": manifest["bus_messages"],
+        "terminal_fault_type": (manifest["terminal_fault"] or {}).get("bus_message_type"),
+        "planned_slots": int(slots),
+        "slots_opened": slots_scheduled,
         "gst_video_namespace_available": GstVideo is not None,
         "status": status,
     }

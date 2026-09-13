@@ -399,16 +399,16 @@ class DeliveryOrderIsNotGapEvidence(unittest.TestCase):
 
     def test_source_frame_loss_is_unknown_never_zero(self):
         recs = [_make_record(delivery_sequence=i, sample_slot_sequence=i) for i in range(3)]
-        acct = sn.sampling_account(recs, cadence_hz=1.0, slots_scheduled=3)
+        acct = sn.sampling_account(recs, cadence_hz=1.0, planned_slots=3)
         self.assertEqual(acct["source_frame_loss"], "UNKNOWN")
         self.assertNotIn(0, (acct["source_frame_loss"],))
-        self.assertEqual(acct["slots_scheduled"], 3)
+        self.assertEqual(acct["planned_slots"], 3)
         self.assertEqual(acct["slots_with_buffer"], 3)
         self.assertEqual(acct["slots_missed"], 0)
         self.assertEqual(acct["intentional_sampling"], "UNCOUNTED_BY_POLICY")
 
     def test_the_account_states_what_the_claim_is_bounded_to(self):
-        acct = sn.sampling_account([], cadence_hz=1.0, slots_scheduled=0)
+        acct = sn.sampling_account([], cadence_hz=1.0, planned_slots=0)
         self.assertIn("sampled sensory stream", acct["continuity_claim_scope"])
         self.assertIn("not every display refresh", acct["continuity_claim_scope"])
 
@@ -464,6 +464,218 @@ class StrideComesFromRealInstrumentation(unittest.TestCase):
         )
         self.assertIsNone(rec["stride_bytes"])
         self.assertIsNone(rec["canonical_pixel_sha256"])
+
+
+def _bus(slot, kind, **over):
+    base = dict(
+        sensor_id="s", segment_id="seg-1", sample_slot_sequence=slot,
+        bus_message_type=kind, message_src="pipewiresrc0",
+        observed_mono_ns=1000 + slot, observed_wall_ns=2000 + slot,
+    )
+    base.update(over)
+    return sn.bus_message_record(**base)
+
+
+def _frame(slot, delivery):
+    return _make_record(delivery_sequence=delivery, sample_slot_sequence=slot)
+
+
+def _miss(slot, cls="missed_sample"):
+    return sn.missed_sample_record(
+        sensor_id="s", segment_id="seg-1", sample_slot_sequence=slot,
+        slot_scheduled_mono_ns=slot * 10, slot_deadline_mono_ns=slot * 10 + 8,
+        miss_class=cls,
+    )
+
+
+class BusSupervision(unittest.TestCase):
+    """Slice 1B. Before this, a dead pipeline and a quiet source produced
+    identical records: 120 `missed_sample` rows and no way to tell them apart.
+    The bus is the in-process witness that separates them."""
+
+    def test_a_bus_error_is_recorded_with_the_evidence_it_carries(self):
+        rec = _bus(
+            3, "ERROR", error_domain="gst-resource-error-quark", error_code=9,
+            error_message="Could not read from resource.",
+            debug_string="pipewiresrc.c(1234): gst_pipewire_src_loop (): /GstPipeline:p/GstPipeWireSrc:pipewiresrc0",
+        )
+        self.assertEqual(rec["record_kind"], "bus_message")
+        self.assertEqual(rec["bus_message_type"], "ERROR")
+        self.assertTrue(rec["terminal"])
+        self.assertEqual(rec["sample_slot_sequence"], 3)
+        self.assertEqual(rec["message_src"], "pipewiresrc0")
+        self.assertEqual(rec["error_domain"], "gst-resource-error-quark")
+        self.assertEqual(rec["error_code"], 9)
+        self.assertIn("Could not read", rec["error_message"])
+        self.assertIn("pipewiresrc.c", rec["debug_string"])
+        self.assertEqual((rec["observed_mono_ns"], rec["observed_wall_ns"]), (1003, 2003))
+
+    def test_state_transitions_are_recorded_and_are_not_terminal(self):
+        rec = _bus(0, "STATE_CHANGED", message_src="pipeline0",
+                   state_old="READY", state_new="PLAYING", state_pending="VOID_PENDING")
+        self.assertFalse(rec["terminal"])
+        self.assertEqual((rec["state_old"], rec["state_new"]), ("READY", "PLAYING"))
+
+    def test_eos_is_terminal_with_its_own_type(self):
+        rec = _bus(5, "EOS")
+        self.assertTrue(rec["terminal"])
+        self.assertEqual(rec["bus_message_type"], "EOS")
+        self.assertIsNone(rec["error_code"])
+
+    def test_a_warning_is_kept_but_is_not_terminal(self):
+        rec = _bus(1, "WARNING", error_message="something odd")
+        self.assertFalse(rec["terminal"])
+
+    def test_terminal_fault_is_the_first_terminal_message(self):
+        recs = [_frame(0, 0), _bus(0, "STATE_CHANGED", state_new="PLAYING"),
+                _miss(1), _bus(2, "ERROR", error_code=9), _bus(2, "EOS")]
+        fault = sn.terminal_fault(recs)
+        self.assertIsNotNone(fault)
+        self.assertEqual(fault["sample_slot_sequence"], 2)
+        self.assertEqual(fault["bus_message_type"], "ERROR")
+        self.assertIsNone(sn.terminal_fault([_frame(0, 0), _miss(1)]))
+
+    def test_the_classification_needs_no_journal_and_no_subprocess(self):
+        src = (REPO / "research" / "digital_body_v0" / "screen_nerve.py").read_text()
+        for banned in ("journalctl", "subprocess", "/var/log", "systemd"):
+            self.assertNotIn(banned, src, f"core classification must not depend on {banned}")
+
+
+class TerminalFaultChangesTheSamplingState(unittest.TestCase):
+    def _segment(self):
+        # 10 planned slots; slots 0-1 delivered, slot 2 missed while viable,
+        # slot 3 hit a terminal ERROR, slots 4-9 were never attempted
+        return [
+            _frame(0, 0), _frame(1, 1),
+            _miss(2),
+            _bus(3, "ERROR", error_domain="gst-resource-error-quark", error_code=9,
+                 error_message="Could not read from resource."),
+            _miss(3, "stream_fault_during_slot"),
+        ]
+
+    def test_a_slot_holding_a_terminal_fault_is_not_an_ordinary_miss(self):
+        acct = sn.sampling_account(self._segment(), cadence_hz=1.0, planned_slots=10)
+        self.assertEqual(acct["missed_while_viable"], 1)
+        self.assertEqual(acct["terminal_fault_slot"], 3)
+        self.assertEqual(acct["missed_by_class"]["stream_fault_during_slot"], 1)
+        self.assertEqual(acct["missed_by_class"]["missed_sample"], 1)
+
+    def test_no_slot_after_the_fault_is_counted_as_missed_sample(self):
+        acct = sn.sampling_account(self._segment(), cadence_hz=1.0, planned_slots=10)
+        self.assertEqual(acct["missed_while_viable"], 1, "only slot 2 was a real missed opportunity")
+        after = [r for r in self._segment()
+                 if r.get("record_kind") == "missed_sample"
+                 and r.get("sample_slot_sequence", -1) > 3
+                 and r.get("miss_class") == "missed_sample"]
+        self.assertEqual(after, [])
+
+    def test_planned_but_never_attempted_slots_are_reported_separately(self):
+        acct = sn.sampling_account(self._segment(), cadence_hz=1.0, planned_slots=10)
+        self.assertEqual(acct["planned_slots"], 10)
+        self.assertEqual(acct["attempted_slots"], 4)      # slots 0,1,2,3
+        self.assertEqual(acct["completed_slots"], 3)      # 0,1 delivered + 2 missed
+        self.assertEqual(acct["delivered_buffers"], 2)
+        self.assertEqual(acct["unattempted_after_fault"], 6)
+        self.assertEqual(
+            acct["planned_slots"],
+            acct["attempted_slots"] + acct["unattempted_after_fault"],
+        )
+
+    def test_unattempted_slots_are_not_called_sensory_opportunities(self):
+        acct = sn.sampling_account(self._segment(), cadence_hz=1.0, planned_slots=10)
+        self.assertNotIn(acct["unattempted_after_fault"], (acct["missed_while_viable"],))
+        self.assertIn("never opened", acct["unattempted_note"].lower())
+
+    def test_explicit_unattempted_records_are_counted_apart_when_a_policy_emits_them(self):
+        recs = self._segment() + [_miss(s, "not_attempted_after_terminal_fault") for s in (4, 5)]
+        acct = sn.sampling_account(recs, cadence_hz=1.0, planned_slots=10)
+        self.assertEqual(acct["missed_while_viable"], 1)
+        self.assertEqual(acct["missed_by_class"]["not_attempted_after_terminal_fault"], 2)
+        self.assertEqual(acct["attempted_slots"], 4, "an unattempted slot is never an attempt")
+
+    def test_a_clean_run_reports_no_fault_and_nothing_unattempted(self):
+        recs = [_frame(i, i) for i in range(4)]
+        acct = sn.sampling_account(recs, cadence_hz=1.0, planned_slots=4)
+        self.assertIsNone(acct["terminal_fault_slot"])
+        self.assertEqual(acct["unattempted_after_fault"], 0)
+        self.assertEqual(acct["completed_slots"], 4)
+
+    def test_source_frame_loss_stays_unknown_even_with_a_witnessed_fault(self):
+        acct = sn.sampling_account(self._segment(), cadence_hz=1.0, planned_slots=10)
+        self.assertEqual(acct["source_frame_loss"], "UNKNOWN")
+        self.assertEqual(acct["upstream_drop"], "UNKNOWN")
+        self.assertEqual(acct["consumer_drop"], "UNKNOWN")
+
+
+class ThreeStandingsNotOneOk(unittest.TestCase):
+    """`ok: true` conflated three different questions. A coherent record of a
+    failed capture is good evidence and a failed qualification at the same time."""
+
+    CLEAN_VERIFY = {"ok": True, "failures": [], "frames": 2}
+
+    def test_a_delivered_verified_run_passes_all_three(self):
+        recs = [_frame(0, 0), _frame(1, 1)]
+        st = sn.segment_standings(recs, self.CLEAN_VERIFY)
+        self.assertTrue(st["record_integrity_ok"])
+        self.assertIs(st["capture_path_viable"], True)
+        self.assertTrue(st["sensor_truth_pass"])
+
+    def test_zero_delivered_buffers_can_never_pass_sensor_truth(self):
+        for recs in (
+            [_miss(i) for i in range(3)],
+            [_miss(0), _bus(1, "ERROR", error_code=9), _miss(1, "stream_fault_during_slot")],
+        ):
+            st = sn.segment_standings(recs, {"ok": True, "failures": [], "frames": 0})
+            self.assertFalse(st["sensor_truth_pass"], "no buffer, no qualification")
+
+    def test_a_coherent_failure_log_still_has_record_integrity(self):
+        recs = [_miss(0), _bus(1, "ERROR", error_code=9), _miss(1, "stream_fault_during_slot")]
+        st = sn.segment_standings(recs, {"ok": True, "failures": [], "frames": 0})
+        self.assertTrue(st["record_integrity_ok"], "the records are coherent even though capture failed")
+        self.assertIs(st["capture_path_viable"], False)
+        self.assertFalse(st["sensor_truth_pass"])
+
+    def test_a_witnessed_eos_is_a_clean_end_with_its_own_standing(self):
+        recs = [_frame(0, 0), _bus(1, "EOS")]
+        st = sn.segment_standings(recs, {"ok": True, "failures": [], "frames": 1})
+        self.assertTrue(st["record_integrity_ok"])
+        self.assertIs(st["capture_path_viable"], False)
+        self.assertEqual(st["terminal_fault_type"], "EOS")
+        self.assertFalse(st["sensor_truth_pass"])
+
+    def test_no_buffers_and_no_bus_evidence_is_unknown_not_false(self):
+        # exactly the shape of the preserved RED segment, which predates the bus
+        recs = [_miss(i) for i in range(120)]
+        st = sn.segment_standings(recs, {"ok": True, "failures": [], "frames": 0})
+        self.assertTrue(st["record_integrity_ok"])
+        self.assertEqual(st["capture_path_viable"], "UNKNOWN",
+                         "without in-process bus evidence the path's viability is unknown, not false")
+        self.assertFalse(st["sensor_truth_pass"])
+
+    def test_a_failed_byte_identity_breaks_record_integrity(self):
+        recs = [_frame(0, 0)]
+        st = sn.segment_standings(recs, {"ok": False, "failures": [{"reason": "transport_buffer_sha256_mismatch"}], "frames": 1})
+        self.assertFalse(st["record_integrity_ok"])
+        self.assertFalse(st["sensor_truth_pass"])
+
+    def test_the_old_undifferentiated_ok_is_gone(self):
+        st = sn.segment_standings([_frame(0, 0)], self.CLEAN_VERIFY)
+        self.assertNotIn("ok", st)
+
+
+class ThePreservedRedSegmentAnalysedRetrospectively(unittest.TestCase):
+    RED = "seg-20260912T211442-5ddf48ce"
+
+    def test_it_reads_as_coherent_record_unknown_viability_no_qualification(self):
+        seg = sn.RESEARCH_ROOT / "segments" / self.RED
+        if not (seg / "frames.jsonl").is_file():
+            self.skipTest("the preserved RED segment is not on this host")
+        recs = sn.read_records(seg / "frames.jsonl")
+        st = sn.segment_standings(recs, sn.verify_segment(seg))
+        self.assertEqual(len(recs), 120)
+        self.assertTrue(st["record_integrity_ok"], "120 coherent records")
+        self.assertEqual(st["capture_path_viable"], "UNKNOWN", "it predates bus supervision")
+        self.assertFalse(st["sensor_truth_pass"], "zero delivered buffers")
 
 
 class ResearchIsolation(unittest.TestCase):
@@ -592,7 +804,7 @@ class TheHelperIsCurtainedAndUsesItsOwnGrant(unittest.TestCase):
             "the portal session must be opened before the segment directory is created",
         )
 
-    def test_an_empty_segment_never_reports_ok(self):
+    def test_an_empty_segment_never_qualifies(self):
         import tempfile
         from research.digital_body_v0 import sensor_truth as st
         with tempfile.TemporaryDirectory() as d:
@@ -600,7 +812,8 @@ class TheHelperIsCurtainedAndUsesItsOwnGrant(unittest.TestCase):
             seg.mkdir()
             self.assertFalse(sn.verify_segment(seg)["ok"])
             rep = st.report(seg)
-            self.assertFalse(rep["ok"])
+            self.assertNotIn("ok", rep, "the undifferentiated ok is gone")
+            self.assertFalse(rep["standings"]["sensor_truth_pass"])
             self.assertEqual(rep["frames_recorded"], 0)
 
     def test_the_helper_uses_the_owning_videoinfo_constructor(self):

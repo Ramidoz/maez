@@ -252,3 +252,138 @@ The first real run is **two minutes**, not ten: 120 slots at 1 Hz, `--retain bot
 `--max-seconds 150`. At 3440×1440 that is ~2.38 GB of transport bytes plus
 canonical PNGs whose real-desktop size is still unmeasured. Whether the
 10-minute stability run is warranted is decided **after** the 2-minute report.
+
+---
+
+# AMENDMENT 1B — 2026-09-12, post-RED, pre-rerun
+
+**Status:** the first real-screen run happened and is preserved unchanged as the
+natural RED witness. This amendment repairs the aperture that run exposed. No
+second real-screen capture has been started.
+
+## The RED witness
+
+`seg-20260912T211442-5ddf48ce`, 2026-09-12 21:14:42 CDT. The portal granted a
+monitor stream (`source_type: 1`, position `[1440, 0]`, size `[3440, 1440]`,
+node 117). 120 slots were scheduled at 1 Hz; **zero buffers were delivered**;
+the run ticked all 120 slots for two minutes and classed every one as
+`missed_sample`. Its two original files are untouched.
+
+The instrument recorded absence correctly and attributed it wrongly. It could
+not distinguish:
+
+* *source alive, no buffer during this slot*, from
+* *source or pipeline has already failed and can no longer produce buffers.*
+
+It watched only the sink, and both look identical there.
+
+The system journal recorded, at +10 s:
+
+```
+pipewire[2773]: pw.core: error -32 for resource 2: target not found
+```
+
+That is **corroborating evidence only**. It is not a diagnosis, it did not
+come from the capture process, and nothing in this amendment concludes a cause.
+
+## Lifetime comparison performed before changing anything
+
+The owner required the research path be compared against the live-eye helper
+before any stream-lifetime change. Every ownership concern is **identical**:
+
+| concern | live-eye helper | research nerve |
+|---|---|---|
+| ScreenCast D-Bus proxy retained past `Start` | yes | yes |
+| portal Session object path retained | no (local only) | no (local only) |
+| `Session.Close()` ever called | no | no |
+| PipeWire fd | `fd_list.get()` — a dup we own | same |
+| fd closed | in `finally` | in `finally`, after the loop |
+| node id source | `streams[0][0]` | same |
+| pipeline set to NULL | `finally` | `finally` |
+
+Only three things differ: pipeline lifetime (~1 s versus 120 s), the elements
+downstream of `pipewiresrc`, and **bus supervision**. The live-eye helper holds
+no object the research nerve does not.
+
+Consequently the helper's comment about the session needing to stay referenced
+is a **lead, not a diagnosis** — and a second reading follows from the table:
+the helper may be equally vulnerable and simply never lives long enough to
+observe a teardown at +10 s. That hypothesis is recorded, not asserted. **No
+stream-lifetime behaviour was changed in 1B.**
+
+## What changed: bus supervision only
+
+**1. The pipeline's own bus is drained before and after every slot window**, and
+once at startup. Each message becomes a `bus_message` record carrying the type,
+whether it is terminal, the message source element, the GStreamer error domain,
+code, message and debug string verbatim, pipeline state transitions, host
+monotonic and wall timestamps, and the sample-slot identity that was open when
+it was observed. Raw evidence is preserved; nothing infers more than the message
+says. The core classification reads no journal and spawns no subprocess, pinned
+by test.
+
+**2. A terminal fault changes the sampling state.** `ERROR` and `EOS` are
+terminal. Miss classes are now distinguished:
+
+| class | meaning |
+|---|---|
+| `missed_sample` | a real opportunity occurred while the path was viable, and no usable buffer arrived in the window |
+| `stream_fault_during_slot` | a terminal fault was witnessed during that opportunity |
+| `not_attempted_after_terminal_fault` | a planned slot never opened, because the path was already known dead |
+
+A terminal fault ends the bounded run immediately instead of sleeping through
+the remaining schedule. The account preserves `planned_slots`,
+`attempted_slots`, `completed_slots`, `delivered_buffers`,
+`missed_while_viable`, `terminal_fault_slot` and `unattempted_after_fault`, and
+states in words that unattempted slots were never sensory opportunities.
+`source_frame_loss` stays `UNKNOWN` **even when a fault is witnessed**: knowing
+the path died says nothing about what the source produced while it lived.
+
+**3. Record integrity is separated from experiment success.** The
+undifferentiated `ok` is gone, replaced by three standings:
+
+* `record_integrity_ok` — the records are coherent and every retained byte
+  reproduces the identity it was retained under;
+* `capture_path_viable` — `True`, `False`, or `"UNKNOWN"`. A witnessed terminal
+  fault makes it `False`; zero buffers with no bus evidence makes it
+  `"UNKNOWN"`, never `False`;
+* `sensor_truth_pass` — requires coherent records, a viable path, and at least
+  one delivered buffer.
+
+The RED segment now analyses retrospectively as **record integrity PASS,
+capture-path viability UNKNOWN, Sensor Truth NOT PASSED** — computed on read,
+written nowhere, its original files unchanged. A coherent record of a failed
+capture is good evidence and a failed qualification at the same time.
+
+## Verified against real GStreamer
+
+| path | result |
+|---|---|
+| normal rehearsal | 3 frames delivered, 7 bus messages, no fault, all three standings true |
+| EOS (finite source) | terminal EOS recorded; viability `False`; qualification `False`; integrity `True` |
+| ERROR (runtime resource failure) | `gst-resource-error-quark` code 3 "Resource not found.", with the full debug string naming file, line and element path |
+
+## The next real run is thirty seconds, not two minutes
+
+The node disappeared roughly ten seconds into the previous session, so thirty
+seconds at the same 1 Hz cadence is enough to answer the lifecycle question
+while minimising capture.
+
+```
+MAEZ_PROVENANCE_CLASS=research /usr/bin/python3 \
+  research/digital_body_v0/capture_segment.py \
+  --source portal --slots 30 --cadence-hz 1 --max-seconds 45 \
+  --retain both --grant
+```
+
+Same guarantees as before: monitor only, one owner-selected monitor, cursor
+hidden, research provenance, research-only portal token, research curtain, no
+live-eye token, no canonical sink, no semantic processing, no Qwen, no OCR, no
+inherited encoder, no learner. Storage if the stream survives: 30 slots ×
+19,814,400 B ≈ 0.59 GB of transport at 3440×1440, plus canonical PNGs.
+
+If the stream survives, the report carries the first real negotiated caps,
+stride, timing and byte identities. If it fails again, the run stops at the
+witnessed terminal fault and returns the exact bus evidence — domain, code,
+message, debug string, source element and slot — instead of two minutes of
+uniform silence.

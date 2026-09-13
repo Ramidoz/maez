@@ -68,7 +68,23 @@ STRIDE_SOURCES = ("video_meta", "video_info_from_caps", "derived.packed_exact@1"
 #: Why a scheduled sample opportunity produced no usable buffer. These are
 #: kept apart because collapsing them would turn "we chose not to look" and
 #: "something was lost upstream" into the same record.
-MISS_CLASSES = ("missed_sample", "consumer_drop", "upstream_drop", "unknown")
+MISS_CLASSES = (
+    # a real observation opportunity happened while the capture path was still
+    # viable, and no usable buffer arrived inside the slot window
+    "missed_sample",
+    # a terminal stream/pipeline fault was witnessed during this opportunity
+    "stream_fault_during_slot",
+    # a slot the schedule planned but never opened, because the path was
+    # already known dead. NOT a sensory opportunity.
+    "not_attempted_after_terminal_fault",
+    "consumer_drop",
+    "upstream_drop",
+    "unknown",
+)
+
+#: Bus message types that end the capture path. Everything else is evidence
+#: about a path that is still alive.
+BUS_TERMINAL_TYPES = ("ERROR", "EOS")
 
 #: Buffers the sampling policy deliberately did not take are not losses, and
 #: this nerve cannot count them; both facts are stated rather than implied.
@@ -427,6 +443,69 @@ def missed_sample_record(
     }
 
 
+def bus_message_record(
+    *,
+    sensor_id: str,
+    segment_id: str,
+    sample_slot_sequence=None,
+    bus_message_type: str,
+    message_src=None,
+    error_domain=None,
+    error_code=None,
+    error_message=None,
+    debug_string=None,
+    state_old=None,
+    state_new=None,
+    state_pending=None,
+    observed_mono_ns=None,
+    observed_wall_ns=None,
+    provenance_class: str = PROVENANCE_RESEARCH,
+) -> dict:
+    """One message the pipeline's own bus posted, verbatim.
+
+    Slice 1B. Before this the nerve watched only the sink: a dead pipeline and
+    a quiet source produced identical records, because both yield no buffer.
+    The bus is the in-process witness that separates them, and it is kept RAW —
+    the domain, the code, the message and the debug string exactly as GStreamer
+    gave them. Nothing here concludes a cause; it records what was said.
+    """
+    if provenance_class != PROVENANCE_RESEARCH:
+        raise ValueError("screen nerve records are research-class only")
+    kind = str(bus_message_type)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "provenance_class": PROVENANCE_RESEARCH,
+        "record_kind": "bus_message",
+        "sensor_id": str(sensor_id),
+        "segment_id": str(segment_id),
+        # which observation opportunity was open when this was observed
+        "sample_slot_sequence": (
+            None if sample_slot_sequence is None else int(sample_slot_sequence)
+        ),
+        "bus_message_type": kind,
+        "terminal": kind in BUS_TERMINAL_TYPES,
+        "message_src": message_src,
+        "error_domain": error_domain,
+        "error_code": None if error_code is None else int(error_code),
+        "error_message": error_message,
+        "debug_string": debug_string,
+        "state_old": state_old,
+        "state_new": state_new,
+        "state_pending": state_pending,
+        "observed_mono_ns": None if observed_mono_ns is None else int(observed_mono_ns),
+        "observed_wall_ns": None if observed_wall_ns is None else int(observed_wall_ns),
+    }
+
+
+def terminal_fault(records):
+    """The FIRST terminal bus message, or None. Order of appearance decides;
+    nothing is ranked or interpreted."""
+    for rec in records:
+        if rec.get("record_kind") == "bus_message" and rec.get("terminal"):
+            return rec
+    return None
+
+
 # ---------------------------------------------------------------------------
 # sequence and interval
 # ---------------------------------------------------------------------------
@@ -486,31 +565,72 @@ def reconstruct_interval(records, *, segment_id: str) -> dict:
     }
 
 
-def sampling_account(records, *, cadence_hz, slots_scheduled: int) -> dict:
+def sampling_account(records, *, cadence_hz, planned_slots: int) -> dict:
     """Segment-level accounting of the sampling schedule.
 
-    Every quantity this nerve cannot mechanically establish is named UNKNOWN
-    rather than defaulted to zero. In particular `source_frame_loss` is UNKNOWN
-    unless and until upstream drop accounting actually exists: a sampling
-    consumer that deliberately takes one buffer per tick has no view of what the
-    source produced in between.
+    Slice 1B separates four populations that the earlier account merged:
+    slots the schedule PLANNED, slots the nerve actually ATTEMPTED, slots that
+    COMPLETED normally, and slots that were never opened because the capture
+    path was already known dead. The last group is not a set of missed sensory
+    opportunities and is never counted as one.
+
+    Everything this nerve cannot mechanically establish is named UNKNOWN rather
+    than defaulted to zero. `source_frame_loss` stays UNKNOWN even when a
+    terminal fault IS witnessed: knowing the path died says nothing about how
+    many frames the source produced while it lived.
     """
     rows = list(records)
     frames = [r for r in rows if r.get("record_kind", "frame") == "frame"]
-    missed = [r for r in rows if r.get("record_kind") == "missed_sample"]
-    by_class = {}
-    for r in missed:
+    misses = [r for r in rows if r.get("record_kind") == "missed_sample"]
+    by_class: dict = {}
+    for r in misses:
         cls = r.get("miss_class", "unknown")
         by_class[cls] = by_class.get(cls, 0) + 1
+
+    fault = terminal_fault(rows)
+    fault_slot = fault.get("sample_slot_sequence") if fault else None
+
+    # A slot was ATTEMPTED if a window was actually opened for it. A record
+    # explicitly marked as never attempted is excluded by definition.
+    attempted = {
+        r.get("sample_slot_sequence")
+        for r in frames + misses
+        if r.get("sample_slot_sequence") is not None
+        and r.get("miss_class") != "not_attempted_after_terminal_fault"
+    }
+    missed_while_viable = by_class.get("missed_sample", 0)
+    completed = len(frames) + missed_while_viable
+    unattempted = max(0, int(planned_slots) - len(attempted))
+
     return {
-        "schema_version": "screen_nerve.sampling@1",
+        "schema_version": "screen_nerve.sampling@2",
         "sampling_policy": SAMPLING_POLICY_ID,
         "cadence_hz": cadence_hz,
-        "slots_scheduled": int(slots_scheduled),
-        "slots_with_buffer": len(frames),
-        "slots_missed": len(missed),
-        "missed_by_class": by_class,
+        "planned_slots": int(planned_slots),
+        "attempted_slots": len(attempted),
+        "completed_slots": completed,
         "delivered_buffers": len(frames),
+        "missed_while_viable": missed_while_viable,
+        "terminal_fault_slot": fault_slot,
+        "terminal_fault_type": fault.get("bus_message_type") if fault else None,
+        "unattempted_after_fault": unattempted,
+        "unattempted_note": (
+            (
+                "slots the schedule planned whose window was never opened, because "
+                "the capture path was already known dead; they were not sensory "
+                "opportunities and are not missed observations"
+            )
+            if fault is not None
+            else (
+                "slots the schedule planned whose window was never opened because "
+                "the run ended first; no terminal fault was witnessed, so nothing "
+                "here says the path was dead"
+            )
+        ),
+        # kept from the v1 account: still exactly true, still named plainly
+        "slots_with_buffer": len(frames),
+        "slots_missed": len(misses),
+        "missed_by_class": by_class,
         # buffers the policy chose not to take between slots. Not losses, and
         # not countable from here.
         "intentional_sampling": INTENTIONAL_SAMPLING_UNCOUNTED,
@@ -518,6 +638,57 @@ def sampling_account(records, *, cadence_hz, slots_scheduled: int) -> dict:
         "upstream_drop": UNKNOWN,
         "source_frame_loss": UNKNOWN,
         "continuity_claim_scope": CONTINUITY_CLAIM_SCOPE,
+    }
+
+
+def segment_standings(records, verification=None) -> dict:
+    """Three separate questions the old `ok` collapsed into one.
+
+    * `record_integrity_ok` — are the records coherent, and does every retained
+      byte reproduce the identity it was retained under? A truthful log of a
+      failed capture passes this.
+    * `capture_path_viable` — could the path still produce buffers?
+      True / False / "UNKNOWN". A witnessed terminal fault makes it False; no
+      buffers AND no bus evidence makes it UNKNOWN, never False.
+    * `sensor_truth_pass` — did this segment qualify the retina? It requires
+      coherent records, a viable path, and at least one delivered buffer.
+    """
+    rows = list(records)
+    frames = [r for r in rows if r.get("record_kind", "frame") == "frame"]
+    delivered = len(frames)
+    fault = terminal_fault(rows)
+    failures = list((verification or {}).get("failures") or [])
+
+    coherent = True
+    for r in rows:
+        if r.get("provenance_class") != PROVENANCE_RESEARCH:
+            coherent = False
+            break
+        if not r.get("schema_version") or not r.get("segment_id"):
+            coherent = False
+            break
+    record_integrity_ok = coherent and not failures
+
+    if fault is not None:
+        viable = False
+    elif delivered > 0:
+        viable = True
+    else:
+        viable = UNKNOWN
+
+    return {
+        "schema_version": "screen_nerve.standings@1",
+        "record_integrity_ok": bool(record_integrity_ok),
+        "capture_path_viable": viable,
+        "sensor_truth_pass": bool(record_integrity_ok and viable is True and delivered > 0),
+        "delivered_buffers": delivered,
+        "terminal_fault_type": fault.get("bus_message_type") if fault else None,
+        "terminal_fault_slot": fault.get("sample_slot_sequence") if fault else None,
+        "integrity_failures": failures,
+        "note": (
+            "a coherent record of a failed capture passes record integrity and "
+            "still does not qualify the retina"
+        ),
     }
 
 
