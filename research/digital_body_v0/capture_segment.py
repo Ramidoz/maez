@@ -63,6 +63,17 @@ PORTAL_TIMEOUT_MS = 120_000
 
 RETENTION_POLICY_ID = "policy.sensor_truth@1"
 
+#: A V0 **sensor observation opportunity** is one scheduled sample slot: an
+#: instant, fixed in advance by the cadence, at which the nerve asks the sink
+#: for the most recent buffer. The slot is the unit the continuity claim is
+#: about. Buffers arriving between slots are discarded by the sink because the
+#: policy says so — that is sampling, not loss, and this consumer cannot count
+#: them. A slot that yields nothing within its window becomes a
+#: `missed_sample` record, so a missed opportunity is written down rather than
+#: showing up as an absence nobody can see.
+DEFAULT_CADENCE_HZ = 1.0
+DEFAULT_SLOT_WINDOW_FRACTION = 0.8
+
 
 class Refused(RuntimeError):
     """A content-free refusal, raised before any capture is attempted."""
@@ -299,28 +310,109 @@ def _caps_fields(caps) -> dict:
     return out
 
 
+#: `drop=true max-buffers=1` makes the sink hold only the LATEST buffer, which
+#: is what a scheduled sampler wants: each slot takes the most recent signal
+#: rather than draining a backlog. It also means between-slot buffers are
+#: dropped BY POLICY at the consumer — recorded as `intentional_sampling` and
+#: explicitly uncounted, never as loss.
+_APPSINK_CONFIG = "sync=false max-buffers=1 drop=true"
+
+
 def _build_pipeline(Gst, *, source: str, fd, node_id, rehearsal_caps: str):
     if source == "portal":
         desc = (
             f"pipewiresrc fd={int(fd)} path={int(node_id)} "
-            f"! appsink name=nervesink sync=false max-buffers=8 drop=false"
+            f"! appsink name=nervesink {_APPSINK_CONFIG}"
         )
     else:
         desc = (
             f"videotestsrc is-live=true pattern=smpte ! {rehearsal_caps} "
-            f"! appsink name=nervesink sync=false max-buffers=8 drop=false"
+            f"! appsink name=nervesink {_APPSINK_CONFIG}"
         )
     return desc, Gst.parse_launch(desc)
+
+
+def _load_gst_video():
+    """The GstVideo namespace, or None. Its absence is a fact about the host,
+    recorded in the manifest — never worked around by assuming a layout."""
+    try:
+        import gi
+
+        gi.require_version("GstVideo", "1.0")
+        from gi.repository import GstVideo
+
+        return GstVideo
+    except Exception:
+        return None
+
+
+def _video_info(GstVideo, caps):
+    """The negotiated layout, via the OWNING constructor.
+
+    `GstVideo.VideoInfo.from_caps` fills a caller-allocated struct which
+    PyGObject then releases with the wrong allocator: on this host, reading a
+    stride through it and letting the object fall out of scope aborts the
+    process with `free(): invalid size`. `new_from_caps` is transfer-full and
+    survived 200 allocations under forced collection. A nerve that corrupts the
+    heap to learn a row stride is not an instrument.
+    """
+    if GstVideo is None or caps is None:
+        return None
+    try:
+        return GstVideo.VideoInfo.new_from_caps(caps)
+    except Exception:
+        return None
+
+
+def resolve_stride(*, GstVideo, buf, caps, payload_len, width, height, pixel_format) -> tuple:
+    """(stride, source) in descending authority, or (None, None) to fail closed.
+
+    1. the buffer's own `GstVideoMeta`;
+    2. otherwise `GstVideoInfo` from the negotiated caps — GStreamer's stated
+       contract for a meta-less buffer — accepted only when its declared size
+       matches the buffer actually delivered;
+    3. otherwise the unique layout an exactly-packed size admits.
+
+    There is no step that multiplies width by bytes-per-pixel and hopes.
+    """
+    if GstVideo is not None and buf is not None:
+        try:
+            meta = GstVideo.buffer_get_video_meta(buf)
+        except Exception:
+            meta = None
+        if meta is not None:
+            try:
+                if int(meta.n_planes) >= 1:
+                    return int(meta.stride[0]), "video_meta"
+            except Exception:
+                pass
+        info = _video_info(GstVideo, caps)
+        if info is not None:
+            try:
+                stride, src = sn.stride_from_video_info(
+                    info_stride=int(info.stride[0]),
+                    info_size=int(info.size),
+                    buffer_size=int(payload_len),
+                )
+            except Exception:
+                stride, src = None, None
+            if stride is not None:
+                return stride, src
+    return sn.derive_stride(
+        buffer_size=payload_len, width=width, height=height, pixel_format=pixel_format
+    )
 
 
 def run_segment(
     *,
     source: str,
-    frames: int,
+    slots: int,
+    cadence_hz: float,
     max_seconds: float,
     retain: str,
     rehearsal_caps: str,
     allow_prompt: bool,
+    slot_window_fraction: float = DEFAULT_SLOT_WINDOW_FRACTION,
 ) -> dict:
     import gi
 
@@ -328,6 +420,7 @@ def run_segment(
     from gi.repository import Gst
 
     Gst.init(None)
+    GstVideo = _load_gst_video()
 
     # The session comes FIRST. A sink created for a session we do not have
     # leaves an orphan segment directory behind on every refusal, and then
@@ -371,40 +464,75 @@ def run_segment(
         "started_wall_ns": time.time_ns(),
         "started_mono_ns": time.monotonic_ns(),
         "portal_stream_props": stream_props,
-        "requested_frames": frames,
+        "requested_slots": slots,
+        "cadence_hz": cadence_hz,
+        "sampling_policy": sn.SAMPLING_POLICY_ID,
+        "appsink_config": _APPSINK_CONFIG,
+        "slot_window_fraction": slot_window_fraction,
+        "gst_video_namespace_available": GstVideo is not None,
+        "stride_sources_in_priority_order": list(sn.STRIDE_SOURCES),
         "max_seconds": max_seconds,
     }
 
     records = []
     status = "ok"
+    slots_scheduled = 0
     try:
         pipeline.set_state(Gst.State.PLAYING)
-        deadline = time.monotonic() + float(max_seconds)
-        seq = 0
-        while seq < frames and time.monotonic() < deadline:
-            remaining_ns = max(0, int((deadline - time.monotonic()) * 1e9))
-            sample = sink.emit("try-pull-sample", min(remaining_ns, 5 * 10**9))
+        slot_period_ns = int(1e9 / float(cadence_hz))
+        slot_window_ns = max(1, int(slot_period_ns * float(slot_window_fraction)))
+        t0 = time.monotonic_ns()
+        hard_deadline = t0 + int(float(max_seconds) * 1e9)
+        delivery_seq = 0
+
+        for slot in range(int(slots)):
+            scheduled = t0 + slot * slot_period_ns
+            if scheduled >= hard_deadline:
+                status = "bounded_by_max_seconds"
+                break
+            slots_scheduled += 1
+            now = time.monotonic_ns()
+            if now < scheduled:
+                time.sleep((scheduled - now) / 1e9)
+            opened = time.monotonic_ns()
+            slot_deadline = min(scheduled + slot_window_ns, hard_deadline)
+            wait_ns = max(0, slot_deadline - opened)
+
+            sample = sink.emit("try-pull-sample", wait_ns)
             if sample is None:
-                if time.monotonic() >= deadline:
-                    status = "timeout"
-                    break
+                records.append(
+                    sn.missed_sample_record(
+                        sensor_id=sensor_id,
+                        segment_id=segment_id,
+                        sample_slot_sequence=slot,
+                        slot_scheduled_mono_ns=scheduled,
+                        slot_deadline_mono_ns=slot_deadline,
+                        slot_opened_mono_ns=opened,
+                        slot_closed_mono_ns=time.monotonic_ns(),
+                        miss_class="missed_sample",
+                    )
+                )
                 continue
+
             dequeue_mono_ns = time.monotonic_ns()
             dequeue_wall_ns = time.time_ns()
             buf = sample.get_buffer()
-            caps = _caps_fields(sample.get_caps())
+            caps_obj = sample.get_caps()
+            caps = _caps_fields(caps_obj)
             ok, info = buf.map(Gst.MapFlags.READ)
             if not ok:
                 records.append(
                     sn.frame_record(
-                        sensor_id=sensor_id, segment_id=segment_id, sequence=seq,
+                        sensor_id=sensor_id, segment_id=segment_id,
+                        delivery_sequence=delivery_seq, sample_slot_sequence=slot,
+                        slot_scheduled_mono_ns=scheduled, slot_deadline_mono_ns=slot_deadline,
                         dequeue_mono_ns=dequeue_mono_ns, dequeue_wall_ns=dequeue_wall_ns,
                         capture_status="error:buffer_map_failed",
                         retention_policy_id=RETENTION_POLICY_ID,
                         **caps,
                     )
                 )
-                seq += 1
+                delivery_seq += 1
                 continue
             try:
                 payload = bytes(info.data)
@@ -420,10 +548,9 @@ def run_segment(
                 running_time_ns = None
 
             clock = pipeline.get_clock()
-            stride, stride_source = sn.derive_stride(
-                buffer_size=len(payload),
-                width=caps.get("width"),
-                height=caps.get("height"),
+            stride, stride_source = resolve_stride(
+                GstVideo=GstVideo, buf=buf, caps=caps_obj, payload_len=len(payload),
+                width=caps.get("width"), height=caps.get("height"),
                 pixel_format=caps.get("pixel_format"),
             )
             transport_hash = sn.transport_buffer_sha256(payload)
@@ -442,11 +569,11 @@ def run_segment(
             keep_transport = retain in ("transport", "both")
             keep_canonical = retain in ("canonical", "both") and canonical_bytes is not None
             if keep_transport:
-                name = f"transport/{seq:06d}.bin"
+                name = f"transport/{delivery_seq:06d}.bin"
                 (seg_dir / name).write_bytes(payload)
                 refs["transport"] = name
             if keep_canonical:
-                name = f"canonical/{seq:06d}.png"
+                name = f"canonical/{delivery_seq:06d}.png"
                 (seg_dir / name).write_bytes(
                     sn.encode_canonical_png(
                         canonical_bytes, width=caps["width"], height=caps["height"]
@@ -458,7 +585,10 @@ def run_segment(
                 sn.frame_record(
                     sensor_id=sensor_id,
                     segment_id=segment_id,
-                    sequence=seq,
+                    delivery_sequence=delivery_seq,
+                    sample_slot_sequence=slot,
+                    slot_scheduled_mono_ns=scheduled,
+                    slot_deadline_mono_ns=slot_deadline,
                     buffer_pts_ns=buf.pts,
                     buffer_dts_ns=buf.dts,
                     buffer_duration_ns=buf.duration,
@@ -490,7 +620,7 @@ def run_segment(
                     range_=caps.get("range"),
                 )
             )
-            seq += 1
+            delivery_seq += 1
     finally:
         pipeline.set_state(Gst.State.NULL)
         if session is not None:
@@ -506,15 +636,26 @@ def run_segment(
         sn.write_record(rec, sink_path=sink_path)
     manifest["ended_wall_ns"] = time.time_ns()
     manifest["ended_mono_ns"] = time.monotonic_ns()
-    manifest["frames_written"] = len(records)
+    manifest["frames_written"] = sum(
+        1 for r in records if r.get("record_kind") == "frame"
+    )
+    manifest["missed_samples"] = sum(
+        1 for r in records if r.get("record_kind") == "missed_sample"
+    )
     manifest["segment_status"] = status
+    manifest["sampling_account"] = sn.sampling_account(
+        records, cadence_hz=cadence_hz, slots_scheduled=slots_scheduled
+    )
     (seg_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=1, ensure_ascii=False), encoding="utf-8"
     )
     return {
         "segment_id": segment_id,
         "segment_dir": str(seg_dir),
-        "frames_written": len(records),
+        "frames_written": manifest["frames_written"],
+        "missed_samples": manifest["missed_samples"],
+        "slots_scheduled": slots_scheduled,
+        "gst_video_namespace_available": GstVideo is not None,
         "status": status,
     }
 
@@ -522,7 +663,10 @@ def run_segment(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Screen Nerve V0 bounded segment (research only)")
     parser.add_argument("--source", choices=("portal", "rehearsal"), default="rehearsal")
-    parser.add_argument("--frames", type=int, default=10)
+    parser.add_argument("--slots", type=int, default=10,
+                        help="scheduled sensor observation opportunities")
+    parser.add_argument("--cadence-hz", type=float, default=DEFAULT_CADENCE_HZ)
+    parser.add_argument("--slot-window-fraction", type=float, default=DEFAULT_SLOT_WINDOW_FRACTION)
     parser.add_argument("--max-seconds", type=float, default=60.0)
     parser.add_argument("--retain", choices=("transport", "canonical", "both", "none"), default="both")
     parser.add_argument(
@@ -540,7 +684,9 @@ def main(argv=None) -> int:
         preflight()
         result = run_segment(
             source=args.source,
-            frames=args.frames,
+            slots=args.slots,
+            cadence_hz=args.cadence_hz,
+            slot_window_fraction=args.slot_window_fraction,
             max_seconds=args.max_seconds,
             retain=args.retain,
             rehearsal_caps=args.rehearsal_caps,

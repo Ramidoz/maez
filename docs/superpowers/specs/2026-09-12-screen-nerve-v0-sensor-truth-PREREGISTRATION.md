@@ -124,3 +124,131 @@ and the real per-frame canonical PNG size for desktop content.
 It does not establish that Maez saw anything, that any frame mattered, that the
 stream is continuous beyond what the source reported, or that any structure
 exists in the signal. It is the nerve, and only the nerve.
+
+---
+
+# AMENDMENT 1A — 2026-09-12, pre-capture
+
+**Status:** prospective. No owner-screen frame has existed at any point, so this
+corrects the instrument before any evidence, not after it. The original
+preregistration above and commit `e24b63e` are preserved unchanged; this
+amendment supersedes the parts named below and nothing else.
+
+## Why: the padded-stride finding
+
+The Slice 1 rehearsal produced a genuine counter-example rather than a
+theoretical worry. A 65×32 RGB frame arrived as **6,272 bytes** where an
+exactly-packed frame would be 6,240: GStreamer had padded each 195-byte row to
+196. A nerve that assumed `stride = width × bytes-per-pixel` would have sheared
+every row after the first and then hashed the wreckage as a canonical identity.
+Slice 1 refused instead (`stride_unknown`), which was correct but left the
+canonical identity unavailable on padded buffers.
+
+## Why: delivery order was never drop accounting
+
+`sequence_basis: delivery_index` ordered the buffers that reached the consumer.
+It could not answer the question that matters — *was an expected observation
+missed* — because the delivery counter is contiguous **by construction**. It
+increments once per delivered buffer and therefore can never show a hole.
+Demonstrated on real data during this amendment: a segment with 8 scheduled
+observation opportunities, of which **6 produced nothing**, still reported
+`delivery_contiguous: true`. Under Slice 1 that segment would have looked
+perfectly continuous.
+
+## What changed
+
+**1. A V0 sensor observation opportunity is now defined.** It is one **sample
+slot**: an instant fixed in advance by the cadence at which the nerve asks the
+sink for the most recent buffer. The slot is the unit the continuity claim is
+about. `appsink` runs `max-buffers=1 drop=true`, so each slot takes the latest
+signal and between-slot buffers are discarded *by policy*.
+
+**2. Three counters, never collapsed.**
+
+| counter | what it orders | what it can never show |
+|---|---|---|
+| `delivery_sequence` | buffers that reached the consumer | a missed observation |
+| `sample_slot_sequence` | scheduled observation opportunities | which buffer the source produced |
+| `buffer_offset` | the SOURCE's own counter, verbatim | anything, until its semantics are demonstrated |
+
+There is no `sequence` field and no `frame_number`, by test.
+
+**3. A missed opportunity is a record, not a hole.** A slot that yields nothing
+within its window emits a `missed_sample` record carrying the slot number, when
+it was due, when it opened and closed, and a `miss_class` from the closed
+vocabulary `missed_sample | consumer_drop | upstream_drop | unknown`.
+
+**4. Loss categories are kept apart and unknowns are named.** The segment-level
+`sampling_account` reports `slots_scheduled`, `slots_with_buffer`,
+`slots_missed`, `missed_by_class`, and then:
+
+- `intentional_sampling: UNCOUNTED_BY_POLICY` — buffers the policy chose not to
+  take. Not losses, and not countable from a sampling consumer.
+- `consumer_drop: UNKNOWN`, `upstream_drop: UNKNOWN`, **`source_frame_loss: UNKNOWN`** —
+  never `0`.
+
+**5. Source counters are published, not interpreted.** `source_offset_observations`
+reports the raw deltas and `semantics: "unknown"`, `inferred_source_loss: "UNKNOWN"`.
+Measured during this amendment: sampling a 30 fps source at 2 Hz produced offset
+deltas of 14 and 15, which are reported as deltas and **not** as fourteen lost
+frames.
+
+**6. Row stride now comes from real instrumentation**, in descending authority:
+`video_meta` → `video_info_from_caps` (GStreamer's contract for a meta-less
+buffer, accepted only when its declared size matches the delivered buffer) →
+`derived.packed_exact@1`. If none applies, the previous fail-closed
+`stride_unknown` behaviour is unchanged. A recorded stride must name its source
+or the record is refused at construction.
+
+**7. Schema version is now `screen_nerve.v0.1`.**
+
+## Instrumentation qualified read-only
+
+`gir1.2-gst-plugins-base-1.0` **1.28.2-1** (Ubuntu resolute/main) ships
+`GstVideo-1.0.typelib` (126,232 bytes) plus GstApp, GstAudio, GstPbutils and
+others. Its backing library `libgstvideo-1.0.so.0` is already installed. This
+was confirmed **without installing anything**: the .deb was downloaded, listed
+with `dpkg -c`, extracted to a scratch directory, and loaded through
+`GI_TYPELIB_PATH`. No system or service change was made.
+
+**A real bug was found while qualifying it.** `GstVideo.VideoInfo.from_caps()`
+fills a caller-allocated struct that PyGObject then releases with the wrong
+allocator: reading a stride through it and letting the object fall out of scope
+aborts the process with `free(): invalid size`. The values it returns are
+correct; the process dies afterwards. `GstVideo.VideoInfo.new_from_caps()` is
+transfer-full and survived 200 allocations under forced collection. The nerve
+uses `new_from_caps` only, pinned by an AST test rather than a text search. **A
+sensor may not corrupt the heap to learn a row stride.**
+
+## Revised qualification claims
+
+The Sensor Truth run establishes, and claims, only:
+
+1. which signal was delivered, by two separate identities;
+2. the ordering of delivered buffers (`delivery_sequence`);
+3. continuity of the **defined V0 sampled sensory stream** — one scheduled slot
+   per cadence tick — with every missed slot recorded individually;
+4. which timing information actually existed, counted per field;
+5. the actual negotiated caps and layout, with the stride's source named;
+6. transport identity, and canonical identity where mechanically possible;
+7. retention and recoverability against the identity each retention promises;
+8. actual storage cost.
+
+It does **not** claim continuity of every display refresh, or of every source
+frame. `source_frame_loss` remains `UNKNOWN` and will stay UNKNOWN until
+upstream drop accounting actually exists.
+
+## Amended falsifiers (added to the originals)
+
+- a `stride_source` outside `("video_meta", "video_info_from_caps", "derived.packed_exact@1")`;
+- a `source_frame_loss` reported as a number rather than UNKNOWN;
+- a missed slot that produced no `missed_sample` record;
+- `delivery_sequence` used as evidence about the sensor schedule;
+- any use of `VideoInfo.from_caps` in the capture path.
+
+## Amended run parameters
+
+The first real run is **two minutes**, not ten: 120 slots at 1 Hz, `--retain both`,
+`--max-seconds 150`. At 3440×1440 that is ~2.38 GB of transport bytes plus
+canonical PNGs whose real-desktop size is still unmeasured. Whether the
+10-minute stability run is warranted is decided **after** the 2-minute report.

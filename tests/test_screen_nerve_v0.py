@@ -145,9 +145,12 @@ class StrideIsEstablishedOrUnknown(unittest.TestCase):
         self.assertTrue(rec["retained_transport"])
 
     def test_stride_source_is_recorded_when_known(self):
-        rec = _make_record(stride_source="derived.packed_exact@1")
-        self.assertEqual(rec["stride_source"], "derived.packed_exact@1")
-        self.assertIsNone(_make_record()["stride_source"])
+        for src in sn.STRIDE_SOURCES:
+            self.assertEqual(_make_record(stride_source=src)["stride_source"], src)
+        self.assertIsNone(
+            _make_record(stride_bytes=None, stride_source=None, canonical_pixel_sha256=None,
+                         canonical_pack_reason="stride_unknown", retained_canonical=False,
+                         stored_ref={"transport": "t/0.bin"})["stride_source"])
 
 
 class SourceSequenceSignals(unittest.TestCase):
@@ -169,9 +172,13 @@ class SourceSequenceSignals(unittest.TestCase):
         self.assertEqual(rec["buffer_flags"], ["DISCONT"])
         self.assertEqual(_make_record()["buffer_flags"], [])
 
-    def test_delivery_sequence_is_labelled_as_delivery_not_source(self):
-        rec = _make_record()
-        self.assertEqual(rec["sequence_basis"], "delivery_index")
+    def test_the_three_counters_are_named_apart(self):
+        rec = _make_record(delivery_sequence=7, sample_slot_sequence=9, buffer_offset=41)
+        self.assertEqual(rec["delivery_sequence"], 7)
+        self.assertEqual(rec["sample_slot_sequence"], 9)
+        self.assertEqual(rec["buffer_offset"], 41)
+        self.assertNotIn("sequence", rec, "an unqualified 'sequence' invites exactly the conflation 1A removes")
+        self.assertNotIn("frame_number", rec)
 
 
 class TwoIdentitiesTwoPromises(unittest.TestCase):
@@ -206,7 +213,8 @@ def _make_record(**over):
     base = dict(
         sensor_id="rehearsal:videotestsrc",
         segment_id="seg-1",
-        sequence=0,
+        delivery_sequence=0,
+        sample_slot_sequence=0,
         buffer_pts_ns=1234,
         buffer_dts_ns=None,
         buffer_duration_ns=33_000_000,
@@ -221,6 +229,7 @@ def _make_record(**over):
         height=H,
         pixel_format="BGRx",
         stride_bytes=STRIDE,
+        stride_source="video_meta",
         buffer_size_bytes=len(TRANSPORT),
         colorimetry=None,
         range_=None,
@@ -291,7 +300,7 @@ class RecordSchema(unittest.TestCase):
 
     def test_schema_version_and_pack_id(self):
         rec = self._rec()
-        self.assertEqual(rec["schema_version"], "screen_nerve.v0")
+        self.assertEqual(rec["schema_version"], "screen_nerve.v0.1")
         self.assertEqual(rec["canon_pack_id"], "mech.canon_pack@1(rgb8)")
 
     def test_provenance_class_is_research_and_nothing_else(self):
@@ -328,24 +337,133 @@ class RecordSchema(unittest.TestCase):
 
 class SequenceAndGaps(unittest.TestCase):
     def test_contiguous_segment_has_no_gaps(self):
-        recs = [{"sequence": i, "segment_id": "s"} for i in range(5)]
-        self.assertEqual(sn.sequence_gaps(recs), [])
+        recs = [{"delivery_sequence": i, "segment_id": "s"} for i in range(5)]
+        self.assertEqual(sn.sequence_gaps(recs, key="delivery_sequence"), [])
 
     def test_a_missing_sequence_is_reported_with_its_span(self):
-        recs = [{"sequence": i, "segment_id": "s"} for i in (0, 1, 4, 5)]
+        recs = [{"delivery_sequence": i, "segment_id": "s"} for i in (0, 1, 4, 5)]
         self.assertEqual(
-            sn.sequence_gaps(recs),
+            sn.sequence_gaps(recs, key="delivery_sequence"),
             [{"after_sequence": 1, "before_sequence": 4, "missing_count": 2}],
         )
 
-    def test_interval_reconstruction_reports_counts_and_gaps_without_inventing(self):
-        recs = [{"sequence": i, "segment_id": "s", "capture_status": "ok"} for i in (0, 1, 3)]
+    def test_the_two_sequences_are_counted_separately_and_never_collapsed(self):
+        # three slots; slot 1 produced nothing, so delivery runs 0,1 while
+        # slots run 0,1,2. Neither may be read as the other.
+        recs = [
+            {"segment_id": "s", "record_kind": "frame", "sample_slot_sequence": 0, "delivery_sequence": 0},
+            {"segment_id": "s", "record_kind": "missed_sample", "sample_slot_sequence": 1},
+            {"segment_id": "s", "record_kind": "frame", "sample_slot_sequence": 2, "delivery_sequence": 1},
+        ]
+        self.assertEqual(sn.sequence_gaps(recs, key="delivery_sequence"), [])
+        self.assertEqual(sn.sequence_gaps(recs, key="sample_slot_sequence"), [])
         summary = sn.reconstruct_interval(recs, segment_id="s")
-        self.assertEqual(summary["frames_recorded"], 3)
-        self.assertEqual(summary["first_sequence"], 0)
-        self.assertEqual(summary["last_sequence"], 3)
-        self.assertEqual(summary["missing_count"], 1)
-        self.assertFalse(summary["contiguous"])
+        self.assertEqual(summary["frames_recorded"], 2)
+        self.assertEqual(summary["slots_scheduled_seen"], 3)
+        self.assertEqual(summary["slots_missed"], 1)
+        self.assertTrue(summary["delivery_contiguous"])
+        self.assertFalse(summary["every_slot_produced_a_buffer"])
+        self.assertNotIn("contiguous", summary,
+                         "one undifferentiated 'contiguous' would hide which stream it described")
+
+
+class DeliveryOrderIsNotGapEvidence(unittest.TestCase):
+    """The delivery index orders the buffers that reached the consumer. It
+    cannot establish that no expected observation was missed."""
+
+    def test_a_missed_slot_is_its_own_record_not_an_absence(self):
+        rec = sn.missed_sample_record(
+            sensor_id="s", segment_id="seg-1", sample_slot_sequence=4,
+            slot_scheduled_mono_ns=1000, slot_deadline_mono_ns=2000,
+            slot_opened_mono_ns=1001, slot_closed_mono_ns=2000,
+            miss_class="missed_sample",
+        )
+        self.assertEqual(rec["record_kind"], "missed_sample")
+        self.assertEqual(rec["sample_slot_sequence"], 4)
+        self.assertIsNone(rec["delivery_sequence"])
+        self.assertEqual(rec["capture_status"], "dropped")
+        self.assertEqual(rec["miss_class"], "missed_sample")
+
+    def test_miss_class_vocabulary_is_closed(self):
+        for cls in ("missed_sample", "consumer_drop", "upstream_drop", "unknown"):
+            rec = sn.missed_sample_record(
+                sensor_id="s", segment_id="g", sample_slot_sequence=0,
+                slot_scheduled_mono_ns=0, slot_deadline_mono_ns=1, miss_class=cls,
+            )
+            self.assertEqual(rec["miss_class"], cls)
+        with self.assertRaises(ValueError):
+            sn.missed_sample_record(
+                sensor_id="s", segment_id="g", sample_slot_sequence=0,
+                slot_scheduled_mono_ns=0, slot_deadline_mono_ns=1, miss_class="probably_fine",
+            )
+
+    def test_source_frame_loss_is_unknown_never_zero(self):
+        recs = [_make_record(delivery_sequence=i, sample_slot_sequence=i) for i in range(3)]
+        acct = sn.sampling_account(recs, cadence_hz=1.0, slots_scheduled=3)
+        self.assertEqual(acct["source_frame_loss"], "UNKNOWN")
+        self.assertNotIn(0, (acct["source_frame_loss"],))
+        self.assertEqual(acct["slots_scheduled"], 3)
+        self.assertEqual(acct["slots_with_buffer"], 3)
+        self.assertEqual(acct["slots_missed"], 0)
+        self.assertEqual(acct["intentional_sampling"], "UNCOUNTED_BY_POLICY")
+
+    def test_the_account_states_what_the_claim_is_bounded_to(self):
+        acct = sn.sampling_account([], cadence_hz=1.0, slots_scheduled=0)
+        self.assertIn("sampled sensory stream", acct["continuity_claim_scope"])
+        self.assertIn("not every display refresh", acct["continuity_claim_scope"])
+
+    def test_buffer_offsets_are_observations_not_loss_until_semantics_are_shown(self):
+        recs = [_make_record(delivery_sequence=i, sample_slot_sequence=i, buffer_offset=o)
+                for i, o in enumerate((10, 11, 40))]
+        obs = sn.source_offset_observations(recs)
+        self.assertEqual(obs["deltas"], [1, 29])
+        self.assertEqual(obs["semantics"], "unknown")
+        self.assertEqual(obs["inferred_source_loss"], "UNKNOWN")
+        blob = json.dumps(obs).lower()
+        self.assertNotIn("dropped_frames", blob)
+        self.assertNotIn("lost", blob)
+
+    def test_absent_offsets_stay_unknown(self):
+        recs = [_make_record(delivery_sequence=i, sample_slot_sequence=i) for i in range(2)]
+        obs = sn.source_offset_observations(recs)
+        self.assertEqual(obs["offsets_available"], 0)
+        self.assertEqual(obs["semantics"], "unknown")
+        self.assertEqual(obs["inferred_source_loss"], "UNKNOWN")
+
+
+class StrideComesFromRealInstrumentation(unittest.TestCase):
+    def test_the_stride_source_vocabulary_is_closed_and_ordered(self):
+        self.assertEqual(
+            sn.STRIDE_SOURCES,
+            ("video_meta", "video_info_from_caps", "derived.packed_exact@1"),
+        )
+
+    def test_video_info_stride_is_only_trusted_when_the_size_agrees(self):
+        # GStreamer's contract: a buffer with no VideoMeta carries the default
+        # layout for its caps. That holds only if the sizes actually agree.
+        self.assertEqual(
+            sn.stride_from_video_info(info_stride=196, info_size=6272, buffer_size=6272),
+            (196, "video_info_from_caps"),
+        )
+        self.assertEqual(
+            sn.stride_from_video_info(info_stride=196, info_size=6272, buffer_size=9999),
+            (None, None),
+        )
+
+    def test_a_recorded_stride_must_name_a_source_in_the_vocabulary(self):
+        with self.assertRaises(ValueError):
+            _make_record(stride_bytes=STRIDE, stride_source="looked_right")
+        with self.assertRaises(ValueError):
+            _make_record(stride_bytes=STRIDE, stride_source=None)
+
+    def test_canonical_identity_still_fails_closed_when_stride_is_unknown(self):
+        rec = _make_record(
+            stride_bytes=None, stride_source=None,
+            canonical_pixel_sha256=None, canonical_pack_reason="stride_unknown",
+            retained_canonical=False, stored_ref={"transport": "transport/000000.bin"},
+        )
+        self.assertIsNone(rec["stride_bytes"])
+        self.assertIsNone(rec["canonical_pixel_sha256"])
 
 
 class ResearchIsolation(unittest.TestCase):
@@ -388,7 +506,7 @@ class ResearchIsolation(unittest.TestCase):
 
     def test_the_writer_refuses_a_canonical_path_at_write_time(self):
         with self.assertRaises(sn.SinkOutsideResearchRoot):
-            sn.write_record({"sequence": 0}, sink_path=REPO / "logs" / "traces" / "x.jsonl")
+            sn.write_record({"delivery_sequence": 0}, sink_path=REPO / "logs" / "traces" / "x.jsonl")
 
 
 class RecoverabilityContract(unittest.TestCase):
@@ -484,6 +602,25 @@ class TheHelperIsCurtainedAndUsesItsOwnGrant(unittest.TestCase):
             rep = st.report(seg)
             self.assertFalse(rep["ok"])
             self.assertEqual(rep["frames_recorded"], 0)
+
+    def test_the_helper_uses_the_owning_videoinfo_constructor(self):
+        # `GstVideo.VideoInfo.from_caps` fills a caller-allocated struct that
+        # PyGObject then frees with the wrong allocator: reading a stride
+        # through it aborts the process with `free(): invalid size` on this
+        # host. `new_from_caps` is transfer-full and survives 200 allocations
+        # under forced GC. A sensor may not corrupt the heap to read a layout.
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "capture_segment.py").read_text()
+        called = set()
+        for node in _ast.walk(_ast.parse(src)):
+            if isinstance(node, _ast.Attribute) and isinstance(node.value, _ast.Attribute):
+                if node.value.attr == "VideoInfo":
+                    called.add(node.attr)
+        self.assertIn("new_from_caps", called, "the owning constructor must be the one called")
+        self.assertNotIn(
+            "from_caps", called,
+            "VideoInfo.from_caps aborts the process on this host; use new_from_caps",
+        )
 
     def test_the_helper_emits_no_semantic_vocabulary(self):
         src = (REPO / "research" / "digital_body_v0" / "capture_segment.py").read_text().lower()

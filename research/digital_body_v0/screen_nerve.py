@@ -38,7 +38,7 @@ import struct
 import zlib
 from pathlib import Path
 
-SCHEMA_VERSION = "screen_nerve.v0"
+SCHEMA_VERSION = "screen_nerve.v0.1"
 CANON_PACK_ID = "mech.canon_pack@1(rgb8)"
 CANON_PNG_CODEC_ID = "png@1(rgb8,zlib6,filter0)"
 
@@ -56,6 +56,31 @@ PROVENANCE_ENV = "MAEZ_PROVENANCE_CLASS"
 PROVENANCE_RESEARCH = "research"
 
 _STATUS_FIXED = frozenset({"ok", "dropped", "portal_denied", "curtain_drawn"})
+
+#: How a row stride may be established, in descending authority. `video_meta`
+#: is the buffer's own layout. `video_info_from_caps` is GStreamer's contract
+#: for a buffer carrying NO video meta — the default layout for its caps — and
+#: is trusted only when the declared size matches the buffer. The last is the
+#: fallback for hosts without the GstVideo namespace. There is no fourth entry,
+#: and in particular no "width x bytes-per-pixel" assumption.
+STRIDE_SOURCES = ("video_meta", "video_info_from_caps", "derived.packed_exact@1")
+
+#: Why a scheduled sample opportunity produced no usable buffer. These are
+#: kept apart because collapsing them would turn "we chose not to look" and
+#: "something was lost upstream" into the same record.
+MISS_CLASSES = ("missed_sample", "consumer_drop", "upstream_drop", "unknown")
+
+#: Buffers the sampling policy deliberately did not take are not losses, and
+#: this nerve cannot count them; both facts are stated rather than implied.
+INTENTIONAL_SAMPLING_UNCOUNTED = "UNCOUNTED_BY_POLICY"
+UNKNOWN = "UNKNOWN"
+
+CONTINUITY_CLAIM_SCOPE = (
+    "continuity of the defined V0 sampled sensory stream (one scheduled sample "
+    "slot per cadence tick), not every display refresh and not every source frame"
+)
+
+SAMPLING_POLICY_ID = "latest_buffer_at_scheduled_slot@1"
 
 
 class NotResearchClass(RuntimeError):
@@ -101,6 +126,18 @@ def bytes_per_pixel(pixel_format: str):
 #: does not decide between them. Unknown stays unknown; the canonical packing
 #: is then refused rather than risk shearing every row after the first.
 STRIDE_DERIVATION_PACKED_EXACT = "derived.packed_exact@1"
+
+
+def stride_from_video_info(*, info_stride, info_size, buffer_size) -> tuple:
+    """GStreamer's rule for a buffer with no `GstVideoMeta`: it carries the
+    DEFAULT layout for its caps. That rule only binds if the declared size and
+    the delivered size actually agree, so the agreement is checked rather than
+    assumed."""
+    if info_stride is None or info_size is None or buffer_size is None:
+        return None, None
+    if int(info_size) != int(buffer_size):
+        return None, None
+    return int(info_stride), "video_info_from_caps"
 
 
 def derive_stride(*, buffer_size: int, width: int, height: int, pixel_format: str) -> tuple:
@@ -208,7 +245,10 @@ def frame_record(
     *,
     sensor_id: str,
     segment_id: str,
-    sequence: int,
+    delivery_sequence: int,
+    sample_slot_sequence=None,
+    slot_scheduled_mono_ns=None,
+    slot_deadline_mono_ns=None,
     buffer_pts_ns=None,
     buffer_dts_ns=None,
     buffer_duration_ns=None,
@@ -250,6 +290,11 @@ def frame_record(
     status = str(capture_status)
     if status not in _STATUS_FIXED and not status.startswith("error:"):
         raise ValueError(f"capture_status outside the closed vocabulary: {status!r}")
+    if stride_bytes is not None and stride_source not in STRIDE_SOURCES:
+        raise ValueError(
+            f"a recorded stride must name how it was established; "
+            f"{stride_source!r} is not in {STRIDE_SOURCES}"
+        )
     if capture_mono_ns_derived is not None and not capture_time_derivation_id:
         raise ValueError(
             "a derived capture instant requires an explicit versioned "
@@ -272,13 +317,27 @@ def frame_record(
     return {
         "schema_version": SCHEMA_VERSION,
         "provenance_class": PROVENANCE_RESEARCH,
+        "record_kind": "frame",
         "sensor_id": str(sensor_id),
         "segment_id": str(segment_id),
-        "sequence": int(sequence),
-        # our own delivery counter: contiguous by construction, and therefore
-        # NOT evidence about the source timeline. Source-side discontinuity, if
-        # the source reports any, lives in buffer_offset / buffer_flags.
-        "sequence_basis": "delivery_index",
+        # THREE distinct counters, never collapsed into one "frame number":
+        #  * delivery_sequence   — order of buffers that reached the consumer.
+        #    Contiguous by construction; it can never show a missed observation.
+        #  * sample_slot_sequence — which scheduled sensor observation
+        #    opportunity this buffer answered. A slot with no buffer becomes its
+        #    own `missed_sample` record, so absence is recorded, not inferred.
+        #  * buffer_offset       — the SOURCE's own counter, kept verbatim and
+        #    deliberately uninterpreted (see source_offset_observations).
+        "delivery_sequence": int(delivery_sequence),
+        "sample_slot_sequence": (
+            None if sample_slot_sequence is None else int(sample_slot_sequence)
+        ),
+        "slot_scheduled_mono_ns": (
+            None if slot_scheduled_mono_ns is None else int(slot_scheduled_mono_ns)
+        ),
+        "slot_deadline_mono_ns": (
+            None if slot_deadline_mono_ns is None else int(slot_deadline_mono_ns)
+        ),
         # --- time: every available clock, independently, none derived from another
         "buffer_pts_ns": pts,
         "buffer_pts_valid": pts_valid,
@@ -321,12 +380,60 @@ def frame_record(
     }
 
 
+def missed_sample_record(
+    *,
+    sensor_id: str,
+    segment_id: str,
+    sample_slot_sequence: int,
+    slot_scheduled_mono_ns=None,
+    slot_deadline_mono_ns=None,
+    slot_opened_mono_ns=None,
+    slot_closed_mono_ns=None,
+    miss_class: str = "missed_sample",
+    provenance_class: str = PROVENANCE_RESEARCH,
+) -> dict:
+    """A scheduled observation opportunity that produced no usable buffer.
+
+    This exists so that a missed sample is a RECORD rather than a hole. A
+    reader counting delivered frames would see nothing amiss; a reader of this
+    stream sees the opportunity, when it was due, and how long it was held open.
+    """
+    if provenance_class != PROVENANCE_RESEARCH:
+        raise ValueError("screen nerve records are research-class only")
+    if miss_class not in MISS_CLASSES:
+        raise ValueError(f"miss_class outside the closed vocabulary: {miss_class!r}")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "provenance_class": PROVENANCE_RESEARCH,
+        "record_kind": "missed_sample",
+        "sensor_id": str(sensor_id),
+        "segment_id": str(segment_id),
+        "delivery_sequence": None,
+        "sample_slot_sequence": int(sample_slot_sequence),
+        "slot_scheduled_mono_ns": (
+            None if slot_scheduled_mono_ns is None else int(slot_scheduled_mono_ns)
+        ),
+        "slot_deadline_mono_ns": (
+            None if slot_deadline_mono_ns is None else int(slot_deadline_mono_ns)
+        ),
+        "slot_opened_mono_ns": (
+            None if slot_opened_mono_ns is None else int(slot_opened_mono_ns)
+        ),
+        "slot_closed_mono_ns": (
+            None if slot_closed_mono_ns is None else int(slot_closed_mono_ns)
+        ),
+        "miss_class": miss_class,
+        "capture_status": "dropped",
+    }
+
+
 # ---------------------------------------------------------------------------
 # sequence and interval
 # ---------------------------------------------------------------------------
-def sequence_gaps(records) -> list:
-    """Gaps in the recorded sequence, as spans. Never interpolates."""
-    seqs = sorted({int(r["sequence"]) for r in records})
+def sequence_gaps(records, *, key: str = "delivery_sequence") -> list:
+    """Gaps in ONE named counter, as spans. Never interpolates, and never
+    mixes two counters: the caller must say which stream it is asking about."""
+    seqs = sorted({int(r[key]) for r in records if r.get(key) is not None})
     gaps = []
     for prev, nxt in zip(seqs, seqs[1:]):
         if nxt - prev > 1:
@@ -341,29 +448,100 @@ def sequence_gaps(records) -> list:
 
 
 def reconstruct_interval(records, *, segment_id: str) -> dict:
-    """What the receipts can prove about one segment, and nothing more."""
+    """What the receipts can prove about one segment, per counter, separately.
+
+    There is deliberately no single `contiguous` field: one undifferentiated
+    answer would hide WHICH stream it described, and the delivery counter is
+    contiguous by construction whatever the sensor did.
+    """
     rows = [r for r in records if str(r.get("segment_id", segment_id)) == segment_id]
-    if not rows:
-        return {
-            "segment_id": segment_id,
-            "frames_recorded": 0,
-            "first_sequence": None,
-            "last_sequence": None,
-            "missing_count": 0,
-            "gaps": [],
-            "contiguous": True,
-        }
-    seqs = sorted(int(r["sequence"]) for r in rows)
-    gaps = sequence_gaps(rows)
-    missing = sum(g["missing_count"] for g in gaps)
+    frames = [r for r in rows if r.get("record_kind", "frame") == "frame"]
+    missed = [r for r in rows if r.get("record_kind") == "missed_sample"]
+    slots = sorted({
+        int(r["sample_slot_sequence"]) for r in rows
+        if r.get("sample_slot_sequence") is not None
+    })
+    delivery_gaps = sequence_gaps(frames, key="delivery_sequence")
+    slot_gaps = sequence_gaps(rows, key="sample_slot_sequence")
+    deliveries = sorted(
+        int(r["delivery_sequence"]) for r in frames if r.get("delivery_sequence") is not None
+    )
     return {
         "segment_id": segment_id,
-        "frames_recorded": len(rows),
-        "first_sequence": seqs[0],
-        "last_sequence": seqs[-1],
-        "missing_count": missing,
-        "gaps": gaps,
-        "contiguous": missing == 0,
+        "frames_recorded": len(frames),
+        "first_delivery_sequence": deliveries[0] if deliveries else None,
+        "last_delivery_sequence": deliveries[-1] if deliveries else None,
+        "delivery_gaps": delivery_gaps,
+        "delivery_contiguous": not delivery_gaps,
+        "slots_scheduled_seen": len(slots),
+        "first_slot_sequence": slots[0] if slots else None,
+        "last_slot_sequence": slots[-1] if slots else None,
+        "slot_record_gaps": slot_gaps,
+        "slots_missed": len(missed),
+        "every_slot_produced_a_buffer": not missed and not slot_gaps,
+        "note": (
+            "delivery_contiguous describes the consumer's own ordering only; "
+            "it is not evidence that no observation was missed"
+        ),
+    }
+
+
+def sampling_account(records, *, cadence_hz, slots_scheduled: int) -> dict:
+    """Segment-level accounting of the sampling schedule.
+
+    Every quantity this nerve cannot mechanically establish is named UNKNOWN
+    rather than defaulted to zero. In particular `source_frame_loss` is UNKNOWN
+    unless and until upstream drop accounting actually exists: a sampling
+    consumer that deliberately takes one buffer per tick has no view of what the
+    source produced in between.
+    """
+    rows = list(records)
+    frames = [r for r in rows if r.get("record_kind", "frame") == "frame"]
+    missed = [r for r in rows if r.get("record_kind") == "missed_sample"]
+    by_class = {}
+    for r in missed:
+        cls = r.get("miss_class", "unknown")
+        by_class[cls] = by_class.get(cls, 0) + 1
+    return {
+        "schema_version": "screen_nerve.sampling@1",
+        "sampling_policy": SAMPLING_POLICY_ID,
+        "cadence_hz": cadence_hz,
+        "slots_scheduled": int(slots_scheduled),
+        "slots_with_buffer": len(frames),
+        "slots_missed": len(missed),
+        "missed_by_class": by_class,
+        "delivered_buffers": len(frames),
+        # buffers the policy chose not to take between slots. Not losses, and
+        # not countable from here.
+        "intentional_sampling": INTENTIONAL_SAMPLING_UNCOUNTED,
+        "consumer_drop": UNKNOWN,
+        "upstream_drop": UNKNOWN,
+        "source_frame_loss": UNKNOWN,
+        "continuity_claim_scope": CONTINUITY_CLAIM_SCOPE,
+    }
+
+
+def source_offset_observations(records) -> dict:
+    """The source's own counter, reported as OBSERVATIONS only.
+
+    A delta of 29 between two sampled buffers is a delta of 29. Whether it
+    means twenty-eight frames existed and were not taken, or that the counter
+    means something else entirely, is not established by this nerve — so the
+    deltas are published and the interpretation is refused.
+    """
+    offsets = [
+        int(r["buffer_offset"]) for r in records
+        if r.get("record_kind", "frame") == "frame" and r.get("buffer_offset") is not None
+    ]
+    deltas = [b - a for a, b in zip(offsets, offsets[1:])]
+    return {
+        "offsets_available": len(offsets),
+        "deltas": deltas,
+        "distinct_deltas": sorted(set(deltas)),
+        # the semantics of this counter for this source have not been
+        # demonstrated, so nothing may be concluded from the deltas
+        "semantics": "unknown",
+        "inferred_source_loss": UNKNOWN,
     }
 
 
@@ -544,7 +722,9 @@ def verify_segment(segment_dir) -> dict:
     canonical_verified = 0
 
     for rec in records:
-        seq = rec.get("sequence")
+        if rec.get("record_kind", "frame") != "frame":
+            continue
+        seq = rec.get("delivery_sequence")
         refs = rec.get("stored_ref") or {}
         if rec.get("retained_transport"):
             ref = segment_dir / str(refs.get("transport", ""))

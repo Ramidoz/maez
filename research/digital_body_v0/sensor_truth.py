@@ -44,31 +44,33 @@ def clock_availability(records) -> dict:
     return {f: sum(1 for r in records if r.get(f) is not None) for f in fields}
 
 
-def source_timeline(records) -> dict:
-    """Evidence of source-side discontinuity, from the source's own signals only.
+def source_signals(records) -> dict:
+    """What the SOURCE said, reported without interpretation.
 
-    The delivery index is contiguous by construction and says nothing here. A
-    gap in `buffer_offset`, or a DISCONT flag after the first buffer, is the
-    source speaking. Absence of both is not proof of a gapless source; it is
-    absence of evidence, and is reported as such.
+    The delivery index is contiguous by construction and is evidence about the
+    consumer's ordering, nothing else. The source's own counter and its DISCONT
+    flag are published as raw observations: their semantics for `pipewiresrc`
+    have not been demonstrated on this host, so no frame loss is concluded from
+    them, and `inferred_source_loss` stays UNKNOWN.
     """
-    offsets = [r["buffer_offset"] for r in records if r.get("buffer_offset") is not None]
-    offset_gaps = []
-    for prev, nxt in zip(offsets, offsets[1:]):
-        if nxt - prev != 1:
-            offset_gaps.append({"after_offset": prev, "before_offset": nxt})
-    discont = [r["sequence"] for r in records if "DISCONT" in (r.get("buffer_flags") or [])]
-    return {
-        "offsets_available": len(offsets),
-        "offset_gaps": offset_gaps,
-        "discont_sequences": discont,
-        "discont_after_first_buffer": [s for s in discont if s != 0],
-        "source_gap_evidence": bool(offset_gaps) or any(s != 0 for s in discont),
-        "note": (
-            "no source gap evidence" if not offset_gaps and not [s for s in discont if s != 0]
-            else "source reported a discontinuity"
-        ) if offsets or discont else "the source provided no sequence signal; gaps are UNKNOWN",
-    }
+    frames = [r for r in records if r.get("record_kind", "frame") == "frame"]
+    discont = [
+        r.get("delivery_sequence") for r in frames
+        if "DISCONT" in (r.get("buffer_flags") or [])
+    ]
+    obs = sn.source_offset_observations(frames)
+    obs.update(
+        {
+            "discont_delivery_sequences": discont,
+            "discont_after_first_buffer": [d for d in discont if d not in (0, None)],
+            "note": (
+                "the source provided no sequence signal; source-side gaps are UNKNOWN"
+                if not obs["offsets_available"] else
+                "source counter deltas published as observations; semantics not demonstrated"
+            ),
+        }
+    )
+    return obs
 
 
 def report(segment_dir) -> dict:
@@ -80,15 +82,19 @@ def report(segment_dir) -> dict:
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
 
     verification = sn.verify_segment(segment_dir)
+    frames = [r for r in records if r.get("record_kind", "frame") == "frame"]
+    missed = [r for r in records if r.get("record_kind") == "missed_sample"]
 
     # preregistered falsifiers, evaluated mechanically
     falsified = []
-    for rec in records:
-        seq = rec.get("sequence")
+    for rec in frames:
+        seq = rec.get("delivery_sequence")
         if rec.get("capture_mono_ns_derived") is not None and not rec.get("capture_time_derivation_id"):
             falsified.append({"sequence": seq, "falsifier": "capture_instant_without_derivation_contract"})
         if rec.get("canonical_pixel_sha256") and not rec.get("stride_source"):
             falsified.append({"sequence": seq, "falsifier": "canonical_identity_without_a_known_stride"})
+        if rec.get("stride_source") and rec.get("stride_source") not in sn.STRIDE_SOURCES:
+            falsified.append({"sequence": seq, "falsifier": "stride_source_outside_the_vocabulary"})
         if rec.get("provenance_class") != sn.PROVENANCE_RESEARCH:
             falsified.append({"sequence": seq, "falsifier": "record_not_research_class"})
         if rec.get("buffer_pts_ns") == 0 and rec.get("buffer_pts_valid") is False:
@@ -111,8 +117,12 @@ def report(segment_dir) -> dict:
             }
 
     canonical_refused = [
-        r.get("canonical_pack_reason") for r in records if not r.get("canonical_pixel_sha256")
+        r.get("canonical_pack_reason") for r in frames if not r.get("canonical_pixel_sha256")
     ]
+    sampling = manifest.get("sampling_account") or sn.sampling_account(
+        records, cadence_hz=manifest.get("cadence_hz"),
+        slots_scheduled=manifest.get("requested_slots", len(records)),
+    )
     return {
         "preregistration_id": PREREGISTRATION_ID,
         "segment_dir": str(segment_dir),
@@ -121,18 +131,21 @@ def report(segment_dir) -> dict:
         "source": manifest.get("source"),
         "pipeline": manifest.get("pipeline"),
         "gst_version": manifest.get("gst_version"),
-        "frames_recorded": len(records),
-        "negotiated_caps": records[0].get("negotiated_caps") if records else None,
-        "pixel_format": records[0].get("pixel_format") if records else None,
+        "frames_recorded": len(frames),
+        "missed_samples": len(missed),
+        "gst_video_namespace_available": manifest.get("gst_video_namespace_available"),
+        "sampling_account": sampling,
+        "negotiated_caps": frames[0].get("negotiated_caps") if frames else None,
+        "pixel_format": frames[0].get("pixel_format") if frames else None,
         "geometry": (
-            {"width": records[0].get("width"), "height": records[0].get("height")}
-            if records else None
+            {"width": frames[0].get("width"), "height": frames[0].get("height")}
+            if frames else None
         ),
-        "stride_bytes": records[0].get("stride_bytes") if records else None,
-        "stride_source": records[0].get("stride_source") if records else None,
-        "buffer_size_bytes": records[0].get("buffer_size_bytes") if records else None,
-        "clock_availability": clock_availability(records),
-        "source_timeline": source_timeline(records),
+        "stride_bytes": frames[0].get("stride_bytes") if frames else None,
+        "stride_source": frames[0].get("stride_source") if frames else None,
+        "buffer_size_bytes": frames[0].get("buffer_size_bytes") if frames else None,
+        "clock_availability": clock_availability(frames),
+        "source_signals": source_signals(records),
         "interval": verification["interval"],
         "recoverability": {
             "transport_verified": verification["transport_verified"],
@@ -143,6 +156,7 @@ def report(segment_dir) -> dict:
         "storage_measured": sizes,
         "falsifiers_tripped": falsified,
         "ok": verification["ok"] and not falsified,
+        "claim_scope": sn.CONTINUITY_CLAIM_SCOPE,
     }
 
 
