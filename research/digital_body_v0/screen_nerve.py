@@ -297,6 +297,12 @@ def frame_record(
     stored_ref=None,
     capture_status: str = "ok",
     provenance_class: str = PROVENANCE_RESEARCH,
+    acquisition_backend: str = "gstreamer_pipewiresrc",
+    standing: str | None = None,
+    spa_header=None,
+    spa_data_blocks=None,
+    transport_payload_sha256=None,
+    transport_payload_contract=None,
 ) -> dict:
     """Build one `screen_nerve.v0` record, refusing anything it cannot honestly say."""
     if provenance_class != PROVENANCE_RESEARCH:
@@ -386,6 +392,17 @@ def frame_record(
         "transport_buffer_sha256": transport_buffer_sha256,
         "canonical_pixel_sha256": canonical_pixel_sha256,
         "canon_pack_id": CANON_PACK_ID,
+        # --- direct-PipeWire backend fields (absent on the GStreamer path) ---
+        # `transport_payload_sha256` is its OWN versioned identity under
+        # pw.transport_payload@1 — the bytes the current spa_chunk points at.
+        # It is deliberately not the same promise as transport_buffer_sha256,
+        # which named a whole mapped buffer as delivered.
+        "acquisition_backend": acquisition_backend,
+        "standing": standing,
+        "spa_header": spa_header,
+        "spa_data_blocks": spa_data_blocks,
+        "transport_payload_sha256": transport_payload_sha256,
+        "transport_payload_contract": transport_payload_contract,
         "canonical_pack_reason": canonical_pack_reason,
         # --- retention
         "retained_transport": bool(retained_transport),
@@ -990,12 +1007,21 @@ def verify_segment(segment_dir) -> dict:
                 failures.append({"sequence": seq, "reason": "transport_stored_ref_missing"})
             else:
                 got = transport_buffer_sha256(ref.read_bytes())
-                if got != rec.get("transport_buffer_sha256"):
+                # Two different promises, checked against whichever the record
+                # actually made. `transport_payload_sha256` is the direct
+                # backend's chunk-delimited payload under pw.transport_payload@1;
+                # `transport_buffer_sha256` was the whole mapped GStreamer
+                # buffer. A record naming one is never verified against the other.
+                if rec.get("transport_payload_sha256"):
+                    expected, field = rec["transport_payload_sha256"], "transport_payload_sha256"
+                else:
+                    expected, field = rec.get("transport_buffer_sha256"), "transport_buffer_sha256"
+                if got != expected:
                     failures.append(
                         {
                             "sequence": seq,
-                            "reason": "transport_buffer_sha256_mismatch",
-                            "recorded": rec.get("transport_buffer_sha256"),
+                            "reason": f"{field}_mismatch",
+                            "recorded": expected,
                             "recomputed": got,
                         }
                     )

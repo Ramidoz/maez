@@ -1039,6 +1039,354 @@ class SpaPodParsing(unittest.TestCase):
         self.assertNotIn("string_at", src, "descriptors only, never the payload")
 
 
+class TransportPayloadContract(unittest.TestCase):
+    """`pw.transport_payload@1`. The allocation is not the payload, and the
+    Slice 1A padding lesson applies one layer lower: an inconsistent chunk
+    yields no identity at all."""
+
+    def _pt(self):
+        from research.digital_body_v0 import pw_transport as pt
+        return pt
+
+    def _ok(self, **over):
+        base = dict(data_type=2, data_pointer_present=True, maxsize=100,
+                    chunk_offset=0, chunk_size=100, chunk_flags=0)
+        base.update(over)
+        return self._pt().resolve_payload_ranges(**base)
+
+    def test_the_simple_case_is_one_range(self):
+        ranges, reason = self._ok()
+        self.assertIsNone(reason)
+        self.assertEqual(ranges, [(0, 100)])
+
+    def test_a_nonzero_offset_is_honoured(self):
+        ranges, reason = self._ok(chunk_offset=16, chunk_size=32)
+        self.assertIsNone(reason)
+        self.assertEqual(ranges, [(16, 32)])
+
+    def test_a_chunk_smaller_than_the_allocation_is_honoured(self):
+        ranges, _ = self._ok(chunk_size=40)
+        self.assertEqual(ranges, [(0, 40)])
+
+    def test_wraparound_yields_two_ranges_in_order(self):
+        ranges, reason = self._ok(chunk_offset=90, chunk_size=25)
+        self.assertIsNone(reason)
+        self.assertEqual(ranges, [(90, 10), (0, 15)])
+        self.assertEqual(sum(n for _s, n in ranges), 25)
+
+    def test_wraparound_extraction_reassembles_in_order(self):
+        pt = self._pt()
+        alloc = bytes(range(100))
+        ranges, _ = self._ok(chunk_offset=90, chunk_size=25)
+        payload = pt.extract_payload(memoryview(alloc), ranges)
+        self.assertEqual(payload, alloc[90:100] + alloc[0:15])
+        self.assertEqual(len(payload), 25)
+
+    def test_malformed_chunk_bounds_fail_closed(self):
+        for over, why in (
+            ({"chunk_size": 101}, "chunk_size_exceeds_allocation"),
+            ({"chunk_offset": 100}, "chunk_offset_outside_allocation"),
+            ({"chunk_offset": -1}, "chunk_offset_outside_allocation"),
+            ({"chunk_size": 0}, "empty_chunk"),
+            ({"maxsize": 0}, "zero_allocation"),
+        ):
+            with self.subTest(why=why):
+                ranges, reason = self._ok(**over)
+                self.assertIsNone(ranges)
+                self.assertEqual(reason, why)
+
+    def test_unsupported_memory_type_fails_closed(self):
+        ranges, reason = self._ok(data_type=3)   # DmaBuf
+        self.assertIsNone(ranges)
+        self.assertEqual(reason, "unsupported_memory_type:DmaBuf")
+        self.assertIsNone(self._ok(data_pointer_present=False)[0])
+
+    def test_a_corrupted_chunk_is_refused(self):
+        ranges, reason = self._ok(chunk_flags=1)
+        self.assertIsNone(ranges)
+        self.assertEqual(reason, "chunk_flagged_corrupted")
+
+    def test_this_identity_is_not_the_slice_one_whole_buffer_hash(self):
+        pt = self._pt()
+        self.assertTrue(pt.payload_equals_whole_allocation(
+            chunk_offset=0, chunk_size=100, maxsize=100))
+        for over in ({"chunk_offset": 16}, {"chunk_size": 40}):
+            kw = dict(chunk_offset=0, chunk_size=100, maxsize=100)
+            kw.update(over)
+            self.assertFalse(pt.payload_equals_whole_allocation(**kw))
+        # and the hashes genuinely differ in the non-degenerate case
+        alloc = bytes(range(100))
+        ranges, _ = self._ok(chunk_offset=16, chunk_size=32)
+        payload = pt.extract_payload(memoryview(alloc), ranges)
+        self.assertNotEqual(pt.transport_payload_sha256(payload),
+                            pt.transport_payload_sha256(alloc))
+
+
+class SourceMetadataIsVerbatim(unittest.TestCase):
+    def _hdr(self, *, flags=0, seq=7, pts=1234, dts_offset=-5, offset=0):
+        import struct
+        from research.digital_body_v0 import pw_transport as pt
+        return pt.parse_meta_header(struct.pack("<IIqqQ", flags, offset, pts, dts_offset, seq))
+
+    def test_header_fields_are_kept_exactly(self):
+        h = self._hdr()
+        self.assertTrue(h["present"])
+        self.assertEqual((h["seq"], h["pts"], h["dts_offset"], h["offset"]), (7, 1234, -5, 0))
+
+    def test_flag_names_are_decoded_without_interpretation(self):
+        h = self._hdr(flags=(1 << 0) | (1 << 4))
+        self.assertEqual(h["flag_names"], ["DISCONT", "GAP"])
+
+    def test_a_corrupted_source_header_never_becomes_a_valid_frame(self):
+        from research.digital_body_v0 import pw_transport as pt
+        h = self._hdr(flags=1 << 1)
+        self.assertEqual(pt.header_refuses_frame(h), "source_header_flagged_corrupted")
+        self.assertIsNone(pt.header_refuses_frame(self._hdr()))
+
+    def test_seq_is_never_called_a_display_refresh_count(self):
+        h = self._hdr(seq=900)
+        self.assertIn("not a display-refresh count", h["seq_semantics"])
+        src = (REPO / "research" / "digital_body_v0" / "pw_transport.py").read_text().lower()
+        for banned in ("frames_lost", "dropped_frames", "missed_frames"):
+            self.assertNotIn(banned, src, banned)
+
+    def test_an_absent_header_is_absent_not_zero(self):
+        from research.digital_body_v0 import pw_transport as pt
+        for raw in (None, b"", b"\x00" * 8):
+            self.assertFalse(pt.parse_meta_header(raw)["present"])
+
+
+class SamplingPolicyV0(unittest.TestCase):
+    """At most one sensory record per scheduled slot; every other source buffer
+    is uncounted by policy, never a missed observation."""
+
+    def _pt(self):
+        from research.digital_body_v0 import pw_transport as pt
+        return pt
+
+    def test_the_first_valid_buffer_in_the_slot_is_accepted(self):
+        ok, why = self._pt().slot_accepts(slot_open_mono_ns=100, slot_deadline_mono_ns=200,
+                                          already_answered=False, arrival_mono_ns=100)
+        self.assertTrue(ok)
+        self.assertEqual(why, "accepted_first_valid_in_slot")
+
+    def test_a_second_buffer_in_the_same_slot_is_uncounted_not_missed(self):
+        pt = self._pt()
+        ok, why = pt.slot_accepts(slot_open_mono_ns=100, slot_deadline_mono_ns=200,
+                                  already_answered=True, arrival_mono_ns=150)
+        self.assertFalse(ok)
+        self.assertEqual(why, pt.UNCOUNTED_BY_POLICY)
+
+    def test_buffers_outside_any_open_slot_are_uncounted(self):
+        pt = self._pt()
+        for kw in ({"slot_open_mono_ns": None, "slot_deadline_mono_ns": None},
+                   {"slot_open_mono_ns": 100, "slot_deadline_mono_ns": 200,
+                    "arrival_mono_ns": 50}):
+            base = dict(slot_open_mono_ns=100, slot_deadline_mono_ns=200,
+                        already_answered=False, arrival_mono_ns=150)
+            base.update(kw)
+            ok, why = pt.slot_accepts(**base)
+            self.assertFalse(ok)
+            self.assertEqual(why, pt.UNCOUNTED_BY_POLICY)
+
+    def test_a_buffer_after_the_deadline_is_its_own_reason(self):
+        ok, why = self._pt().slot_accepts(slot_open_mono_ns=100, slot_deadline_mono_ns=200,
+                                          already_answered=False, arrival_mono_ns=200)
+        self.assertFalse(ok)
+        self.assertEqual(why, "after_slot_deadline")
+
+
+class BufferOwnershipAndCallbackDiscipline(unittest.TestCase):
+    """PipeWire owns and recycles its pool. Everything the sensor keeps must be
+    a copy made before requeue, and the callback must stay small."""
+
+    def _src(self):
+        return (REPO / "research" / "digital_body_v0" / "direct_acquisition.py").read_text()
+
+    def _process_body(self):
+        import ast as _ast
+        for node in _ast.walk(_ast.parse(self._src())):
+            if isinstance(node, _ast.FunctionDef) and node.name == "_on_process":
+                return node
+        self.fail("_on_process not found")
+
+    def test_the_copy_happens_before_the_requeue(self):
+        src = self._src()
+        body = src[src.index("def _on_process"):]
+        body = body[: body.index("\n    def ")]
+        self.assertLess(body.index("_copy_payload"), body.index("pw_stream_queue_buffer"),
+                        "the payload must be copied before the buffer is recycled")
+        self.assertIn("finally:", body, "the buffer must be requeued unconditionally")
+
+    def test_an_owned_copy_survives_reuse_of_the_source_memory(self):
+        import ctypes as C
+        from research.digital_body_v0 import pw_transport as pt
+        arr = (C.c_ubyte * 64)(*range(64))
+        ranges, _ = pt.resolve_payload_ranges(
+            data_type=2, data_pointer_present=True, maxsize=64,
+            chunk_offset=8, chunk_size=16, chunk_flags=0)
+        owned = pt.extract_payload(memoryview(arr), ranges)
+        before = pt.transport_payload_sha256(owned)
+        for i in range(64):        # PipeWire recycles and overwrites the pool
+            arr[i] = 0xFF
+        self.assertEqual(owned, bytes(range(8, 24)), "the copy must not alias the pool")
+        self.assertEqual(pt.transport_payload_sha256(owned), before)
+        self.assertNotEqual(bytes(arr[8:24]), owned)
+
+    def test_no_hashing_packing_or_disk_io_inside_the_callback(self):
+        import ast as _ast
+        node = self._process_body()
+        called = set()
+        for n in _ast.walk(node):
+            if isinstance(n, _ast.Call):
+                f = n.func
+                called.add(f.attr if isinstance(f, _ast.Attribute) else
+                           getattr(f, "id", ""))
+        for banned in ("sha256", "transport_payload_sha256", "canonical_pack",
+                       "encode_canonical_png", "write_text", "write_bytes",
+                       "write_record", "open"):
+            self.assertNotIn(banned, called,
+                             f"{banned} must not run inside the process callback")
+
+    def test_rt_process_is_not_set_and_map_buffers_is(self):
+        import ast as _ast
+        attrs = {n.attr for n in _ast.walk(_ast.parse(self._src()))
+                 if isinstance(n, _ast.Attribute)}
+        self.assertIn("PW_STREAM_FLAG_MAP_BUFFERS", attrs)
+        self.assertIn("PW_STREAM_FLAG_AUTOCONNECT", attrs)
+        self.assertNotIn("PW_STREAM_FLAG_RT_PROCESS", attrs,
+                         "a callback that allocates must not claim real-time")
+
+    def test_at_most_one_sensory_record_per_slot(self):
+        from research.digital_body_v0 import pw_transport as pt
+        answered = False
+        accepted = 0
+        for arrival in (100, 110, 120, 130):     # four source buffers, one slot
+            ok, why = pt.slot_accepts(slot_open_mono_ns=100, slot_deadline_mono_ns=200,
+                                      already_answered=answered, arrival_mono_ns=arrival)
+            if ok:
+                accepted += 1
+                answered = True
+            else:
+                self.assertEqual(why, pt.UNCOUNTED_BY_POLICY)
+        self.assertEqual(accepted, 1, "a slot is answered once")
+
+    def test_unsampled_buffers_are_policy_unobserved_not_missed_samples(self):
+        from research.digital_body_v0 import pw_transport as pt
+        self.assertEqual(pt.UNCOUNTED_BY_POLICY, "UNCOUNTED_BY_POLICY")
+        self.assertNotIn("missed", pt.UNCOUNTED_BY_POLICY.lower())
+        # and the vocabulary keeps them apart
+        self.assertIn("missed_sample", sn.MISS_CLASSES)
+        self.assertNotIn(pt.UNCOUNTED_BY_POLICY, sn.MISS_CLASSES)
+
+
+class CanonicalFromDirectBackend(unittest.TestCase):
+    def _frame(self, payload, *, stride, dtype=2):
+        from research.digital_body_v0 import direct_acquisition as da
+        return da.SelectedFrame(
+            payload=payload, facts={"datas": []}, header={"present": False},
+            arrival_mono_ns=1, arrival_wall_ns=2, slot=0, delivery_sequence=1,
+            ranges=[(0, len(payload))],
+            block={"type": dtype, "maxsize": len(payload),
+                   "chunk": {"offset": 0, "size": len(payload), "stride": stride,
+                             "flags": 0}})
+
+    def test_a_padded_bgrx_frame_packs_canonically(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        # 2x2 BGRx with 4 padding bytes per row — the Slice 1A vector
+        payload = TRANSPORT
+        frame = self._frame(payload, stride=STRIDE)
+        packed, digest, reason = da.canonical_from_selected(
+            frame, negotiated={"video_format_names_best_effort": ["BGRx"],
+                               "size": {"width": W, "height": H}})
+        self.assertIsNone(reason)
+        self.assertEqual(packed, CANONICAL)
+        self.assertEqual(digest, _sha(CANONICAL))
+
+    def test_inconsistent_layout_refuses_rather_than_guesses(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        neg = {"video_format_names_best_effort": ["BGRx"], "size": {"width": W, "height": H}}
+        for frame, why in (
+            (self._frame(TRANSPORT[:8], stride=STRIDE), "payload_shorter_than_declared_layout"),
+            (self._frame(TRANSPORT, stride=0), "stride_unavailable_from_chunk"),
+        ):
+            with self.subTest(why=why):
+                packed, digest, reason = da.canonical_from_selected(frame, negotiated=neg)
+                self.assertIsNone(packed)
+                self.assertIsNone(digest)
+                self.assertEqual(reason, why)
+
+    def test_an_unsupported_format_or_missing_geometry_refuses(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        frame = self._frame(TRANSPORT, stride=STRIDE)
+        self.assertEqual(da.canonical_from_selected(
+            frame, negotiated={"video_format_names_best_effort": ["NV12"],
+                               "size": {"width": W, "height": H}})[2],
+            "unsupported_pixel_format:NV12")
+        self.assertEqual(da.canonical_from_selected(frame, negotiated={})[2],
+                         "negotiated_format_incomplete")
+
+    def test_the_sensed_record_names_its_own_transport_contract(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        from research.digital_body_v0 import pw_transport as pt
+        frame = self._frame(TRANSPORT, stride=STRIDE)
+        rec = da.sensed_record(
+            frame, sensor_id="s", segment_id="g",
+            negotiated={"video_format_names_best_effort": ["BGRx"],
+                        "size": {"width": W, "height": H}},
+            slot_scheduled_mono_ns=1, slot_deadline_mono_ns=2,
+            canonical_sha256=_sha(CANONICAL), canonical_reason=None,
+            retained_transport=False, retained_canonical=True,
+            stored_ref={"canonical": "canonical/000000.png"},
+            retention_policy_id="policy.sensor_truth@1")
+        self.assertEqual(rec["standing"], "SENSED")
+        self.assertEqual(rec["provenance_class"], "research")
+        self.assertEqual(rec["acquisition_backend"], "direct_pipewire")
+        self.assertEqual(rec["transport_payload_contract"], pt.TRANSPORT_PAYLOAD_CONTRACT)
+        self.assertEqual(rec["transport_payload_sha256"], _sha(TRANSPORT))
+        self.assertIsNone(rec["transport_buffer_sha256"],
+                          "the historical whole-buffer field is not reused with new meaning")
+        self.assertNotEqual(rec["standing"], "MAEZ-ACQUIRED")
+
+
+class VerifierChecksThePromiseTheRecordMade(unittest.TestCase):
+    def test_a_payload_record_is_verified_against_the_payload_contract(self):
+        import tempfile
+        from research.digital_body_v0 import pw_transport as pt
+        with tempfile.TemporaryDirectory() as d:
+            seg = Path(d) / "seg"
+            (seg / "transport").mkdir(parents=True)
+            (seg / "transport" / "000000.bin").write_bytes(TRANSPORT)
+            rec = _make_record(
+                transport_buffer_sha256=None,
+                transport_payload_sha256=_sha(TRANSPORT),
+                transport_payload_contract=pt.TRANSPORT_PAYLOAD_CONTRACT,
+                retained_canonical=False,
+                stored_ref={"transport": "transport/000000.bin"})
+            (seg / "frames.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+            report = sn.verify_segment(seg)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["transport_verified"], 1)
+
+    def test_a_payload_mismatch_names_the_payload_field(self):
+        import tempfile
+        from research.digital_body_v0 import pw_transport as pt
+        with tempfile.TemporaryDirectory() as d:
+            seg = Path(d) / "seg"
+            (seg / "transport").mkdir(parents=True)
+            (seg / "transport" / "000000.bin").write_bytes(TRANSPORT[:-1] + b"\x00")
+            rec = _make_record(
+                transport_buffer_sha256=None,
+                transport_payload_sha256=_sha(TRANSPORT),
+                transport_payload_contract=pt.TRANSPORT_PAYLOAD_CONTRACT,
+                retained_canonical=False,
+                stored_ref={"transport": "transport/000000.bin"})
+            (seg / "frames.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+            report = sn.verify_segment(seg)
+            self.assertFalse(report["ok"])
+            self.assertIn("transport_payload_sha256", report["failures"][0]["reason"])
+
+
 class ResearchIsolation(unittest.TestCase):
     def test_under_pytest_the_default_sink_fails_closed(self):
         # a test process is provenance class `test`, not `research`

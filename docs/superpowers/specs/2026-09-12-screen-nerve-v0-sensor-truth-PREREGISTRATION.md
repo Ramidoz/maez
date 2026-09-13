@@ -740,3 +740,103 @@ file, Qwen, OCR, learner, Browser Body or memory path was touched. One file was
 written, a 17,316-byte JSON report, with zero image or raw payloads; every
 buffer's `data_pointer_present` was false, so there was no mapped image memory
 even to read by accident.
+
+---
+
+# AMENDMENT 1G — 2026-09-13, direct PipeWire adopted as the acquisition backend
+
+**Status:** backend built and tested. **No real-pixel run has been made.** The
+5-slot qualification below is preregistered and awaits owner authorization.
+
+`pipewiresrc` leaves the acquisition path for this organ. GStreamer and PyAV
+remain eligible downstream for lossless encoding or storage. Why `pipewiresrc`
+failed — consumer change or format-offer change — stays recorded as **UNKNOWN**
+and is not pursued further.
+
+## The connection contract, unchanged from D1
+
+ScreenCast portal → `OpenPipeWireRemote` → `pw_context_connect_fd` → source
+`SPA_PARAM_EnumFormat` census → select a **source-offered modifier-free raw**
+format → `pw_stream` → `pw_stream_connect`. No format is ever fabricated. If no
+supported modifier-free raw system-memory format exists, the run fails closed
+and reports the available formats rather than quietly adding DMA-BUF handling.
+
+## Mapping and buffer ownership
+
+Flags: `PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS`.
+`PW_STREAM_FLAG_RT_PROCESS` is **not** set, and deliberately so: the callback
+allocates, which is exactly what a real-time callback must not do.
+
+The callback does four things and stops: map, validate, **copy**, requeue. The
+copy happens before `pw_stream_queue_buffer` and no pointer into a PipeWire
+buffer survives it — pinned by a test that mutates the whole source allocation
+after the copy and asserts the copy is unchanged. Hashing, canonical packing,
+PNG encoding and disk I/O all run afterwards on the owned bytes, so source
+delivery never waits for compression; a test walks the callback's AST and
+refuses any of those calls inside it.
+
+## `pw.transport_payload@1` — a new identity, not a redefinition
+
+The allocation (`mapoffset`, `maxsize`) and the valid payload (the bytes the
+current `spa_chunk` points at) are different extents. The contract resolves the
+payload from `spa_data.data`, `chunk.offset`, `chunk.size` and `maxsize`,
+**including wraparound** when the valid range crosses the allocation boundary,
+and never assumes `offset == 0` or `size == maxsize`.
+
+This is **not** the Slice 1 `transport_buffer_sha256`, which named a whole
+mapped GStreamer buffer. They coincide only in the degenerate case, which a test
+asserts explicitly along with their difference otherwise. The new field is
+`transport_payload_sha256` alongside `transport_payload_contract`; the
+historical field is left with its historical meaning, and the verifier checks
+each record against the promise that record actually made.
+
+Fails closed on: unsupported memory type (DmaBuf), no mapped pointer, zero
+allocation, empty chunk, chunk larger than the allocation, offset outside the
+allocation, and a chunk flagged corrupted.
+
+## Source metadata, verbatim
+
+`SPA_META_Header` is kept whole where supplied: `seq`, `pts`, `dts_offset`,
+`offset`, and decoded flag names (DISCONT, CORRUPTED, MARKER, HEADER, GAP,
+DELTA_UNIT). A header flagged CORRUPTED refuses the frame. `seq` carries an
+explicit note that it is the source's counter and **not** a display-refresh
+count; nothing derives a number of lost display frames from a gap in it.
+
+## Sampling stays a sensor policy
+
+`first_valid_buffer_in_slot@1`: for each scheduled slot, the first valid buffer
+delivered on or after the slot opens and before its deadline answers it. At most
+one sensory record per slot. Every other source buffer — and D1 measured ~47/s —
+is `UNCOUNTED_BY_POLICY`, which is kept lexically and structurally distinct from
+`missed_sample`. The account preserves, separately: source buffers delivered,
+uncounted by policy, rejected with reasons, slots planned, opened, answered,
+missed while viable, and `source_frame_loss: UNKNOWN`.
+
+## Canonical pixels
+
+Selected payload → `mech.canon_pack@1(rgb8)` using the **stride from
+`spa_chunk.stride`** and the negotiated format → `canonical_pixel_sha256`, with
+negotiated format, width, height, stride and conversion id all recorded. If
+stride, payload size or geometry disagree, the canonical identity is refused
+rather than guessed. The Slice 1A padding vector is reused as the test case.
+
+## The preregistered 5-second qualification
+
+```
+MAEZ_PROVENANCE_CLASS=research /usr/bin/python3 \
+  research/digital_body_v0/direct_sensor_truth.py \
+  --slots 5 --cadence-hz 1 --settle-seconds 3 --retain both --grant
+```
+
+Expected order: direct PipeWire connects → source buffers flow → five scheduled
+opportunities → at most five selected buffers copied → transport identity →
+canonical RGB8 identity → lossless retention → offline recoverability report.
+
+**Expected maximum retained data**, at the measured 3440×1440 BGRx geometry:
+5 × 19,814,400 B ≈ **99 MB** of transport payload, plus five canonical PNGs
+whose real-desktop size remains unmeasured (a synthetic pattern gave 0.67 MB
+each). Call it ~100–115 MB. 437 GB free.
+
+No Qwen, no OCR, no pretrained encoder, no research learner, no browser body, no
+canonical activation. Records will carry `standing: SENSED` with
+`provenance_class: research` — research sensory evidence, never MAEZ-ACQUIRED.
