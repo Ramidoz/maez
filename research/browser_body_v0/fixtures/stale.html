@@ -1,0 +1,28 @@
+<!doctype html><html><head><title>Fixture Stale</title></head><body>
+<h1>Stale target</h1>
+<div id="host"><button id="go" type="button">Go</button></div>
+<p id="clicks">0</p>
+<script>
+  // The fixture RE-RENDERS the button with identical markup on demand
+  // (same role, same name, same id, same outerHTML). Only the node identity
+  // changes. Click count is kept so an accidental click is provable.
+  function rerender(){
+    var host=document.getElementById('host');
+    host.innerHTML='<button id="go" type="button">Go</button>';
+    wire();
+  }
+  function duplicate(){
+    var host=document.getElementById('host');
+    host.innerHTML+='<button id="go" type="button">Go</button>';
+    wire();
+  }
+  function wire(){
+    document.querySelectorAll('#go').forEach(function(b){
+      b.addEventListener('click',function(){
+        var c=document.getElementById('clicks'); c.textContent=String(parseInt(c.textContent)+1);
+      });
+    });
+  }
+  wire();
+</script>
+</body></html>

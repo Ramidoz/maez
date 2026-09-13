@@ -554,3 +554,49 @@ bytes are retained but marked; the decode does not proceed on a mutated read unl
 the experiment explicitly declares that it accepts one. For fetched documents the
 identity is the retained response bytes plus the response evidence that delivered
 them.
+
+---
+
+# AMENDMENT B — 2026-09-13, Browser Body V0 Slice 1 — fixture results
+
+Implemented under `research/browser_body_v0/` in an isolated research venv
+(`local/digital_body_v0/venv`, Playwright for Python 1.62.0, Chromium headless shell
+151.0.7922.34 revision 1234). Run `slice1-20260913T175511-8a8fb8f1`: **B1–B6 all pass**,
+2.43 s wall, no `DISPLAY` or `WAYLAND_DISPLAY` in the environment, no GUI sensor
+imported, Chromium sandbox on, one non-loopback request attempted by the probe and
+refused by the route guard, zero reached the network.
+
+**What Playwright did:** lifecycle, page/frame events, `page.content()`,
+`aria_snapshot`, request/response events, and the CDP session. **What Maez owns:**
+`browser.observation@1` (identity over page, frame, navigation epoch, URL, the
+browser's own `loaderId` and document node id, document bytes hash, ARIA hash),
+`target_ref` (descriptor + subtree hash + `backendNodeId`), verification before
+execution, the research receipt, episode events. Actuation is delivered to the
+verified `backendNodeId` through CDP (`Input.dispatchMouseEvent` at the node's box;
+`Input.insertText` after focusing the resolved node), so a locator can never
+re-resolve onto a different node between verification and action. Chromium only:
+Firefox has no CDP.
+
+| experiment | result | the mechanical fact |
+|---|---|---|
+| B1 navigation | pass | click on `#to-b`: URL, navigation epoch (+1), `loaderId`, document hash all changed; receipt `WC3-like` |
+| B2 form | pass | `#name` value read back through the node's own identity = `Maez`; `#note` untouched; same `backendNodeId` before and after. **`page.content()` does not serialize `input.value`**, so the document hash did not change; the post-state is the node property, recorded as `dom_property:value` |
+| B3 stale target | pass | identical re-render kept the subtree hash and changed `backendNodeId` → `STALE_OBSERVATION:source_node_identity`, click count stayed 0; a duplicate → `STALE_OBSERVATION:descriptor_ambiguous`, count 0; control click → count 1 |
+| B4 tabs | pass | distinct page ids; a closed page's `target_ref` → `PAGE_CLOSED`, observe refused; surviving page identity stable |
+| B5 retained document | pass | 68,787 response bytes retained once; four reads (3 × `partial:limit_reached`, 1 × `end_of_document`) reassemble to the same sha256; `/long.html` fetched exactly once before and after |
+| B6 interruption / resume | pass | phase 1 SIGKILLed as a process group after `pending_action`; arm A re-observed, all four compare fields equal → `resumed`, action re-bound to the fresh generation, performed, `post_state_verified`, `completed`; arm B page served as v2 → `diverged` on `document_sha256`, `aria_sha256`, `aborted`, no receipt with transport |
+
+Episode ancestry recorded, not labelled: `open → pending_action → interrupted →
+resumed → pending_action → post_state_verified → completed` and `open →
+pending_action → interrupted → diverged → aborted`. `interrupted` carried
+`writer_alive: false` with basis `same_boot_pid_probe`; on a different boot or body
+node the liveness would be `unknown` and the episode could not be marked interrupted.
+
+Resources: children max RSS 160,468 KiB; 1.06 s user + 0.31 s sys CPU across driver
+and browser; run directory 216 KB; research venv 153 MB; headless shell 262 MB.
+
+Not done, by scope: no internet browsing, no canonical action tier, no owner
+profile, no screenshots, no Qwen, no artifact types beyond the retained HTML, no
+other channels, no canonical episode state, no memory ingestion. Linger remains a
+separately recorded deployment blocker; this run proves the research body is
+headless, not the canonical daemon.
