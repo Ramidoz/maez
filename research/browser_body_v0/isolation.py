@@ -114,3 +114,23 @@ class ScratchDir:
         if owner.get("pid") != os.getpid():
             raise RefusedCleanup(f"marker pid {owner.get('pid')} is not this process {os.getpid()}")
         shutil.rmtree(resolved)
+
+
+def remove_scratch_file(scratch: "ScratchDir", path) -> None:
+    """Remove ONE file inside a scratch directory this process created.
+
+    Experiments that must delete or replace a source path (artifact A1, A2)
+    go through here, so the only unlink in the research packages is guarded
+    by the same marker-and-pid check as the cleanup.
+    """
+    root = scratch._check_root()
+    marker = root / MARKER
+    if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")).get("pid") != os.getpid():
+        raise RefusedCleanup(f"{root} is not this process's scratch directory")
+    target = Path(path).resolve()
+    if root not in target.parents:
+        raise RefusedCleanup(f"{target} is outside the scratch directory {root}")
+    if not target.is_file():
+        raise RefusedCleanup(f"{target} is not a regular file")
+    target.unlink()
+

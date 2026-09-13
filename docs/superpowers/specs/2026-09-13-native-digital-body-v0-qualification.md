@@ -621,3 +621,62 @@ Each is preserved as the evidence it actually is, with its own identity, and a r
 never presents one facet as exhaustive. `page.content()` in particular must never be
 treated as exhaustive evidence of live mutable DOM properties. No Browser Body code
 change is required by this note.
+
+---
+
+# AMENDMENT D — 2026-09-13, Artifact Ingestion Nerve V0 Slice 1 — fixture results
+
+Implemented under `research/artifact_ingestion_v0/`. Run
+`slice1-20260913T182836-5e7446ed`: **A1–A9 all pass**, 0.98 s wall, no display in the
+environment, scratch directory cleaned through the pid-marked guard.
+
+## The path, as built
+
+```
+locator / source ──▶ exact acquired bytes ──▶ artifact.bytes@1 (artifact_id = sha256)
+                                          ──▶ artifact.decoded@1 (decoder id + version + params)
+```
+
+`artifact_id` is the sha256 of the bytes acquired; the pathname, URL, filename and
+MIME label are provenance. Retained bytes are content-addressed under the research
+store, so the same artifact is stored once and every acquisition points at it.
+
+**Local-file contract** (`acquire_file.acquire`): one `os.open`; `fstat(fd)` before the
+read (dev, inode, size, mode, mtime_ns, ctime_ns, nlink, uid); read to EOF through the
+descriptor in chunks; hash; `fstat(fd)` again; compare. An AST test pins that `acquire`
+contains exactly one open and no path `stat`. Statuses: `stable`,
+`mutated_during_read`, `read_failure`, `non_regular_object`,
+`source_unlinked_during_read`, `permission_refused`, `source_absent`. Preregistered
+mutation policy: retain the bytes read, identify them by their own hash, status
+`mutated_during_read`, name the changed fields, never retry.
+
+**Type claims** are four independent facts with provenance: filename extension,
+HTTP Content-Type, magic-bytes signature (`signature_table@1`), and, only after a
+decode, the decoder used. Agreement is a count, not a verdict.
+
+**Decoder registry** (all MECHANICAL, derived from a SENSED artifact, never rewriting
+it): `text.utf8@1` (strict; BOM recorded; refusal names the byte offset),
+`json.std@1` (structure key `json.canonical_structure_sha256@1`; re-serialization not
+assumed byte-identical), `html.parser.std@1` (a parse of the bytes; not rendered state,
+not the live DOM), `image.pillow@1` (Pillow decode → `mech.canon_pack@1(rgb8)`, library
+version recorded). Unknown decoder → `KeyError`; unsupported bytes → `refused`; an
+undecodable artifact is still an artifact.
+
+| experiment | the mechanical fact |
+|---|---|
+| A1 stable file | 109,500 B acquired once; descriptor identity recorded; source replaced then deleted; retained bytes still verify |
+| A2 mutation | 8 MiB fixture overwritten at the head and grown by 4 B between chunks: `mutated_during_read`, changed `size, mtime_ns, ctime_ns`, `bytes_read` 8,388,612 vs pre 8,388,608 / post 8,388,612, the bytes read retained under their own hash; unlink-after-open arm: `source_unlinked_during_read`, all 2 MiB read, `nlink` 0 |
+| A3 same bytes, two locators | `1d04bc23…` at `dir1/same.json` and `dir2/other-name.json`: one artifact id, two acquisition ids, two inodes, one retained file |
+| A4 same locator, changed bytes | `1d04bc23…` (74 B) then `ba7a714f…` (80 B) at one path: two artifacts, both retained intact |
+| A5 retained network artifact | `/redirect-to-long` → 302 → `/long.html`: redirect chain, final URL, status, headers as received, 68,787 body bytes = the fixture; five reads from retained storage, `/long.html` fetched exactly once; production relation carries the page and observation ids; `page.html` served with a title-mutating script: parsed title `Ingest`, live title `mutated by script` — the response artifact is not the live DOM |
+| A6 text aperture | 11 reads at 9,973 B; three chunks backed off a split multibyte character (9,972 B consumed); reassembles byte-exact; only the last says `end_of_document` |
+| A7 JSON | `a.json` and `b.json` differ as bytes and match under the named structural comparison; decoded records stand MECHANICAL from SENSED |
+| A8 image | 16×8 PNG → canonical RGB8 `3b5cf086…`; reproduced by a second process with a different Pillow (12.2.0 vs 12.1.1) |
+| A9 type disagreement | PNG bytes named `photo.jpg` served as `application/json`: all three claims kept, `disagree` recorded, image decoder ok, JSON decoder refuses (`invalid_utf8` at byte 0); `data.json` with agreeing claims still refused by the parser |
+
+Resources: 0.98 s wall; 0.13 s self CPU, 49 MiB self RSS; browser children 0.36 s CPU,
+147 MiB max RSS; store 10.66 MB (dominated by the 8 MiB A2 fixture); run dir 10.72 MB.
+
+Not done, by scope: PDF (licence split noted in the design), archives and recursive
+expansion, audio, any memory admission, any Qwen path. JPEG decode determinism across
+libjpeg versions is unqualified; A8 used PNG deliberately.

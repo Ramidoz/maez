@@ -144,6 +144,23 @@ class IsolationIsMechanical(_Tmp):
             s.cleanup()
         self.assertTrue(s.path.exists())
 
+    def test_a_single_scratch_file_removal_is_guarded_the_same_way(self):
+        s = iso.ScratchDir.create(self.root / "browser" / "scratch3")
+        inside = s.path / "victim"
+        inside.write_text("x")
+        outside = self.root / "browser" / "outside_file"
+        outside.write_text("keep")
+        iso.remove_scratch_file(s, inside)
+        self.assertFalse(inside.exists())
+        with self.assertRaises(iso.RefusedCleanup):
+            iso.remove_scratch_file(s, outside)
+        self.assertTrue(outside.is_file())
+        foreign = iso.ScratchDir(self.root / "browser" / "not_mine2")
+        foreign.path.mkdir(parents=True)
+        (foreign.path / "f").write_text("x")
+        with self.assertRaises(iso.RefusedCleanup):
+            iso.remove_scratch_file(foreign, foreign.path / "f")
+
     def test_cleanup_refuses_anything_outside_research_or_temp_roots(self):
         s = iso.ScratchDir(REPO / "logs")
         with self.assertRaises(iso.RefusedCleanup):
@@ -161,7 +178,8 @@ class IsolationIsMechanical(_Tmp):
                 for call in ast.walk(node):
                     if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                             and call.func.attr in destructive):
-                        if not (path.name == "isolation.py" and node.name == "cleanup"):
+                        if not (path.name == "isolation.py"
+                                and node.name in ("cleanup", "remove_scratch_file")):
                             offenders.append(f"{path.name}:{node.name}:{call.func.attr}")
         self.assertEqual(offenders, [])
 

@@ -27,6 +27,33 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
         with self.server.lock:
             self.server.counts[path] = self.server.counts.get(path, 0) + 1
+        if path == "/redirect-to-long":
+            # artifact-ingestion A5: redirect evidence must be preserved
+            self.send_response(302)
+            self.send_header("Location", "/long.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/ingest/"):
+            # artifact-ingestion fixtures served with a DECLARED content type that
+            # may disagree with the bytes (A9), from the sibling research package
+            name = path.rsplit("/", 1)[-1]
+            src = FIXTURES.parent.parent / "artifact_ingestion_v0" / "fixtures" / name
+            if not src.is_file():
+                self.send_error(404)
+                return
+            data = src.read_bytes()
+            ctype = {"photo.jpg": "application/json", "data.json": "application/json",
+                     "long.txt": "text/plain; charset=utf-8", "page.html": "text/html; charset=utf-8",
+                     "pattern.png": "image/png"}.get(name, "application/octet-stream")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Fixture-Serial", str(self.server.counts[path]))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/resume.html":
             version = "v2" if self.server.control.is_file() and \
                 self.server.control.read_text().strip() == "v2" else "v1"

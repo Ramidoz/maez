@@ -1,0 +1,5 @@
+{
+  "nested": {"z": null, "k": "v"},
+  "values": [1,2,3],
+  "name": "fixture"
+}
