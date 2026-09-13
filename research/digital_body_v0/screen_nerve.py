@@ -57,13 +57,31 @@ PROVENANCE_RESEARCH = "research"
 
 _STATUS_FIXED = frozenset({"ok", "dropped", "portal_denied", "curtain_drawn"})
 
-#: How a row stride may be established, in descending authority. `video_meta`
-#: is the buffer's own layout. `video_info_from_caps` is GStreamer's contract
-#: for a buffer carrying NO video meta — the default layout for its caps — and
-#: is trusted only when the declared size matches the buffer. The last is the
-#: fallback for hosts without the GstVideo namespace. There is no fourth entry,
-#: and in particular no "width x bytes-per-pixel" assumption.
-STRIDE_SOURCES = ("video_meta", "video_info_from_caps", "derived.packed_exact@1")
+#: How a row stride may be established. Each entry names a DIFFERENT
+#: mechanism, and a record must name the one it actually used.
+#:
+#: * `video_meta` — a GStreamer buffer's own `GstVideoMeta` layout.
+#: * `video_info_from_caps` — GStreamer's default layout for the negotiated
+#:   caps, for a buffer carrying no such meta; trusted only when the declared
+#:   size matches the buffer.
+#: * `derived.packed_exact@1` — the fallback for hosts without the GstVideo
+#:   namespace, and only when the buffer size is exactly the packed size.
+#: * `spa_chunk.stride` — the direct PipeWire backend: the stride the source
+#:   itself wrote into `spa_chunk` for THIS buffer. It is not a video meta;
+#:   the two are kept apart so a future SPA video-meta-derived stride stays a
+#:   distinct provenance from the chunk field.
+#:
+#: There is no fifth entry, and in particular no "width x bytes-per-pixel"
+#: assumption.
+STRIDE_SOURCES = (
+    "video_meta",
+    "video_info_from_caps",
+    "derived.packed_exact@1",
+    "spa_chunk.stride",
+)
+
+#: The direct backend's own mechanism name, so callers never spell it.
+STRIDE_SOURCE_SPA_CHUNK = "spa_chunk.stride"
 
 #: Why a scheduled sample opportunity produced no usable buffer. These are
 #: kept apart because collapsing them would turn "we chose not to look" and
@@ -410,6 +428,100 @@ def frame_record(
         "retention_policy_id": retention_policy_id,
         "stored_ref": stored_ref,
         "capture_status": status,
+    }
+
+
+MECH_DERIVATIVE_KIND = "mechanical_derivative"
+MECH_DERIVATIVE_STANDING = "MECHANICAL"
+
+
+def mechanical_derivative_record(
+    *,
+    segment_id: str,
+    source_delivery_sequence: int,
+    source_sample_slot_sequence=None,
+    transport_payload_sha256: str,
+    transport_payload_contract: str,
+    width: int,
+    height: int,
+    pixel_format: str,
+    stride_bytes: int,
+    stride_source: str,
+    canonical_pixel_sha256: str,
+    canonical_bytes: int,
+    geometry_source: str,
+    framerate=None,
+    source_stored_ref=None,
+    stored_ref=None,
+    png_codec_id=None,
+    replay_id: str = "",
+    verified=None,
+    standing: str = MECH_DERIVATIVE_STANDING,
+) -> dict:
+    """A later MECHANICAL re-reading of bytes that were already SENSED.
+
+    This record derives nothing new about the world. It states that the
+    retained transport payload, read under a named geometry contract, packs
+    deterministically into RGB8 with the identity given here. It is a SEPARATE
+    artifact: it points at the SENSED record it came from and adds nothing to
+    it. The original keeps the promises it made at capture time, including the
+    promises it could not keep.
+
+    `standing` exists as a parameter only so a caller cannot quietly widen it;
+    the only value this producer may mint is MECHANICAL.
+    """
+    if standing != MECH_DERIVATIVE_STANDING:
+        raise ValueError(
+            f"this producer mints {MECH_DERIVATIVE_STANDING} only; {standing!r} would be "
+            f"a standing it has no evidence for"
+        )
+    if stride_source not in STRIDE_SOURCES:
+        raise ValueError(
+            f"a derivative must name how the stride it packed under was established; "
+            f"{stride_source!r} is not in {STRIDE_SOURCES}"
+        )
+    if not transport_payload_sha256 or not transport_payload_contract:
+        raise ValueError("a derivative must name the exact payload identity it read")
+    if not canonical_pixel_sha256:
+        raise ValueError("a derivative with no canonical identity is not a derivative")
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "provenance_class": PROVENANCE_RESEARCH,
+        "record_kind": MECH_DERIVATIVE_KIND,
+        "standing": MECH_DERIVATIVE_STANDING,
+        "standing_note": (
+            "mechanical re-expression of already-retained bytes; adds no "
+            "observation, no interpretation and no new evidence about the world"
+        ),
+        # --- what it came from, by identity, never by re-statement
+        "derives_from": {
+            "segment_id": str(segment_id),
+            "delivery_sequence": int(source_delivery_sequence),
+            "sample_slot_sequence": (
+                None if source_sample_slot_sequence is None
+                else int(source_sample_slot_sequence)
+            ),
+            "standing": "SENSED",
+            "transport_payload_sha256": str(transport_payload_sha256),
+            "transport_payload_contract": str(transport_payload_contract),
+            "stored_ref": source_stored_ref,
+        },
+        # --- how the geometry was established, mechanically
+        "geometry_source": geometry_source,
+        "width": int(width),
+        "height": int(height),
+        "pixel_format": pixel_format,
+        "stride_bytes": int(stride_bytes),
+        "stride_source": stride_source,
+        "framerate": framerate,
+        # --- what it produced
+        "canon_pack_id": CANON_PACK_ID,
+        "canonical_pixel_sha256": str(canonical_pixel_sha256),
+        "canonical_bytes": int(canonical_bytes),
+        "canon_png_codec_id": png_codec_id,
+        "stored_ref": stored_ref,
+        "replay_id": replay_id,
+        "verified": verified,
     }
 
 

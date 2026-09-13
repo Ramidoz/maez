@@ -81,6 +81,12 @@ _VIDEO_FORMAT_NAMES = {
 }
 _CHOICE_NAMES = {0: "None", 1: "Range", 2: "Step", 3: "Enum", 4: "Flags"}
 
+
+def video_format_name(format_id) -> str:
+    """The SPA video format name for an id, or the id as text. Best effort by
+    construction: an unknown id is reported as itself, never guessed."""
+    return _VIDEO_FORMAT_NAMES.get(int(format_id), str(format_id))
+
 #: the same narrow identity allowlist the registry observer uses
 PROP_ALLOWLIST = ("object.serial", "node.name", "media.class", "node.id", "object.path")
 
@@ -174,6 +180,123 @@ def parse_pod(buf: bytes, off: int = 0):
     return {"unparsed_type": ptype, "size": size}, total
 
 
+# --------------------------------------------------------------------------
+# `spa.fixated_value@1` — reading a negotiated SPA value mechanically
+# --------------------------------------------------------------------------
+#: A negotiated format is FIXATED: every property has settled on one value.
+#: SPA may still transmit that one value wrapped in a `Choice`, because the
+#: same property type carries both an offer (a range, a step, an enumeration)
+#: and a result (one value). Unwrapping a singleton wrapper CHOOSES NOTHING —
+#: the wrapper holds exactly one member, so the wrapped and bare forms denote
+#: the same value. That is the only unwrapping this contract performs.
+#:
+#: Everything else would require SELECTING a value out of a set the source
+#: offered, and a selection is a negotiation decision, not a canonicalization
+#: step. A range carries its default first; returning that default to make
+#: canonicalization succeed is precisely the failure this refuses.
+FIXATION_CONTRACT = "spa.fixated_value@1"
+
+#: Choice kinds that MAY denote a single settled value, and then only when
+#: they contain exactly one.
+FIXATABLE_CHOICE_TYPES = ("None", "Enum")
+
+#: Choice kinds that describe a SET by construction. No arity makes them
+#: fixated — a range whose bounds happen to coincide is still a range, and
+#: collapsing it is a decision this layer has no standing to make.
+NON_FIXATABLE_CHOICE_TYPES = ("Range", "Step", "Flags")
+
+#: Closed refusal vocabulary. A reason may carry a `:detail` suffix; its head
+#: is always one of these.
+FIXATION_REASONS = (
+    "value_absent",
+    "empty_choice",
+    "choice_not_singleton",
+    "not_fixated_choice",
+    "unsupported_choice_type",
+    "wrong_value_kind",
+    "malformed_rectangle",
+    "malformed_fraction",
+    "malformed_id",
+)
+
+
+def _is_choice(value) -> bool:
+    return isinstance(value, dict) and "choice" in value and "values" in value
+
+
+def resolve_fixated_value(value) -> tuple:
+    """(value, None) or (None, reason) under `spa.fixated_value@1`.
+
+    Handles, uniformly and for every property: a bare value; a `Choice(None)`
+    holding exactly one value; a single-member `Choice(Enum)`. Fails closed on
+    an empty choice, a multi-value choice where nothing has mechanically
+    selected one member, a set-shaped choice, and an unrecognised choice kind.
+    """
+    if value is None:
+        return None, "value_absent"
+    if not _is_choice(value):
+        return value, None
+    kind = value.get("choice")
+    values = value.get("values") or []
+    if kind not in FIXATABLE_CHOICE_TYPES and kind not in NON_FIXATABLE_CHOICE_TYPES:
+        return None, f"unsupported_choice_type:{kind}"
+    if not values:
+        return None, f"empty_choice:{kind}"
+    if kind in NON_FIXATABLE_CHOICE_TYPES:
+        return None, f"not_fixated_choice:{kind}"
+    if len(values) != 1:
+        return None, f"choice_not_singleton:{kind}:{len(values)}"
+    return resolve_fixated_value(values[0])
+
+
+def _pos_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _nonneg_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def resolve_rectangle(value) -> tuple:
+    """({'width','height'}, None) or (None, reason). Never coerces."""
+    got, why = resolve_fixated_value(value)
+    if got is None:
+        return None, why
+    if not isinstance(got, dict) or "width" not in got or "height" not in got:
+        return None, "wrong_value_kind:expected_rectangle"
+    if not _pos_int(got.get("width")) or not _pos_int(got.get("height")):
+        return None, f"malformed_rectangle:{got.get('width')}x{got.get('height')}"
+    return {"width": int(got["width"]), "height": int(got["height"])}, None
+
+
+def resolve_fraction(value) -> tuple:
+    """({'num','denom'}, None) or (None, reason).
+
+    A zero numerator is a real reading — a screencast source negotiates 0/1
+    for a variable rate — so only a zero or negative denominator is malformed.
+    """
+    got, why = resolve_fixated_value(value)
+    if got is None:
+        return None, why
+    if not isinstance(got, dict) or "num" not in got or "denom" not in got:
+        return None, "wrong_value_kind:expected_fraction"
+    if not _nonneg_int(got.get("num")) or not _pos_int(got.get("denom")):
+        return None, f"malformed_fraction:{got.get('num')}/{got.get('denom')}"
+    return {"num": int(got["num"]), "denom": int(got["denom"])}, None
+
+
+def resolve_id(value) -> tuple:
+    """(int, None) or (None, reason)."""
+    got, why = resolve_fixated_value(value)
+    if got is None:
+        return None, why
+    if not isinstance(got, dict) or "id" not in got:
+        return None, "wrong_value_kind:expected_id"
+    if not _nonneg_int(got.get("id")):
+        return None, f"malformed_id:{got.get('id')}"
+    return int(got["id"]), None
+
+
 def summarize_format(pod_value) -> dict:
     """A readable summary of one EnumFormat object. Identity, never preference."""
     if not isinstance(pod_value, dict) or "props" not in pod_value:
@@ -190,6 +313,9 @@ def summarize_format(pod_value) -> dict:
     media_type = _ids(p.get(SPA_FORMAT_mediaType))
     media_sub = _ids(p.get(SPA_FORMAT_mediaSubtype))
     fmt_ids = _ids(p.get(SPA_FORMAT_VIDEO_format))
+    resolved_format, format_why = resolve_id(p.get(SPA_FORMAT_VIDEO_format))
+    resolved_size, size_why = resolve_rectangle(p.get(SPA_FORMAT_VIDEO_size))
+    resolved_rate, rate_why = resolve_fraction(p.get(SPA_FORMAT_VIDEO_framerate))
     return {
         "parsed": True,
         "is_format_object": pod_value.get("object_type") == SPA_TYPE_OBJECT_Format,
@@ -204,6 +330,24 @@ def summarize_format(pod_value) -> dict:
         "max_framerate": p.get(SPA_FORMAT_VIDEO_maxFramerate),
         "has_modifier": SPA_FORMAT_VIDEO_modifier in p,
         "property_keys": sorted(p.keys()),
+        # the raw value is kept so the SAME fixation contract can be applied
+        # later, offline, to a format recorded earlier
+        "format_raw": p.get(SPA_FORMAT_VIDEO_format),
+        # --- `spa.fixated_value@1`, applied identically to format, size and
+        # framerate. An EnumFormat OFFER is a set and resolves to nothing here;
+        # a negotiated Format resolves to exactly what was settled on.
+        "fixation_contract": FIXATION_CONTRACT,
+        "resolved_format_id": resolved_format,
+        "resolved_format_reason": format_why,
+        "resolved_format_name": (
+            None if resolved_format is None
+            else _VIDEO_FORMAT_NAMES.get(resolved_format, str(resolved_format))
+        ),
+        "resolved_size": resolved_size,
+        "resolved_size_reason": size_why,
+        "resolved_framerate": resolved_rate,
+        "resolved_framerate_reason": rate_why,
+        "is_fixated": resolved_format is not None and resolved_size is not None,
     }
 
 

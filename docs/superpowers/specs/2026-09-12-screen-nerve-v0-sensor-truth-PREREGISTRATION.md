@@ -840,3 +840,117 @@ each). Call it ~100–115 MB. 437 GB free.
 No Qwen, no OCR, no pretrained encoder, no research learner, no browser body, no
 canonical activation. Records will carry `standing: SENSED` with
 `provenance_class: research` — research sensory evidence, never MAEZ-ACQUIRED.
+
+---
+
+# AMENDMENT 1H — 2026-09-13, canonicalization closure (owner-authorized)
+
+The 5-slot real-pixel run (`direct-20260913T163111-4a747fb2`) qualified
+transport end to end — 5/5 slots answered, 5/5 payloads verified, five distinct
+hashes — and refused the canonical identity on all five, `0/5`. Two defects,
+both in reading the negotiated format, not in the sensor:
+
+1. **The value parser only unwrapped `Choice` for ids.** The negotiated format
+   presented geometry as `size = Choice(None, [Rectangle(3440, 1440)])`. Reading
+   `size["width"]` through a wrapper returned `None`, so canonicalization
+   refused with `negotiated_format_incomplete` while the correct geometry sat
+   one level down.
+2. **Stride provenance was mislabelled.** The stride came from
+   `spa_chunk.stride` — as this preregistration's own *Canonical pixels* section
+   already said it would — and the record labelled it `video_meta`. There is no
+   video meta on this path at all.
+
+Neither defect touched a retained byte. Both were repaired in the reader.
+
+## `spa.fixated_value@1` — one generic rule, not one special case
+
+A negotiated format is fixated: every property has settled on one value. SPA
+may still transmit that one value inside a `Choice`, because the same property
+type carries both an offer and a result. Unwrapping a wrapper that holds
+exactly one member **chooses nothing** — the wrapped and bare forms denote the
+same value. That is the only unwrapping performed, and it is applied
+identically to **format, size and framerate**.
+
+| Shape | Outcome |
+|---|---|
+| bare value | resolves to itself |
+| `Choice(None, [v])` | resolves to `v` |
+| `Choice(Enum, [v])` | resolves to `v` — a one-member set selects nothing |
+| `Choice(None \| Enum, [])` | `empty_choice:<kind>` |
+| `Choice(None \| Enum, [v1, v2, …])` | `choice_not_singleton:<kind>:<n>` |
+| `Choice(Range \| Step \| Flags, …)` | `not_fixated_choice:<kind>` — **at any arity** |
+| unrecognised choice kind | `unsupported_choice_type:<kind>` |
+| wrong value kind for the property | `wrong_value_kind:expected_<kind>` |
+| rectangle with a non-positive or non-integer extent | `malformed_rectangle:<w>x<h>` |
+| fraction with a non-positive denominator | `malformed_fraction:<n>/<d>` |
+
+Two consequences are deliberate. **A range never resolves, even when its
+bounds coincide.** SPA writes a range as `[default, min, max]`; returning that
+default is exactly "choosing a preferred value from a range to make
+canonicalization succeed", and it is refused at any arity. **A zero numerator
+is a real reading** — this source negotiates `0/1` for a variable rate — so
+only the denominator can make a fraction malformed.
+
+An `EnumFormat` **offer** is a set and therefore resolves to nothing. That is
+the correct outcome: an offer is not a negotiated format, and offer selection
+(`choose_raw_offer`) is unchanged by this amendment.
+
+## Stride provenance
+
+`STRIDE_SOURCES` gains a fourth, distinct entry, appended to the frozen order:
+
+```
+("video_meta", "video_info_from_caps", "derived.packed_exact@1", "spa_chunk.stride")
+```
+
+`spa_chunk.stride` is the stride the source itself wrote into the chunk for
+that buffer. `video_meta` stays reserved for a layout read out of a buffer meta,
+so a future video-meta-derived stride remains a separable provenance. The
+direct backend now contains no `video_meta` string at all, pinned by a test.
+
+## MECHANICAL derivatives — history is not re-standed
+
+The corrected canonicalizer was run **read-only** over the five preserved
+payloads. It produced a separate artifact chain in a research derivative area:
+
+```
+SENSED record (segment, delivery_sequence)
+  → pw.transport_payload@1  (transport_payload_sha256)
+  → mech.canon_pack@1(rgb8) (canonical_pixel_sha256)
+  → png@1(rgb8,zlib6,filter0)  [optional, lossless]
+```
+
+Each derivative carries `standing: MECHANICAL` and names the SENSED record it
+came from. It adds no observation and no interpretation; it is a mechanical
+re-expression of bytes that were already sensed. The five original records keep
+`standing: SENSED`, `provenance_class: research`, their `stride_source:
+video_meta` label and their `canonical_pack_reason:
+negotiated_format_incomplete` — the promises they actually made at capture
+time, including the one they could not keep. **No canonical identity was
+backfilled into any historical row.** The source segment was fingerprinted file
+by file before and after; all seven files were byte-identical.
+
+## Preserved limitation — the settle-phase buffer count
+
+Buffers delivered between `streaming` and the opening of the first slot are
+counted as `UNCOUNTED_BY_POLICY`, the same bucket as buffers that arrive
+outside an open slot during the run. The settle-phase count is therefore not
+separable from the in-run uncounted count in `source_accounting`. This is an
+**instrumentation limitation of a descriptive counter**. It does not touch
+slot accounting, selection, retention, any byte identity, or any of the three
+standings, and no Sensor Truth claim rests on it. It is recorded here and left
+unrepaired, per the owner's instruction not to expand the repair for a cosmetic
+counter unless a later qualification needs it.
+
+## Result
+
+| Check, per frame | Result |
+|---|---|
+| transport payload reproduces its historical hash | 5 / 5 |
+| geometry mechanically recovered (3440×1440 BGRx) | 5 / 5 |
+| stride sourced as `spa_chunk.stride` (13,760 B) | 5 / 5 |
+| canonical RGB8 byte count exactly 14,860,800 | 5 / 5 |
+| canonical hash stable across a second independent replay | 5 / 5 |
+| lossless PNG decode + repack reproduces the canonical hash | 5 / 5 |
+| distinct canonical hashes across the five frames | 5 |
+| source segment byte-identical afterwards | 7 / 7 files |

@@ -190,10 +190,11 @@ def _retain(frame, *, acq, out_dir, sensor_id, segment_id, scheduled, slot_deadl
         (out_dir / name).write_bytes(frame.payload)
         refs["transport"] = name
     if keep_c:
-        size = acq.negotiated.get("size") or {}
+        # the SAME resolved geometry the packing used; never re-read raw
+        geom, _ = da.negotiated_geometry(acq.negotiated)
         name = f"canonical/{frame.slot:06d}.png"
         (out_dir / name).write_bytes(sn.encode_canonical_png(
-            packed, width=int(size["width"]), height=int(size["height"])))
+            packed, width=geom["width"], height=geom["height"]))
         refs["canonical"] = name
     return da.sensed_record(
         frame, sensor_id=sensor_id, segment_id=segment_id, negotiated=acq.negotiated,

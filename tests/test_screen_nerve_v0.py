@@ -433,10 +433,16 @@ class DeliveryOrderIsNotGapEvidence(unittest.TestCase):
 
 class StrideComesFromRealInstrumentation(unittest.TestCase):
     def test_the_stride_source_vocabulary_is_closed_and_ordered(self):
+        # extended 2026-09-13: the direct PipeWire backend reads the stride the
+        # source wrote into spa_chunk for that buffer. It is a fourth, distinct
+        # mechanism appended to the frozen order, not a rename of an existing
+        # one, so a future SPA video-meta stride stays separable from it.
         self.assertEqual(
             sn.STRIDE_SOURCES,
-            ("video_meta", "video_info_from_caps", "derived.packed_exact@1"),
+            ("video_meta", "video_info_from_caps", "derived.packed_exact@1",
+             "spa_chunk.stride"),
         )
+        self.assertEqual(sn.STRIDE_SOURCE_SPA_CHUNK, "spa_chunk.stride")
 
     def test_video_info_stride_is_only_trusted_when_the_size_agrees(self):
         # GStreamer's contract: a buffer with no VideoMeta carries the default
@@ -1280,6 +1286,19 @@ class BufferOwnershipAndCallbackDiscipline(unittest.TestCase):
         self.assertNotIn(pt.UNCOUNTED_BY_POLICY, sn.MISS_CLASSES)
 
 
+#: A fixated negotiated format in the shape the direct backend records, in
+#: both the bare and the singleton-wrapped form. SPA transmits either; they
+#: denote the same settled value and must canonicalize identically.
+_NEG = {"video_format_ids": [8], "video_format_names_best_effort": ["BGRx"],
+        "size": {"width": W, "height": H}, "framerate": {"num": 0, "denom": 1}}
+_NEG_WRAPPED = {
+    "format_raw": {"choice": "None", "flags": 0, "values": [{"id": 8}]},
+    "video_format_ids": [8], "video_format_names_best_effort": ["BGRx"],
+    "size": {"choice": "None", "flags": 0, "values": [{"width": W, "height": H}]},
+    "framerate": {"choice": "None", "flags": 0, "values": [{"num": 0, "denom": 1}]},
+}
+
+
 class CanonicalFromDirectBackend(unittest.TestCase):
     def _frame(self, payload, *, stride, dtype=2):
         from research.digital_body_v0 import direct_acquisition as da
@@ -1296,22 +1315,27 @@ class CanonicalFromDirectBackend(unittest.TestCase):
         # 2x2 BGRx with 4 padding bytes per row — the Slice 1A vector
         payload = TRANSPORT
         frame = self._frame(payload, stride=STRIDE)
-        packed, digest, reason = da.canonical_from_selected(
-            frame, negotiated={"video_format_names_best_effort": ["BGRx"],
-                               "size": {"width": W, "height": H}})
+        packed, digest, reason = da.canonical_from_selected(frame, negotiated=_NEG)
         self.assertIsNone(reason)
         self.assertEqual(packed, CANONICAL)
         self.assertEqual(digest, _sha(CANONICAL))
 
+    def test_the_bare_and_wrapped_forms_of_the_same_format_pack_identically(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        frame = self._frame(TRANSPORT, stride=STRIDE)
+        bare = da.canonical_from_selected(frame, negotiated=_NEG)
+        wrapped = da.canonical_from_selected(frame, negotiated=_NEG_WRAPPED)
+        self.assertEqual(bare, wrapped)
+        self.assertIsNone(wrapped[2])
+
     def test_inconsistent_layout_refuses_rather_than_guesses(self):
         from research.digital_body_v0 import direct_acquisition as da
-        neg = {"video_format_names_best_effort": ["BGRx"], "size": {"width": W, "height": H}}
         for frame, why in (
             (self._frame(TRANSPORT[:8], stride=STRIDE), "payload_shorter_than_declared_layout"),
-            (self._frame(TRANSPORT, stride=0), "stride_unavailable_from_chunk"),
+            (self._frame(TRANSPORT, stride=0), "stride:chunk_stride_not_positive:0"),
         ):
             with self.subTest(why=why):
-                packed, digest, reason = da.canonical_from_selected(frame, negotiated=neg)
+                packed, digest, reason = da.canonical_from_selected(frame, negotiated=_NEG)
                 self.assertIsNone(packed)
                 self.assertIsNone(digest)
                 self.assertEqual(reason, why)
@@ -1319,12 +1343,14 @@ class CanonicalFromDirectBackend(unittest.TestCase):
     def test_an_unsupported_format_or_missing_geometry_refuses(self):
         from research.digital_body_v0 import direct_acquisition as da
         frame = self._frame(TRANSPORT, stride=STRIDE)
+        # id 2 is I420: a real SPA format this packing does not implement
         self.assertEqual(da.canonical_from_selected(
-            frame, negotiated={"video_format_names_best_effort": ["NV12"],
-                               "size": {"width": W, "height": H}})[2],
-            "unsupported_pixel_format:NV12")
+            frame, negotiated=dict(_NEG, video_format_ids=[2]))[2],
+            "format:unsupported_pixel_format:I420")
         self.assertEqual(da.canonical_from_selected(frame, negotiated={})[2],
-                         "negotiated_format_incomplete")
+                         "format:value_absent")
+        self.assertTrue(da.canonical_from_selected(
+            frame, negotiated=dict(_NEG, size=None))[2].startswith("size:"))
 
     def test_the_sensed_record_names_its_own_transport_contract(self):
         from research.digital_body_v0 import direct_acquisition as da
@@ -1332,8 +1358,7 @@ class CanonicalFromDirectBackend(unittest.TestCase):
         frame = self._frame(TRANSPORT, stride=STRIDE)
         rec = da.sensed_record(
             frame, sensor_id="s", segment_id="g",
-            negotiated={"video_format_names_best_effort": ["BGRx"],
-                        "size": {"width": W, "height": H}},
+            negotiated=_NEG,
             slot_scheduled_mono_ns=1, slot_deadline_mono_ns=2,
             canonical_sha256=_sha(CANONICAL), canonical_reason=None,
             retained_transport=False, retained_canonical=True,
@@ -1347,6 +1372,9 @@ class CanonicalFromDirectBackend(unittest.TestCase):
         self.assertIsNone(rec["transport_buffer_sha256"],
                           "the historical whole-buffer field is not reused with new meaning")
         self.assertNotEqual(rec["standing"], "MAEZ-ACQUIRED")
+        self.assertEqual((rec["width"], rec["height"]), (W, H))
+        self.assertEqual(rec["pixel_format"], "BGRx")
+        self.assertEqual(rec["stride_source"], "spa_chunk.stride")
 
 
 class VerifierChecksThePromiseTheRecordMade(unittest.TestCase):
@@ -1548,6 +1576,429 @@ class TheHelperIsCurtainedAndUsesItsOwnGrant(unittest.TestCase):
         src = (REPO / "research" / "digital_body_v0" / "capture_segment.py").read_text().lower()
         for banned in ("caption", "describe(", "ocr", "detect", "classif", "salien", "interesting"):
             self.assertNotIn(banned, src, banned)
+
+
+# ---------------------------------------------------------------------------
+# Canonicalization closure: the generic SPA fixated-value contract
+# ---------------------------------------------------------------------------
+FIXTURE = json.loads(
+    (REPO / "tests" / "fixtures" / "spa_fixated_format_v5.json").read_text(encoding="utf-8")
+)
+
+
+def _choice(kind, values, flags=0):
+    return {"choice": kind, "flags": flags, "values": list(values)}
+
+
+class SpaFixatedValueContract(unittest.TestCase):
+    """One mechanical rule for reading a negotiated SPA value.
+
+    A fixated negotiated format may present a value bare or wrapped in a
+    singleton `Choice`. Those are mechanically the same value and unwrapping
+    chooses nothing. Every other shape — a range, a step, a flag set, a
+    multi-member enumeration — would require SELECTING a value, and selection
+    is not canonicalization. Those fail closed with a reason.
+    """
+
+    def setUp(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        self.dp = dp
+
+    # -- the shape of the contract itself -----------------------------------
+    def test_the_fixatable_choice_types_are_closed_and_exclude_ranges(self):
+        self.assertEqual(self.dp.FIXATABLE_CHOICE_TYPES, ("None", "Enum"))
+        self.assertEqual(self.dp.NON_FIXATABLE_CHOICE_TYPES, ("Range", "Step", "Flags"))
+        self.assertEqual(
+            set(self.dp.FIXATABLE_CHOICE_TYPES) & set(self.dp.NON_FIXATABLE_CHOICE_TYPES),
+            set(),
+        )
+
+    def test_every_refusal_reason_comes_from_the_closed_vocabulary(self):
+        bad = [
+            None,
+            _choice("None", []),
+            _choice("None", [{"width": 1, "height": 1}, {"width": 2, "height": 2}]),
+            _choice("Range", [{"width": 1, "height": 1}] * 3),
+            _choice("Step", [{"width": 1, "height": 1}] * 4),
+            _choice("Flags", [{"width": 1, "height": 1}]),
+            _choice(77, [{"width": 1, "height": 1}]),
+        ]
+        for value in bad:
+            got, why = self.dp.resolve_fixated_value(value)
+            self.assertIsNone(got, repr(value))
+            self.assertIn(str(why).split(":")[0], self.dp.FIXATION_REASONS, why)
+
+    # -- what resolves ------------------------------------------------------
+    def test_a_bare_value_resolves_to_itself(self):
+        rect = {"width": 640, "height": 480}
+        self.assertEqual(self.dp.resolve_fixated_value(rect), (rect, None))
+        self.assertEqual(self.dp.resolve_fixated_value(7), (7, None))
+
+    def test_a_singleton_choice_none_resolves_to_its_one_contained_value(self):
+        rect = {"width": 3440, "height": 1440}
+        self.assertEqual(self.dp.resolve_fixated_value(_choice("None", [rect])), (rect, None))
+
+    def test_a_single_member_enumeration_resolves_because_nothing_is_selected(self):
+        self.assertEqual(self.dp.resolve_fixated_value(_choice("Enum", [{"id": 8}])),
+                         ({"id": 8}, None))
+
+    def test_the_same_contract_applies_to_ids_rectangles_and_fractions(self):
+        self.assertEqual(self.dp.resolve_id(_choice("None", [{"id": 8}])), (8, None))
+        self.assertEqual(self.dp.resolve_rectangle(_choice("None", [{"width": 3, "height": 4}])),
+                         ({"width": 3, "height": 4}, None))
+        self.assertEqual(self.dp.resolve_fraction(_choice("None", [{"num": 60, "denom": 1}])),
+                         ({"num": 60, "denom": 1}, None))
+
+    def test_a_zero_numerator_framerate_is_a_real_reading_not_a_malformed_one(self):
+        # a screencast source legitimately negotiates 0/1 — variable rate.
+        self.assertEqual(self.dp.resolve_fraction(_choice("None", [{"num": 0, "denom": 1}])),
+                         ({"num": 0, "denom": 1}, None))
+
+    # -- what fails closed --------------------------------------------------
+    def test_an_empty_choice_yields_no_value(self):
+        got, why = self.dp.resolve_fixated_value(_choice("None", []))
+        self.assertIsNone(got)
+        self.assertTrue(str(why).startswith("empty_choice"), why)
+
+    def test_a_multi_value_choice_none_is_not_mechanically_fixated(self):
+        got, why = self.dp.resolve_fixated_value(
+            _choice("None", [{"width": 1, "height": 1}, {"width": 2, "height": 2}]))
+        self.assertIsNone(got)
+        self.assertTrue(str(why).startswith("choice_not_singleton"), why)
+
+    def test_a_range_never_resolves_even_though_it_carries_a_default_first(self):
+        # SPA writes [default, min, max]. Returning the default would be
+        # CHOOSING a preferred value to make canonicalization succeed.
+        rng = _choice("Range", [{"width": 3440, "height": 1440},
+                                {"width": 1, "height": 1},
+                                {"width": 8192, "height": 4320}])
+        got, why = self.dp.resolve_fixated_value(rng)
+        self.assertIsNone(got)
+        self.assertEqual(why, "not_fixated_choice:Range")
+
+    def test_a_degenerate_range_whose_bounds_coincide_still_does_not_resolve(self):
+        rect = {"width": 3440, "height": 1440}
+        got, why = self.dp.resolve_fixated_value(_choice("Range", [rect, rect, rect]))
+        self.assertIsNone(got, "a range is a range; collapsing it is a selection")
+        self.assertEqual(why, "not_fixated_choice:Range")
+
+    def test_a_multi_member_enumeration_does_not_resolve(self):
+        got, why = self.dp.resolve_fixated_value(_choice("Enum", [{"id": 7}, {"id": 8}]))
+        self.assertIsNone(got)
+        self.assertTrue(str(why).startswith("choice_not_singleton"), why)
+
+    def test_step_and_flags_choices_do_not_resolve(self):
+        for kind in ("Step", "Flags"):
+            got, why = self.dp.resolve_fixated_value(_choice(kind, [{"id": 8}]))
+            self.assertIsNone(got, kind)
+            self.assertEqual(why, f"not_fixated_choice:{kind}")
+
+    def test_an_unsupported_choice_type_fails_closed_rather_than_being_guessed(self):
+        got, why = self.dp.resolve_fixated_value(_choice(77, [{"id": 8}]))
+        self.assertIsNone(got)
+        self.assertTrue(str(why).startswith("unsupported_choice_type"), why)
+
+    def test_a_malformed_rectangle_yields_no_geometry(self):
+        for bad in ({"width": 0, "height": 1440}, {"width": 3440}, {"width": "3440", "height": 1},
+                    {"width": -1, "height": 1}):
+            got, why = self.dp.resolve_rectangle(_choice("None", [bad]))
+            self.assertIsNone(got, repr(bad))
+            self.assertIn(str(why).split(":")[0], self.dp.FIXATION_REASONS, why)
+
+    def test_a_malformed_fraction_yields_no_rate(self):
+        for bad in ({"num": 60, "denom": 0}, {"denom": 1}, {"num": -1, "denom": 1}):
+            got, why = self.dp.resolve_fraction(_choice("None", [bad]))
+            self.assertIsNone(got, repr(bad))
+            self.assertIn(str(why).split(":")[0], self.dp.FIXATION_REASONS, why)
+
+    def test_a_resolver_refuses_a_value_of_the_wrong_kind_instead_of_coercing_it(self):
+        got, why = self.dp.resolve_rectangle(_choice("None", [{"num": 60, "denom": 1}]))
+        self.assertIsNone(got)
+        self.assertTrue(str(why).startswith("wrong_value_kind"), why)
+
+    def test_an_absent_value_is_absent_not_zero(self):
+        self.assertEqual(self.dp.resolve_fixated_value(None), (None, "value_absent"))
+
+
+class TheRealNegotiatedFormatIsFrozen(unittest.TestCase):
+    """The exact format the 2026-09-13 real-pixel run negotiated, pinned.
+
+    This is a mechanical regression fixture. No pixel content is read and no
+    semantic property of the image is asserted — only that the declared
+    layout resolves to the geometry the transport bytes actually have.
+    """
+
+    def setUp(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        from research.digital_body_v0 import direct_acquisition as da
+        self.dp, self.da = dp, da
+        self.neg = FIXTURE["negotiated_format"]
+        self.chunk = FIXTURE["chunk"]
+
+    def test_the_fixture_is_the_wrapped_shape_that_defeated_the_first_run(self):
+        self.assertEqual(self.neg["size"]["choice"], "None")
+        self.assertEqual(self.neg["size"]["values"], [{"width": 3440, "height": 1440}])
+        self.assertEqual(self.neg["video_format_names_best_effort"], ["BGRx"])
+        self.assertEqual(self.chunk["stride"], 13760)
+        self.assertEqual(FIXTURE["payload_bytes"], 19814400)
+
+    def test_the_wrapped_size_resolves_mechanically_to_the_real_geometry(self):
+        rect, why = self.dp.resolve_rectangle(self.neg["size"])
+        self.assertIsNone(why)
+        self.assertEqual(rect, {"width": 3440, "height": 1440})
+
+    def test_the_wrapped_framerate_resolves_too(self):
+        rate, why = self.dp.resolve_fraction(self.neg["framerate"])
+        self.assertIsNone(why)
+        self.assertEqual(rate, {"num": 0, "denom": 1})
+
+    def test_the_declared_layout_accounts_for_every_transport_byte(self):
+        w, h, stride = 3440, 1440, 13760
+        self.assertEqual(stride, w * 4, "BGRx packed rows: 4 bytes per pixel")
+        self.assertEqual((h - 1) * stride + w * 4, FIXTURE["payload_bytes"])
+        self.assertEqual(h * stride, FIXTURE["payload_bytes"])
+        self.assertEqual(w * h * 3, FIXTURE["expected"]["canonical_rgb8_bytes"])
+
+    def test_the_offer_range_is_correctly_refused_by_the_same_contract(self):
+        got, why = self.dp.resolve_rectangle(FIXTURE["offer_summary_size"])
+        self.assertIsNone(got, "an EnumFormat range must not be read as a negotiated size")
+        self.assertEqual(why, "not_fixated_choice:Range")
+
+    def test_the_frozen_format_canonicalizes_end_to_end_without_inspecting_pixels(self):
+        frame = self.da.SelectedFrame(
+            payload=bytes(FIXTURE["payload_bytes"]), facts={"datas": []},
+            header={"present": False}, arrival_mono_ns=1, arrival_wall_ns=1, slot=0,
+            delivery_sequence=1, ranges=[(0, FIXTURE["payload_bytes"])],
+            block={"chunk": dict(self.chunk), "type": 2, "maxsize": FIXTURE["payload_bytes"]})
+        packed, sha, reason = self.da.canonical_from_selected(frame, negotiated=self.neg)
+        self.assertIsNone(reason)
+        self.assertEqual(len(packed), FIXTURE["expected"]["canonical_rgb8_bytes"])
+        self.assertEqual(sha, hashlib.sha256(packed).hexdigest())
+
+    def test_a_non_fixated_size_refuses_canonicalization_and_names_the_field(self):
+        neg = dict(self.neg, size=FIXTURE["offer_summary_size"])
+        frame = self.da.SelectedFrame(
+            payload=bytes(1024), facts={"datas": []}, header={"present": False},
+            arrival_mono_ns=1, arrival_wall_ns=1, slot=0, delivery_sequence=1,
+            ranges=[(0, 1024)], block={"chunk": dict(self.chunk), "type": 2, "maxsize": 1024})
+        packed, sha, reason = self.da.canonical_from_selected(frame, negotiated=neg)
+        self.assertIsNone(packed)
+        self.assertIsNone(sha)
+        self.assertTrue(str(reason).startswith("size:"), reason)
+
+
+class StrideProvenanceNamesTheMechanism(unittest.TestCase):
+    """A stride read out of `spa_chunk.stride` is not a stride read from a
+    video meta. Both are honest; they are different mechanisms and the record
+    must say which one it used."""
+
+    def setUp(self):
+        from research.digital_body_v0 import direct_acquisition as da
+        self.da = da
+
+    def test_the_vocabulary_gained_the_chunk_mechanism_and_kept_video_meta(self):
+        self.assertIn("spa_chunk.stride", sn.STRIDE_SOURCES)
+        self.assertIn("video_meta", sn.STRIDE_SOURCES)
+        self.assertNotEqual("spa_chunk.stride", "video_meta")
+
+    def test_the_direct_backend_reads_the_chunk_and_says_so(self):
+        stride, source, why = self.da.stride_from_chunk({"stride": 13760})
+        self.assertIsNone(why)
+        self.assertEqual(stride, 13760)
+        self.assertEqual(source, "spa_chunk.stride")
+        self.assertIn(source, sn.STRIDE_SOURCES)
+
+    def test_an_absent_or_nonpositive_chunk_stride_is_unknown_not_derived(self):
+        for chunk in ({}, {"stride": 0}, {"stride": -4}, {"stride": None}):
+            stride, source, why = self.da.stride_from_chunk(chunk)
+            self.assertIsNone(stride, repr(chunk))
+            self.assertIsNone(source, repr(chunk))
+            self.assertTrue(why)
+
+    def test_a_record_built_from_a_chunk_stride_never_claims_video_meta(self):
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "direct_acquisition.py").read_text()
+        literals = {n.value for n in _ast.walk(_ast.parse(src))
+                    if isinstance(n, _ast.Constant) and isinstance(n.value, str)}
+        self.assertFalse(
+            any("video_meta" in lit for lit in literals),
+            "the direct backend has no video meta to read a stride from")
+
+    def test_the_stride_source_is_carried_into_the_sensed_record(self):
+        rec = sn.frame_record(
+            sensor_id="s", segment_id="g", delivery_sequence=0,
+            width=3440, height=1440, pixel_format="BGRx",
+            stride_bytes=13760, stride_source="spa_chunk.stride")
+        self.assertEqual(rec["stride_source"], "spa_chunk.stride")
+
+
+class MechanicalDerivativesNeverRestandHistory(unittest.TestCase):
+    """A later mechanical re-reading of retained bytes is its own artifact.
+
+    It carries `standing: MECHANICAL`, names the SENSED record it derives
+    from, and adds nothing to that record. History is append-only.
+    """
+
+    def test_a_derivative_record_links_back_and_stands_on_its_own(self):
+        rec = sn.mechanical_derivative_record(
+            segment_id="direct-x", source_delivery_sequence=0,
+            source_sample_slot_sequence=0,
+            transport_payload_sha256="a" * 64,
+            transport_payload_contract="pw.transport_payload@1",
+            width=3440, height=1440, pixel_format="BGRx",
+            stride_bytes=13760, stride_source="spa_chunk.stride",
+            canonical_pixel_sha256="b" * 64, canonical_bytes=14860800,
+            geometry_source="spa.fixated_value@1")
+        self.assertEqual(rec["standing"], "MECHANICAL")
+        self.assertEqual(rec["record_kind"], "mechanical_derivative")
+        self.assertEqual(rec["provenance_class"], sn.PROVENANCE_RESEARCH)
+        self.assertEqual(rec["derives_from"]["transport_payload_sha256"], "a" * 64)
+        self.assertEqual(rec["derives_from"]["segment_id"], "direct-x")
+        self.assertEqual(rec["canon_pack_id"], sn.CANON_PACK_ID)
+
+    def test_a_derivative_refuses_a_stride_whose_mechanism_is_not_named(self):
+        with self.assertRaises(ValueError):
+            sn.mechanical_derivative_record(
+                segment_id="direct-x", source_delivery_sequence=0,
+                source_sample_slot_sequence=0,
+                transport_payload_sha256="a" * 64,
+                transport_payload_contract="pw.transport_payload@1",
+                width=1, height=1, pixel_format="BGRx",
+                stride_bytes=4, stride_source="because_it_looked_right",
+                canonical_pixel_sha256="b" * 64, canonical_bytes=3,
+                geometry_source="spa.fixated_value@1")
+
+    def test_a_derivative_refuses_to_claim_a_standing_it_was_not_given(self):
+        with self.assertRaises(ValueError):
+            sn.mechanical_derivative_record(
+                segment_id="direct-x", source_delivery_sequence=0,
+                source_sample_slot_sequence=0,
+                transport_payload_sha256="a" * 64,
+                transport_payload_contract="pw.transport_payload@1",
+                width=1, height=1, pixel_format="BGRx",
+                stride_bytes=4, stride_source="spa_chunk.stride",
+                canonical_pixel_sha256="b" * 64, canonical_bytes=3,
+                geometry_source="spa.fixated_value@1", standing="SENSED")
+
+
+
+
+class MechanicalReplayIsReadOnly(unittest.TestCase):
+    """Re-reading retained bytes under a corrected contract must produce a NEW
+    artifact and leave the old one exactly as it was."""
+
+    def _segment(self, root, *, negotiated, payload=TRANSPORT, stride=STRIDE,
+                 stride_source="video_meta", recorded_sha=None):
+        from research.digital_body_v0 import pw_transport as pt
+        seg = root / "segments" / "seg-under-test"
+        (seg / "transport").mkdir(parents=True)
+        (seg / "transport" / "000000.bin").write_bytes(payload)
+        rec = sn.frame_record(
+            sensor_id="pw:node1", segment_id="seg-under-test", delivery_sequence=0,
+            sample_slot_sequence=0, dequeue_mono_ns=1, dequeue_wall_ns=2,
+            # the historical row: geometry unknown, canonical identity absent,
+            # stride mechanism mislabelled. None of it may be edited.
+            width=None, height=None, pixel_format="BGRx",
+            stride_bytes=stride, stride_source=stride_source,
+            buffer_size_bytes=len(payload),
+            transport_payload_sha256=recorded_sha or _sha(payload),
+            transport_payload_contract=pt.TRANSPORT_PAYLOAD_CONTRACT,
+            canonical_pixel_sha256=None,
+            canonical_pack_reason="negotiated_format_incomplete",
+            retained_transport=True, retained_canonical=False,
+            stored_ref={"transport": "transport/000000.bin"},
+            retention_policy_id="policy.direct_sensor_truth@1",
+            acquisition_backend="direct_pipewire", standing="SENSED",
+            spa_data_blocks=[{"type": 2, "maxsize": len(payload),
+                              "chunk": {"offset": 0, "size": len(payload),
+                                        "stride": stride, "flags": 0}}])
+        (seg / "frames.jsonl").write_text(json.dumps(rec) + "\n", encoding="utf-8")
+        (seg / "report.json").write_text(
+            json.dumps({"segment_id": "seg-under-test", "negotiated": negotiated}),
+            encoding="utf-8")
+        return seg
+
+    def _replay(self, **kw):
+        import tempfile
+        from research.digital_body_v0 import canonical_replay as cr
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "digital_body_v0"
+            root.mkdir()
+            with mock.patch.object(sn, "RESEARCH_ROOT", root):
+                seg = self._segment(root, **kw)
+                before = (seg / "frames.jsonl").read_bytes()
+                report = cr.replay_segment(seg, out_dir=root / "derivatives" / "r1")
+                after = (seg / "frames.jsonl").read_bytes()
+                derived = sn.read_records(root / "derivatives" / "r1" / "derivatives.jsonl")
+                return report, derived, before, after
+
+    def test_a_wrapped_negotiated_format_now_replays_to_a_mechanical_derivative(self):
+        report, derived, _, _ = self._replay(negotiated=_NEG_WRAPPED)
+        self.assertEqual(report["derivatives_written"], 1)
+        self.assertEqual(report["refused"], [])
+        for key, count in report["verification_counts"].items():
+            self.assertEqual(count, 1, key)
+        rec = derived[0]
+        self.assertEqual(rec["standing"], "MECHANICAL")
+        self.assertEqual(rec["record_kind"], "mechanical_derivative")
+        self.assertEqual(rec["canonical_pixel_sha256"], _sha(CANONICAL))
+        self.assertEqual(rec["canonical_bytes"], W * H * 3)
+        self.assertEqual((rec["width"], rec["height"]), (W, H))
+        self.assertEqual(rec["derives_from"]["transport_payload_sha256"], _sha(TRANSPORT))
+        self.assertEqual(rec["derives_from"]["standing"], "SENSED")
+
+    def test_the_derivative_names_the_chunk_mechanism_not_the_historical_label(self):
+        _, derived, _, _ = self._replay(negotiated=_NEG_WRAPPED)
+        self.assertEqual(derived[0]["stride_source"], "spa_chunk.stride")
+
+    def test_the_source_segment_is_byte_identical_afterwards(self):
+        report, _, before, after = self._replay(negotiated=_NEG_WRAPPED)
+        self.assertTrue(report["source_segment_unchanged"])
+        self.assertEqual(before, after)
+        self.assertEqual(report["source_fingerprint_before"],
+                         report["source_fingerprint_after"])
+
+    def test_no_canonical_identity_is_backfilled_into_the_sensed_row(self):
+        _, _, _, after = self._replay(negotiated=_NEG_WRAPPED)
+        row = json.loads(after.decode("utf-8").strip())
+        self.assertIsNone(row["canonical_pixel_sha256"])
+        self.assertEqual(row["canonical_pack_reason"], "negotiated_format_incomplete")
+        self.assertEqual(row["standing"], "SENSED")
+        self.assertEqual(row["stride_source"], "video_meta",
+                         "the historical row keeps the label it was written with")
+
+    def test_a_non_fixated_recorded_format_refuses_every_frame(self):
+        rng = {"choice": "Range", "flags": 0,
+               "values": [{"width": W, "height": H}] * 3}
+        report, derived, _, _ = self._replay(
+            negotiated=dict(_NEG_WRAPPED, size=rng))
+        self.assertEqual(report["derivatives_written"], 0)
+        self.assertEqual(derived, [])
+        self.assertTrue(report["refused"][0]["reason"].startswith("geometry:size:"),
+                        report["refused"])
+
+    def test_a_payload_that_no_longer_reproduces_its_hash_derives_nothing(self):
+        # the receipt promises the original bytes; the file no longer has them
+        report, derived, _, _ = self._replay(
+            negotiated=_NEG_WRAPPED, payload=bytes(len(TRANSPORT)),
+            recorded_sha=_sha(TRANSPORT))
+        self.assertEqual(report["derivatives_written"], 0)
+        self.assertEqual(derived, [])
+        self.assertEqual(report["refused"][0]["reason"],
+                         "transport_payload_sha256_mismatch")
+
+    def test_the_replay_writes_nothing_into_the_source_directory(self):
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "canonical_replay.py").read_text()
+        tree = _ast.parse(src)
+        writers = {"write_bytes", "write_text", "mkdir", "unlink", "rmdir", "touch"}
+        called = [n.func.attr for n in _ast.walk(tree)
+                  if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute)
+                  and n.func.attr in writers]
+        self.assertTrue(called, "the replay does write its own outputs")
+        for name in ("segment_dir.write_bytes", "segment_dir.write_text"):
+            self.assertNotIn(name, src)
+        self.assertNotIn("sn.write_record(res[\"record\"], sink_path=segment_dir",  src)
 
 
 if __name__ == "__main__":

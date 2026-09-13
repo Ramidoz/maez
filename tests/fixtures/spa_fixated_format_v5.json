@@ -1,0 +1,72 @@
+{
+ "note": "The ACTUAL fixated negotiated format and buffer layout from the V5 real-pixel run direct-20260913T163111-4a747fb2, frozen as a regression fixture. Geometry arrives wrapped in a singleton Choice(None); the contract must unwrap it mechanically. No pixel content is included or inspected.",
+ "segment_id": "direct-20260913T163111-4a747fb2",
+ "negotiated_format": {
+  "video_format_ids": [
+   8
+  ],
+  "video_format_names_best_effort": [
+   "BGRx"
+  ],
+  "size": {
+   "choice": "None",
+   "flags": 0,
+   "values": [
+    {
+     "width": 3440,
+     "height": 1440
+    }
+   ]
+  },
+  "framerate": {
+   "choice": "None",
+   "flags": 0,
+   "values": [
+    {
+     "num": 0,
+     "denom": 1
+    }
+   ]
+  },
+  "pod_size_bytes": 336
+ },
+ "offer_summary_size": {
+  "choice": "Range",
+  "flags": 0,
+  "values": [
+   {
+    "width": 3440,
+    "height": 1440
+   },
+   {
+    "width": 3440,
+    "height": 1440
+   },
+   {
+    "width": 3440,
+    "height": 1440
+   }
+  ]
+ },
+ "chunk": {
+  "offset": 0,
+  "size": 19814400,
+  "stride": 13760,
+  "flags": 0
+ },
+ "memory_type": 2,
+ "payload_bytes": 19814400,
+ "expected": {
+  "width": 3440,
+  "height": 1440,
+  "packed_row_bytes": 13760,
+  "canonical_rgb8_bytes": 14860800
+ },
+ "historical_transport_hashes": [
+  "0ded78d5a3db13e52c6d82e749a76b66ec3b2bcb132b3f225194363d63a87b7a",
+  "a56e1794cd86cd24a9ec2f02136cfb4ec9c7011911735965dc86cd8cf14b3eeb",
+  "2a29dfc59c31ad51228f043fa0e42b2fe5406547d565ce7d0fdd806c655687e4",
+  "39f92412017bc04eb8ff246a11cb2a1afd772124ef43b1750181a5deaf3b3a74",
+  "898e3398da474a6f318e2e6f1a916c0886d4a083336fb26221b19d2e793a642d"
+ ]
+}

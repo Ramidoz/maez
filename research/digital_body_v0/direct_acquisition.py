@@ -34,6 +34,7 @@ Three rules the callback obeys, and they are the whole design:
 from __future__ import annotations
 
 import ctypes as C
+import hashlib
 import threading
 import time
 
@@ -317,6 +318,14 @@ class DirectAcquisition:
                         "video_format_ids": s["video_format_ids"],
                         "video_format_names_best_effort": s["video_format_names_best_effort"],
                         "size": s["size"], "framerate": s["framerate"],
+                        # the RAW values, so the fixation contract can be
+                        # reapplied offline to exactly what was negotiated
+                        "format_raw": s.get("format_raw"),
+                        "resolved_format_id": s.get("resolved_format_id"),
+                        "resolved_size": s.get("resolved_size"),
+                        "resolved_framerate": s.get("resolved_framerate"),
+                        "fixation_contract": s.get("fixation_contract"),
+                        "is_fixated": s.get("is_fixated"),
                         "pod_size_bytes": len(raw)}
             except Exception:
                 pass
@@ -381,31 +390,96 @@ class _SpaMeta(C.Structure):
 # ---------------------------------------------------------------------------
 # outside the callback: identity, canonical packing, records
 # ---------------------------------------------------------------------------
+def resolve_negotiated_format(negotiated) -> tuple:
+    """(pixel_format_name, format_id, None) or (None, None, reason).
+
+    The same `spa.fixated_value@1` rule the size and framerate go through. A
+    format recorded before the raw SPA value was retained arrives already
+    flattened into a list; the singleton rule is then applied to that list, so
+    a flattened multi-member set still refuses rather than taking the first.
+    """
+    neg = negotiated or {}
+    raw = neg.get("format_raw")
+    if raw is not None:
+        fid, why = dp.resolve_id(raw)
+        if fid is None:
+            return None, None, why
+    else:
+        ids = list(neg.get("video_format_ids") or [])
+        if not ids:
+            return None, None, "value_absent"
+        if len(ids) != 1:
+            return None, None, f"choice_not_singleton:flattened:{len(ids)}"
+        fid = ids[0]
+    name = dp.video_format_name(fid)
+    if sn.bytes_per_pixel(name) is None:
+        return None, None, f"unsupported_pixel_format:{name}"
+    return name, int(fid), None
+
+
+def negotiated_geometry(negotiated) -> tuple:
+    """(geometry, None) or (None, reason).
+
+    Geometry is format plus size, each read under the SAME fixation contract.
+    The framerate is read under it too and carried along, but a rate that will
+    not resolve does not block a packing — no byte of the image depends on it.
+    """
+    name, fid, why = resolve_negotiated_format(negotiated)
+    if name is None:
+        return None, f"format:{why}"
+    rect, why = dp.resolve_rectangle((negotiated or {}).get("size"))
+    if rect is None:
+        return None, f"size:{why}"
+    rate, rate_why = dp.resolve_fraction((negotiated or {}).get("framerate"))
+    return {
+        "pixel_format": name,
+        "format_id": fid,
+        "width": rect["width"],
+        "height": rect["height"],
+        "framerate": rate,
+        "framerate_reason": rate_why,
+        "geometry_source": dp.FIXATION_CONTRACT,
+    }, None
+
+
+def stride_from_chunk(chunk) -> tuple:
+    """(stride_bytes, stride_source, None) or (None, None, reason).
+
+    On this backend the stride is the one the SOURCE wrote into `spa_chunk`
+    for this particular buffer. The record says exactly that. It is not a
+    layout read out of a buffer meta, and it is not derived from the width.
+    """
+    stride = (chunk or {}).get("stride")
+    if stride is None:
+        return None, None, "chunk_stride_absent"
+    if isinstance(stride, bool) or not isinstance(stride, int) or stride <= 0:
+        return None, None, f"chunk_stride_not_positive:{stride}"
+    return int(stride), sn.STRIDE_SOURCE_SPA_CHUNK, None
+
+
 def canonical_from_selected(frame, *, negotiated) -> tuple:
     """(canonical_bytes, canonical_sha256, None) or (None, None, reason).
 
     Refuses rather than guesses when the stride, payload size or declared
-    geometry disagree — the Slice 1A padding lesson, kept permanently.
+    geometry disagree — the Slice 1A padding lesson, kept permanently. The
+    reason names the field that refused, so a failure is diagnosable without
+    re-running the sensor.
     """
-    names = (negotiated or {}).get("video_format_names_best_effort") or []
-    size = (negotiated or {}).get("size") or {}
-    width, height = size.get("width"), size.get("height")
-    if not names or width is None or height is None:
-        return None, None, "negotiated_format_incomplete"
-    pixel_format = names[0]
-    stride = (frame.block.get("chunk") or {}).get("stride")
-    if not stride or int(stride) <= 0:
-        return None, None, "stride_unavailable_from_chunk"
-    needed = (int(height) - 1) * int(stride) + int(width) * (sn.bytes_per_pixel(pixel_format) or 0)
-    if not sn.bytes_per_pixel(pixel_format):
-        return None, None, f"unsupported_pixel_format:{pixel_format}"
+    geom, why = negotiated_geometry(negotiated)
+    if geom is None:
+        return None, None, why
+    stride, _source, why = stride_from_chunk(frame.block.get("chunk"))
+    if stride is None:
+        return None, None, f"stride:{why}"
+    width, height, pixel_format = geom["width"], geom["height"], geom["pixel_format"]
+    needed = (height - 1) * stride + width * sn.bytes_per_pixel(pixel_format)
     if len(frame.payload) < needed:
         return None, None, "payload_shorter_than_declared_layout"
-    packed, reason = sn.canonical_pack(frame.payload, width=int(width), height=int(height),
-                                       stride=int(stride), pixel_format=pixel_format)
+    packed, reason = sn.canonical_pack(frame.payload, width=width, height=height,
+                                       stride=stride, pixel_format=pixel_format)
     if packed is None:
         return None, None, reason
-    return packed, sn.transport_buffer_sha256(packed), None
+    return packed, hashlib.sha256(packed).hexdigest(), None
 
 
 def sensed_record(frame, *, sensor_id, segment_id, negotiated, slot_scheduled_mono_ns,
@@ -413,9 +487,9 @@ def sensed_record(frame, *, sensor_id, segment_id, negotiated, slot_scheduled_mo
                   retained_transport, retained_canonical, stored_ref, retention_policy_id):
     """A research SENSED record: the sensor really received and retained this
     signal. Research sensory evidence, never MAEZ-ACQUIRED, never canonical."""
-    size = (negotiated or {}).get("size") or {}
-    names = (negotiated or {}).get("video_format_names_best_effort") or []
+    geom, geom_reason = negotiated_geometry(negotiated)
     chunk = frame.block.get("chunk") or {}
+    stride, stride_source, _stride_reason = stride_from_chunk(chunk)
     return sn.frame_record(
         sensor_id=sensor_id, segment_id=segment_id,
         delivery_sequence=frame.delivery_sequence - 1,
@@ -423,10 +497,10 @@ def sensed_record(frame, *, sensor_id, segment_id, negotiated, slot_scheduled_mo
         slot_scheduled_mono_ns=slot_scheduled_mono_ns,
         slot_deadline_mono_ns=slot_deadline_mono_ns,
         dequeue_mono_ns=frame.arrival_mono_ns, dequeue_wall_ns=frame.arrival_wall_ns,
-        width=size.get("width"), height=size.get("height"),
-        pixel_format=names[0] if names else None,
-        stride_bytes=chunk.get("stride"),
-        stride_source="video_meta" if chunk.get("stride") else None,
+        width=(geom or {}).get("width"), height=(geom or {}).get("height"),
+        pixel_format=(geom or {}).get("pixel_format"),
+        stride_bytes=stride,
+        stride_source=stride_source,
         buffer_size_bytes=len(frame.payload),
         transport_buffer_sha256=None,
         transport_payload_sha256=pt.transport_payload_sha256(frame.payload),
