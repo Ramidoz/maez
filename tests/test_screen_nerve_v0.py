@@ -943,6 +943,102 @@ class SerialTargetPreflight(unittest.TestCase):
             self.assertNotIn(banned, src, f"the counter must not {banned}")
 
 
+class SpaPodParsing(unittest.TestCase):
+    """No `spa_` symbols are exported by libpipewire, so PODs are parsed from
+    their documented binary form. The parser is pinned against hand-built PODs
+    so a live misread cannot be mistaken for a source that offered nothing."""
+
+    def _pod(self, t, body):
+        import struct
+        return struct.pack("<II", len(body), t) + body + b"\x00" * ((-len(body)) % 8)
+
+    def _format_pod(self, *, fmt_id=8, modifier=False):
+        import struct
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        prop = lambda k, v: struct.pack("<II", k, 0) + v
+        idv = lambda v: self._pod(dp.SPA_TYPE_Id, struct.pack("<I", v))
+        body = struct.pack("<II", dp.SPA_TYPE_OBJECT_Format, dp.SPA_PARAM_EnumFormat)
+        body += prop(dp.SPA_FORMAT_mediaType, idv(dp.SPA_MEDIA_TYPE_video))
+        body += prop(dp.SPA_FORMAT_mediaSubtype, idv(dp.SPA_MEDIA_SUBTYPE_raw))
+        body += prop(dp.SPA_FORMAT_VIDEO_format, idv(fmt_id))
+        if modifier:
+            body += prop(dp.SPA_FORMAT_VIDEO_modifier,
+                         self._pod(dp.SPA_TYPE_Long, struct.pack("<q", 0)))
+        body += prop(dp.SPA_FORMAT_VIDEO_size,
+                     self._pod(dp.SPA_TYPE_Rectangle, struct.pack("<II", 3440, 1440)))
+        body += prop(dp.SPA_FORMAT_VIDEO_framerate,
+                     self._pod(dp.SPA_TYPE_Fraction, struct.pack("<II", 60, 1)))
+        return self._pod(dp.SPA_TYPE_Object, body)
+
+    def test_a_format_object_parses_to_its_identity(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        blob = self._format_pod()
+        value, consumed = dp.parse_pod(blob, 0)
+        self.assertEqual(consumed, len(blob))
+        s = dp.summarize_format(value)
+        self.assertTrue(s["is_format_object"])
+        self.assertTrue(s["is_video_raw"])
+        self.assertEqual(s["video_format_ids"], [8])
+        self.assertEqual(s["video_format_names_best_effort"], ["BGRx"])
+        self.assertEqual(s["size"], {"width": 3440, "height": 1440})
+        self.assertEqual(s["framerate"], {"num": 60, "denom": 1})
+        self.assertFalse(s["has_modifier"])
+
+    def test_a_modifier_bearing_format_is_detected(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        value, _ = dp.parse_pod(self._format_pod(modifier=True), 0)
+        self.assertTrue(dp.summarize_format(value)["has_modifier"])
+
+    def test_a_choice_pod_yields_every_alternative(self):
+        import struct
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        child = struct.pack("<II", 4, dp.SPA_TYPE_Id)
+        body = struct.pack("<II", 3, 0) + child  # Enum choice
+        body += struct.pack("<I", 8) + b"\x00" * 4
+        body += struct.pack("<I", 12) + b"\x00" * 4
+        value, _ = dp.parse_pod(self._pod(dp.SPA_TYPE_Choice, body), 0)
+        self.assertEqual(value["choice"], "Enum")
+        self.assertEqual([v["id"] for v in value["values"]], [8, 12])
+
+    def test_the_offer_prefers_modifier_free_raw_and_refuses_otherwise(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        def entry(**kw):
+            v, _ = dp.parse_pod(self._format_pod(**kw), 0)
+            return {"summary": dp.summarize_format(v), "pod_hex": "00"}
+        with_mod, without = entry(modifier=True), entry(modifier=False)
+        chosen, refusal = dp.choose_raw_offer([with_mod, without])
+        self.assertIs(chosen, without, "the modifier-free format is the one offered")
+        self.assertIsNone(refusal)
+        self.assertEqual(dp.choose_raw_offer([with_mod])[1],
+                         "only_modifier_bearing_raw_formats_offered")
+        self.assertEqual(dp.choose_raw_offer([])[1], "no_video_raw_format_offered")
+
+    def test_the_consumer_never_maps_or_stores_buffer_data(self):
+        import ast as _ast
+        src = (REPO / "research" / "digital_body_v0" / "direct_consumer_diagnostic.py").read_text()
+        probe = (REPO / "research" / "digital_body_v0" / "direct_pipewire_probe.py").read_text()
+        for banned in ("string_at(d.data", "memmove", "sha256", "write_bytes"):
+            self.assertNotIn(banned, src, f"the consumer must not use {banned}")
+        # read the code, not the comment explaining why the flag is absent
+        attrs = {n.attr for n in _ast.walk(_ast.parse(src)) if isinstance(n, _ast.Attribute)}
+        self.assertNotIn("PW_STREAM_FLAG_MAP_BUFFERS", attrs,
+                         "no mapped image memory may exist, even unread")
+        self.assertIn("PW_STREAM_FLAG_AUTOCONNECT", attrs)
+        called = set()
+        for node in _ast.walk(_ast.parse(probe)):
+            if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute):
+                called.add(node.func.attr)
+        self.assertNotIn("mmap", called)
+
+    def test_buffer_facts_reads_descriptors_only(self):
+        from research.digital_body_v0 import direct_pipewire_probe as dp
+        import inspect
+        src = inspect.getsource(dp.buffer_facts)
+        for field in ("chunk", "maxsize", "stride"):
+            self.assertIn(field, src)
+        self.assertNotIn("string_at", src, "descriptors only, never the payload")
+
+
 class ResearchIsolation(unittest.TestCase):
     def test_under_pytest_the_default_sink_fails_closed(self):
         # a test process is provenance class `test`, not `research`

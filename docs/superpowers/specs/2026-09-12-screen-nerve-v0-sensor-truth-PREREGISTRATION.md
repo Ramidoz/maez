@@ -661,3 +661,82 @@ or raw payload, `fakesink` with a pad probe that counts and never maps, decodes,
 hashes or stores. Zero buffers arrived in any case. No canonical store changed
 but the daemon's own maez.log. The research token was replaced atomically at
 0600; the live-eye token untouched.
+
+---
+
+# AMENDMENT 1F — 2026-09-13, direct PipeWire consumer — Case D1
+
+**Status:** run and complete. **The portal/PipeWire source is usable. The tested
+GStreamer `pipewiresrc` path is the compatibility aperture.**
+
+## What changed
+
+Exactly one architectural variable: the consumer. Same ScreenCast v5 ceremony,
+one monitor, cursor hidden, research token, independently returned
+`OpenPipeWireRemote` fd, portal-provided node id as the target. Instead of
+`pipewiresrc`: `pw_thread_loop_new` → `pw_context_new` → `pw_context_connect_fd`
+→ core listener and sync → `pw_stream_new` → listeners → `pw_stream_connect`.
+
+libpipewire exports no `spa_` symbols, so SPA PODs are parsed here from their
+documented binary form, pinned by tests against hand-built PODs.
+
+## Source format census, before connecting
+
+Binding the portal-visible Node and enumerating `SPA_PARAM_EnumFormat` returned
+**four** entries — the first time this stack's actual offer has been seen:
+
+| idx | POD | format | modifier |
+|---|---|---|---|
+| 0 | 416 B | BGRx | yes |
+| 1 | 416 B | BGRA | yes |
+| 2 | 272 B | BGRx | **no** |
+| 3 | 272 B | BGRA | **no** |
+
+All four are video/raw at 3440×1440. The offer was entry 2, the modifier-free
+BGRx POD, passed back **byte for byte from the source** — the most faithful
+reading of "offer only formats this source actually exposes", and it avoids the
+DMA-BUF handling this diagnostic deliberately does not implement.
+
+## Result — Case D1
+
+`pw_stream_connect(PW_DIRECTION_INPUT, target_id=46, PW_STREAM_FLAG_AUTOCONNECT)`
+returned **0**. State sequence:
+
+```
+unconnected -> connecting -> paused -> streaming -> paused -> unconnected
+```
+
+**10 buffers arrived over 214 ms** (~47/s), 8 pool buffers cycling. The
+negotiated format was BGRx 3440×1440, **stride 13760, chunk size 19,814,400 B** —
+exactly the geometry the Sensor Truth arithmetic predicted. Buffers were
+`SPA_DATA_MemFd` with a valid fd and, because `MAP_BUFFERS` was not set, **no
+data pointer at all**.
+
+## The smallest behavioural difference
+
+Both GStreamer attempts negotiated with **caps ANY** — the element's own
+template — and never enumerated what this source offers. Both reached `paused`
+and then errored. The direct consumer enumerated first, offered one
+modifier-free POD, reached **`streaming`**, and received buffers.
+
+That the modifier-free constraint is the *cause* is a **hypothesis, not a
+conclusion**: this run changed the consumer, and the format offer changed with
+it. Separating those two would need its own experiment, which is not proposed
+here. The full side-by-side is in
+`local/digital_body_v0/comparison_pipewiresrc_vs_direct.md`.
+
+## Recommendation, for review only
+
+Direct PipeWire is the candidate acquisition backend for the Native Visual
+Sensor, with GStreamer or PyAV retained only downstream where codecs or storage
+make them useful. **No GStreamer patch is proposed, nothing is adopted, and
+canonical vision is not activated.**
+
+## Research boundary
+
+Buffer arrival here is evidence about a transport mechanism. **It is not Maez
+seeing.** No SENSED record was created, no pixel was retained, and no canonical
+file, Qwen, OCR, learner, Browser Body or memory path was touched. One file was
+written, a 17,316-byte JSON report, with zero image or raw payloads; every
+buffer's `data_pointer_present` was false, so there was no mapped image memory
+even to read by accident.
