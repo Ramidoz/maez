@@ -702,3 +702,55 @@ wire bytes; nothing in the current research body witnesses the wire. Content-enc
 and transfer-decoding semantics (gzip, chunked, brotli) are a later qualification with
 a transport-level acquisition of its own. No implementation change is required by this
 clarification.
+
+---
+
+# AMENDMENT F — 2026-09-13, Machine Proprioception V0 Slice 1 — results
+
+Implemented under `research/machine_proprioception_v0/`. Run
+`slice1-20260913T193753-9ad18696`: **P1–P10 all pass**, 4.52 s wall, no display in the
+environment, no browser, no portal, no AT-SPI, no Qwen. 84 records written: 6
+`proc.snapshot@1`, 3 `proc.delta@1`, 3 `unit.snapshot@1`, 38 `unit.signal@1`, 5
+`net.socket_snapshot@1`, 1 `net.socket_delta@1`, 16 `fs.event@1`, 1 `fs.snapshot@1`, 2
+`dev.snapshot@1`, 1 `dev.delta@1`, 2 `res.snapshot@1`, 5 segments, 1 `sensor.gap@1`.
+
+## Evidence classification (frozen)
+
+| channel | backend | evidence kind | standing |
+|---|---|---|---|
+| process | `/proc` (`stat` field 22, `exe`, `cmdline`, `cgroup`) | snapshot | SENSED; `proc.delta@1` MECHANICAL |
+| unit | systemd user manager over D-Bus (dbus-fast 5.0.22): `ListUnits`, `Subscribe`, `UnitNew` / `UnitRemoved` / `PropertiesChanged` | snapshot + native_event | SENSED |
+| socket | psutil 7.2.2 `net_connections(kind=inet)` | snapshot | SENSED; `net.socket_delta@1` MECHANICAL |
+| filesystem | kernel inotify via the Subscribed Body v0 ctypes watch, subclassed | native_event | SENSED |
+| device | sysfs `/sys/bus/*/devices` + `uevent` bytes | snapshot | SENSED; `dev.delta@1` MECHANICAL; live events **UNQUALIFIED** |
+| resource | `/proc/{stat,meminfo,loadavg,uptime}`, `statvfs`, `nvidia-smi` | snapshot | SENSED |
+
+The envelope reuses Subscribed Body identity (`event_identity`, `payload_hash`) and adds
+`evidence_kind`, clock domains, `sequence_basis` (`body_delivery_index`) beside any
+source-supplied sequence (D-Bus serial), and coverage. Deltas refuse two records from
+different clock domains.
+
+**Process-instance identity:** `proc.instance@1 | body_node_id | boot_id | pid |
+starttime_ticks`. P3 proved a reused pid with different start ticks is a different
+instance and the delta names `pid_reused`.
+
+| experiment | the mechanical fact |
+|---|---|
+| P1 | child pid 1013729 appeared in snapshot 1 with instance `3451f926…` (start ticks 25,490,123) and vanished by snapshot 2; both are MECHANICAL deltas with an interval and `exact_exec_time` / `exact_exit_time` UNKNOWN |
+| P2 | a child born and dead between two polls (pid 1013732) was never observed; the delta does not list it; `short_lived_process_detection: UNOBSERVED` — the sensor cannot say it did not exist |
+| P4 | session bus `:1.359`; transient `maez-research-proprio-dd18ca90.service` seen with MainPID 1013734, its control group and InvocationID; 38 signals, 10 for that unit including `UnitNew`, `PropertiesChanged` on its object path and `UnitRemoved`; stopped, `LoadState=not-found`, zero research units left; `maez.service` and `maez-web.service` unchanged (active since 2026-09-11 22:24:47, `NRestarts=0`) |
+| P5 | loopback listener on 55405 owned by this pid via `/proc/<pid>/fd`; the ESTABLISHED pair observed with the client side owned by the client pid; gone after close; the delta is observational, not a connect event |
+| P6 | `IN_CREATE`, `IN_MODIFY`, `IN_CLOSE_WRITE`, `IN_MOVED_FROM` / `IN_MOVED_TO` sharing cookie 104806, `IN_DELETE`; overflow and watch-loss apertures qualified on deterministic bytes (a real overflow was not triggered) |
+| P7 | 777 devices across 30 buses, census hash `fa2f1754…` stable across two censuses; uevent parse qualified on a fixture only; live hotplug delivery UNQUALIFIED |
+| P8 | CPU ticks advanced by 122 under a research load; memory in bytes; GPU reported through nvidia-smi (21,548 / 24,564 MiB used, no new privilege); no health word anywhere |
+| P9 | process→socket (`socket_owner_pid+instance_match`, two record ids) and process→executable (`readlink`) edges; the file node exists with no edge; refold in a clean process from the retained evidence reproduced `5884f4af…` exactly |
+| P10 | sensor stopped, `during.txt` created and `before.txt` changed while absent, sensor restarted: new segment chained to the old, `sensor.gap@1` with `events_during_gap: UNKNOWN`, a fresh listing snapshot that shows `during.txt`, and no `fs.event@1` ever names it |
+
+Resources: 4.52 s wall; 0.22 s user + 0.13 s sys self CPU; 35 MiB self RSS; 265 MiB max
+child RSS (the P8 load allocates 256 MiB on purpose); run dir 2.4 MB.
+
+**Permission limits and unqualified capabilities.** No exec/exit event source without
+a capability grant; the process channel is polled and says so. Other users' sockets
+appear without an owner. Live udev event delivery, a real inotify queue overflow,
+system-manager D-Bus signals, and eBPF/audit/fanotify are all unqualified or not
+adopted. Linger and `DISPLAY=:1` in the canonical unit stay recorded, untouched.
