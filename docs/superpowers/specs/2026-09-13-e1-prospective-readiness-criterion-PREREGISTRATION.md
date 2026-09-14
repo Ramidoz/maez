@@ -291,3 +291,19 @@ Population: every spine sink the closure check reads (`logs/execution_receipts.j
 **RESULT: NOT_READY.**
 
 Exact deficiencies: the eligible population is 14 `fetch_url`/`web_search` transitions on a single day, all `CHANNEL_SUCCESS`, so count, family, variability, repeated-context and temporal-spread thresholds all fail. The 33 ordinary-life Telegram `text` transitions are admitted by the canonical reader (WC1 via `transport_return`) but carry only a `timestamp`, not `started_at`/`ended_at`, so under the frozen `unknown_field` rule they are excluded — and that exclusion alone is 70 % of candidates, which the frozen ≤ 20 % rule declares a biased population. Nothing is relaxed. Two instrumentation apertures are recorded for a separately authorized spine amendment, not repaired here: (1) egress rows have no started/ended interval; (2) no WC3 state-target family has yet occurred in ordinary life since activation, so the only outcome class present is `CHANNEL_SUCCESS`. Ordinary life accumulates naturally; no synthetic life is manufactured. Also observed, not acted on: the canonical receipts sink holds 95 `test`-class rows beside 20 ordinary-life rows.
+
+---
+
+# STANDING — 2026-09-14, Telegram egress interval: INCOMPLETE / METHOD_PATH_UNINSTRUMENTED / NATURAL_NEGATIVE_WITNESS_CONFIRMED
+
+The first natural ordinary-life Telegram sends after the 2026-09-13 21:08:54 restart
+(12:42:38 CDT root `205d1d6e…` message 4292; 12:43:36 root `5fec1422…` message 4294;
+later `c9f7fe0c…`, `551b698a…`, `704204db…`, `5d4fd9ef…`) carry no `started_at` /
+`ended_at`: the adapter's text send goes through `call_telegram_method_async`, which the
+2026-09-13 patch did not instrument (only `send_telegram_async` was). The rows are
+preserved exactly as written; nothing is retrofilled or inferred.
+`E1_EGRESS_INTERVAL_INSTRUMENTATION_LIVE_CLOSED` is not claimed. The narrow
+`call_telegram_method_async` repair is deferred by owner ruling until the body-shadow
+review reaches terminal evidence; a fresh natural send will then be the prospective
+witness. `web_search` / `fetch_url` roots keep accumulating naturally; no readiness is
+inferred and no threshold moves.
