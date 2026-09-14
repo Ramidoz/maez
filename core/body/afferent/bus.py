@@ -42,9 +42,12 @@ class Bus:
 
     def open(self, *, reason="start") -> dict:
         segs = iso.read_jsonl(self.store / "segments.jsonl")
+        # a segment is open only if no later row closed it (the close is appended as
+        # its own row; the original open row stays as written)
+        closed_ids = {s["segment_id"] for s in segs if s.get("record_kind") == "bus_segment" and s.get("closed")}
         prev = None
         for s in segs:
-            if s.get("record_kind") == "bus_segment" and not s.get("closed"):
+            if s.get("record_kind") == "bus_segment" and not s.get("closed") and s["segment_id"] not in closed_ids:
                 prev = s
         if prev is not None:
             self._write({"record_kind": "bus_interruption", "interrupted_segment_id": prev["segment_id"],

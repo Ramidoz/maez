@@ -874,3 +874,73 @@ reads a bounded window (the latest snapshot per snapshot channel and the current
 segment's events), and the periodic state fold is written without re-reading history;
 (c) re-estimate storage from the repaired records before restarting the 24-hour clock.
 The 7.5 h of evidence stays as written and is not counted toward any readiness.
+
+---
+
+# AMENDMENT G — 2026-09-14, repair of the two demonstrated defects and re-arm (interval 2)
+
+Authorized after the 7.5 h early stop (AMENDMENT F). Sensor semantics, channel
+inventory, cadence, privacy, consumer posture, node identity, visibility, stop
+thresholds and cap semantics are unchanged. The 7.5 h files are immutable and count
+toward nothing (asserted by size in `tests/test_shadow_repair_g.py`).
+
+## G1 — true deltas (`proc.delta@2`, `net.socket_delta@2`; `delta_state@2`)
+
+A delta now carries `added` rows, `removed` identities, `changed` rows (new content),
+and O(1) `added_count / removed_count / changed_count / unchanged_count`, plus
+`previous_state_sha256` and `next_state_sha256` over the canonical row list sorted by
+identity. `apply_delta(previous, delta)` reproduces `next_state_sha256` exactly or
+raises `StateMismatch`. Socket identities are made unique by merging attribute-identical
+inode-less rows into one row with `multiplicity` (three such pairs exist live: mDNS and
+WS-Discovery listeners). The v1 kinds remain readable; nothing is migrated.
+
+## G2 — bounded fold
+
+`fold()` reads an in-memory bounded source: the latest scan snapshot for process and
+socket, the latest persisted snapshot for resource and device, the latest unit snapshot,
+and the current segments and gaps — never a channel file. Restart recovery
+(`recover_current_state`) reads each channel file from its **tail** back to the last
+full snapshot and applies the v2 deltas after it; a delta whose previous hash does not
+match is recorded as a chain break, never skipped silently. Work per fold is bounded by
+the snapshot window, independent of organism age.
+
+## G4 — controls (all pass; `tests/test_shadow_repair_g.py`, 12 tests)
+
+| control | result |
+|---|---|
+| unchanged population of 2,000 processes | delta < 3 KB, size independent of population |
+| one add, one remove, one change | counts (1, 1, 1, 48), reconstruction hash exact |
+| wrong previous state | refused |
+| 50 no-change cycles over 600 processes | < 3 KB each |
+| restart recovery vs uninterrupted state | identical channel state hashes |
+| two clean-process folds | byte-identical |
+| synthetic 120 MB history before the latest snapshot | recovery read < 8 MB, peak < 60 MB |
+| open files / consumer paths | unchanged tests (`io` guard, fail-closed suite) pass |
+| clean close then reopen | no spurious `bus_interruption` (fixed during re-arm; the one such record written at 08:41:02 predates the fix and stays as written) |
+
+## G5 — measured storage projection (isolated 180 s run of the repaired organ)
+
+| sink | measured | projection |
+|---|---|---|
+| proc | full snapshot 200.6 KB; 179 deltas in 180 s at 4.8 KB (≈ 12 changed rows per scan) | ≈ 443 MB/day |
+| net | full 32.5 KB; 77 deltas at 2.2 KB | ≈ 88 MB/day |
+| unit | snapshot 145.7 KB; signals as they occur | ≈ 3.5 MB/day + signals |
+| res | 2.0 KB/min | ≈ 2.9 MB/day |
+| dev | 222 KB once | — |
+| bus refs | ≈ 0.7 KB per persisted record | ≈ 181 MB/day |
+| **total** | | **≈ 720 MB/day** (was ≈ 1.4 GB/day; the naive C2 estimate of 41 MB/day was wrong about change rates) |
+
+The dominant cost is now genuine per-second change in the sensed process rows: the
+volatile scheduler `state` letter (R/S/D) flips on roughly a dozen processes every scan,
+and each changed row is persisted in full. That is the sensed semantics as frozen; it is
+reported, not tuned. Under this projection the process sink reaches its 512 MB cap in
+about 1.2 days and the reference sink in about 2.8 days; caps fire naturally with
+`retention.cap@1`.
+
+## G6 — re-arm
+
+`maez-body-shadow.service` re-enabled at **2026-09-14 08:41:02 CDT** (PID 1188746,
+`NRestarts=0`, 26 MB). First evidence in the new segments: v2 deltas persisting, unit
+snapshot and 14 natural signals, resource and device snapshots, bounded state fold with
+per-channel state hashes. `shadow_review_started_at` for interval 2 is 08:41:02 CDT; the
+same frozen stop conditions apply; read-only monitoring continues half-hourly.

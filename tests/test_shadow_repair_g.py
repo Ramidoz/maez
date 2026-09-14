@@ -174,6 +174,19 @@ class G2BoundedFold(unittest.TestCase):
         self.assertEqual(rec["proc"]["rows"], len(rec["proc"]["state"]))
 
 
+class BusReopenAfterCleanClose(unittest.TestCase):
+    def test_a_cleanly_closed_segment_is_not_read_as_an_interruption(self):
+        from core.body.afferent import bus as ab
+        tmp = Path(tempfile.mkdtemp(prefix="busclose-")); store = tmp / "logs" / "body" / "bus"
+        with mock.patch.dict(os.environ, {"MAEZ_BODY_EVIDENCE_ROOT": str(tmp / "logs" / "body")}):
+            b = ab.Bus(node=NODE, store=store, capacity=8); b.open(); b.close(reason="intentional_disarm")
+            b2 = ab.Bus(node=NODE, store=store, capacity=8); s2 = b2.open()
+            rows = [json.loads(l) for l in (store / "segments.jsonl").read_text().splitlines() if l.strip()]
+            self.assertEqual(s2["open_reason"], "start")
+            self.assertEqual([r for r in rows if r.get("record_kind") == "bus_interruption"], [])
+            b2.close(reason="test")
+
+
 class G3HistoryPreserved(unittest.TestCase):
     def test_the_seven_hour_files_are_untouched_and_v1_kinds_remain_readable(self):
         f = REPO / "logs" / "body" / "net" / "records.jsonl"
