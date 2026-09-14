@@ -189,11 +189,23 @@ class BusReopenAfterCleanClose(unittest.TestCase):
 
 class G3HistoryPreserved(unittest.TestCase):
     def test_the_seven_hour_files_are_untouched_and_v1_kinds_remain_readable(self):
+        # the channel files are append-only: interval 2 appends AFTER the 7.5 h
+        # prefix, so immutability is the prefix hash, not the file size
         f = REPO / "logs" / "body" / "net" / "records.jsonl"
         if not f.is_file():
             self.skipTest("no live body evidence on this host")
-        self.assertEqual(f.stat().st_size, 315542114, "the 7.5 h net file is immutable evidence")
-        self.assertEqual((REPO / "logs" / "body" / "proc" / "records.jsonl").stat().st_size, 120967004)
+
+        def prefix_sha(p, n):
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                left = n
+                while left:
+                    b = fh.read(min(1 << 20, left)); h.update(b); left -= len(b)
+                    if not b:
+                        break
+            return h.hexdigest()
+        self.assertEqual(prefix_sha(f, 315542114), "6246cd2cdcbef3ee6b75e489b83dbf8e0cd143202fdb94f64e0ab430bddce66f", "the 7.5 h net prefix is immutable evidence")
+        self.assertEqual(prefix_sha(REPO / "logs" / "body" / "proc" / "records.jsonl", 120967004), "c27e72e68f52f07b1164a8a1b665091ca49b56337d2354259ad74596e44c0b18")
         src = (REPO / "core" / "body" / "shadow" / "machine_proprioception.py").read_text()
         for banned in ("compact", "migrate", "rewrite"):
             self.assertNotIn(banned + "(", src)
