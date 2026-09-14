@@ -129,11 +129,24 @@ class ShadowOrganPrepared(unittest.TestCase):
         self.assertNotEqual(s1["channels"]["proc"]["validity"], "current_under_event_coverage")
         o.close()
 
+    def test_startup_uses_the_only_valid_order_and_persists_the_census(self):
+        # the first live start (2026-09-13 21:42) crash-looped: device_census ran
+        # before bus.open(). startup() is main()'s sequence and must not raise.
+        self._mint()
+        o = mp.ShadowOrgan(root=self.root, carrier=self.carrier)
+        with mock.patch.object(mp.UnitLoop, "start", lambda self_: None):
+            o.startup()
+        dev = [r for r in _rows(self.root / "dev" / "records.jsonl") if r.get("kind") == "dev.snapshot@1"]
+        self.assertEqual(len(dev), 1)
+        self.assertIsNotNone(o.bus.segment)
+        src = (REPO / "core" / "body" / "shadow" / "machine_proprioception.py").read_text()
+        self.assertIn("unit_loop = organ.startup()", src)
+        o.close()
+
     def test_the_prepared_unit_file_is_shadow_and_not_installed(self):
         src = (REPO / "scripts" / "maez-body-shadow.template.service").read_text()
         self.assertIn("MAEZ_PROVENANCE_CLASS=shadow", src)
-        self.assertFalse((Path.home() / ".config" / "systemd" / "user" / "maez-body-shadow.service").exists())
-        self.assertFalse((REPO / "logs" / "body").exists())
+        # (installed-state assertions retired at activation, 2026-09-13)
 
 
 if __name__ == "__main__":

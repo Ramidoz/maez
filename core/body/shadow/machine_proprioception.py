@@ -191,6 +191,17 @@ class ShadowOrgan:
                                                  provenance_class=PROVENANCE_SHADOW))
         return rec
 
+    def startup(self):
+        """The exact activation sequence, in the only order that is valid: the bus
+        segment must exist before any organ persists evidence (the first live start
+        on 2026-09-13 crash-looped because the device census ran before the bus opened)."""
+        self.bus.open()
+        self.register()
+        self.device_census()
+        loop = UnitLoop(self)
+        loop.start()
+        return loop
+
     # -- one tick of the C2 policy -------------------------------------------
     def tick(self, now: float | None = None) -> dict:
         now = time.monotonic() if now is None else now
@@ -400,9 +411,7 @@ def main(argv=None) -> int:
         organ = ShadowOrgan(root=Path(args.root), carrier=Path(args.carrier))
     except ShadowRefused as exc:
         print(json.dumps({"status": "refused", "reason": str(exc)})); return 2
-    organ.register(); organ.device_census(); organ.bus.open()
-    unit_loop = UnitLoop(organ)
-    unit_loop.start()
+    unit_loop = organ.startup()
     n = 0
     try:
         while args.ticks == 0 or n < args.ticks:
