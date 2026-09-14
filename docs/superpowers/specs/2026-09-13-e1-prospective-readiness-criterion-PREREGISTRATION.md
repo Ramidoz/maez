@@ -267,3 +267,27 @@ understanding, intent, value, or generalization beyond the population is claimed
   the receipt's own state basis.
 - Prediction recording (`e1.prediction@1`) and the learner are not built; readiness is
   a precondition for building them, not a result of it.
+
+---
+
+# CENSUS 1 — 2026-09-13, read-only, after the freeze at f6df11d
+
+Population: every spine sink the closure check reads (`logs/execution_receipts.jsonl`, `logs/telegram_egress_sent.jsonl`) filtered by the canonical `executed_transitions` reader, then the frozen `e1.transition@1` rules applied verbatim. No predictor was built or scored.
+
+- receipts sink rows: 115 (provenance {'test': 95, 'ordinary_life': 20}); telegram sent rows: 37
+- candidates admitted by executed_transitions: 47 — families {'web_search': 3, 'fetch_url': 11, 'text': 33}
+- exclusions under e1.transition@1: {'unknown_field': 33}
+
+| threshold | result | measured |
+|---|---|---|
+| min_200_eligible | FAIL | 14 eligible |
+| min_3_families_ge30 | FAIL | families: {'web_search': 3, 'fetch_url': 11} |
+| majority_le_85pct | FAIL | majority class 100% ({'CHANNEL_SUCCESS': 14}) |
+| ge2_families_minority_ge10pct | FAIL | minority mass: {'web_search': 0.0, 'fetch_url': 0.0} |
+| ge20_cells_seen_ge5 | FAIL | 4 S1 cells, 1 seen ≥5 |
+| ge14_distinct_days | FAIL | 1 day(s): ['2026-09-11'] |
+| exclusion_rate_le_20pct | FAIL | 33/47 = 70% excluded for unknown_field/no_witness_class |
+
+**RESULT: NOT_READY.**
+
+Exact deficiencies: the eligible population is 14 `fetch_url`/`web_search` transitions on a single day, all `CHANNEL_SUCCESS`, so count, family, variability, repeated-context and temporal-spread thresholds all fail. The 33 ordinary-life Telegram `text` transitions are admitted by the canonical reader (WC1 via `transport_return`) but carry only a `timestamp`, not `started_at`/`ended_at`, so under the frozen `unknown_field` rule they are excluded — and that exclusion alone is 70 % of candidates, which the frozen ≤ 20 % rule declares a biased population. Nothing is relaxed. Two instrumentation apertures are recorded for a separately authorized spine amendment, not repaired here: (1) egress rows have no started/ended interval; (2) no WC3 state-target family has yet occurred in ordinary life since activation, so the only outcome class present is `CHANNEL_SUCCESS`. Ordinary life accumulates naturally; no synthetic life is manufactured. Also observed, not acted on: the canonical receipts sink holds 95 `test`-class rows beside 20 ordinary-life rows.
