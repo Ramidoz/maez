@@ -1,0 +1,418 @@
+# Afferent Bus V0 — qualification design (design only, no activation)
+
+Owner-directed 2026-09-13 after four organs reached research-qualified standing.
+This document designs the brain-independent join through which independently
+qualified body organs can eventually belong to one canonical Maez. It changes no
+code, activates nothing, and migrates no research state.
+
+---
+
+## 1. Governing principle
+
+Maez's body must exist, sense, update and know its own coverage whether or not the
+replaceable brain is running. The Afferent Bus V0 joins organ-local evidence without
+collapsing the organs' epistemic differences:
+
+```
+body nodes ── organs (rendered surface · browser · artifacts · process · unit · socket
+                       · filesystem · device · resource)
+                  │ organ-local evidence, in the organ's own store
+                  ▼
+            AFFERENT BUS  (references, never copies; coverage first-class)
+                  ├── coverage / gaps          (§6)
+                  ├── body topology            (§8)
+                  ├── current body state       (§9)
+                  ├── episodes                 (§10)
+                  ├── action-spine join        (§11)
+                  └── later consumers          (separately approved contracts)
+```
+
+Qwen is not on this loop. J8 (§17) exists to prove it.
+
+## 2. Research state does not migrate
+
+The research organs demonstrate mechanisms. Their `body_node_id` (research), sensor
+segments, browser episodes, topologies, artifacts, visual segments and any
+research-learned state stay under `local/digital_body_v0/` and never become canonical
+state. A canonical body begins from a **separately authorized canonical genesis** (§3).
+Research evidence may justify an implementation choice; it is not Maez's lived history.
+The canonical design below therefore mints new identities, opens new stores, and starts
+its own segments.
+
+---
+
+## 3. Canonical body-node identity — `body.node@1`
+
+A body node is a substrate Maez inhabits or can inhabit. It is not Maez. Its identity is
+separate from hostname, boot id, IP address, `machine-id`, PID namespace, hardware
+serial and login session; those are recorded as observed attributes and never used as
+the identity.
+
+```
+body.node@1
+  body_node_id            32 hex, minted once, never derived from any attribute
+  minted_at               wall + mono(with domain), and the minting ceremony's receipt id
+  minting_authority       owner-authorized genesis; provenance class at mint time
+  retained_at             the id file's path on that node (0600), plus its sha256 registered
+                          in the node's genesis record
+  attributes_observed     hostname, machine-id, kernel, arch, disk/fs identity, hardware
+                          serials, IPs — each with observed_at and basis, append-only
+  status                  active | retired | superseded   (transitions are events, §3.4)
+```
+
+**3.1 Minting.** A node id is minted only by an owner-authorized *canonical body genesis*
+ceremony that writes `body.node@1` and its first `body.node.boot@1` record. Before birth
+(O1 open) the ceremony may run under womb provenance and the record says so; birth does
+not re-mint, it re-affirms. The creation manifest is untouched by this design.
+
+**3.2 Retention.** The id lives in one file under the node's canonical config store
+(proposed `config/body/node_id`, 0600, outside git), and its genesis record lives in the
+body evidence store. The file is the only carrier; nothing regenerates it from
+attributes.
+
+**3.3 Boot identity attaches, never replaces.** Each boot observed produces
+`body.node.boot@1 {body_node_id, boot_id, first_seen_wall, kernel, uptime_basis}`.
+Monotonic clock domains are `mono:<body_node_id>:<boot_id>`; two domains are never
+compared as one clock (A1, unchanged).
+
+**3.4 Life events of a node (append-only).**
+
+| situation | representation |
+|---|---|
+| OS reinstall, id file preserved | same node; a new boot record; attribute changes observed |
+| OS reinstall, id file lost | a **new** node id is minted; `body.node.succession@1 {from, to, basis}` links them only if the owner attests the succession; otherwise `basis: unknown`. Never inferred from hostname or machine-id |
+| disk migrated to new hardware, id file preserved | same node; hardware attributes observed as changed; no succession record |
+| a second machine | its own `body.node@1`; Maez spans nodes; identity of Maez is not a node id |
+| retirement / replacement | `body.node.retired@1` and optionally a succession record; the old node's evidence stays exactly as written |
+
+Hardware replacement is never Maez replacement; two machines sharing Maez's files are
+two nodes.
+
+---
+
+## 4. Organ registry — `body.organ@1`
+
+One record per organ instance, mechanical fields only. Registry rows are themselves
+append-only events (`organ.registered`, `organ.state_changed`), and the *current*
+registry is a fold (§9).
+
+```
+body.organ@1
+  organ_id                stable id (e.g. proprio.process, browser.body, artifact.ingest,
+                          surface.screen_nerve), plus organ_instance_id per body node
+  body_node_id
+  backend_id              e.g. linux:/proc+psutil ; systemd user manager via D-Bus ;
+                          playwright-1.62/chromium-headless-shell-151 ; direct-libpipewire
+  backend_version         library and browser/daemon versions actually loaded
+  channels                which sources it observes, each with evidence_kind (§6)
+  requires_gui            true|false, and what it opens (compositor|portal|a11y bus)
+  requires_owner_grant    none | consent_ceremony:<kind> | token:<kind>
+  requires_privilege      none | group:<g> | capability:<cap>
+  configured              its declared configuration hash is present and parses
+  armed                   the organ has been told to run and has opened its source
+  alive                   last liveness witness (a receipt it wrote itself, timestamped
+                          in its own clock domain), with age
+  last_opportunity        the last mechanically witnessed chance to operate (§7)
+  last_output             the last evidence id it emitted, and when
+  coverage_kind           event_driven | sampled | snapshot | request_bound
+  coverage_now            covering | gap | unavailable | unknown   (§6)
+  known_gaps              open gap records
+  admission_stage         research_qualified | canonical_shadow | canonical_body | retired (§12)
+```
+
+No importance, desire, usefulness, emotional value or attention field exists, and the
+Body v1 `FORBIDDEN_FIELDS` rule applies to the whole record. `configured`, `armed`,
+`alive`, `receiving` (last_opportunity recent) and *producing* (last_output recent) are
+five different facts and the registry never derives one from another. The word
+"healthy" does not appear.
+
+---
+
+## 5. Afferent envelope — `afferent.ref@1`
+
+Reuses Subscribed Body machinery: `event_identity`, `payload_hash`, `sequence_gaps`,
+`fold_topology`, `BoundedIngest` with counted evictions. It is a *reference* record:
+heavy payloads (screen frames, artifacts, retained HTML, DOM serializations) stay in
+their owning organ store and are referred to by identity.
+
+```
+afferent.ref@1
+  bus_id, body_node_id, boot_id
+  organ_id, channel_id, backend_id, schema_version (of the referenced record)
+  evidence_id             the organ-local record's own id (event_id / observation_id /
+                          artifact_id / acquisition_id / receipt root)
+  evidence_kind           snapshot | native_event | delta | observation | receipt | artifact
+  standing                SENSED | MECHANICAL
+  provenance_class        ordinary_life | research | test | smoke | canary | maintenance
+  observed_wall, observed_mono{mono_ns, clock_domain}      copied from the organ record
+  bus_received_mono       the bus's own clock domain stamp
+  organ_segment_id, organ_sequence, source_sequence (if source-supplied)
+  bus_segment_id, bus_sequence
+  content_sha256          payload hash of the referenced record (or artifact/frame hash)
+  content_location        {store, path-or-key}, never the bytes
+  coverage                {kind, standing, gap_ref}          (§6)
+  links                   [{kind, target_evidence_id, mechanism}] — mechanical only (§8, §10, §11)
+```
+
+The bus never rewrites an organ record; a reference that cannot be resolved later is
+reported as `unresolvable_reference`, not repaired.
+
+---
+
+## 6. Coverage model (first-class)
+
+Every organ channel declares one `coverage_kind`, and every bus reference carries a
+coverage standing derived only from the organ's own segment, gap and loss records:
+
+| coverage_kind | meaning | loss mechanics that must be carried |
+|---|---|---|
+| event_driven | the source emits events during a subscribed interval | inotify `IN_Q_OVERFLOW` / `IN_IGNORED` apertures; D-Bus disconnect; PipeWire stream fault |
+| sampled | only scheduled opportunities were sensed (screen nerve slots) | missed slots (`missed_sample` classes), `source_frame_loss: UNKNOWN` |
+| snapshot | state observed at discrete instants (process, socket, device, resource, unit `ListUnits`) | P2 blindness: `short_lived_*_detection: UNOBSERVABLE_BETWEEN_POLLS`; interval stated on every delta |
+| request_bound | the organ observed because an operation invoked it (browser observation, artifact acquisition) | the operation's execution root or acquisition id |
+| unavailable | the organ could not observe (no compositor, no portal grant, no bus) | typed refusal |
+| gap | the organ was armed and continuity broke (P10) | `sensor.gap@1 {closed_segment, new_segment, events_during_gap: UNKNOWN}` |
+
+There is no `sensor_online` boolean. A consumer asking "what did the body see between t1
+and t2?" receives, per channel, the coverage kind and the gap records that intersect the
+interval, and a snapshot channel answers "instants only".
+
+---
+
+## 7. Opportunity, output, use — three standings
+
+The `_dt` Formation outage showed that `enabled=true` proves nothing about operation.
+Every organ therefore emits three separable witnesses:
+
+| witness | record | who writes it | what it proves |
+|---|---|---|---|
+| opportunity occurred | `organ.opportunity@1 {organ_id, kind, at, basis}` | the caller/scheduler that invoked or the source that delivered (slot opened; D-Bus signal arrived; request routed; buffer dequeued) | the organ had a chance |
+| organ produced output | the organ-local evidence record, referenced on the bus | the organ | it did something with the chance |
+| consumer used output | `consumer.use@1 {consumer_id, evidence_ids, at}` | the consumer (later stage; none in V0) | somebody read it |
+
+An organ with no output is then one of: correctly idle (opportunities: none expected),
+receiving no opportunities (armed, none witnessed), refusing (opportunities witnessed,
+typed refusals emitted), blind (coverage gap open), broken (alive witness stale while
+armed). The registry shows which by showing the three witnesses, never a fused status.
+
+---
+
+## 8. Topology join
+
+Extend the qualified `machine_proprioception_v0.topology.fold` (which already composes
+the Subscribed Body fold) into `body.topology@2` with per-channel contributors. Each
+contributor may add nodes from its own evidence and edges only under a named mechanism
+that its own evidence establishes:
+
+| edge | contributor | mechanism (must be present in the evidence) |
+|---|---|---|
+| process → socket | socket sense + process sense | `socket_owner_pid+instance_match` |
+| process → executable | process sense | `readlink(/proc/<pid>/exe)` |
+| unit → process | unit sense + process sense | `unit_main_pid+cgroup_match` |
+| context → page → frame | browser body | browser-native ids (`frame_id`, `loaderId`) |
+| browser response → artifact | artifact ingestion | `production_relation.kind=browser_response` with page and observation ids |
+| surface → sensed frame | rendered surface nerve | the frame record's segment and node id |
+| surface → page X | **none** | not establishable by any qualified mechanism today; refused |
+
+No contributor may promote another's interpretation, and temporal coincidence never
+creates an edge. Every edge keeps `evidence.record_ids`, `evidence.mechanism`,
+`body_node_id`, `observed_mono` and `validity ∈ {currently_observed, last_observed}`.
+Refold over the same evidence set must reproduce the `topology_sha256` (P9, unchanged).
+
+---
+
+## 9. Current body state — `body.state@1`
+
+A derived fold, `fold_version: body.state@1`, over retained evidence; never the life
+record. It answers: currently observed process instances, units, sockets; current
+browser contexts/pages; last observation of each sampled/snapshot channel with age and
+clock domain; each organ's coverage and open gaps; open episodes. Every entry carries
+`validity`: `currently_witnessed` (an event-driven channel with an open segment and no
+gap, or a snapshot younger than its declared cadence) or `last_observed_at` (anything
+older, with age), so a stale last observation is never presented as current. The fold
+deletes and rewrites nothing; a later absence is a new observation, not an edit. The
+same evidence set under the same fold version yields the same `state_sha256` (J5).
+
+---
+
+## 10. Episode integration — `body.episode@1`
+
+Generalizes only the Browser Body episode mechanism (open → pending_action →
+post_state_verified → interrupted → resumed | diverged → completed | aborted): append-only
+events with evidence, illegal transitions refused, timeout means stale and never
+completion. Multiple organs participate only through an **explicit mechanical linkage**:
+
+- an `execution_root_id` carried by the action and its pre/post observations;
+- an `operation_id` minted when an operation opens the episode;
+- a browser `context_id`/`page_id` bound to the episode at open;
+- an artifact `production_relation` pointing at an observation already in the episode;
+- an episode id carried by a record the organ was asked to stamp.
+
+Adjacent events without one of these links are not in the episode. An episode means
+"mechanically linked activity" and nothing about goal, motivation, importance or
+narrative.
+
+---
+
+## 11. Action-side join
+
+No second action identity system. The existing spine is the join:
+
+```
+pre-action observations (organ records, referenced on the bus)
+   → execution_root_id minted by the spine
+   → ACTED attempt (pending card / authority decision, unchanged tiers)
+   → build_execution_receipt(..., state_transition={pre: observation ids, post: observation ids})
+   → post-action observations (organ records carrying the root where the organ was asked to stamp it)
+   → witness class: WC1 from the channel return, WC3 from pre/post identities,
+     WC2 when an organ's later SENSED record independently carries the root
+```
+
+The bus adds `links: [{kind: "execution_root", target: <root>, mechanism: "carried"}]`
+on the referenced records and nothing else. Authority tiers, the receipt schema and
+`witness.py` are unchanged.
+
+---
+
+## 12. Canonical admission boundary
+
+| stage | meaning | what must exist to enter | what must be true to stay | exit |
+|---|---|---|---|---|
+| RESEARCH_QUALIFIED | isolated experiments prove the mechanism under `research` provenance | a preregistered suite passed and recorded | — | never migrates state |
+| CANONICAL_SHADOW | the organ runs against the real environment with ordinary-life timing, writes to a **body-evidence store approved by an explicit contract**, under `provenance_class: shadow` | owner authorization naming the organ, the store, the retention caps (§13, §16), the coverage kind, and the disarm path | no model visibility, no memory admission, no learned-state update, no behavioural influence — each pinned by a structural test; a witnessed opportunity/output ledger (§7) | disarm is one owner ruling; evidence stays |
+| CANONICAL_BODY | observations are legitimate ordinary-life SENSED evidence, eligible for downstream body consumers under separately approved contracts | a shadow interval reviewed by the owner, each consumer contract approved separately | consumers are enumerated; every use writes `consumer.use@1` | retire: `organ.retired@1`, evidence stays |
+| RETIRED | no longer armed | — | — | — |
+
+A passing research suite never moves an organ; every transition is an owner ruling with
+its own receipt, and shadow provenance is a distinct class so nothing shadow-written can
+be mistaken for ordinary life by a filter that only knows two classes.
+
+---
+
+## 13. Content and privacy boundary
+
+Presence and state evidence never implies durable content retention. Four retention
+classes, chosen per channel and pinned by contract, never by interest:
+
+| class | what | examples |
+|---|---|---|
+| event/state retention | identities, kinds, timestamps, hashes | process instance ids, unit states, socket endpoints, file event names, page ids and document hashes |
+| content retention | bytes or text of the thing observed | artifact bytes, retained HTML, screen frames |
+| transient buffer | held only long enough to hash or decode, then released | a screen buffer before canonical packing; a response body before its hash |
+| durable artifact | content the owner or an operation explicitly asked to keep | an acquired document under an acquisition id |
+
+Defaults for shadow admission: process sense retains `cmdline_sha256`, never the
+command line; file sense retains names and masks, never file contents; browser presence
+retains page identity and document hash, retaining bodies only under a request-bound
+acquisition; the rendered-surface nerve is **never** continuous recording — sampled
+slots, bounded retention, consent per session. Storage caps are capacity-based (bytes
+and days per channel, §16), and reaching a cap produces loss evidence, not silent
+pruning.
+
+---
+
+## 14. Headless capability matrix and deployment apertures
+
+| organ | works without login session | works without graphical session | needs compositor | needs owner consent ceremony |
+|---|---|---|---|---|
+| resource sense | yes | yes | no | no |
+| process sense | yes | yes | no | no |
+| socket sense | yes | yes | no | no |
+| filesystem sense | yes | yes | no | no (paths are a contract) |
+| device sense (census) | yes | yes | no | no |
+| unit sense (user manager) | **no** — the user manager needs a session or linger | yes | no | no |
+| artifact ingestion | yes | yes | no | request-bound |
+| browser body (headless shell) | yes | yes | no | origin allow-list is a contract |
+| rendered-surface nerve (portal) | no | no | **yes** | **yes**, per session |
+| active-window / AT-SPI | no | no | yes | no |
+
+Deployment apertures, kept separate from sensory semantics and not repaired here:
+`loginctl` linger is off; `maez.service` carries a stale `DISPLAY=:1`. A later **Headless
+Deployment Closure** would: enable linger (owner action), remove the stale display
+coupling from the unit, and register GUI organs as `unavailable` rather than failing,
+with no change to cognition or body semantics.
+
+---
+
+## 15. Recommended admission order (into canonical shadow)
+
+1. **Machine proprioception — resource, unit, process, socket senses, then filesystem
+   on an allow-list.** Lowest content exposure (hashes, identities), no GUI, no grant,
+   bounded volume with change-only deltas, one owner ruling to disarm, and the substrate
+   every later experiment needs (a body that knows what runs and what is covered).
+2. **Artifact ingestion, request-bound only.** No autonomous crawling; bytes retained
+   only under an acquisition an operation asked for; content class explicit; useful for
+   developmental experiments about byte identity versus meaning.
+3. **Browser body, allow-listed origins, headless.** Higher content exposure and egress
+   surface; needs the retention contract and the allow-list contract first; reversible.
+4. **Rendered-surface nerve, last.** Requires a compositor and a consent ceremony per
+   session, carries the highest privacy exposure and the largest volume (19.8 MB per
+   frame), and depends on human presence at a GUI; admit only sampled, bounded, and
+   only when a specific experiment needs pixels.
+
+---
+
+## 16. Storage and resource model (measured record sizes, 2026-09-13)
+
+| channel | record | measured size | proposed cadence | growth/day | note |
+|---|---|---|---|---|---|
+| process | snapshot (≈600 processes) | 175 KB | every 10 min + change-only deltas at 1 Hz | ≈25 MB snapshots + ≈1–5 MB deltas | deltas slimmed to changes only |
+| unit | `ListUnits` snapshot (≈577 units) | 146 KB | hourly + on reconnect | ≈3.5 MB | — |
+| unit | signals | 1.8 KB | as emitted (38 in 2 s during churn; idle: tens/hour) | < 5 MB | — |
+| socket | snapshot (≈111 rows) | 36 KB | every 10 min + change-only deltas | ≈5 MB | — |
+| filesystem | event | 1.3 KB | as emitted on allow-listed paths | KB–MB; capped | overflow = aperture |
+| device | census (777 devices) | 222 KB | per boot + on request | < 1 MB | live events unqualified |
+| resource | snapshot | 2 KB | 1/min | ≈3 MB | — |
+| browser | observation | ≈2 KB + retained HTML in the organ store | request-bound | MB per session | — |
+| bus | `afferent.ref@1` | ≈0.7 KB | one per referenced record | 10k–100k refs/day → 7–70 MB | references only |
+| topology / state | fold snapshots | ≈100–300 KB | per fold (hourly) | ≈5 MB | refoldable, could be recomputed |
+
+CPU: event channels negligible; 1 Hz process/socket scans ≈1–3 % of one core; folds
+milliseconds per thousand records. RAM: < 100 MB for the bus and senses together
+(browser excluded). **Backpressure:** the bus ingests through a bounded queue with
+counted evictions (Subscribed Body `BoundedIngest`); a dropped span produces
+`bus.loss@1 {organ_segment, first_dropped_sequence, last_dropped_sequence, count}` and the
+affected bus segment's coverage becomes `gap`. A consumer that falls behind reads from
+retained evidence, not from the queue; the bus never waits for a consumer, and loss is
+never silent.
+
+---
+
+## 17. Bus qualification experiments (isolated; research provenance; loopback only)
+
+| # | experiment | design | pass |
+|---|---|---|---|
+| J1 | multi-organ ordering | two organs (fs events, unit signals) generate independently; the bus records each with its own segment, sequence and clock domain, plus `bus_received_mono` | no field asserts a total order; a query for "which came first" answers per clock domain or `not_comparable` |
+| J2 | gap propagation | a P10-style sensor stop/restart under the bus; fold topology and state | the `sensor.gap@1` survives as a bus reference and the topology/state report `coverage: gapped` for that channel and interval |
+| J3 | heavy-payload reference | a 19.8 MB research frame and a 68 KB artifact referenced by identity | bus store bytes grow by the reference size only; the content resolves from the owning store by hash |
+| J4 | opportunity / output / use | an organ is given opportunities with no output; then output with no consumer; then a consumer use | the three witness ledgers differ exactly as staged; the registry shows "receiving, not producing" versus "producing, unused" |
+| J5 | refold | identical retained evidence in a clean process | identical `topology_sha256` and `state_sha256` |
+| J6 | backpressure | overwhelm a small bounded bus with fs events | `bus.loss@1` names the dropped span; coverage `gap`; no reference exists for a dropped record; nothing fabricated |
+| J7 | restart | kill the bus process mid-ingest; restart | retained evidence intact and hash-verified; new bus segment chained to the old with a gap record; organ segments unaffected |
+| J8 | brain absence | run all senses, bus, folds with no Qwen server reachable and no model client imported (pinned by AST) | everything proceeds; the report records that no model process was contacted |
+
+---
+
+## 18. Blockers and unknowns
+
+- Canonical genesis needs an owner ceremony and a decision on where the node id file
+  and the body evidence store live (proposal: `config/body/`, `logs/body/`), both outside
+  git and both outside this stage.
+- Shadow provenance class (`shadow`) must be added to the spine's known classes
+  before any organ enters shadow; that is a small canonical change requiring its own
+  authorization.
+- Unit sense needs linger or a session on a headless node; a system-manager variant is
+  unqualified.
+- Unprivileged exec/exit events do not exist; any wish for them is a capability grant.
+- Live udev delivery, real inotify overflow, and the browser's real-network allow-list
+  mechanism remain unqualified.
+- No consumer exists in V0; `consumer.use@1` is defined so that the first consumer must
+  write it, not so that one is built now.
+
+---
+
+## 19. Do-not-change checks
+
+No canonical activation; no Formation, Recognition, Delivery, Dream, E1, attention,
+learned weighting, value/reward/salience, personality, memory admission, Qwen prompt,
+authority, self-modification or creation-manifest change. This document adds no code.
