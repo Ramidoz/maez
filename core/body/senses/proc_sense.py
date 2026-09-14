@@ -91,24 +91,21 @@ def snapshot(*, node, segment, sequence, pids=None) -> dict:
 
 
 def delta(earlier, later, *, node=None, segment=None, sequence=0) -> dict:
+    """`proc.delta@2` (AMENDMENT G1): added rows, removed identities, changed rows,
+    O(1) counts for the unchanged, and previous/next state hashes. Applying it to
+    the previous canonical state reproduces the next one exactly. It still
+    establishes only the interval; no exec or exit instant is invented."""
+    from core.body.senses import delta_state as ds
     en.require_same_clock(earlier, later)
-    a = {p["instance_id"]: p for p in earlier["payload"]["processes"]}
-    b = {p["instance_id"]: p for p in later["payload"]["processes"]}
-    both = [b[i] for i in b if i in a]
-    new = [b[i] for i in b if i not in a]
-    gone = [a[i] for i in a if i not in b]
-    by_pid_gone = {p["pid"]: p for p in gone}
-    reused = [{"pid": p["pid"], "earlier": by_pid_gone[p["pid"]]["instance_id"], "later": p["instance_id"]}
-              for p in new if p["pid"] in by_pid_gone]
-    payload = {"present_in_both": [{"instance_id": p["instance_id"], "pid": p["pid"]} for p in both],
-               "newly_observed": [{"instance_id": p["instance_id"], "pid": p["pid"]} for p in new],
-               "no_longer_observed": [{"instance_id": p["instance_id"], "pid": p["pid"]} for p in gone],
-               "pid_reused": reused,
-               "exact_exec_time": "UNKNOWN", "exact_exit_time": "UNKNOWN",
-               "short_lived_process_detection": BLINDNESS}
+    prev, nxt = earlier["payload"]["processes"], later["payload"]["processes"]
+    d = ds.diff(prev, nxt, "instance_id")
+    removed_by_pid = {p["pid"]: p["instance_id"] for p in prev if p["instance_id"] in set(d["removed"])}
+    reused = [{"pid": p["pid"], "earlier": removed_by_pid[p["pid"]], "later": p["instance_id"]} for p in d["added"] if p["pid"] in removed_by_pid]
+    payload = dict(d, pid_reused=reused, exact_exec_time="UNKNOWN", exact_exit_time="UNKNOWN",
+                   short_lived_process_detection=BLINDNESS)
     node = node or {"body_node_id": earlier.get("body_node_id"), "boot_id": earlier.get("boot_id"),
                     "clock_domains": {"mono": earlier["observed_mono"]["clock_domain"]}}
     segment = segment or {"segment_id": earlier.get("segment_id", "s")}
-    return en.delta_record(kind="proc.delta@1", earlier=earlier, later=later, payload=payload,
+    return en.delta_record(kind="proc.delta@2", earlier=earlier, later=later, payload=payload,
                            node=node, segment=segment, sequence=sequence, channel_id="proc",
                            backend_id=BACKEND_ID)

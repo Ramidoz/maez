@@ -49,6 +49,38 @@ CADENCE = {"proc_scan_s": 1.0, "proc_full_s": 600.0, "net_scan_s": 1.0, "net_ful
 CAPS = {"bytes": 512 * 1024 * 1024, "days": 30}
 REDACTED_PROC_FIELDS = ("cmdline_sha256",)
 NODE_NOT_MINTED = "NODE_NOT_MINTED"
+BYTES_READ_FOR_FOLD = 0            # bytes read from channel files by fold/recovery, for the boundedness proof
+_read_file_bytes_counter = 0       # (kept for the test's patch target)
+SNAPSHOT_KIND = {"proc": "proc.snapshot@1", "net": "net.socket_snapshot@1", "res": "res.snapshot@1",
+                 "dev": "dev.snapshot@1", "unit": "unit.snapshot@1"}
+ROW_KEY = {"proc": ("processes", "instance_id"), "net": ("sockets", "socket_key")}
+
+
+def tail_since_last_snapshot(path: Path, snapshot_kind: str, block: int = 1 << 20) -> tuple:
+    """Records from the LAST full snapshot to the end of the file, reading backwards in
+    blocks — work bounded by (snapshot + deltas since), independent of file age.
+    Returns (records, bytes_read)."""
+    global BYTES_READ_FOR_FOLD
+    if not path.is_file():
+        return [], 0
+    size = path.stat().st_size
+    marker = ('"kind": "%s"' % snapshot_kind).encode()
+    with path.open("rb") as fh:
+        pos, buf, found = size, b"", None
+        while pos > 0:
+            step = min(block, pos); pos -= step
+            fh.seek(pos); chunk = fh.read(step); buf = chunk + buf
+            idx = buf.rfind(marker)
+            if idx != -1:
+                line_start = buf.rfind(b"\n", 0, idx) + 1
+                found = line_start
+                break
+        if found is None:
+            found = 0
+        tail = buf[found:]
+    BYTES_READ_FOR_FOLD += len(buf)
+    recs = [json.loads(l) for l in tail.decode("utf-8", "replace").splitlines() if l.strip()]
+    return recs, len(buf)
 
 
 class ShadowRefused(RuntimeError):
@@ -188,6 +220,8 @@ class ShadowOrgan:
 
     def _persist(self, ch, rec, organ_id):
         rec = dict(rec, provenance_class=PROVENANCE_SHADOW)
+        if rec.get("evidence_kind") == "snapshot":
+            self._latest = getattr(self, "_latest", {}); self._latest[ch] = rec
         if self.sinks[ch].write(rec):
             self.bus.ingest(rec, organ_id=organ_id, location={"kind": "jsonl_record", "path": str(self.p["channels"][ch])})
             self._append(self.p["ledgers"], dict(lg.output_link(organ_id=organ_id, evidence_id=rec["event_id"], opportunity_id=None,
@@ -222,7 +256,7 @@ class ShadowOrgan:
                 self._persist(ch, snap, organ); self.last[full_key] = now; out[ch] = "full"
             else:
                 d = delta_fn(self.last[ch], snap, node=self.node, segment=seg, sequence=self._next(ch))
-                changed = any(d["payload"][k] for k in ("newly_observed", "no_longer_observed"))
+                changed = (d["payload"]["added_count"] + d["payload"]["removed_count"] + d["payload"]["changed_count"]) > 0
                 if changed:
                     self._persist(ch, d, organ); out[ch] = "delta"
                 else:
@@ -260,6 +294,8 @@ class ShadowOrgan:
         return seg
 
     def persist_unit(self, rec):
+        if rec.get("kind") == "unit.snapshot@1":
+            self._unit_last_snapshot = rec
         return self._persist("unit", rec, "proprio.unit")
 
     def unit_start(self, connect):
@@ -288,6 +324,7 @@ class ShadowOrgan:
         if closed:
             gap = en.gap_record(node=self.node, channel_id="unit", closed_segment=closed, new_segment=seg)
             self._append(self.p["channels"]["unit"], dict(gap, provenance_class=PROVENANCE_SHADOW))
+            self._gaps = getattr(self, "_gaps", []) + [gap]
             self._pending_unit_gap = None
         self.segments["unit"] = seg; self.unit_state = "connected"
         self._append(self.p["channels"]["unit"], dict(seg, provenance_class=PROVENANCE_SHADOW))
@@ -302,29 +339,68 @@ class ShadowOrgan:
         self.unit_state = reason
         return None                       # no gap: the organ was not expected to operate
 
-    # -- folds -------------------------------------------------------------
-    def fold(self):
+    # -- folds (bounded, AMENDMENT G2) --------------------------------------
+    def _fold_source(self):
+        """Latest canonical snapshot per channel plus current segments and gaps —
+        never the channel files."""
         recs = []
-        for ch, path in self.p["channels"].items():
-            if path.is_file():
-                recs += [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        for ch in ("proc", "net"):                       # the latest SCAN snapshot (the canonical current state)
+            if self.last.get(ch) is not None:
+                recs.append(self.last[ch])
+        for ch in ("res", "dev"):                        # the latest persisted snapshot
+            if getattr(self, "_latest", {}).get(ch) is not None:
+                recs.append(self._latest[ch])
+        if getattr(self, "_unit_last_snapshot", None) is not None:
+            recs.append(self._unit_last_snapshot)
+        for ch, seg in self.segments.items():
+            if seg:
+                recs.append(dict(seg, record_kind="sensor_segment"))
+        return recs
+
+    def fold(self):
+        from core.body.senses import delta_state as ds
+        recs = self._fold_source()
         sensor = [r for r in recs if r.get("record_kind") == "sensor_record"]
-        gaps = [r for r in recs if r.get("kind") == "sensor.gap@1"]
-        losses = []
-        lp = self.p["bus"] / "losses.jsonl"
-        if lp.is_file():
-            losses = [json.loads(l) for l in lp.read_text().splitlines() if l.strip()]
+        gaps = list(getattr(self, "_gaps", []))
+        losses = list(getattr(self.bus, "_loss_count_records", []))
         now = time.monotonic_ns()
         kinds = {"proc": "snapshot", "net": "snapshot", "res": "snapshot", "dev": "snapshot",
                  "unit": "event_driven" if self.unit_state == "connected" else "unavailable"}
         state = st.fold(recs, gaps=gaps, losses=losses, node=self.node, now_mono=now, clock_domain=self.node["clock_domains"]["mono"],
                         freshness_windows={"proc": 2_000_000_000, "net": 2_000_000_000, "res": 120_000_000_000}, channel_kinds=kinds)
+        state["channel_state_sha256"] = {ch: ds.state_sha256(self.last[ch]["payload"][ROW_KEY[ch][0]], ROW_KEY[ch][1])
+                                         for ch in ("proc", "net") if self.last.get(ch) is not None}
+        state["fold_source"] = "latest_snapshot_per_channel+current_segments (bounded)"
         topo = tp.fold(sensor, node=self.node)
         self._append(self.p["folds"] / "state.jsonl", dict(state, provenance_class=PROVENANCE_SHADOW))
         self._append(self.p["folds"] / "topology.jsonl", {"topology_sha256": topo["topology_sha256"], "nodes": len(topo["nodes"]),
                                                           "edges": len(topo["edges"]), "coverage": topo["coverage"], "now_mono": now,
                                                           "provenance_class": PROVENANCE_SHADOW})
         return state, topo
+
+    def recover_current_state(self) -> dict:
+        """Restart recovery: latest persisted full snapshot + the v2 deltas after it,
+        per channel, read from the tail of the file. Bounded by the snapshot window."""
+        from core.body.senses import delta_state as ds
+        out = {}
+        for ch in ("proc", "net"):
+            recs, nbytes = tail_since_last_snapshot(self.p["channels"][ch], SNAPSHOT_KIND[ch])
+            rows_key, id_key = ROW_KEY[ch]
+            snap = next((r for r in recs if r.get("kind") == SNAPSHOT_KIND[ch]), None)
+            if snap is None:
+                out[ch] = {"state": [], "rows": 0, "state_sha256": None, "bytes_read": nbytes, "deltas_applied": 0, "basis": "no_snapshot"}
+                continue
+            state = snap["payload"][rows_key]; applied = 0; chain_breaks = []
+            for r in recs:
+                if r.get("kind") != f"{'proc' if ch == 'proc' else 'net.socket'}.delta@2":
+                    continue
+                if r["payload"].get("previous_state_sha256") != ds.state_sha256(state, id_key):
+                    chain_breaks.append(r.get("event_id"))       # recorded, never skipped silently
+                    continue
+                state = ds.apply_delta(state, r["payload"], id_key); applied += 1
+            out[ch] = {"state": state, "rows": len(state), "state_sha256": ds.state_sha256(state, id_key), "bytes_read": nbytes,
+                       "deltas_applied": applied, "chain_breaks": chain_breaks, "basis": "latest_snapshot+deltas_after"}
+        return out
 
     def close(self, reason="intentional_disarm"):
         for ch, seg in list(self.segments.items()):

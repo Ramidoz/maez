@@ -39,7 +39,18 @@ def _rows():
                     "owner": ({"pid": c.pid, "basis": "psutil:/proc/<pid>/fd"} if c.pid
                               else {"pid": None, "basis": "unknown"})})
     out.sort(key=lambda r: r["socket_key"])
-    return out
+    # identity must be unique per row: sockets without an inode (other users') can
+    # share every visible attribute. Such rows are merged into ONE row carrying
+    # `multiplicity`, so the identity stays stable across snapshots and the
+    # count is preserved rather than collapsed silently.
+    merged, seen = [], {}
+    for r in out:
+        k = r["socket_key"]
+        if k in seen:
+            seen[k]["multiplicity"] = seen[k].get("multiplicity", 1) + 1
+        else:
+            r = dict(r, multiplicity=1); seen[k] = r; merged.append(r)
+    return merged
 
 
 def snapshot(*, node, segment, sequence) -> dict:
@@ -57,16 +68,15 @@ def snapshot(*, node, segment, sequence) -> dict:
 
 
 def delta(earlier, later, *, node=None, segment=None, sequence=0) -> dict:
+    """`net.socket_delta@2` (AMENDMENT G1): true delta with reconstruction hashes.
+    Still a snapshot difference, never a connect/disconnect event."""
+    from core.body.senses import delta_state as ds
     en.require_same_clock(earlier, later)
-    a = {r["socket_key"]: r for r in earlier["payload"]["sockets"]}
-    b = {r["socket_key"]: r for r in later["payload"]["sockets"]}
-    payload = {"present_in_both": [b[k] for k in b if k in a],
-               "newly_observed": [b[k] for k in b if k not in a],
-               "no_longer_observed": [a[k] for k in a if k not in b],
-               "note": DELTA_NOTE}
+    d = ds.diff(earlier["payload"]["sockets"], later["payload"]["sockets"], "socket_key")
+    payload = dict(d, note=DELTA_NOTE)
     node = node or {"body_node_id": earlier.get("body_node_id"), "boot_id": earlier.get("boot_id"),
                     "clock_domains": {"mono": earlier["observed_mono"]["clock_domain"]}}
     segment = segment or {"segment_id": earlier.get("segment_id", "s")}
-    return en.delta_record(kind="net.socket_delta@1", earlier=earlier, later=later, payload=payload,
+    return en.delta_record(kind="net.socket_delta@2", earlier=earlier, later=later, payload=payload,
                            node=node, segment=segment, sequence=sequence, channel_id="net",
                            backend_id=BACKEND_ID)

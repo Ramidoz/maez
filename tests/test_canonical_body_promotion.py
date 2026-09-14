@@ -106,10 +106,14 @@ class PromotedContractsMatchTheDonors(unittest.TestCase):
     def test_deltas_coverage_ledgers_registry_and_conflicts_are_identical(self):
         p1, p2 = self._proc(), dict(self._proc(), event_id="ev_p2", sequence=1, observed_mono={"mono_ns": 105, "clock_domain": DOM},
                                     payload={"processes": []})
+        # deltas: the canonical delta is v2 (AMENDMENT G1) and no longer row-equal to
+        # the v1 donor; the preserved contract is the interval + blindness semantics
+        # plus exact reconstruction, asserted here
+        from core.body.senses import delta_state as ds
         da, db = self.r["ps"].delta(p1, p2), self.c["ps"].delta(p1, p2)
-        for d in (da, db):
-            d.pop("observed_mono"); d.pop("observed_wall"); d.pop("event_id"); d.pop("payload_sha256")
-        self.assertEqual(da, db)
+        self.assertEqual(da["payload"]["interval"], db["payload"]["interval"])
+        self.assertEqual(db["payload"]["exact_exec_time"], "UNKNOWN"); self.assertEqual(db["payload"]["short_lived_process_detection"], da["payload"]["short_lived_process_detection"])
+        self.assertEqual(ds.state_sha256(ds.apply_delta(p1["payload"]["processes"], db["payload"], "instance_id"), "instance_id"), db["payload"]["next_state_sha256"])
         segs = [{"segment_id": "s1", "channel_id": "fs", "opened_mono": {"mono_ns": 0, "clock_domain": DOM}}]
         self.assertEqual(self.r["cov"].channel_coverage(channel_id="fs", kind="event_driven", segments=segs, gaps=[], losses=[], interval=(0, 5), clock_domain=DOM),
                          self.c["cov"].channel_coverage(channel_id="fs", kind="event_driven", segments=segs, gaps=[], losses=[], interval=(0, 5), clock_domain=DOM))
