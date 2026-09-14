@@ -764,3 +764,59 @@ shadow; any E1 candidate carrying shadow; any `consumer.use@1`; an open
 `current_under_event_coverage` or `unavailable` and `proc`/`net`/`res` within their
 freshness windows; `folds/topology.jsonl` with a stable hash between consecutive folds
 when nothing changed.
+
+---
+
+# AMENDMENT E — 2026-09-13, MACHINE PROPRIOCEPTION SHADOW ACTIVATED (24-hour review running)
+
+Owner-authorized activation of the first canonical body-node genesis and Machine
+Proprioception Shadow Slice 1. Activation base `1ff0658`; two live fixes landed during
+activation (`e9ff92e`, `1fe0cba`); `maez.service` (PID 1046126), `maez-web.service`
+(PID 1046743) and both llama servers were never restarted (`NRestarts=0` throughout).
+
+| step | result |
+|---|---|
+| 0 pre-state | HEAD `1ff0658`, tree clean; units recorded; Formation epoch `armed_at 2026-09-05T13:18:31Z` unchanged; `config/.env` sha `f89238fd…`, `model.env` sha `9796001a…`; no carrier, no `logs/body`, no shadow unit; 467.8 GB free; venv 146 packages, freeze sha `42a20951…`, no dbus-fast |
+| 1 dbus-fast | `pip install --no-deps "dbus-fast==5.0.22"` → only `dbus-fast==5.0.22` added (freeze diff), `pip check` clean |
+| 2 preflight | transient unit `maez-research-shadow-preflight-*` with the shadow unit's environment: session bus reachable (`DBUS_SESSION_BUS_ADDRESS` present, `XDG_RUNTIME_DIR=/run/user/1000`), unique name `:1.440`, `ListUnits` 578 units in 10 ms, clean exit, wrote nothing, unit collected → **GREEN** |
+| 3 genesis | `body_node_id 856ad8d4be823518edc434d462461db2` (32 hex, `secrets.token_hex`), carrier `config/body/node_id` mode 600 created `O_EXCL`, `body.node.boot@1` for boot `eec65611-7fe3-40f4-b4de-b8d8d967011d` (the live boot), genesis receipt root `02f3f7f9b52f2fd6ba206380473ebe35`, carrier sha registered, `life_stage: pre_birth` beside `provenance_class: ordinary_life` (the ceremony's own class), identity not derived from any attribute, manifest untouched, nothing git-tracked; second mint refused |
+| 4–6 first start | unit sha `b3aba7e1…` installed and enabled 21:42:51 → **crash loop** (5 exits): `device_census` ran before `bus.open()`. Disarmed immediately, evidence preserved (50 registry events, 5 censuses), fixed in `e9ff92e` (`startup()` is the single valid order, pinned by test), restarted 21:43:42 (PID 1055658), stable |
+| second fix | references were durable only every 64 ingests and systemd stop (SIGTERM) bypassed the intentional close; `1fe0cba` adds a 60 s drain and a SIGTERM → intentional-disarm handler; shadow unit restarted 21:48:22 (PID 1056788). The 21:48 stop ran under the old code, so the log correctly holds one `bus_interruption` for `bus_294c3a8450ce`; the new segment `bus_dc89135c9d21` opened `restart_after_interruption` |
+
+## First live evidence (all five organs, provenance `shadow`, node id correct)
+
+| organ | standing |
+|---|---|
+| process | snapshot of 607 processes; `cmdline_sha256` null on every row with `cmdline_retention: not_retained_by_policy`, no raw command line; change-only deltas persisting; `short_lived_process_detection: UNOBSERVABLE_BETWEEN_POLLS`; exact exec/exit times UNKNOWN |
+| socket | snapshot with ownership only where `/proc/<pid>/fd` established it (86 owned, 31 `unknown`); change-only deltas |
+| unit | D-Bus segment from the real service (unique name `:1.444`), `ListUnits` snapshot of 578 units, native signals arriving naturally (43 references in the first minutes; nothing provoked) |
+| resource | measurements with units, no health word |
+| device | census of 777 devices, `live_hotplug_events: UNQUALIFIED` |
+
+Folds: `body.state@1` with `unit: current_under_event_coverage` and `proc/net/res:
+last_observed_within_freshness_window`, `dev: last_observed_at` (never "current");
+`body.topology@2` over 2,169 nodes / 238 edges, coverage complete, hash stable when
+nothing changed. Last 20 `afferent.ref@1` resolve 20/20 with re-verified hashes; no
+reference carries a payload. Gaps 0, bus losses 0, retention caps 0.
+
+## Invisibility (against 1,743 real shadow identifiers)
+
+Files outside `logs/body` containing any shadow identifier: **0** (all of `logs`,
+`memory`, `data` searched); trace (model-visible frame) hits **0**;
+`executed_transitions` admitting shadow rows **0**; shadow rows with ordinary-life
+standing **0**; `consumer.use@1` **0**; structural tests (14) pass.
+
+## Review window
+
+`shadow_review_started_at = 2026-09-13 21:48:22 CDT` (the GREEN initialization point:
+unit active, genesis verified, all five channels with initial evidence, folds working,
+invisibility passing). Initial measurements: `logs/body` 10.6 MB after ~6 minutes
+(inflated by the crash-loop censuses and the activation's own verification processes),
+shadow process 48.6 MB RSS, 2 threads, ~5 % of one core in the first minute. Observed
+delta rates in the first minutes (44 socket, 16 process deltas per ~2 min) exceed the
+C2 estimate; the 24-hour measurement decides. Disarm command:
+`systemctl --user disable --now maez-body-shadow.service` (evidence preserved; the
+node identity is never deleted by a disarm).
+
+Not done: no E1 run, no ordinary-life admission, no other organ, no canonical restart,
+no Telegram send provoked (interval witness still pending).
