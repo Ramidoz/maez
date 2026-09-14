@@ -1,0 +1,23 @@
+# INERT — not installed. See deploy/headless_v0/README.md.
+#
+# Compositor-bound organs. This target is pulled in BY the graphical session and
+# is never a dependency of maez-body.target in either direction:
+#
+#   * no graphical session  -> this target is simply never started, and the
+#     headless body neither waits for it nor notices;
+#   * graphical session ends -> PartOf/BindsTo stops these organs and nothing
+#     else.
+#
+# Linger does not start a compositor, so on a lingering headless node this
+# target stays unstarted. That is the correct outcome, not a degradation.
+
+[Unit]
+Description=Maez compositor-bound organs
+Documentation=file://%h/maez/docs/superpowers/specs/2026-09-13-headless-deployment-closure-v0.md
+# Attach to the session's lifetime, never to the body's.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Install]
+# Started only when a graphical session exists. Never WantedBy=default.target.
+WantedBy=graphical-session.target

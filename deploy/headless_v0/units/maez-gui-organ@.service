@@ -1,0 +1,56 @@
+# INERT — not installed. See deploy/headless_v0/README.md.
+#
+# One compositor-bound organ. %i is the organ
+# (active-window | atspi | rendered-surface).
+#
+# The unit sets NO GUI variable. ExecStartPre discovers the live session and
+# writes an EnvironmentFile for this start only; if there is no session it exits
+# 3 and the organ never runs. That is why no DISPLAY number and no Mutter auth
+# filename appears anywhere in this file: both are session-specific, and the
+# one measured on this host (.mutter-Xwaylandauth.<random>) changes per login.
+#
+# Nothing in maez-body.target references this unit.
+
+[Unit]
+Description=Maez compositor-bound organ (%i)
+PartOf=maez-gui.target
+After=maez-gui.target
+# BindsTo the session: when the graphical session goes, this goes with it.
+BindsTo=graphical-session.target
+After=graphical-session.target
+# Flap budget belongs in [Unit]: systemd moved StartLimit* out of [Service]
+# and `systemd-analyze verify` reports it as an unknown key there. Past the
+# budget the unit stops and stays stopped, so the reason stays visible
+# instead of being buried under restarts.
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/maez
+Environment=PYTHONUNBUFFERED=1
+Environment=MAEZ_HOME=%h/maez
+RuntimeDirectory=maez-gui-%i
+RuntimeDirectoryMode=0700
+
+# Discovery, then the organ. Exit 3 from discovery = no graphical session;
+# SuccessExitStatus keeps that from being retried as a fault.
+ExecStartPre=%h/maez/deploy/headless_v0/bin/maez-discover-session-env %t/maez-gui-%i/session.env
+EnvironmentFile=-%t/maez-gui-%i/session.env
+ExecStart=%h/maez/.venv/bin/python3 -m maez_body.gui_organ --organ %i
+
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=3
+
+MemoryMax=512M
+TasksMax=64
+CPUQuota=25%
+LimitCORE=0
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/maez/logs %h/maez/memory
+CapabilityBoundingSet=

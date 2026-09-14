@@ -1,0 +1,14 @@
+# INERT — not installed. See deploy/headless_v0/README.md.
+#
+# The headless body: organs whose backends are kernel-bound, plus the one
+# session-bound organ. Nothing here wants, requires, or is ordered after any
+# graphical unit, so a node with no compositor starts this target normally.
+
+[Unit]
+Description=Maez headless body runtime
+Documentation=file://%h/maez/docs/superpowers/specs/2026-09-13-headless-deployment-closure-v0.md
+# Deliberately absent: Wants/Requires/After on graphical-session.target,
+# maez-gui.target, or anything that opens a compositor.
+
+[Install]
+WantedBy=default.target

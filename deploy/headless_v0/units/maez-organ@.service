@@ -1,0 +1,56 @@
+# INERT — not installed. See deploy/headless_v0/README.md.
+#
+# One kernel-bound organ, one process, one unit. %i is the channel
+# (process | socket | filesystem | device | resource | artifact).
+#
+# Failure isolation is the unit boundary: systemd restarts this instance and
+# touches no other. Liveness is systemd's own process supervision — the OS
+# signal — never a library's opinion about whether a connection is alive.
+# (X-H2 measured Playwright's is_connected() returning True for a browser the
+# kernel had already reaped.)
+#
+# Exit code 3 means a required precondition was absent and the organ refused
+# rather than fabricating a reading. That is not a failure to retry into, so it
+# is listed in SuccessExitStatus and Restart=on-failure leaves it alone.
+
+[Unit]
+Description=Maez body organ (%i)
+PartOf=maez-body.target
+Before=maez-body.target
+# Flap budget belongs in [Unit]: systemd moved StartLimit* out of [Service]
+# and `systemd-analyze verify` reports it as an unknown key there. Past the
+# budget the unit stops and stays stopped, so the reason stays visible
+# instead of being buried under restarts.
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+# No GUI unit appears here in any direction.
+
+[Service]
+Type=simple
+WorkingDirectory=%h/maez
+Environment=PYTHONUNBUFFERED=1
+Environment=MAEZ_HOME=%h/maez
+# The headless body inherits no GUI environment, whatever the manager holds.
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
+
+ExecStart=%h/maez/.venv/bin/python3 -m maez_body.organ --channel %i
+
+Restart=on-failure
+RestartSec=2
+# A precondition refusal is a truthful outcome, not a fault to restart into.
+SuccessExitStatus=3
+
+# Resource boundaries. Measured peak for a kernel-bound organ: 24 MB RSS,
+# ~2% of one core at 1 Hz (X-H6). These ceilings are generous by ~10x.
+MemoryMax=256M
+TasksMax=64
+CPUQuota=25%
+LimitCORE=0
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/maez/logs %h/maez/memory
+# No new privilege, no capability, no device access is requested anywhere here.
+CapabilityBoundingSet=
