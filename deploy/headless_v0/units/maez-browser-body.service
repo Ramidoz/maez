@@ -1,0 +1,53 @@
+# INERT — not installed. See deploy/headless_v0/README.md.
+#
+# The Browser Body gets its own unit rather than riding maez-organ@.service for
+# one measured reason, not for neatness: its process tree peaked at 610.7 MB
+# across 7 processes (X-H6), against 24 MB for a kernel-bound organ. A single
+# MemoryMax that fits the browser would be no ceiling at all for the others.
+#
+# It is headless by construction (Chromium headless shell, chromium_sandbox on,
+# verified with DISPLAY and WAYLAND_DISPLAY unset), so it belongs to
+# maez-body.target and not to maez-gui.target.
+#
+# KillMode=control-group is load-bearing: X-H2 killed the browser process and
+# found 7 descendants; only a cgroup-wide stop reliably reaps the tree.
+
+[Unit]
+Description=Maez Browser Body (headless)
+PartOf=maez-body.target
+Before=maez-body.target
+# Flap budget belongs in [Unit]: systemd moved StartLimit* out of [Service]
+# and `systemd-analyze verify` reports it as an unknown key there. Past the
+# budget the unit stops and stays stopped, so the reason stays visible
+# instead of being buried under restarts.
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/maez
+Environment=PYTHONUNBUFFERED=1
+Environment=MAEZ_HOME=%h/maez
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
+
+ExecStart=%h/maez/.venv/bin/python3 -m maez_body.browser
+
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=3
+
+# Measured peak 610.7 MB for the whole tree; 1G is the ceiling, not the target.
+MemoryMax=1G
+TasksMax=256
+CPUQuota=100%
+LimitCORE=0
+
+KillMode=control-group
+TimeoutStopSec=20
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/maez/logs %h/maez/memory
+CapabilityBoundingSet=

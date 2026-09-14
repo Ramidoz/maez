@@ -1,0 +1,20 @@
+--- a/scripts/maez.template.service
++++ b/scripts/maez.template.service
+@@ -47,11 +47,12 @@
+ Environment=LD_LIBRARY_PATH=__MAEZ_HOME__/vendor/sqlite/lib
+ Environment=MAEZ_HOME=__MAEZ_HOME__
+ 
+-# X11 env — only needed by the perception stack's active-window lookup
+-# (xdotool). Safe to leave set on headless installs; the daemon
+-# degrades gracefully when the X socket isn't reachable.
+-Environment=DISPLAY=:1
+-Environment=XAUTHORITY=/run/user/__MAEZ_UID__/gdm/Xauthority
++# No GUI environment. Measured 2026-09-13: DISPLAY=:1 is Xwayland's setup
++# display, not the session display (:0), and XAUTHORITY pointed at
++# /run/user/__MAEZ_UID__/gdm/ which does not exist. The session's real
++# XAUTHORITY carries a per-session random suffix, so no constant is correct
++# for longer than one login. The headless body needs none of it; compositor-
++# bound organs discover the live session themselves (maez-gui-organ@.service).
+ 
+ # Decision 26: config/.env is ordinary config only and is loaded inside Python.
+ # Identity-bearing credentials come from systemd credentials when configured, or

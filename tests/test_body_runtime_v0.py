@@ -358,11 +358,18 @@ class IsolationTests(unittest.TestCase):
                     self.fail(f"{f.name} builds a command containing "
                               f"{sorted(literals & forbidden)}; linger is an owner action")
 
-    def test_no_mutating_systemctl_or_loginctl_verb_is_executed(self):
-        """Read-only census only: no start/stop/restart/enable on any unit."""
+    def test_mutating_verbs_never_target_a_literal_unit_name(self):
+        """A mutating verb is allowed only against a COMPUTED research unit.
+
+        The closure stage legitimately creates and stops a transient
+        research-named unit — the brief asks for exactly that. What must never
+        appear is a mutating verb beside a literal unit name, because a literal
+        is how a canonical unit would get touched.
+        """
         mutating = {"start", "stop", "restart", "reload", "enable", "disable",
                     "kill", "daemon-reload", "set-property", "terminate-user",
-                    "terminate-session", "lock-session"}
+                    "terminate-session", "lock-session", "enable-linger",
+                    "disable-linger"}
         for f in self.PKG_FILES:
             tree = ast.parse(f.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -370,10 +377,35 @@ class IsolationTests(unittest.TestCase):
                     continue
                 elts = [e.value for e in node.elts
                         if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-                if not elts or elts[0] not in ("systemctl", "loginctl", "busctl"):
+                if not elts or elts[0] not in ("systemctl", "loginctl", "busctl",
+                                               "systemd-run"):
                     continue
                 verbs = set(elts) & mutating
-                self.assertFalse(verbs, f"{f.name} runs {elts[0]} {sorted(verbs)}")
+                if not verbs:
+                    continue
+                unit_like = [v for v in elts
+                             if v.endswith((".service", ".target", ".socket", ".slice"))]
+                self.assertFalse(
+                    unit_like,
+                    f"{f.name} runs {elts[0]} {sorted(verbs)} against literal "
+                    f"unit name(s) {unit_like}; only computed research names may be mutated")
+
+    def test_no_canonical_unit_name_appears_beside_a_mutating_verb(self):
+        canonical = {"maez.service", "maez-web.service", "llama-server.service",
+                     "llama-judge.service", "minicheck-verifier.service",
+                     "maez-searxng.service", "maez-watchdog.service",
+                     "user@1000.service", "maez-subscription-proxy.service"}
+        mutating = {"start", "stop", "restart", "kill", "enable", "disable"}
+        for f in self.PKG_FILES:
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.List, ast.Tuple)):
+                    continue
+                elts = {e.value for e in node.elts
+                        if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+                if elts & canonical and elts & mutating:
+                    self.fail(f"{f.name}: {sorted(elts & mutating)} against "
+                              f"{sorted(elts & canonical)}")
 
     def test_every_sink_goes_through_research_isolation(self):
         runner = (PKG / "run_qualification.py").read_text(encoding="utf-8")

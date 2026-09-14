@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE for full text.
+"""INERT — not installed. Session discovery for a GUI helper's ExecStartPre.
+
+Writes an EnvironmentFile describing the graphical session that is running RIGHT
+NOW, or exits 3 having written nothing. Every value is read from the session
+itself; none is constructed, defaulted, or carried from a previous login.
+
+  exit 0  a graphical session was found; the file holds its real values
+  exit 3  no graphical session; the file is removed and the organ must not start
+  exit 4  discovery itself failed (the file is removed; the reason goes to stderr)
+
+Usage:  maez-discover-session-env <path-to-environment-file>
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+EXIT_OK = 0
+EXIT_NO_SESSION = 3
+EXIT_DISCOVERY_FAILED = 4
+
+#: Values that would prove a constant leaked in. Checked before writing.
+FORBIDDEN_IN_OUTPUT = ("gdm/Xauthority",)
+
+
+def _repo_root() -> Path:
+    # deploy/headless_v0/bin/<this file> -> repo root is three levels up.
+    return Path(__file__).resolve().parents[3]
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) != 1:
+        print("usage: maez-discover-session-env <environment-file>", file=sys.stderr)
+        return EXIT_DISCOVERY_FAILED
+    out_path = Path(argv[0])
+
+    sys.path.insert(0, str(_repo_root()))
+    try:
+        from research.body_runtime_v0 import session_discovery as sd
+    except Exception as exc:  # noqa: BLE001 - any import problem is a discovery failure
+        print(f"discovery unavailable: {type(exc).__name__}: {exc}", file=sys.stderr)
+        out_path.unlink(missing_ok=True)
+        return EXIT_DISCOVERY_FAILED
+
+    try:
+        found = sd.discover()
+    except Exception as exc:  # noqa: BLE001
+        print(f"discovery raised: {type(exc).__name__}: {exc}", file=sys.stderr)
+        out_path.unlink(missing_ok=True)
+        return EXIT_DISCOVERY_FAILED
+
+    if not found["attachable"]:
+        refusal = found["refusal"] or {}
+        print(f"NO_GRAPHICAL_SESSION missing={refusal.get('missing')}", file=sys.stderr)
+        out_path.unlink(missing_ok=True)
+        return EXIT_NO_SESSION
+
+    exported = found["exported_environment"]
+    for key, value in exported.items():
+        for bad in FORBIDDEN_IN_OUTPUT:
+            if bad in str(value):
+                print(f"refusing: {key} looks like a stale constant ({value})", file=sys.stderr)
+                out_path.unlink(missing_ok=True)
+                return EXIT_DISCOVERY_FAILED
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"{k}={v}" for k, v in sorted(exported.items())]
+    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(out_path)
+    print(f"session discovered: {' '.join(sorted(exported))}", file=sys.stderr)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
