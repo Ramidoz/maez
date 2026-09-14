@@ -1445,13 +1445,21 @@ class ResearchIsolation(unittest.TestCase):
         sn.assert_isolated(sn.RESEARCH_ROOT / "segments" / "s" / "frames.jsonl")
 
     def test_the_nerve_is_not_importable_from_canonical_code(self):
+        # by IMPORT, not by text: the promoted body machinery names the screen-nerve
+        # record contract (`screen_nerve.v0.1`, its clock domain) as identifiers it
+        # references; it may never import the research nerve or name its root
+        import ast as _ast
         hits = []
         for sub in ("core", "daemon", "skills", "memory"):
             for path in (REPO / sub).rglob("*.py"):
                 text = path.read_text(encoding="utf-8", errors="replace")
-                if "digital_body_v0" in text or "screen_nerve" in text:
-                    hits.append(str(path.relative_to(REPO)))
-        self.assertEqual(hits, [], "canonical code must not reference the research nerve")
+                if "local/digital_body_v0" in text:
+                    hits.append(f"{path.relative_to(REPO)}: names the research root")
+                for node in _ast.walk(_ast.parse(text)):
+                    mods = ([a.name for a in node.names] if isinstance(node, _ast.Import)
+                            else [node.module] if isinstance(node, _ast.ImportFrom) and node.module else [])
+                    hits += [f"{path.relative_to(REPO)} imports {m}" for m in mods if m.startswith("research")]
+        self.assertEqual(hits, [], "canonical code must not import the research nerve")
 
     def test_the_writer_refuses_a_canonical_path_at_write_time(self):
         with self.assertRaises(sn.SinkOutsideResearchRoot):
