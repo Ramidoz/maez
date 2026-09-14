@@ -70,8 +70,9 @@ class ShadowOrganPrepared(unittest.TestCase):
         self.assertTrue(all(p["cmdline_sha256"] is None and p["cmdline_retention"] == "not_retained_by_policy"
                             for p in proc[0]["payload"]["processes"]))
         self.assertTrue(all(r["provenance_class"] == "shadow" for r in _rows(self.root / "proc" / "records.jsonl")))
-        o.bus.drain()
+        # the first tick drains the bus itself (time-based); no explicit drain needed
         refs = _rows(self.root / "bus" / "refs.jsonl")
+        self.assertEqual(out.get("drain"), "written")
         self.assertGreaterEqual(len(refs), 3)
         self.assertTrue(all(r["provenance_class"] == "shadow" and "payload" not in r for r in refs))
         reg = _rows(self.root / "registry.jsonl")
@@ -142,6 +143,14 @@ class ShadowOrganPrepared(unittest.TestCase):
         src = (REPO / "core" / "body" / "shadow" / "machine_proprioception.py").read_text()
         self.assertIn("unit_loop = organ.startup()", src)
         o.close()
+
+    def test_sigterm_is_an_intentional_disarm_not_an_interruption(self):
+        import ast as _ast
+        src = (REPO / "core" / "body" / "shadow" / "machine_proprioception.py").read_text()
+        self.assertIn("signal.signal(signal.SIGTERM, _term)", src)
+        main = next(n for n in _ast.walk(_ast.parse(src)) if isinstance(n, _ast.FunctionDef) and n.name == "main")
+        self.assertTrue(any(isinstance(n, _ast.Try) for n in _ast.walk(main)), "close() runs in a finally")
+        self.assertIn('organ.close()', src)
 
     def test_the_prepared_unit_file_is_shadow_and_not_installed(self):
         src = (REPO / "scripts" / "maez-body-shadow.template.service").read_text()

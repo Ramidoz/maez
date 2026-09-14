@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -41,7 +42,10 @@ from core.body.senses import resource_sense as rs  # noqa: E402
 from core.body.senses import socket_sense as ss  # noqa: E402
 
 CADENCE = {"proc_scan_s": 1.0, "proc_full_s": 600.0, "net_scan_s": 1.0, "net_full_s": 600.0,
-           "unit_full_s": 3600.0, "res_s": 60.0, "fold_s": 600.0}
+           "unit_full_s": 3600.0, "res_s": 60.0, "fold_s": 600.0,
+           # references held in the bounded queue become durable at least this often;
+           # a low-change body would otherwise hold them in memory indefinitely
+           "bus_drain_s": 60.0}
 CAPS = {"bytes": 512 * 1024 * 1024, "days": 30}
 REDACTED_PROC_FIELDS = ("cmdline_sha256",)
 NODE_NOT_MINTED = "NODE_NOT_MINTED"
@@ -230,6 +234,8 @@ class ShadowOrgan:
             self.last["res"] = now; out["res"] = "snapshot"
         if now - self.last["fold"] >= CADENCE["fold_s"]:
             self.fold(); self.last["fold"] = now; out["fold"] = "written"
+        if now - self.last.get("drain", float("-inf")) >= CADENCE["bus_drain_s"]:
+            self.bus.drain(); self.last["drain"] = now; out["drain"] = "written"
         return out
 
     def device_census(self):
@@ -412,6 +418,13 @@ def main(argv=None) -> int:
     except ShadowRefused as exc:
         print(json.dumps({"status": "refused", "reason": str(exc)})); return 2
     unit_loop = organ.startup()
+
+    # systemd stop is SIGTERM: an INTENTIONAL disarm, closed explicitly (no gap),
+    # never left as an unclosed segment that a later start would read as an interruption
+    def _term(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _term)
     n = 0
     try:
         while args.ticks == 0 or n < args.ticks:
