@@ -416,3 +416,62 @@ never silent.
 No canonical activation; no Formation, Recognition, Delivery, Dream, E1, attention,
 learned weighting, value/reward/salience, personality, memory admission, Qwen prompt,
 authority, self-modification or creation-manifest change. This document adds no code.
+
+---
+
+# AMENDMENT A — 2026-09-13, four prospective corrections (owner-directed, before code)
+
+## A1. Body-node clone / fork conflict — `body.node.identity_conflict@1`
+
+The node id is carried by a file, and a file can be cloned. If one `body_node_id` is
+witnessed under **incompatible simultaneous substrate evidence** — two different boot
+ids or machine attributes whose liveness windows overlap — no mechanism chooses which
+machine owns the identity. The bus mints:
+
+```
+body.node.identity_conflict@1
+  body_node_id
+  witnesses            [{boot_id, machine_attributes, first_seen, last_seen, source_record_id}, …]
+  overlap              the interval during which two witnesses were concurrently alive
+  status               open | resolved
+  resolution           null until an owner ruling: migration | accidental_clone | succession | unknown
+```
+
+While a conflict is open, **canonical body participation for that node id is refused**
+(`NODE_IDENTITY_CONFLICT_OPEN`); evidence already written stays as written. Sequential
+witnesses with non-overlapping windows (a reboot, a planned disk migration) are not a
+conflict. Resolution is an owner-attested `body.node.conflict_resolution@1`; `unknown`
+is a valid resolution that keeps participation refused. Canonical genesis is not
+implemented in this stage; the semantics are qualified with research identities.
+
+## A2. Snapshot freshness is not continuous witness
+
+A snapshot establishes *observed at T*, never *known true until the next poll*. The
+state fold therefore distinguishes:
+
+| validity | meaning |
+|---|---|
+| `current_under_event_coverage` | an event-driven channel with an open segment and no gap covers the present |
+| `last_observed_within_freshness_window` | a snapshot younger than the channel's declared window — still a past observation |
+| `last_observed_at` | any older observation, with age |
+| `unavailable` | the channel could not observe |
+| `gap_open` | the channel was armed and continuity is broken |
+
+No organ stores `alive: true`. The registry keeps `last_liveness_witness {at, age,
+basis}`: a heartbeat proves the heartbeat occurred then.
+
+## A3. Content locations are locators, never identities
+
+`afferent.ref@1.content_location` points at evidence. Every resolution re-verifies the
+referenced immutable — evidence id, content hash, or organ-local identity — against
+what the locator now yields. A mismatch is `REFERENCE_CONTENT_MISMATCH`; an absent
+target is `REFERENCE_UNRESOLVABLE`. Whatever now occupies the same path or key is never
+consumed silently.
+
+## A4. Provenance and life stage are separate axes
+
+`provenance_class` (ordinary_life, research, test, smoke, canary, maintenance, unknown)
+and `life_stage` (e.g. pre-birth, born) are distinct fields; `womb` is not a provenance
+class and `unknown` remains a valid provenance standing. `shadow` is **not** authorized
+as a canonical provenance class by this implementation; it stays in the admission design
+until separately authorized. Section 12 above is read with this amendment.
