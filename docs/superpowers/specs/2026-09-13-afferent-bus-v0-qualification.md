@@ -475,3 +475,60 @@ and `life_stage` (e.g. pre-birth, born) are distinct fields; `womb` is not a pro
 class and `unknown` remains a valid provenance standing. `shadow` is **not** authorized
 as a canonical provenance class by this implementation; it stays in the admission design
 until separately authorized. Section 12 above is read with this amendment.
+
+---
+
+# AMENDMENT B — 2026-09-13, research implementation and J1–J8 results
+
+Implemented under `research/afferent_bus_v0/` (research identities only; no canonical
+genesis, no canonical stores, no shadow admission). Run
+`j-20260913T200552-d93464db`: **J1–J8 all pass**, 0.61 s wall, 69 MiB RSS, 1.66 MB
+written, no display, scratch cleaned through the pid-marked guard.
+
+## What was built
+
+| piece | module | the mechanical contract |
+|---|---|---|
+| `afferent.ref@1` | `ref.py` | identity and semantics copied from the organ record (evidence id, kind, standing bound to kind, provenance class from the closed list with `unknown` valid and `shadow`/`womb` refused, `life_stage` separate, source clocks, organ segment/sequence, content hash, locator marked `locator_only`, coverage, links); `resolve` **recomputes** the content identity from what the locator now holds and returns `REFERENCE_CONTENT_MISMATCH` or `REFERENCE_UNRESOLVABLE` |
+| coverage | `coverage.py` | six kinds, no boolean; per-channel standing over an interval from segments, gaps and losses (`covering`, `not_covering`, `gapped`, `instants_only`, `on_request_only`, `unavailable`, `not_comparable_clock_domain`) |
+| three ledgers | `ledgers.py` | `organ.opportunity@1`, `organ.output@1`, `consumer.use@1`; the fold yields postures without inferring across ledgers |
+| registry fold | `registry.py` | `body.organ@1` from append-only events; configured / armed / `last_liveness_witness {at, age, basis}` / last opportunity / last output kept apart; no `alive`; liveness age is `UNKNOWN` across clock domains |
+| node conflict | `node_identity.py` | `body.node.identity_conflict@1` from overlapping incompatible witnesses; sequential boots and planned migrations are not conflicts; resolution is owner-attested from `(migration, accidental_clone, succession, unknown)`; participation refused while open or `unknown` |
+| `body.topology@2` | `topology.py` | the qualified proprioception fold plus browser (`context→page`, `page→frame`), artifact (`browser_response→artifact` via `production_relation`) and surface (`surface→sensed_frame`) contributors; `surface→page` is a recorded refused join |
+| `body.state@1` | `state.py` | validity ∈ {`current_under_event_coverage`, `last_observed_within_freshness_window`, `last_observed_at`, `unavailable`, `gap_open`}; a young snapshot is never "current"; refold exact |
+| episodes | `episode.py` | the Browser Body mechanism; membership only through `execution_root`, `operation_id`, `browser_context`, `production_relation`, `carried_episode_id`; adjacency raises `NoMechanicalLinkage` |
+| spine join | `spine_link.py` | `core.actions.witness.witness_class` and `root_of` reused unchanged; a research receipt is presented in the spine's shape; WC3 from pre/post identities, WC2 from records carrying the root, none for a refused attempt |
+| bus | `bus.py` | `BoundedIngest` from the Subscribed Body; evictions become `bus.loss@1` (organ, organ segment, dropped span, count, ids) and the bus segment turns `gapped`; an unclosed previous segment on open yields `bus_interruption` with `refs_during_interruption: UNKNOWN` and a chained segment |
+
+## Results
+
+| # | the mechanical fact |
+|---|---|
+| J1 | 12 references from three sources: fs events keep their organ segment and sequences 0..n; two clock domains present (`mono:<node>:<boot>` and `screen_nerve:host_monotonic`); every reference carries the bus's own receipt stamp; no total-order field exists; subtracting across domains raises `ClockDomainMismatch` |
+| J2 | sensor stopped, `during` written while absent, restarted: the gap is visible in `body.state@1`, coverage over the interval is `gapped`, no event names `during`, the Subscribed Body fold keeps two segments, and every reference still says `native_event` |
+| J3 | a 19.8 MB frame and an 8.4 MB artifact referenced: the bus store grew by 3,039 bytes; both resolve with the hash re-verified; a control locator with one byte flipped returns `REFERENCE_CONTENT_MISMATCH` |
+| J4 | three opportunities with no output → `receiving_not_producing`; an output on the fourth → `producing_unused`; a test consumer's use → `producing_used`; the registry row shows `last_liveness_witness.age_ns = 19` with its basis, no `alive` |
+| J5 | 16 records (live process, socket and fs evidence plus retained browser observations and artifacts): a clean process refolds identical `topology_sha256` and `state_sha256`; edges `browser_response→artifact`, `context→page`, `page→frame`, `process→executable`; `surface→page` refused |
+| J6 | 1,200 real inotify events into a capacity-32 bus: 32 kept, 1,168 lost, `bus.loss@1` names span 0..1167 on the organ segment, the bus segment is `gapped`, the state shows `gap_open`, the organ's 1,200 records are untouched |
+| J7 | a bus process SIGKILLed after draining one reference: the reference survives and re-verifies; the restarted bus records `bus_interruption` and chains a new segment |
+| J8 | inside `bwrap --unshare-net`: 127.0.0.1:8080 and :8081 `ConnectionRefusedError`; two references ingested, topology and state folded; no model-client module loaded; the canonical llama servers were never touched |
+
+Contract tests: 32. Structural tests pin: no model or network client import in the
+package (the only `socket` import is the J8 probe in the runner); the only `core`
+imports are the stdlib-only `event_stream` and `witness` readers; no destructive call;
+no canonical sink named. The spine suites (39 tests) pass unchanged.
+
+## Privacy note
+
+Process references carry `cmdline_sha256` only because the proprioception organ
+records it; this amendment records the owner's ruling that a deterministic command-line
+hash is **not** a default canonical design (low-entropy secrets are guessable). Blocker:
+a separately qualified keyed or local representation before any canonical process
+sense retains command-line identity.
+
+## Blockers and unknowns
+
+Canonical genesis and stores (owner ceremony); a `shadow` provenance class (not
+authorized here); references held in the bounded queue but not yet drained are lost at
+a crash and are part of the interruption's UNKNOWN; unit sense excluded from J8 because
+the session bus is not reachable inside the network namespace; no consumer exists.
