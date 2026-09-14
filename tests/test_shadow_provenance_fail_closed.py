@@ -88,11 +88,18 @@ class ShadowHasNoPathIntoCognition(unittest.TestCase):
                 self.assertFalse(m.split(".")[0] in ("openai", "anthropic", "llama_cpp", "requests", "httpx"), f"{path.name} imports {m}")
 
     def test_formation_recognition_delivery_dream_do_not_read_shadow_evidence(self):
-        # no organ names the shadow evidence root; the root is written by the shadow organ only
-        for path in (REPO / "core").rglob("*.py"):
-            if self.SHADOW in path.parents:
-                continue
-            self.assertNotIn("logs/body", path.read_text(encoding="utf-8", errors="replace"), str(path))
+        # no cognitive organ names the body evidence root or the shadow class as
+        # acceptable; the body machinery (core/body/{afferent,senses,shadow}) is the
+        # only writer and reader of logs/body
+        cognitive = ("core/cognition", "core/brain", "core/memory", "core/decision", "core/learning", "core/routing",
+                     "core/egress", "core/consolidation", "core/evolution", "daemon", "skills", "memory")
+        for top in cognitive:
+            for path in (REPO / top).rglob("*.py"):
+                src = path.read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn("logs/body", src, str(path))
+                self.assertNotIn('"logs" / "body"', src, str(path))
+                self.assertNotIn('== "shadow"', src, str(path))
+                self.assertNotIn("PROVENANCE_SHADOW", src, str(path))
 
 
 if __name__ == "__main__":

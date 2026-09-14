@@ -629,3 +629,138 @@ authorize individual channels into canonical body. Passing 24 hours promotes not
 | unit | copy `scripts/maez-body-shadow.template.service` to `~/.config/systemd/user/maez-body-shadow.service`; `systemctl --user daemon-reload`; `enable --now` | install, start |
 | egress interval | already in `core/egress/telegram_egress.py`; takes effect at the next `maez.service` restart (Body Builder's deployment window) | restart |
 | nothing else | no change to `maez.service`, `maez-web.service`, model servers, prompts, memory, authority | — |
+
+---
+
+# AMENDMENT D — 2026-09-13, canonical shadow activation closure (ready, not executed)
+
+## D1. Lineage
+
+Body Builder's headless deployment base (`0e64114`, branch
+`worktree-headless-body-runtime-qualification`, merge-base `b47d83a`) was merged into
+`main` as `e6deb6b` (new files only, no conflicts; its 65 tests pass on the merged tree).
+The activation base is the commit that carries this amendment; from it the ancestry of
+the Afferent Bus result (`b47d83a`), the headless base (`0e64114` via `e6deb6b`), the
+egress interval and shadow preparation (`8290033`) and the canonical promotion (this
+commit) is a plain `git log --first-parent`.
+
+## D2. Live-code standing
+
+`core/egress/telegram_egress.py` (mtime 21:08:17) and
+`core/actions/execution_identity.py` (mtime 21:08:43) both predate the `maez.service`
+restart at 21:08:54 CDT performed by Body Builder. Therefore: **egress interval
+instrumentation: LIVE / NATURAL_SEND_WITNESS_PENDING** (no Telegram send since the
+restart, read-only check); **shadow provenance vocabulary: code capability loaded, no
+shadow producer or store active** (the class is only reachable through an explicit
+`MAEZ_PROVENANCE_CLASS=shadow`, which no process sets). No restart is performed for
+either.
+
+## D3. Canonical promotion (no runtime dependency on research/)
+
+The qualified machinery is promoted into `core/body/afferent/` (`ref`, `coverage`,
+`ledgers`, `registry`, `node_identity`, `topology`, `state`, `bus`, plus the canonical
+guarded `io`) and `core/body/senses/` (`envelope`, `proc_sense`, `socket_sense`,
+`unit_sense`, `device_sense`, `resource_sense`, `topology`). `ref` recomputes browser and
+artifact identities locally instead of importing their research modules. Not promoted:
+filesystem sense, episodes, spine link, browser and artifact organs (not in Shadow
+Slice 1). `tests/test_canonical_body_promotion.py` proves by AST and by the live import
+graph that nothing under `core/body` imports `research.*` or names
+`local/digital_body_v0`, and that the promoted modules produce identical references,
+deltas, coverage, ledgers, registry rows, conflicts, state and topology hashes as the
+donors. The research packages stay as reference fixtures; their "nothing canonical
+imports us" invariant is restored to strict.
+
+## D4. Unit sense, finished
+
+`core/body/shadow/machine_proprioception.UnitLoop` runs the promoted D-Bus mechanics in
+its own thread under the C1 ruling. Qualified live against the real user manager
+(`tests/test_shadow_unit_sense_live.py`, run under the qualification interpreter with
+dbus-fast 5.0.22): initial `ListUnits` snapshot; native `UnitNew` / `PropertiesChanged` /
+`UnitRemoved` signals for a research transient unit; client-side disconnect as the
+transport-loss fixture → `transport_lost` close, exactly one `sensor.gap@1` with
+`events_during_gap: UNKNOWN`, reconnect into a new segment, fresh snapshot; manager
+absent (`DBUS_SESSION_BUS_ADDRESS` pointed at nothing) → `not_started_due_to_source_unavailable`,
+no segment, no gap, retried with backoff; backend missing → `not_started_due_to_backend_unavailable`
+with the note that nothing is claimed about the source; intentional stop → explicit
+close, no gap. `maez.service` and `maez-web.service` were never used as fixtures.
+
+## D5. dbus-fast qualification
+
+`pip install --dry-run dbus-fast==5.0.22` against the canonical venv resolves to
+"Would install dbus-fast-5.0.22" and nothing else; `pip check` on the canonical venv is
+clean before; a fresh venv on the same interpreter (Python 3.14.4) with only
+`dbus-fast==5.0.22` imports it, passes `pip check`, and runs the live unit-sense suite.
+No model or cognition package changes. Exact canonical install command (activation
+ceremony only): `.venv/bin/pip install --no-deps "dbus-fast==5.0.22"` followed by
+`.venv/bin/pip check`. **Not installed.**
+
+## D6. Genesis dry-run against the proposed canonical paths
+
+`scripts/body_genesis.py --owner-authorized --dry-run` → would write
+`config/body/node_id` and `logs/body/genesis.jsonl` with `body.node@1`,
+`body.node.boot@1`, `body.genesis_receipt@1`, `life_stage: pre_birth`. Verified: neither
+path exists; nothing under either is git-tracked; `config/body/` and `logs/*` are
+ignored; the id is `secrets.token_hex(16)`; the carrier is opened `O_EXCL` at 0600; the
+script never names the creation manifest; `body.node.identity_conflict@1` is enforced
+by the organ before participation. **Not minted.**
+
+## D7. Fail-closed boundary (structural)
+
+`tests/test_shadow_provenance_fail_closed.py`: no ordinary-life standing; excluded from
+`executed_transitions` (E1); never the ordinary sinks; canonical readers partition by
+equality; nothing under `core/cognition`, `core/brain`, `core/memory`, `core/decision`,
+`core/learning`, `core/routing`, `core/egress`, `core/consolidation`, `core/evolution`,
+`daemon`, `skills`, `memory` names the body evidence root, the shadow class, or the
+shadow package; the shadow package imports nothing cognitive or model-facing. No
+consumer exists, so any `consumer.use@1` during the first interval is a stop condition
+(`tests/test_shadow_machine_proprioception_prepared.py` pins that the organ writes none).
+
+## D8. Retention horizons (512 MB and 30 days are independent ceilings)
+
+| sink | est. bytes/day | days to 512 MB | 30-day total | first cap expected |
+|---|---|---|---|---|
+| proc | 25.8 MB | 20.8 | 774 MB | **512 MB byte cap (≈ day 21)** |
+| net | 5.6 MB | 95 | 169 MB | 30 days |
+| unit | 4.4 MB | 122 | 132 MB | 30 days |
+| res | 2.9 MB | 186 | 86 MB | 30 days |
+| dev | 0.2 MB | 2,418 | 7 MB | 30 days |
+| bus/refs | 2.0 MB | 274 | 59 MB | 30 days |
+
+Total ≈ 41 MB/day. 30-day retention is **not** guaranteed for the process sink: its byte
+cap fires first (~day 21). Reaching either cap writes `retention.cap@1` and stops that
+sink; cadence is never altered.
+
+## D9. Activation ceremony (exact order; not executed)
+
+1. `git rev-parse HEAD` and `git status --porcelain` recorded; `systemctl --user show maez.service maez-web.service -p ActiveEnterTimestamp -p NRestarts` recorded as pre-state.
+2. `.venv/bin/pip install --no-deps "dbus-fast==5.0.22" && .venv/bin/pip check`.
+3. `MAEZ_PROVENANCE_CLASS=ordinary_life .venv/bin/python scripts/body_genesis.py --owner-authorized` (owner present).
+4. Verify: `stat -c %a config/body/node_id` = 600; `logs/body/genesis.jsonl` holds exactly the three records; the node id is 32 hex.
+5. `cp scripts/maez-body-shadow.template.service ~/.config/systemd/user/maez-body-shadow.service`.
+6. `systemctl --user daemon-reload`.
+7. `systemctl --user enable --now maez-body-shadow.service`.
+8. Within 15 minutes verify `logs/body/registry.jsonl` (5 organs registered and armed), `logs/body/{proc,net,res,dev,unit}/records.jsonl` (first snapshots; unit either connected or a typed unavailable), `logs/body/bus/refs.jsonl` (references, no payloads), `logs/body/folds/{state,topology}.jsonl` (first folds), zero `consumer.use@1` in `logs/body/ledgers.jsonl`.
+9. Prove consumers absent: run `tests/test_shadow_provenance_fail_closed.py`; grep `logs/traces` for any shadow evidence id.
+10. Record the review window start; 24 hours minimum.
+
+`maez.service` is not restarted: the shadow organ is its own unit, and the egress and
+vocabulary code are already loaded.
+
+## D10. Stop and disarm (one command; evidence preserved)
+
+`systemctl --user disable --now maez-body-shadow.service` — evidence under `logs/body/`
+stays as written. Immediate disarm conditions: any shadow evidence in an ordinary-life
+sink; any model-visible bytes containing shadow evidence; any memory admission from
+shadow; any E1 candidate carrying shadow; any `consumer.use@1`; an open
+`body.node.identity_conflict@1`; an unexplained canonical-store write outside
+`logs/body/`; retention loss without `retention.cap@1` or gap evidence; a restart loop
+(`NRestarts` climbing); resource use materially above `MemoryMax=512M` / `CPUQuota=25%`.
+
+## D11. Expected first-shadow artifacts
+
+`logs/body/genesis.jsonl` (3 records); `registry.jsonl` (10 events); per-channel
+`records.jsonl` beginning with a segment, then a full snapshot; `bus/segments.jsonl`
+(one open bus segment), `bus/refs.jsonl`; `folds/state.jsonl` with `unit` either
+`current_under_event_coverage` or `unavailable` and `proc`/`net`/`res` within their
+freshness windows; `folds/topology.jsonl` with a stable hash between consecutive folds
+when nothing changed.

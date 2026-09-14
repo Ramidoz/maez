@@ -5,9 +5,11 @@
 """Machine Proprioception Shadow Slice 1 — the organ runner. PREPARED, NOT ACTIVATED.
 
 Channels: process, socket, unit, resource, device census. Not filesystem.
-Cadence and retention are the frozen AMENDMENT C2 policy. The research-
-qualified sense and bus modules are the implementation, imported here by the
-2026-09-13 ruling (the only canonical importer). The runner refuses to start
+Cadence and retention are the frozen AMENDMENT C2 policy. The implementation
+is the canonical machinery promoted into core/body/{afferent,senses} from the
+research-qualified donors; nothing under research/ is imported at runtime.
+The unit sense runs its own thread with the qualified systemd user-manager
+D-Bus mechanics under the frozen C1 coverage ruling. The runner refuses to start
 without a minted node carrier or with an open identity conflict, redacts
 command-line hashes, and never reduces cadence under storage pressure: a cap
 writes `retention.cap@1` and stops persisting that sink, explicitly.
@@ -15,27 +17,28 @@ writes `retention.cap@1` and stops persisting that sink, explicitly.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from core.actions.execution_identity import PROVENANCE_SHADOW, provenance_class  # noqa: E402
-from research.afferent_bus_v0 import bus as ab  # noqa: E402
-from research.afferent_bus_v0 import coverage as cv  # noqa: E402
-from research.afferent_bus_v0 import ledgers as lg  # noqa: E402
-from research.afferent_bus_v0 import node_identity as ni  # noqa: E402
-from research.afferent_bus_v0 import registry as rg  # noqa: E402
-from research.afferent_bus_v0 import state as st  # noqa: E402
-from research.afferent_bus_v0 import topology as tp  # noqa: E402
-from research.machine_proprioception_v0 import device_sense as dv  # noqa: E402
-from research.machine_proprioception_v0 import envelope as en  # noqa: E402
-from research.machine_proprioception_v0 import proc_sense as ps  # noqa: E402
-from research.machine_proprioception_v0 import resource_sense as rs  # noqa: E402
-from research.machine_proprioception_v0 import socket_sense as ss  # noqa: E402
+from core.body.afferent import bus as ab  # noqa: E402
+from core.body.afferent import ledgers as lg  # noqa: E402
+from core.body.afferent import node_identity as ni  # noqa: E402
+from core.body.afferent import registry as rg  # noqa: E402
+from core.body.afferent import state as st  # noqa: E402
+from core.body.afferent import topology as tp  # noqa: E402
+from core.body.senses import device_sense as dv  # noqa: E402
+from core.body.senses import envelope as en  # noqa: E402
+from core.body.senses import proc_sense as ps  # noqa: E402
+from core.body.senses import resource_sense as rs  # noqa: E402
+from core.body.senses import socket_sense as ss  # noqa: E402
 
 CADENCE = {"proc_scan_s": 1.0, "proc_full_s": 600.0, "net_scan_s": 1.0, "net_full_s": 600.0,
            "unit_full_s": 3600.0, "res_s": 60.0, "fold_s": 600.0}
@@ -223,23 +226,34 @@ class ShadowOrgan:
         self._persist("dev", dv.snapshot(node=self.node, segment=seg, sequence=self._next("dev")), "proprio.device_census")
 
     # -- unit sense, under the C1 ruling -------------------------------------
-    def unit_start(self, connect):
-        """`connect()` returns a segment or raises; the C1 cases are recorded, never fused."""
-        try:
-            seg = connect()
-        except ImportError as exc:
-            self.unit_state = "not_started_due_to_backend_unavailable"
-            self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": type(exc).__name__,
-                                                      "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False})
-            return None
-        except Exception as exc:
-            self.unit_state = "not_started_due_to_source_unavailable"
-            self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": f"{type(exc).__name__}",
-                                                      "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False})
-            return None
+    def unit_backend_unavailable(self, exc):
+        self.unit_state = "not_started_due_to_backend_unavailable"
+        self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": type(exc).__name__,
+                                                  "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False,
+                                                  "note": "the backend library is missing; nothing is claimed about the source"})
+
+    def unit_source_unavailable(self, exc):
+        self.unit_state = "not_started_due_to_source_unavailable"
+        self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": type(exc).__name__,
+                                                  "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False})
+
+    def unit_connected(self, seg):
         self.segments["unit"] = seg; self.seq["unit"] = 0; self.unit_state = "connected"
         self._append(self.p["channels"]["unit"], dict(seg, provenance_class=PROVENANCE_SHADOW))
         return seg
+
+    def persist_unit(self, rec):
+        return self._persist("unit", rec, "proprio.unit")
+
+    def unit_start(self, connect):
+        """Synchronous form of the C1 cases (used by the fixture tests)."""
+        try:
+            seg = connect()
+        except ImportError as exc:
+            self.unit_backend_unavailable(exc); return None
+        except Exception as exc:
+            self.unit_source_unavailable(exc); return None
+        return self.unit_connected(seg)
 
     def unit_transport_lost(self):
         seg = self.segments.get("unit")
@@ -303,6 +317,79 @@ class ShadowOrgan:
         self.bus.close(reason=reason)
 
 
+class UnitLoop(threading.Thread):
+    """The unit sense in its own thread, under the frozen C1 ruling.
+
+    manager absent at start → `not_started_due_to_source_unavailable`, no segment,
+    not a gap (retried with backoff, still not a gap); transport lost after a
+    segment → `transport_lost` close, `sensor.gap@1` on reconnect, fresh snapshot;
+    intentional disarm → explicit close, no gap; backend unavailable → typed
+    backend refusal, never blamed on the source.
+    """
+
+    SIGNAL_POLL_S = 0.2
+
+    def __init__(self, organ: "ShadowOrgan", *, backoff_max_s: float = 60.0, full_every_s: float | None = None):
+        super().__init__(name="maez-shadow-unit-sense", daemon=True)
+        self.organ = organ
+        self.backoff_max_s = backoff_max_s
+        self.full_every_s = CADENCE["unit_full_s"] if full_every_s is None else full_every_s
+        self._stop = threading.Event()
+        self.events: list = []                       # mechanical trace of what the loop did
+        self._loop = None
+
+    def stop_and_join(self, timeout: float = 10.0):
+        self._stop.set()
+        self.join(timeout)
+
+    def run(self):
+        try:
+            asyncio.run(self._main())
+        except Exception as exc:                      # pragma: no cover - last resort, recorded not hidden
+            self.organ._append(self.organ.p["channels"]["unit"], {"kind": "unit.loop_error@1", "error": f"{type(exc).__name__}: {exc}",
+                                                                  "provenance_class": PROVENANCE_SHADOW})
+
+    async def _main(self):
+        try:
+            from core.body.senses import unit_sense as us
+        except ImportError as exc:
+            self.organ.unit_backend_unavailable(exc); self.events.append("backend_unavailable"); return
+        first, backoff = True, 1.0
+        while not self._stop.is_set():
+            sense = us.UnitSense(node=self.organ.node)
+            try:
+                seg = await sense.connect(reason="start" if first else "reconnect")
+            except Exception as exc:
+                if first:
+                    self.organ.unit_source_unavailable(exc); self.events.append("source_unavailable")
+                first = False
+                await asyncio.sleep(min(backoff, self.backoff_max_s)); backoff = min(backoff * 2, self.backoff_max_s)
+                continue
+            if self.organ.unit_state == "transport_lost":
+                self.organ.unit_reconnected(seg); self.events.append("reconnected")
+            else:
+                self.organ.unit_connected(seg); self.events.append("connected")
+            first, backoff = False, 1.0
+            self.organ.persist_unit(await sense.snapshot()); self.events.append("snapshot")
+            last_full = time.monotonic()
+            while not self._stop.is_set():
+                while sense.signals:
+                    self.organ.persist_unit(sense.signals.pop(0)); self.events.append("signal")
+                if not sense.bus.connected:
+                    self.organ.unit_transport_lost(); self.events.append("transport_lost")
+                    break
+                if time.monotonic() - last_full >= self.full_every_s:
+                    self.organ.persist_unit(await sense.snapshot()); self.events.append("snapshot"); last_full = time.monotonic()
+                await asyncio.sleep(self.SIGNAL_POLL_S)
+            else:
+                try:
+                    await sense.disconnect(reason="intentional_disarm")
+                except Exception:
+                    pass
+                self.organ.unit_disarm(); self.events.append("disarmed")
+                return
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Machine Proprioception Shadow Slice 1 (prepared; run only under an owner ruling)")
     ap.add_argument("--root", default="logs/body")
@@ -314,11 +401,8 @@ def main(argv=None) -> int:
     except ShadowRefused as exc:
         print(json.dumps({"status": "refused", "reason": str(exc)})); return 2
     organ.register(); organ.device_census(); organ.bus.open()
-    try:
-        from research.machine_proprioception_v0 import unit_sense as us  # noqa: F401
-        organ.unit_start(lambda: (_ for _ in ()).throw(RuntimeError("unit signal loop not wired in the prepared runner")))
-    except ImportError as exc:
-        organ.unit_start(lambda: (_ for _ in ()).throw(exc))
+    unit_loop = UnitLoop(organ)
+    unit_loop.start()
     n = 0
     try:
         while args.ticks == 0 or n < args.ticks:
@@ -326,6 +410,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        unit_loop.stop_and_join()
         organ.close()
     return 0
 

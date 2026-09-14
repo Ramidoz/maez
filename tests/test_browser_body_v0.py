@@ -505,12 +505,18 @@ class TheResearchPackageIsStructurallyIsolated(unittest.TestCase):
                                  f"{name} imports {mod}")
 
     def test_no_canonical_organ_imports_the_research_package(self):
+        # by IMPORT, not by text: a canonical module may name its research donor in a
+        # provenance comment (the promoted core/body machinery does), but it may never
+        # import from it or reach into the research root
         for top in ("core", "daemon", "skills", "memory"):
             for path in (REPO / top).rglob("*.py"):
-                if (REPO / "core" / "body" / "shadow") in path.parents:
-                    continue    # the prepared shadow organ is the one canonical importer (AMENDMENT C5)
                 src = path.read_text(encoding="utf-8", errors="replace")
-                self.assertNotIn("browser_body_v0", src, str(path))
+                self.assertNotIn("local/digital_body_v0", src, str(path))
+                for node in ast.walk(ast.parse(src)):
+                    mods = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                            else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                    for m in mods:
+                        self.assertFalse(m.startswith("research"), f"{path} imports {m}")
 
     def test_the_runner_refuses_a_display(self):
         from research.browser_body_v0 import run_slice1
