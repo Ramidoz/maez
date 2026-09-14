@@ -91,15 +91,29 @@ class InertnessTests(unittest.TestCase):
         self.assertEqual(hits.stdout.strip(), "",
                          "a canonical path references the inert deploy set")
 
-    def test_no_prepared_unit_is_installed(self):
+    def test_no_future_body_unit_is_installed(self):
+        """The unit files stay inert; they reference modules that do not exist.
+
+        The GUI-coupling drop-ins are NOT covered by this: the owner separately
+        authorized those on 2026-09-13 and they are installed. What must stay
+        uninstalled is anything that would start a body organ.
+        """
         installed = Path.home() / ".config" / "systemd" / "user"
         if not installed.is_dir():
             self.skipTest("no user unit directory on this host")
         for name in ALL_UNITS:
             self.assertFalse((installed / name).exists(),
-                             f"{name} is installed; this patch set must stay inert")
-        self.assertFalse((installed / "maez.service.d" / "10-no-gui-coupling.conf").exists(),
-                         "the drop-in is installed; it must stay inert")
+                             f"{name} is installed; it references a module that does not exist")
+        for stem in ("maez-body", "maez-organ", "maez-gui", "maez-browser-body"):
+            self.assertEqual(
+                sorted(p.name for p in installed.glob(f"{stem}*")), [],
+                f"a {stem} unit is installed; the future body units must stay inert")
+
+    def test_the_referenced_body_modules_really_do_not_exist_yet(self):
+        """The reason the units stay uninstalled, asserted rather than assumed."""
+        for module in ("maez_body/organ.py", "maez_body/browser.py", "maez_body/gui_organ.py"):
+            self.assertFalse((REPO / module).exists(),
+                             f"{module} now exists; the unit blocker may be liftable")
 
     def test_the_template_patch_is_not_applied(self):
         template = (REPO / "scripts" / "maez.template.service").read_text(encoding="utf-8")
@@ -365,12 +379,36 @@ class NoMutationTests(unittest.TestCase):
                 "the stopped unit name must be computed from the research prefix")
         self.assertEqual(stop_calls, 1, "exactly one stop call is expected")
 
-    def test_linger_is_not_enabled_on_this_host(self):
+    def test_linger_state_matches_the_authorized_activation(self):
+        """Linger is the owner's switch, never this package's.
+
+        It was `no` through the closure stage and the owner enabled it on
+        2026-09-13 as an explicit, separately authorized step. The durable
+        contract is the AST one above — no code here builds a linger command —
+        so this test records the host state rather than forbidding a value the
+        owner has since chosen.
+        """
         r = subprocess.run(["loginctl", "show-user", os.environ.get("USER", "rohit"),
                             "-p", "Linger", "--value"],
                            capture_output=True, text=True, check=False)
-        self.assertEqual((r.stdout or "").strip(), "no",
-                         "linger is enabled; this closure must not have enabled it")
+        state = (r.stdout or "").strip()
+        self.assertIn(state, {"yes", "no"}, f"unreadable linger state: {state!r}")
+        if state == "yes":
+            self.assertTrue(Path("/var/lib/systemd/linger").joinpath(
+                os.environ.get("USER", "rohit")).exists(),
+                "Linger=yes without the marker file is an inconsistent host state")
+
+    def test_the_authorized_gui_coupling_dropins_contain_only_unset_environment(self):
+        """If installed, a drop-in may carry nothing beyond the authorized line."""
+        installed = Path.home() / ".config" / "systemd" / "user"
+        found = sorted(installed.glob("maez*.service.d/*no-gui-coupling.conf"))
+        if not found:
+            self.skipTest("the GUI-coupling drop-ins are not installed on this host")
+        for f in found:
+            directives = [ln.strip() for ln in f.read_text().splitlines()
+                          if ln.strip() and not ln.strip().startswith("#")]
+            self.assertEqual(directives, ["[Service]", "UnsetEnvironment=DISPLAY XAUTHORITY"],
+                             f"{f} carries more than the authorized directive")
 
 
 if __name__ == "__main__":
