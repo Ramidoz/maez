@@ -680,3 +680,25 @@ Resources: 0.98 s wall; 0.13 s self CPU, 49 MiB self RSS; browser children 0.36 
 Not done, by scope: PDF (licence split noted in the design), archives and recursive
 expansion, audio, any memory admission, any Qwen path. JPEG decode determinism across
 libjpeg versions is unqualified; A8 used PNG deliberately.
+
+---
+
+# CLARIFICATION E — 2026-09-13, artifact consistency and HTTP byte-layer standing (prospective)
+
+**Artifact consistency standing.** A local acquisition labelled `stable` means exactly:
+the same opened file object was read to the acquisition boundary, and no mutation was
+detected by the contract's pre-read / post-read descriptor evidence (dev, inode, size,
+mode, mtime_ns, ctime_ns, nlink) together with the byte count read. It is **not** a
+proof that no undetectable in-place mutation occurred during the read: a write that
+preserves size and lands within the same timestamp granularity, or a write to a region
+already read, is outside what fstat can witness. The evidence basis stays in the record
+(`consistency.basis`, `pre`, `post`, `changed_fields`, `bytes_read`), so a reader can
+see what was and was not checked.
+
+**HTTP byte-layer standing.** Bytes returned by the Browser Body through Playwright's
+response APIs are identified as *the bytes supplied at that API layer*: the response
+body after the browser's own transport handling. They are not called raw network or
+wire bytes; nothing in the current research body witnesses the wire. Content-encoding
+and transfer-decoding semantics (gzip, chunked, brotli) are a later qualification with
+a transport-level acquisition of its own. No implementation change is required by this
+clarification.
