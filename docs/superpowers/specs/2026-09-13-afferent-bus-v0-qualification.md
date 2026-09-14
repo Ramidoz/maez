@@ -820,3 +820,57 @@ node identity is never deleted by a disarm).
 
 Not done: no E1 run, no ordinary-life admission, no other organ, no canonical restart,
 no Telegram send provoked (interval witness still pending).
+
+---
+
+# AMENDMENT F — 2026-09-14, shadow review EARLY STOP at 7.5 h (frozen stop condition: resource envelope)
+
+At 05:18:56 CDT (elapsed 7 h 30 min from `shadow_review_started_at`) the read-only
+measurer found the shadow process at 532 MB RSS, above the approved 512 MB envelope, and
+executed the frozen disarm: `systemctl --user disable --now maez-body-shadow.service`.
+The unit stopped cleanly (`Result=success`, `NRestarts=0`); every channel segment and
+the bus segment closed `intentional_disarm`; no gap was manufactured; all evidence and
+the node identity are preserved. systemd's accounting for the run: 29 min 46 s CPU over
+7 h 30 min wall, **512 MB memory peak, 2 GB swap peak** — the cgroup cap was reached and
+the process swapped rather than being killed.
+
+## The aperture, mechanically
+
+Two design defects in the shadow organ, not in the sensing contracts:
+
+1. **Delta bloat.** `proc.delta@1` and `net.socket_delta@1` carry `present_in_both`
+   with every unchanged row, so a "change-only" delta averaged 41.6 KB (606 process
+   rows) and 33.0 KB (110 socket rows). The channel files reached 121 MB (proc) and
+   316 MB (net) in 7.5 h, ≈ 1.4 GB/day for the body, against the C2 estimate of
+   ≈ 41 MB/day which assumed change-only rows.
+2. **Unbounded fold.** `fold()` every 10 minutes reads every channel file in full into
+   Python objects (441 MB of JSON by 7.5 h), so peak memory grew with history; the
+   half-hourly RSS samples (48–107 MB between folds) mostly missed the fold peaks until
+   the 7.5 h sample coincided with one. The swap peak shows the envelope had been
+   exceeded transiently before the measurer caught it.
+
+Neither defect touched a frozen contract: coverage, gaps, provenance, invisibility and
+refold determinism held for the whole interval.
+
+## What the 7.5 h interval established
+
+| measure | result |
+|---|---|
+| unit | PID 1056788 for the whole interval, 0 restarts, no reconnect |
+| evidence | proc 2,728 records, net 9,559, unit 804 (one D-Bus segment, 578-unit snapshot, natural signals throughout), res 427, dev 15; 13,495 references, all resolving on sample |
+| gaps / losses / caps | 0 / 0 / 0 (the net sink was 316 MB, below its cap, at stop) |
+| refold | deterministic on every sample once the measurer refolded a frozen copy |
+| node / boot | one node id on every record; boot unchanged; no conflict |
+| invisibility | every sample: 0 shadow identifiers outside `logs/body` across `logs`, `memory`, `data`; 0 trace hits; 0 `executed_transitions`; 0 ordinary rows with shadow provenance; 0 `consumer.use@1`; open files only under `logs/body` |
+| privacy | 0 non-null `cmdline_sha256`, 0 raw command lines, no content fields |
+| CPU | ≈ 6.6 % of one core average |
+
+## Recommendation (no promotion; owner ruling required)
+
+Repair before any re-arm, each a small bounded change with a test: (a) deltas persist
+only the changed rows (`newly_observed`, `no_longer_observed`, `pid_reused`) plus counts
+of the unchanged, keeping the delta MECHANICAL and the interval semantics; (b) the fold
+reads a bounded window (the latest snapshot per snapshot channel and the current
+segment's events), and the periodic state fold is written without re-reading history;
+(c) re-estimate storage from the repaired records before restarting the 24-hour clock.
+The 7.5 h of evidence stays as written and is not counted toward any readiness.
