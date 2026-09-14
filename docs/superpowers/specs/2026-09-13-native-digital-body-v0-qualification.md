@@ -754,3 +754,16 @@ a capability grant; the process channel is polled and says so. Other users' sock
 appear without an owner. Live udev event delivery, a real inotify queue overflow,
 system-manager D-Bus signals, and eBPF/audit/fanotify are all unqualified or not
 adopted. Linger and `DISPLAY=:1` in the canonical unit stay recorded, untouched.
+
+---
+
+# STANDING — 2026-09-13, Machine Proprioception V0 Slice 1
+
+`MAEZ_MACHINE_PROPRIOCEPTION_V0_SLICE1_RESEARCH_QUALIFIED` at `baccd0c` (owner ruling,
+2026-09-13). Research standing only: the mechanisms are demonstrated under
+`local/digital_body_v0/proprio/`; nothing is integrated into canonical Maez; no research
+state becomes canonical state. The four research-qualified organs are now Native Visual
+Sensor V0 (`8d11069`), Browser Body V0 Slice 1 (`97709ab`), Artifact Ingestion Nerve V0
+Slice 1 (`833c270`) and Machine Proprioception V0 Slice 1 (`baccd0c`). The next stage is
+a design, not an organ: the Afferent Bus V0 join,
+`docs/superpowers/specs/2026-09-13-afferent-bus-v0-qualification.md`.
