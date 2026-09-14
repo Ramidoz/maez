@@ -1,0 +1,23 @@
+# Machine Proprioception Shadow Slice 1 — PREPARED 2026-09-13, NOT INSTALLED.
+# Install only under an owner ruling:
+#   cp scripts/maez-body-shadow.template.service ~/.config/systemd/user/maez-body-shadow.service
+#   systemctl --user daemon-reload && systemctl --user enable --now maez-body-shadow.service
+[Unit]
+Description=Maez body — machine proprioception (canonical shadow; no model, no memory)
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/rohit/maez
+Environment=MAEZ_HOME=/home/rohit/maez
+Environment=MAEZ_PROVENANCE_CLASS=shadow
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/rohit/maez/.venv/bin/python core/body/shadow/machine_proprioception.py --root logs/body --carrier config/body/node_id
+Restart=on-failure
+RestartSec=5
+Nice=10
+MemoryMax=512M
+CPUQuota=25%
+
+[Install]
+WantedBy=default.target

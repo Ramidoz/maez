@@ -507,6 +507,8 @@ class TheResearchPackageIsStructurallyIsolated(unittest.TestCase):
     def test_no_canonical_organ_imports_the_research_package(self):
         for top in ("core", "daemon", "skills", "memory"):
             for path in (REPO / top).rglob("*.py"):
+                if (REPO / "core" / "body" / "shadow") in path.parents:
+                    continue    # the prepared shadow organ is the one canonical importer (AMENDMENT C5)
                 src = path.read_text(encoding="utf-8", errors="replace")
                 self.assertNotIn("browser_body_v0", src, str(path))
 

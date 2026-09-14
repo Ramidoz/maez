@@ -456,6 +456,8 @@ class ThePackageIsStructurallyIsolated(unittest.TestCase):
     def test_nothing_canonical_imports_the_package(self):
         for top in ("core", "daemon", "skills", "memory"):
             for path in (REPO / top).rglob("*.py"):
+                if (REPO / "core" / "body" / "shadow") in path.parents:
+                    continue    # the prepared shadow organ is the one canonical importer (AMENDMENT C5)
                 self.assertNotIn("machine_proprioception_v0",
                                  path.read_text(encoding="utf-8", errors="replace"), str(path))
 

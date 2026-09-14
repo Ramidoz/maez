@@ -58,9 +58,16 @@ PROVENANCE_RESEARCH = "research"
 PROVENANCE_SMOKE = "smoke"
 PROVENANCE_CANARY = "canary"
 PROVENANCE_MAINTENANCE = "maintenance"
+#: Canonical-shadow (2026-09-13, prepared, not yet activated): an organ running
+#: against the real environment with ordinary-life timing whose evidence has no
+#: model visibility, no memory admission, no learned-state update, no
+#: behavioural influence, no E1 eligibility and no ordinary-life standing.
+#: Mechanically distinct from ordinary_life so every reader that only knows
+#: "ordinary or not" fails closed.
+PROVENANCE_SHADOW = "shadow"
 PROVENANCE_UNKNOWN = "unknown"
 _KNOWN_PROVENANCE = frozenset({
-    PROVENANCE_ORDINARY, PROVENANCE_TEST, PROVENANCE_RESEARCH,
+    PROVENANCE_ORDINARY, PROVENANCE_TEST, PROVENANCE_RESEARCH, PROVENANCE_SHADOW,
     PROVENANCE_SMOKE, PROVENANCE_CANARY, PROVENANCE_MAINTENANCE,
 })
 PROVENANCE_ENV = "MAEZ_PROVENANCE_CLASS"

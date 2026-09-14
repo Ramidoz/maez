@@ -377,16 +377,27 @@ async def send_telegram_async(
     if not text:
         text = _content_text(envelope)
 
+    # E1 egress interval contract (2026-09-13): the interval is bounded by the
+    # transport dispatch and its terminal result. `started_at` is stamped
+    # immediately before the external API call begins; `ended_at` at the
+    # terminal result — the API return, an explicit transport failure, a
+    # timeout, or any other terminal exception. Nothing above this line has
+    # dispatched anything, so refused, blocked and non-dispatching kinds never
+    # acquire an interval.
+    started_at = time.time()
     try:
         try:
             msg = await bot.send_message(chat_id=int(envelope.chat_id), text=text)
         except TypeError:
             msg = await bot.send_message(chat_id=envelope.chat_id, text=text)
     except Exception as exc:
-        await _write_sent_receipt(envelope, None, failure=f"{type(exc).__name__}: {exc}")
+        ended_at = time.time()
+        await _write_sent_receipt(envelope, None, failure=f"{type(exc).__name__}: {exc}",
+                                  started_at=started_at, ended_at=ended_at)
         raise
+    ended_at = time.time()
     message_id = getattr(msg, "message_id", None)
-    await _write_sent_receipt(envelope, message_id)
+    await _write_sent_receipt(envelope, message_id, started_at=started_at, ended_at=ended_at)
     return TelegramEgressResult(
         sent=True,
         decision=decision,
@@ -589,6 +600,8 @@ async def _write_sent_receipt(
     message_id: object,
     *,
     failure: str | None = None,
+    started_at: float | None = None,
+    ended_at: float | None = None,
 ) -> None:
     """Identity Spine V0: what the transport actually returned.
 
@@ -607,7 +620,16 @@ async def _write_sent_receipt(
         chat_digest = hmac.new(key, str(envelope.chat_id).encode("utf-8"), hashlib.sha256).hexdigest()
         row = {
             "schema_version": "telegram-egress-sent-v1",
+            # `timestamp` is the historical field and keeps its meaning (the
+            # receipt's write instant). The interval fields are NEW and
+            # prospective: historical rows are never backfilled.
             "timestamp": time.time(),
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "duration_ms": (int(max(0.0, ended_at - started_at) * 1000)
+                            if started_at is not None and ended_at is not None else None),
+            "interval_basis": ("transport_dispatch_to_terminal_result"
+                               if started_at is not None and ended_at is not None else None),
             "request_id": envelope.request_id,
             "execution_root_id": str(getattr(envelope, "execution_root_id", "") or ""),
             # Terminal evidence of the send OPERATION. The API's own return

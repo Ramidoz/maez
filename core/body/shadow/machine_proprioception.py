@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+# Copyright © 2026 Rohit Ananthan
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE for full text.
+"""Machine Proprioception Shadow Slice 1 — the organ runner. PREPARED, NOT ACTIVATED.
+
+Channels: process, socket, unit, resource, device census. Not filesystem.
+Cadence and retention are the frozen AMENDMENT C2 policy. The research-
+qualified sense and bus modules are the implementation, imported here by the
+2026-09-13 ruling (the only canonical importer). The runner refuses to start
+without a minted node carrier or with an open identity conflict, redacts
+command-line hashes, and never reduces cadence under storage pressure: a cap
+writes `retention.cap@1` and stops persisting that sink, explicitly.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from core.actions.execution_identity import PROVENANCE_SHADOW, provenance_class  # noqa: E402
+from research.afferent_bus_v0 import bus as ab  # noqa: E402
+from research.afferent_bus_v0 import coverage as cv  # noqa: E402
+from research.afferent_bus_v0 import ledgers as lg  # noqa: E402
+from research.afferent_bus_v0 import node_identity as ni  # noqa: E402
+from research.afferent_bus_v0 import registry as rg  # noqa: E402
+from research.afferent_bus_v0 import state as st  # noqa: E402
+from research.afferent_bus_v0 import topology as tp  # noqa: E402
+from research.machine_proprioception_v0 import device_sense as dv  # noqa: E402
+from research.machine_proprioception_v0 import envelope as en  # noqa: E402
+from research.machine_proprioception_v0 import proc_sense as ps  # noqa: E402
+from research.machine_proprioception_v0 import resource_sense as rs  # noqa: E402
+from research.machine_proprioception_v0 import socket_sense as ss  # noqa: E402
+
+CADENCE = {"proc_scan_s": 1.0, "proc_full_s": 600.0, "net_scan_s": 1.0, "net_full_s": 600.0,
+           "unit_full_s": 3600.0, "res_s": 60.0, "fold_s": 600.0}
+CAPS = {"bytes": 512 * 1024 * 1024, "days": 30}
+REDACTED_PROC_FIELDS = ("cmdline_sha256",)
+NODE_NOT_MINTED = "NODE_NOT_MINTED"
+
+
+class ShadowRefused(RuntimeError):
+    pass
+
+
+def _paths(root: Path) -> dict:
+    return {"root": root, "registry": root / "registry.jsonl", "ledgers": root / "ledgers.jsonl",
+            "bus": root / "bus", "folds": root / "folds", "genesis": root / "genesis.jsonl",
+            "channels": {c: root / c / "records.jsonl" for c in ("proc", "net", "unit", "res", "dev")},
+            "caps": root / "retention.jsonl"}
+
+
+def load_node(carrier: Path, genesis: Path) -> dict:
+    if not carrier.is_file():
+        raise ShadowRefused(NODE_NOT_MINTED)
+    node_id = carrier.read_text(encoding="utf-8").strip()
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    witnesses, resolutions = [], []
+    if genesis.is_file():
+        for line in genesis.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if r.get("kind") == "body.node.boot@1" and r.get("body_node_id") == node_id:
+                witnesses.append({"body_node_id": node_id, "boot_id": r["boot_id"], "machine_attributes": r.get("machine_attributes", {}),
+                                  "first_seen_wall": r["first_seen_wall"], "last_seen_wall": r.get("last_seen_wall", r["first_seen_wall"]),
+                                  "source_record_id": f"boot:{r['boot_id']}"})
+            elif r.get("kind") == "body.node.conflict_resolution@1":
+                resolutions.append(r)
+    ok, why = ni.participation(node_id, conflicts=ni.detect_conflicts(witnesses), resolutions=resolutions)
+    if not ok:
+        raise ShadowRefused(why)
+    return {"body_node_id": node_id, "boot_id": boot, "clock_domains": {"mono": f"mono:{node_id}:{boot}", "wall": "wall:utc"}}
+
+
+def redact_proc(snapshot: dict) -> dict:
+    for p in snapshot["payload"]["processes"]:
+        for f in REDACTED_PROC_FIELDS:
+            if f in p:
+                p[f] = None
+        p["cmdline_retention"] = "not_retained_by_policy"
+    snapshot["payload_sha256"] = en.es.payload_hash(snapshot["payload"])
+    return snapshot
+
+
+class Sink:
+    """Append-only, capped. A cap is explicit, never a cadence change."""
+
+    def __init__(self, path: Path, caps_path: Path, name: str):
+        self.path, self.caps_path, self.name, self.capped = path, caps_path, name, False
+
+    def write(self, rec: dict) -> bool:
+        if self.capped:
+            return False
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        size = self.path.stat().st_size if self.path.exists() else 0
+        line = json.dumps(rec, sort_keys=True, default=str) + "\n"
+        if size + len(line) > CAPS["bytes"]:
+            self.capped = True
+            with self.caps_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"kind": "retention.cap@1", "sink": self.name, "cap_bytes": CAPS["bytes"],
+                                     "first_not_persisted": {"kind": rec.get("kind"), "sequence": rec.get("sequence"),
+                                                             "event_id": rec.get("event_id")},
+                                     "at_unix": time.time(), "provenance_class": PROVENANCE_SHADOW,
+                                     "note": "persistence stopped for this sink; cadence unchanged"}) + "\n")
+            return False
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        return True
+
+
+class ShadowOrgan:
+    def __init__(self, *, root: Path, carrier: Path, node=None, unit_backend=None):
+        if provenance_class() != PROVENANCE_SHADOW:
+            raise ShadowRefused(f"this organ runs only as provenance {PROVENANCE_SHADOW!r}")
+        self.p = _paths(root)
+        self.node = node or load_node(carrier, self.p["genesis"])
+        self.sinks = {c: Sink(path, self.p["caps"], c) for c, path in self.p["channels"].items()}
+        self.bus = ab.Bus(node=self.node, store=self.p["bus"], capacity=1024, drain_every=64,
+                          writer=self._guarded_writer(root))
+        self.segments, self.seq = {}, {}
+        never = float("-inf")             # every cadence fires on the first tick
+        self.last = {"proc": None, "net": None, "proc_full": never, "net_full": never, "unit_full": never, "res": never, "fold": never}
+        self.unit_backend = unit_backend
+        self.unit_state = "not_started"
+        self._reg = []
+
+    # -- registry -----------------------------------------------------------
+    def register(self):
+        t = time.monotonic_ns()
+        for organ, backend, ch, kind in (("proprio.process", ps.BACKEND_ID, "proc", "snapshot"),
+                                          ("proprio.socket", ss.BACKEND_ID, "net", "snapshot"),
+                                          ("proprio.unit", "systemd user manager via D-Bus (dbus-fast)", "unit", "event_driven"),
+                                          ("proprio.resource", rs.BACKEND_ID, "res", "snapshot"),
+                                          ("proprio.device_census", dv.BACKEND_ID, "dev", "snapshot")):
+            ev = rg.registered(organ_id=organ, node=self.node, backend_id=backend, backend_version="research-qualified baccd0c/b47d83a",
+                               channels=[{"channel_id": ch, "coverage_kind": kind}], requires_gui=False, requires_owner_grant="none",
+                               requires_privilege="none", config_sha256=json.dumps(CADENCE, sort_keys=True), at_mono=t)
+            ev["provenance_class"] = PROVENANCE_SHADOW
+            self._reg.append(ev)
+            self._append(self.p["registry"], ev)
+            self._append(self.p["registry"], dict(rg.armed(organ_id=organ, node=self.node, at_mono=t + 1), provenance_class=PROVENANCE_SHADOW))
+
+    @staticmethod
+    def _guarded_writer(root: Path):
+        """The canonical body-evidence guard: only beneath this organ's root, never a
+        cognition, memory, trace or receipt store."""
+        root = root.resolve()
+        forbidden = ("traces", "memory", "execution_receipts", "telegram_egress", "consequence")
+
+        def write(rec: dict, path) -> Path:
+            target = Path(path).resolve()
+            if root not in target.parents:
+                raise ShadowRefused(f"shadow evidence may only be written beneath {root}: {target}")
+            if any(f in target.parts or f in target.name for f in forbidden):
+                raise ShadowRefused(f"shadow evidence may never reach {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+            return target
+        return write
+
+    def _append(self, path: Path, rec: dict):
+        self._guarded_writer(self.p["root"])(rec, path)
+        return
+
+    def _segment(self, ch, backend):
+        if ch not in self.segments:
+            self.segments[ch] = en.open_segment(node=self.node, channel_id=ch, backend_id=backend)
+            self.seq[ch] = 0
+            self._append(self.p["channels"][ch], dict(self.segments[ch], provenance_class=PROVENANCE_SHADOW))
+        return self.segments[ch]
+
+    def _next(self, ch):
+        s = self.seq[ch]; self.seq[ch] += 1; return s
+
+    def _persist(self, ch, rec, organ_id):
+        rec = dict(rec, provenance_class=PROVENANCE_SHADOW)
+        if self.sinks[ch].write(rec):
+            self.bus.ingest(rec, organ_id=organ_id, location={"kind": "jsonl_record", "path": str(self.p["channels"][ch])})
+            self._append(self.p["ledgers"], dict(lg.output_link(organ_id=organ_id, evidence_id=rec["event_id"], opportunity_id=None,
+                                                                node=self.node, at_mono=rec["observed_mono"]["mono_ns"]),
+                                                 provenance_class=PROVENANCE_SHADOW))
+        return rec
+
+    # -- one tick of the C2 policy -------------------------------------------
+    def tick(self, now: float | None = None) -> dict:
+        now = time.monotonic() if now is None else now
+        out = {}
+        for ch, sense, organ, backend, delta_fn, full_key, scan_key in (
+                ("proc", lambda seg, s: redact_proc(ps.snapshot(node=self.node, segment=seg, sequence=s)), "proprio.process", ps.BACKEND_ID, ps.delta, "proc_full", "proc_scan_s"),
+                ("net", lambda seg, s: ss.snapshot(node=self.node, segment=seg, sequence=s), "proprio.socket", ss.BACKEND_ID, ss.delta, "net_full", "net_scan_s")):
+            seg = self._segment(ch, backend)
+            opp = lg.opportunity(organ_id=organ, kind="scan_due", basis="cadence", node=self.node, at_mono=time.monotonic_ns())
+            self._append(self.p["ledgers"], dict(opp, provenance_class=PROVENANCE_SHADOW))
+            snap = sense(seg, self._next(ch))
+            full_due = now - self.last[full_key] >= CADENCE[f"{ch}_full_s"]
+            if full_due or self.last[ch] is None:
+                self._persist(ch, snap, organ); self.last[full_key] = now; out[ch] = "full"
+            else:
+                d = delta_fn(self.last[ch], snap, node=self.node, segment=seg, sequence=self._next(ch))
+                changed = any(d["payload"][k] for k in ("newly_observed", "no_longer_observed"))
+                if changed:
+                    self._persist(ch, d, organ); out[ch] = "delta"
+                else:
+                    out[ch] = "unchanged_not_persisted"
+            self.last[ch] = snap
+        if now - self.last["res"] >= CADENCE["res_s"]:
+            seg = self._segment("res", rs.BACKEND_ID)
+            self._persist("res", rs.snapshot(node=self.node, segment=seg, sequence=self._next("res"), fs_paths=[str(self.p["root"])]), "proprio.resource")
+            self.last["res"] = now; out["res"] = "snapshot"
+        if now - self.last["fold"] >= CADENCE["fold_s"]:
+            self.fold(); self.last["fold"] = now; out["fold"] = "written"
+        return out
+
+    def device_census(self):
+        seg = self._segment("dev", dv.BACKEND_ID)
+        self._persist("dev", dv.snapshot(node=self.node, segment=seg, sequence=self._next("dev")), "proprio.device_census")
+
+    # -- unit sense, under the C1 ruling -------------------------------------
+    def unit_start(self, connect):
+        """`connect()` returns a segment or raises; the C1 cases are recorded, never fused."""
+        try:
+            seg = connect()
+        except ImportError as exc:
+            self.unit_state = "not_started_due_to_backend_unavailable"
+            self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": type(exc).__name__,
+                                                      "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False})
+            return None
+        except Exception as exc:
+            self.unit_state = "not_started_due_to_source_unavailable"
+            self._append(self.p["channels"]["unit"], {"kind": "unit.unavailable@1", "reason": self.unit_state, "detail": f"{type(exc).__name__}",
+                                                      "provenance_class": PROVENANCE_SHADOW, "coverage": {"kind": "unavailable"}, "is_gap": False})
+            return None
+        self.segments["unit"] = seg; self.seq["unit"] = 0; self.unit_state = "connected"
+        self._append(self.p["channels"]["unit"], dict(seg, provenance_class=PROVENANCE_SHADOW))
+        return seg
+
+    def unit_transport_lost(self):
+        seg = self.segments.get("unit")
+        if seg is None:
+            return None
+        closed = en.close_segment(seg, node=self.node, reason="transport_lost")
+        self._append(self.p["channels"]["unit"], dict(closed, provenance_class=PROVENANCE_SHADOW))
+        self.segments["unit"] = None; self.unit_state = "transport_lost"
+        self._pending_unit_gap = closed
+        return closed
+
+    def unit_reconnected(self, seg):
+        closed = getattr(self, "_pending_unit_gap", None)
+        seg = dict(seg, previous_segment_id=closed["segment_id"] if closed else None, open_reason="reconnect")
+        if closed:
+            gap = en.gap_record(node=self.node, channel_id="unit", closed_segment=closed, new_segment=seg)
+            self._append(self.p["channels"]["unit"], dict(gap, provenance_class=PROVENANCE_SHADOW))
+            self._pending_unit_gap = None
+        self.segments["unit"] = seg; self.unit_state = "connected"
+        self._append(self.p["channels"]["unit"], dict(seg, provenance_class=PROVENANCE_SHADOW))
+        return seg
+
+    def unit_disarm(self, reason="intentional_disarm"):
+        seg = self.segments.get("unit")
+        if seg:
+            closed = en.close_segment(seg, node=self.node, reason=reason)
+            self._append(self.p["channels"]["unit"], dict(closed, provenance_class=PROVENANCE_SHADOW))
+            self.segments["unit"] = None
+        self.unit_state = reason
+        return None                       # no gap: the organ was not expected to operate
+
+    # -- folds -------------------------------------------------------------
+    def fold(self):
+        recs = []
+        for ch, path in self.p["channels"].items():
+            if path.is_file():
+                recs += [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        sensor = [r for r in recs if r.get("record_kind") == "sensor_record"]
+        gaps = [r for r in recs if r.get("kind") == "sensor.gap@1"]
+        losses = []
+        lp = self.p["bus"] / "losses.jsonl"
+        if lp.is_file():
+            losses = [json.loads(l) for l in lp.read_text().splitlines() if l.strip()]
+        now = time.monotonic_ns()
+        kinds = {"proc": "snapshot", "net": "snapshot", "res": "snapshot", "dev": "snapshot",
+                 "unit": "event_driven" if self.unit_state == "connected" else "unavailable"}
+        state = st.fold(recs, gaps=gaps, losses=losses, node=self.node, now_mono=now, clock_domain=self.node["clock_domains"]["mono"],
+                        freshness_windows={"proc": 2_000_000_000, "net": 2_000_000_000, "res": 120_000_000_000}, channel_kinds=kinds)
+        topo = tp.fold(sensor, node=self.node)
+        self._append(self.p["folds"] / "state.jsonl", dict(state, provenance_class=PROVENANCE_SHADOW))
+        self._append(self.p["folds"] / "topology.jsonl", {"topology_sha256": topo["topology_sha256"], "nodes": len(topo["nodes"]),
+                                                          "edges": len(topo["edges"]), "coverage": topo["coverage"], "now_mono": now,
+                                                          "provenance_class": PROVENANCE_SHADOW})
+        return state, topo
+
+    def close(self, reason="intentional_disarm"):
+        for ch, seg in list(self.segments.items()):
+            if seg and ch != "unit":
+                self._append(self.p["channels"][ch], dict(en.close_segment(seg, node=self.node, reason=reason), provenance_class=PROVENANCE_SHADOW))
+        self.unit_disarm(reason)
+        self.bus.close(reason=reason)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Machine Proprioception Shadow Slice 1 (prepared; run only under an owner ruling)")
+    ap.add_argument("--root", default="logs/body")
+    ap.add_argument("--carrier", default="config/body/node_id")
+    ap.add_argument("--ticks", type=int, default=0, help="0 = run until stopped")
+    args = ap.parse_args(argv)
+    try:
+        organ = ShadowOrgan(root=Path(args.root), carrier=Path(args.carrier))
+    except ShadowRefused as exc:
+        print(json.dumps({"status": "refused", "reason": str(exc)})); return 2
+    organ.register(); organ.device_census(); organ.bus.open()
+    try:
+        from research.machine_proprioception_v0 import unit_sense as us  # noqa: F401
+        organ.unit_start(lambda: (_ for _ in ()).throw(RuntimeError("unit signal loop not wired in the prepared runner")))
+    except ImportError as exc:
+        organ.unit_start(lambda: (_ for _ in ()).throw(exc))
+    n = 0
+    try:
+        while args.ticks == 0 or n < args.ticks:
+            organ.tick(); n += 1; time.sleep(CADENCE["proc_scan_s"])
+    except KeyboardInterrupt:
+        pass
+    finally:
+        organ.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

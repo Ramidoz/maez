@@ -20,9 +20,13 @@ from research.browser_body_v0 import isolation as iso
 
 
 class Bus:
-    def __init__(self, *, node, store, capacity=256, drain_every=64):
+    def __init__(self, *, node, store, capacity=256, drain_every=64, writer=None):
+        """`writer(record, path)` appends one record. The research default refuses any
+        path outside the research root; a canonical caller supplies its own guarded
+        writer for its own evidence root, so neither guard is ever bypassed."""
         self.node = node
         self.store = Path(store)
+        self._write = writer or iso.write_jsonl
         self.capacity = capacity
         self.drain_every = drain_every
         self.segment = None
@@ -41,7 +45,7 @@ class Bus:
             if s.get("record_kind") == "bus_segment" and not s.get("closed"):
                 prev = s
         if prev is not None:
-            iso.write_jsonl({"record_kind": "bus_interruption", "interrupted_segment_id": prev["segment_id"],
+            self._write({"record_kind": "bus_interruption", "interrupted_segment_id": prev["segment_id"],
                              "observed_mono": self._stamp(), "standing": "MECHANICAL", "provenance_class": "research",
                              "coverage": {"kind": "gap", "refs_during_interruption": "UNKNOWN"}}, self.store / "segments.jsonl")
             reason = "restart_after_interruption"
@@ -50,7 +54,7 @@ class Bus:
                         "opened_mono": self._stamp(), "open_reason": reason,
                         "previous_segment_id": prev["segment_id"] if prev else None, "coverage": "complete",
                         "closed": False, "provenance_class": "research"}
-        iso.write_jsonl(self.segment, self.store / "segments.jsonl")
+        self._write(self.segment, self.store / "segments.jsonl")
         return self.segment
 
     def ingest(self, record, *, organ_id, location, life_stage=None, links=None) -> dict:
@@ -67,7 +71,7 @@ class Bus:
 
     def drain(self):
         for ref in self._ingest.held():
-            iso.write_jsonl(ref, self.store / "refs.jsonl")
+            self._write(ref, self.store / "refs.jsonl")
         self._ingest = es.BoundedIngest(capacity=self.capacity)
         self._since_drain = 0
         if self._pending_evictions:
@@ -82,12 +86,12 @@ class Bus:
                         "count": len(rows), "dropped_evidence_ids": [r["evidence_id"] for r in rows],
                         "observed_mono": self._stamp(), "standing": "MECHANICAL", "provenance_class": "research",
                         "note": "references dropped under capacity pressure; the organ evidence itself is untouched"}
-                iso.write_jsonl(loss, self.store / "losses.jsonl")
+                self._write(loss, self.store / "losses.jsonl")
             self.segment["coverage"] = "gapped"
             self._pending_evictions = []
 
     def close(self, *, reason):
         self.drain()
         self.segment = dict(self.segment, closed=True, closed_mono=self._stamp(), close_reason=reason)
-        iso.write_jsonl(self.segment, self.store / "segments.jsonl")
+        self._write(self.segment, self.store / "segments.jsonl")
         return self.segment

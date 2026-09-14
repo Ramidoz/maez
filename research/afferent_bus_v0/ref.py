@@ -19,7 +19,9 @@ from core.body.subscribed import event_stream as es
 SCHEMA = "afferent.ref@1"
 REFERENCE_CONTENT_MISMATCH = "REFERENCE_CONTENT_MISMATCH"
 REFERENCE_UNRESOLVABLE = "REFERENCE_UNRESOLVABLE"
-PROVENANCE_CLASSES = ("ordinary_life", "research", "test", "smoke", "canary", "maintenance", "unknown")
+# `shadow` entered the canonical vocabulary as a prepared class on 2026-09-13
+# (AMENDMENT C4); it is distinct from ordinary_life. `womb` is a life stage, never a provenance.
+PROVENANCE_CLASSES = ("ordinary_life", "research", "test", "smoke", "canary", "maintenance", "shadow", "unknown")
 EVIDENCE_KINDS = ("snapshot", "native_event", "delta", "observation", "receipt", "artifact", "segment", "gap")
 STANDING_FOR = {"snapshot": "SENSED", "native_event": "SENSED", "delta": "MECHANICAL", "observation": "SENSED",
                 "artifact": "SENSED", "receipt": "MECHANICAL", "segment": "MECHANICAL", "gap": "MECHANICAL"}
@@ -64,7 +66,7 @@ def make_ref(record: dict, *, organ_id, location, bus_segment_id, bus_sequence, 
         raise ValueError(f"{ekind} evidence stands {STANDING_FOR[ekind]}; the record claims {standing}")
     prov = record.get("provenance_class", "unknown")
     if prov not in PROVENANCE_CLASSES:
-        raise ValueError(f"{prov!r} is not a provenance class (shadow/womb are not authorized)")
+        raise ValueError(f"{prov!r} is not a provenance class (womb is a life stage, not a provenance)")
     return {
         "schema_version": SCHEMA,
         "bus_segment_id": bus_segment_id, "bus_sequence": int(bus_sequence),

@@ -532,3 +532,100 @@ Canonical genesis and stores (owner ceremony); a `shadow` provenance class (not
 authorized here); references held in the bounded queue but not yet drained are lost at
 a crash and are part of the interruption's UNKNOWN; unit sense excluded from J8 because
 the session bus is not reachable inside the network namespace; no consumer exists.
+
+---
+
+# AMENDMENT C — 2026-09-13, canonical-shadow preparation (prepared, not activated)
+
+## C1. Unit-sense coverage ruling (frozen)
+
+Three mechanically different user-manager situations, kept distinct:
+
+| situation | segment | coverage | rule |
+|---|---|---|---|
+| manager absent when the organ starts | none established | `unavailable` / `not_started_due_to_source_unavailable` | **not a gap**; nothing was ever covering |
+| manager transport lost after a segment existed | close with `transport_lost` | `sensor.gap@1` from the loss until the next successful segment, `events_during_gap: UNKNOWN` | never fabricate signals for the interval; fresh `ListUnits` snapshot after reconnect |
+| intentional disarm / body shutdown | close with the explicit intentional reason | no gap | the organ was not expected to operate; no sensory gap is manufactured |
+
+A missing D-Bus library at start is a fourth, separately named case:
+`not_started_due_to_backend_unavailable`.
+
+## C2. First shadow cadence and retention (frozen)
+
+| channel | scan | persisted | full snapshot |
+|---|---|---|---|
+| process | 1 Hz | change-only `proc.delta@1` (identity fields only; `cmdline_sha256` **not retained**, `exe` path retained) | every 10 min |
+| sockets | 1 Hz | change-only `net.socket_delta@1` | every 10 min |
+| user units | D-Bus signals while connected | `unit.signal@1` | hourly and after reconnect |
+| resources | — | `res.snapshot@1` every 60 s | — |
+| devices | — | census once per boot and on explicit request; live hotplug **not claimed** | — |
+| filesystem | **not admitted** in Shadow Slice 1 | — | — |
+
+Never retained: raw command lines, deterministic `cmdline_sha256`, file contents, screen
+content, browser content. Retention is bounded per channel sink by bytes and days
+(defaults: 512 MB and 30 days per sink); reaching a cap writes `retention.cap@1` naming
+the sink and the first non-persisted sequence, persistence of that sink stops until the
+owner acts, and the cadence is **never** reduced silently.
+
+**Expected growth under this exact policy** (from measured record sizes): process
+snapshots 175 KB × 144/day ≈ 25 MB plus change-only deltas (hundreds/day × ≈2 KB, < 1 MB
+typical); socket snapshots 36 KB × 144 ≈ 5 MB plus deltas < 1 MB; unit snapshots 146 KB
+× 24 ≈ 3.5 MB plus signals (idle: tens per hour, ≈2 KB) < 1 MB; resource snapshots 2 KB
+× 1,440 ≈ 3 MB; device census 222 KB once per boot; afferent references ≈ 0.7 KB × ≈2,500
+records/day ≈ 1.8 MB. **Total ≈ 40 MB/day**, three orders of magnitude below the naive
+1 Hz full-payload regime (≈ 33 GB/day), and bounded by the caps.
+
+## C3. Canonical genesis ceremony (prepared)
+
+`scripts/body_genesis.py`: owner-authorized mint of `body.node@1`, first
+`body.node.boot@1`, and a genesis receipt with its own execution root; carrier
+`config/body/node_id` (0600, gitignored), evidence root `logs/body/`. Refuses without
+authorization, with an existing carrier, or with an existing genesis record (clone
+protection); records `life_stage: pre_birth` on a separate axis from provenance; never
+names the creation manifest. `--dry-run` touches nothing. **Not executed.**
+
+## C4. Shadow provenance (prepared)
+
+`core.actions.execution_identity.PROVENANCE_SHADOW = "shadow"` added to the known
+vocabulary. Invariants pinned by `tests/test_shadow_provenance_fail_closed.py`: no
+ordinary-life standing; excluded from `executed_transitions` (hence E1); never the
+ordinary sink; every canonical reader partitions by equality with `ordinary_life`, so a
+reader unaware of shadow fails closed; nothing cognitive imports `core/body/shadow`;
+the shadow package imports nothing cognitive, model-facing, memory, egress, or daemon.
+**Not activated:** no process runs with the class.
+
+## C5. Machine Proprioception Shadow Slice 1 (prepared)
+
+`core/body/shadow/machine_proprioception.py`: the organ runner. It refuses to start
+without a minted carrier (`NODE_NOT_MINTED`) or with an open identity conflict; registers
+five organs (process, socket, unit, resource, device census) in `logs/body/registry.jsonl`;
+runs the C2 cadence; redacts `cmdline_sha256`; writes organ evidence under
+`logs/body/<channel>/`, afferent references and losses under `logs/body/bus/`, and
+periodic `body.state@1` / `body.topology@2` folds under `logs/body/folds/`; applies the
+C1 unit ruling; enforces C2 caps. It imports the research-qualified sense and bus
+modules as the implementation (the only canonical importer, by this ruling; promotion
+into `core/` is a later refactor, not a behaviour change). Prepared user unit:
+`scripts/maez-body-shadow.template.service` with `MAEZ_PROVENANCE_CLASS=shadow`.
+**Not installed, not started.**
+
+## C6. First-shadow review criterion (frozen)
+
+No admission decision before **24 hours** of real timing. The review reads, from the
+evidence only: actual event volume per channel; storage per day against C2; CPU and RSS
+of the organ process; source availability per channel (C1 cases witnessed); gaps and
+losses; restart or reconnect behaviour **if naturally encountered** (never forced);
+absence of any model, memory or learning visibility (the structural tests plus a grep of
+the cognition traces for shadow evidence ids); the privacy fields actually retained;
+refold determinism over the retained evidence; node and boot identity continuity.
+Afterwards the owner may continue shadow, disarm, repair an aperture, or separately
+authorize individual channels into canonical body. Passing 24 hours promotes nothing.
+
+## C7. What activation would touch (for the later ruling)
+
+| step | file / unit | owner action |
+|---|---|---|
+| dependencies | `psutil` (present), `dbus-fast` into the canonical venv | install |
+| genesis | `scripts/body_genesis.py --owner-authorized` → `config/body/node_id`, `logs/body/genesis.jsonl` | run once |
+| unit | copy `scripts/maez-body-shadow.template.service` to `~/.config/systemd/user/maez-body-shadow.service`; `systemctl --user daemon-reload`; `enable --now` | install, start |
+| egress interval | already in `core/egress/telegram_egress.py`; takes effect at the next `maez.service` restart (Body Builder's deployment window) | restart |
+| nothing else | no change to `maez.service`, `maez-web.service`, model servers, prompts, memory, authority | — |

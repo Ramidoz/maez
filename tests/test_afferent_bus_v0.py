@@ -19,8 +19,8 @@ What these tests pin:
 * **spine join** reuses the canonical reader-side witness classifier unchanged.
 * **backpressure** yields bus.loss@1 and a gapped segment; **restart** chains
   segments with an interruption record.
-* **provenance and life stage** are separate axes; `unknown` is valid; `shadow` and
-  `womb` are refused as provenance.
+* **provenance and life stage** are separate axes; `unknown` is valid; `womb` is
+  refused as provenance; `shadow` is its own class, never ordinary life.
 * **isolation**: no model client import, nothing canonical written.
 """
 from __future__ import annotations
@@ -171,10 +171,13 @@ class AfferentReferenceContract(_Tmp):
                           node=NODE, life_stage="pre_birth")
         self.assertEqual(ref["provenance_class"], "unknown")
         self.assertEqual(ref["life_stage"], "pre_birth")
-        for bad in ("shadow", "womb"):
-            with self.assertRaises(ValueError):
-                rf.make_ref(dict(r, provenance_class=bad), organ_id="p",
-                            location={"kind": "jsonl_record", "path": "x"}, bus_segment_id="b", bus_sequence=0, node=NODE)
+        with self.assertRaises(ValueError):
+            rf.make_ref(dict(r, provenance_class="womb"), organ_id="p",
+                        location={"kind": "jsonl_record", "path": "x"}, bus_segment_id="b", bus_sequence=0, node=NODE)
+        # shadow (prepared canonical class, AMENDMENT C4) is accepted as its OWN class, never as ordinary life
+        sh = rf.make_ref(dict(r, provenance_class="shadow"), organ_id="p",
+                         location={"kind": "jsonl_record", "path": "x"}, bus_segment_id="b", bus_sequence=0, node=NODE)
+        self.assertEqual(sh["provenance_class"], "shadow"); self.assertNotEqual(sh["provenance_class"], "ordinary_life")
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +582,8 @@ class PackageIsolation(unittest.TestCase):
     def test_nothing_canonical_imports_the_package(self):
         for top in ("core", "daemon", "skills", "memory"):
             for path in (REPO / top).rglob("*.py"):
+                if (REPO / "core" / "body" / "shadow") in path.parents:
+                    continue    # the prepared shadow organ is the one canonical importer (AMENDMENT C5)
                 self.assertNotIn("afferent_bus_v0", path.read_text(encoding="utf-8", errors="replace"), str(path))
 
 

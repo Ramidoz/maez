@@ -190,3 +190,6 @@ local/
 memory/runtime_presence.json
 memory/runtime_presence.json.tmp
 memory/runtime_boundaries.jsonl
+
+# canonical body-node carrier (owner ceremony; never committed)
+config/body/
