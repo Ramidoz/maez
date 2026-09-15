@@ -997,3 +997,43 @@ stop conditions and caps until a separate ruling. Kept open, each awaiting its o
 1. process channel — the volatile scheduler `state` letter in the persisted identity-content (semantic);
 2. Telegram egress interval — `call_telegram_method_async` uninstrumented; natural negative witnesses preserved; repair deferred;
 3. device sense — live hotplug delivery unqualified; census-only standing.
+
+---
+
+# AMENDMENT I — 2026-09-15, clean maintenance stop witnessed; bus predecessor selection repaired (pending restart)
+
+**Natural live witness of SIGTERM closure.** At 13:30:17 CDT the owner's
+`maintenance.py stop-canonical` stopped the canonical stack; `maez-body-shadow.service`
+(PID 1188746, the interval-2 organ) received SIGTERM and closed every channel segment
+and the bus segment `intentional_disarm`, writing no gap. The G2 stop semantics,
+previously fixture-qualified only, are now witnessed live. Standing:
+`BODY_SHADOW_CLEAN_MAINTENANCE_STOP_CONFIRMED`.
+
+**Root cause (audit finding, confirmed against the retained log).** `Bus.open()`
+terminated a segment only when a later row closed it. The retained
+`logs/body/bus/segments.jsonl` (sha `c152f681…`, 7 rows) holds `bus_294c3a8450ce`
+(opened, never closed, interrupted at row 1), `bus_dc89135c9d21` (closed
+`intentional_disarm`, then spuriously interrupted at row 4 by the pre-`e408108` rule) and
+`bus_321733ecce3a` (closed `intentional_disarm` at 13:30). The rule in force would select
+`bus_294c3a8450ce` again on the next start and emit a third interruption; the original
+donor rule would re-interrupt the cleanly closed completed interval.
+
+**Repair (`d0e21fe`, canonical `core/body/afferent/bus.py` only).** `select_predecessor`:
+a segment is terminated for selection once a later row closes it **or** once a
+`bus_interruption` names it; a genuinely unclosed, never-interrupted segment is
+selected exactly once (its interruption then terminates it); more than one
+un-terminated open segment raises `BusPredecessorAmbiguous` (fail closed). Rows are
+never rewritten or backfilled. Tests (`tests/test_bus_predecessor_selection.py`): rule
+unit tests; RED controls running the original and intermediate rules against an
+isolated copy of the real log (each re-interrupts terminated history); GREEN: the
+repaired bus appends exactly one `bus_segment` with `open_reason: start`, a fresh
+identity and no interruption, prior rows byte-identical; the real log's hash is pinned.
+The research donor keeps the old rule as a fixture.
+
+**Proposed new-interval restart procedure (not executed).**
+1. Confirm `git rev-parse HEAD` ≥ `d0e21fe` and `sha256sum logs/body/bus/segments.jsonl` = `c152f681…`.
+2. `systemctl --user start maez-body-shadow.service` (the unit is still enabled; the shadow does not depend on `maez.service`, only on the user manager and session bus).
+3. Within two minutes verify: `segments.jsonl` gained exactly one `bus_segment` (`open_reason: start`, `previous_segment_id: null`) and no `bus_interruption`; each channel file gained one segment with `open_reason: start`; `registry.jsonl` gained ten events; the new organ PID runs code with mtimes before its start (it will now also include the `e408108` reopen fix).
+4. Record the new interval's start as `shadow_review_started_at` for interval 3 only if the owner opens a new review; otherwise the organ runs under the frozen stop conditions and caps without periodic sampling.
+
+Standing: `BUS_PREDECESSOR_SELECTION_REPAIR_PREPARED_PENDING`.
