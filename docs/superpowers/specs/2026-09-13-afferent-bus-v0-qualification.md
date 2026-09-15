@@ -984,3 +984,16 @@ shadow unit is still running; nothing is promoted.
 Caps: under the measured rate the process sink reaches its 512 MB cap during interval 3
 and the reference sink about two days later; both will write `retention.cap@1` and stop
 that sink, as designed, unless a ruling changes the process channel's persisted content.
+
+---
+
+# STANDING — 2026-09-15, owner ruling on AMENDMENT H
+
+`MAEZ_MACHINE_PROPRIOCEPTION_SHADOW_24H_REVIEW_COMPLETE / NO_AUTOMATIC_PROMOTION`.
+AMENDMENT H is frozen as terminal evidence for interval 2. No body channel is promoted.
+Periodic review sampling has ended; the shadow unit keeps running under the same frozen
+stop conditions and caps until a separate ruling. Kept open, each awaiting its own ruling:
+
+1. process channel — the volatile scheduler `state` letter in the persisted identity-content (semantic);
+2. Telegram egress interval — `call_telegram_method_async` uninstrumented; natural negative witnesses preserved; repair deferred;
+3. device sense — live hotplug delivery unqualified; census-only standing.
