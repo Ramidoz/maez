@@ -944,3 +944,43 @@ about 1.2 days and the reference sink in about 2.8 days; caps fire naturally wit
 snapshot and 14 natural signals, resource and device snapshots, bounded state fold with
 per-channel state hashes. `shadow_review_started_at` for interval 2 is 08:41:02 CDT; the
 same frozen stop conditions apply; read-only monitoring continues half-hourly.
+
+---
+
+# AMENDMENT H — 2026-09-15, MACHINE PROPRIOCEPTION SHADOW — 24-HOUR REVIEW COMPLETE (interval 2)
+
+Interval 2 ran from **2026-09-14 08:41:02 CDT** for **24 h 28 min** (48 half-hourly
+read-only samples; the last landed at 24.47 h). No frozen stop condition fired. The
+shadow unit is still running; nothing is promoted.
+
+| measure | result |
+|---|---|
+| unit | PID 1188746 for the whole interval, `NRestarts=0`, no natural restart or reconnect |
+| CPU | 4,611 s over 24.47 h ≈ 5.2 % of one core |
+| RSS | min 28 MB, median 37 MB, max 38 MB, last 28 MB — flat (interval 1 climbed to 532 MB) |
+| process | 74,239 records: 147 full snapshots (10-min cadence), 74,091 `proc.delta@2` (≈ 51/min), one segment, 0 gaps |
+| socket | 37,079 records: 147 snapshots, 36,931 `net.socket_delta@2`, one segment, 0 gaps |
+| unit | 2,679 records: 25 hourly `ListUnits` snapshots, 2,653 natural D-Bus signals, one D-Bus segment for 24 h, no transport loss, 0 gaps, 0 unavailable |
+| resource | 1,456 snapshots at one per minute |
+| device | one census (777 devices) for the boot; live hotplug still UNQUALIFIED |
+| references | 128,897 `afferent.ref@1` (process 76,929; socket 46,617; unit 3,468; resource 1,880; device 3), resolving on every sample |
+| storage | `logs/body` grew 726 MB in 23.93 h → **≈ 728 MB/day** (G5 projected 720); total 1.23 GB including interval 1; no sink reached a cap yet (0 `retention.cap@1`, 0 `bus.loss@1`) |
+| refold | deterministic on every sample (frozen-copy refold, state and topology) |
+| node / boot | `856ad8d4…` on every record; boot unchanged; 0 conflicts |
+| invisibility | on all 48 samples and in a final audit over **320,477** shadow identifiers: 0 files outside `logs/body` in `logs`, `memory`, `data`; 0 model-visible trace hits; 0 `executed_transitions` admissions; 0 ordinary rows with shadow provenance; 0 `consumer.use@1`; open files only under `logs/body` |
+| E1 shadow admission | 0 |
+| privacy | 118,831 process rows across all snapshots: 0 non-null `cmdline_sha256`, 0 raw command lines, every row marked `not_retained_by_policy`; 0 content fields anywhere |
+
+## Recommendation per channel (no automatic promotion; owner ruling required)
+
+| channel | recommendation | why |
+|---|---|---|
+| process | **continue shadow; repair before canonical-body review** | mechanics are sound, but ≈ 51 deltas/min (≈ 440 MB/day) are driven by the volatile scheduler `state` letter flipping on a dozen processes per scan. Deciding whether that field belongs in the persisted identity-content is a semantic ruling, not an implementation fix |
+| socket | **eligible for separate canonical-body review** | honest ownership semantics, unique identities with multiplicity, 37k deltas/day at ≈ 2 KB, no gaps |
+| unit | **eligible for separate canonical-body review**, with the caveat that reconnect after transport loss was qualified on a fixture only; no natural loss occurred in 24 h | one unbroken D-Bus segment, 2,653 native signals, hourly snapshots |
+| resource | **eligible for separate canonical-body review** | 1,456 measurements, 2 KB each, no interpretation |
+| device census | **continue shadow as census-only** | one census per boot is correct; live hotplug delivery remains unqualified and must not be claimed |
+
+Caps: under the measured rate the process sink reaches its 512 MB cap during interval 3
+and the reference sink about two days later; both will write `retention.cap@1` and stop
+that sink, as designed, unless a ruling changes the process channel's persisted content.
