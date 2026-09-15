@@ -1,0 +1,246 @@
+{
+ "witness": {
+  "unit": {
+   "ActiveState": "active",
+   "ActiveEnterTimestamp": "Tue 2026-09-15 13:51:23 CDT",
+   "MainPID": "1693955",
+   "NRestarts": "0"
+  },
+  "new_pid": true,
+  "code": {
+   "bus_mtime_before_start": true,
+   "pyc_matches_source": true,
+   "has_select_predecessor_d0e21fe": true,
+   "closes_terminate_e408108": true
+  },
+  "bus": {
+   "new_rows": [
+    "bus_segment"
+   ],
+   "exactly_one_fresh_segment": true,
+   "open_reason_start": true,
+   "previous_null": true,
+   "no_new_interruption": true,
+   "fresh_identity": true,
+   "segment_id": "bus_d89770eb950b"
+  },
+  "channels": {
+   "proc": {
+    "new_records": 1,
+    "fresh_start_segments": 1,
+    "ids_fresh": true,
+    "kinds": [
+     "sensor_segment"
+    ],
+    "gaps": 0,
+    "unavailable": [],
+    "prefix_ok": true
+   },
+   "net": {
+    "new_records": 47,
+    "fresh_start_segments": 1,
+    "ids_fresh": true,
+    "kinds": [
+     "net.socket_delta@2",
+     "net.socket_snapshot@1",
+     "sensor_segment"
+    ],
+    "gaps": 0,
+    "unavailable": [],
+    "prefix_ok": true
+   },
+   "unit": {
+    "new_records": 2,
+    "fresh_start_segments": 1,
+    "ids_fresh": true,
+    "kinds": [
+     "sensor_segment",
+     "unit.snapshot@1"
+    ],
+    "gaps": 0,
+    "unavailable": [],
+    "prefix_ok": true
+   },
+   "res": {
+    "new_records": 3,
+    "fresh_start_segments": 1,
+    "ids_fresh": true,
+    "kinds": [
+     "res.snapshot@1",
+     "sensor_segment"
+    ],
+    "gaps": 0,
+    "unavailable": [],
+    "prefix_ok": true
+   },
+   "dev": {
+    "new_records": 2,
+    "fresh_start_segments": 1,
+    "ids_fresh": true,
+    "kinds": [
+     "dev.snapshot@1",
+     "sensor_segment"
+    ],
+    "gaps": 0,
+    "unavailable": [],
+    "prefix_ok": true
+   }
+  },
+  "registry": {
+   "new_events": 10,
+   "registered": 5,
+   "armed": 5
+  },
+  "consumer_use": 0,
+  "losses_new": 0,
+  "e1_admission": 0,
+  "history_prefix_identical": {
+   "bus/refs.jsonl": true,
+   "bus/segments.jsonl": true,
+   "dev/records.jsonl": true,
+   "folds/state.jsonl": true,
+   "folds/topology.jsonl": true,
+   "genesis.jsonl": true,
+   "ledgers.jsonl": true,
+   "net/records.jsonl": true,
+   "proc/records.jsonl": true,
+   "registry.jsonl": true,
+   "res/records.jsonl": true,
+   "retention.jsonl": true,
+   "unit/records.jsonl": true
+  },
+  "open_files_outside_body": [],
+  "checks": {
+   "new_pid": true,
+   "code_bus_mtime_before_start": true,
+   "code_pyc_matches_source": true,
+   "code_has_select_predecessor_d0e21fe": true,
+   "code_closes_terminate_e408108": true,
+   "bus_exactly_one_fresh_segment": true,
+   "bus_open_reason_start": true,
+   "bus_previous_null": true,
+   "bus_no_new_interruption": true,
+   "bus_fresh_identity": true,
+   "channels_one_fresh_start_each": true,
+   "channel_ids_fresh": true,
+   "no_gaps": true,
+   "registry_10_events": true,
+   "consumer_use_zero": true,
+   "e1_admission_zero": true,
+   "no_new_losses": true,
+   "history_prefix_identical": true,
+   "open_files_only_body": true
+  },
+  "PASS": true,
+  "witnessed_at": 1789498397.3323374
+ },
+ "prestate": {
+  "bus/refs.jsonl": {
+   "bytes": 194844689,
+   "sha256": "7adda3064ef43c98a3dfe3dc0e841beb2d0887d22d6b2d970ec79bac3fc9bada",
+   "lines": 144667
+  },
+  "bus/segments.jsonl": {
+   "bytes": 3355,
+   "sha256": "c152f681ec268344ec21850902edc8bdaf42308da0bf683ce4c88343065dbba8",
+   "lines": 7
+  },
+  "dev/records.jsonl": {
+   "bytes": 1786320,
+   "sha256": "ac5c1ee181798f5326c78cad3209d1f55c96759e8a4bfeecd6c8f9ccc25df16c",
+   "lines": 18
+  },
+  "folds/state.jsonl": {
+   "bytes": 21242076,
+   "sha256": "e196dc137acddb13a061e689c50003d4047b1624daa459cf65235b2334569437",
+   "lines": 219
+  },
+  "folds/topology.jsonl": {
+   "bytes": 43800,
+   "sha256": "a95d307a7377e27a7af4a7008ae73e64be7821d7c388e0ef65c6b219e79dfb82",
+   "lines": 219
+  },
+  "genesis.jsonl": {
+   "bytes": 1796,
+   "sha256": "3fa7cca0d5f016afb59466d41c424671faf21c528ef669ccf0be01dcccb5a65e",
+   "lines": 3
+  },
+  "ledgers.jsonl": {
+   "bytes": 136646871,
+   "sha256": "ccd5cb080aab3ea219d0696cd8607495cc3547a2d9cc1ef4234eb4fb471cae8b",
+   "lines": 362326
+  },
+  "net/records.jsonl": {
+   "bytes": 423331464,
+   "sha256": "713f62eae5ead598d860ca0f4b9084e71e20c187d7e5a89f8dbdc0feb1507f77",
+   "lines": 53863
+  },
+  "proc/records.jsonl": {
+   "bytes": 536867848,
+   "sha256": "dd9962517938a106548aeaec83a84a6039fe73aad41d7d86a3b92ceb592b633c",
+   "lines": 84634
+  },
+  "registry.jsonl": {
+   "bytes": 40190,
+   "sha256": "45631f642f6ae93ce5577fef7d05d974f530cdc3c3dcc5afbd81b3a4d5a413df",
+   "lines": 80
+  },
+  "res/records.jsonl": {
+   "bytes": 4180361,
+   "sha256": "e9596a6e4ff5a40379e014726a6f01450489a31be143eb40f5a0b6dedb62b472",
+   "lines": 2142
+  },
+  "retention.jsonl": {
+   "bytes": 297,
+   "sha256": "27e81bf2cca5354235873449de8417fde5bb6a4f99552974fb676a7fd45b6423",
+   "lines": 1
+  },
+  "unit/records.jsonl": {
+   "bytes": 12183198,
+   "sha256": "ae157b1a917e4d4eff9dd3e6fa0960bf449ccc05294ace59770fa59a17534b49",
+   "lines": 4058
+  },
+  "_bus_segment_ids": [
+   "bus_294c3a8450ce",
+   "bus_321733ecce3a",
+   "bus_dc89135c9d21"
+  ],
+  "_bus_interruptions": [
+   "bus_294c3a8450ce",
+   "bus_dc89135c9d21"
+  ],
+  "_channel_segment_ids": {
+   "proc": [
+    "seg_1ce033385588",
+    "seg_318864edbca6",
+    "seg_714773374da4"
+   ],
+   "net": [
+    "seg_3adfbab1e5d3",
+    "seg_6d34606d9b7a",
+    "seg_c4427b57a742"
+   ],
+   "unit": [
+    "seg_1c2dbe33780a",
+    "seg_7aa4952585f6",
+    "seg_c583a973a02c"
+   ],
+   "res": [
+    "seg_11cb993a62e1",
+    "seg_19474b3aa93c",
+    "seg_5c171f67a500"
+   ],
+   "dev": [
+    "seg_01d36c2cee4f",
+    "seg_1c919bbbe1cc",
+    "seg_1cb13a51f061",
+    "seg_289db7a8ce9b",
+    "seg_cc81bfb010ab",
+    "seg_d1415c58d99d",
+    "seg_dbab536c63b8",
+    "seg_e0f5b65c9bcc"
+   ]
+  },
+  "_registry_lines": 80
+ }
+}
