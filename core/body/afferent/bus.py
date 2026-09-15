@@ -21,6 +21,31 @@ from core.body.afferent import ref as rf
 from core.body.afferent import io as iso
 
 
+class BusPredecessorAmbiguous(RuntimeError):
+    pass
+
+
+def select_predecessor(segs) -> "dict | None":
+    """The one segment a fresh bus start must record as interrupted, or None.
+
+    A segment is TERMINATED for predecessor selection once a later row closes
+    it OR once a `bus_interruption` row names it: an interruption already in
+    history is a historical fact and must never be emitted twice. A genuinely
+    unclosed, never-interrupted segment stays historical too — it is selected
+    once, its interruption is written once, and from then on it is terminated.
+    More than one un-terminated open segment is ambiguous and fails closed.
+    """
+    terminated = {r["segment_id"] for r in segs if r.get("record_kind") == "bus_segment" and r.get("closed")}
+    terminated |= {r.get("interrupted_segment_id") for r in segs if r.get("record_kind") == "bus_interruption"}
+    open_rows = {}
+    for r in segs:
+        if r.get("record_kind") == "bus_segment" and not r.get("closed") and r["segment_id"] not in terminated:
+            open_rows[r["segment_id"]] = r
+    if len(open_rows) > 1:
+        raise BusPredecessorAmbiguous(f"{len(open_rows)} un-terminated open segments: {sorted(open_rows)}; refusing to guess")
+    return next(iter(open_rows.values()), None)
+
+
 class Bus:
     def __init__(self, *, node, store, capacity=256, drain_every=64, writer=None):
         """`writer(record, path)` appends one record. The research default refuses any
@@ -42,17 +67,11 @@ class Bus:
 
     def open(self, *, reason="start") -> dict:
         segs = iso.read_jsonl(self.store / "segments.jsonl")
-        # a segment is open only if no later row closed it (the close is appended as
-        # its own row; the original open row stays as written)
-        closed_ids = {s["segment_id"] for s in segs if s.get("record_kind") == "bus_segment" and s.get("closed")}
-        prev = None
-        for s in segs:
-            if s.get("record_kind") == "bus_segment" and not s.get("closed") and s["segment_id"] not in closed_ids:
-                prev = s
+        prev = select_predecessor(segs)          # None, a segment row, or raises on ambiguity
         if prev is not None:
             self._write({"record_kind": "bus_interruption", "interrupted_segment_id": prev["segment_id"],
-                             "observed_mono": self._stamp(), "standing": "MECHANICAL", "provenance_class": "research",
-                             "coverage": {"kind": "gap", "refs_during_interruption": "UNKNOWN"}}, self.store / "segments.jsonl")
+                         "observed_mono": self._stamp(), "standing": "MECHANICAL", "provenance_class": "research",
+                         "coverage": {"kind": "gap", "refs_during_interruption": "UNKNOWN"}}, self.store / "segments.jsonl")
             reason = "restart_after_interruption"
         self.segment = {"record_kind": "bus_segment", "segment_id": f"bus_{secrets.token_hex(6)}",
                         "body_node_id": self.node["body_node_id"], "boot_id": self.node["boot_id"],
