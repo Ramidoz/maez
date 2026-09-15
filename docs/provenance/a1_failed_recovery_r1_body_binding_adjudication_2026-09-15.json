@@ -1,0 +1,140 @@
+{
+  "binding_fields": {
+    "differing_field": "environment_sha256",
+    "expected_sha256": "883706a429a93e17b67b7afb112c17ceb1e1918e35685ee8c62d36396339de3b",
+    "identical": {
+      "argv_sha256": "0cbad8b89abcec754566c015cba89194f0c034b4a4a5f98c6c622015bb15488d",
+      "exe": "/usr/bin/python3.14",
+      "exe_sha256": "52e0a13e60a981d8c4b6478be2ba5176f69da07948a056bf49cf6f077e30cb41"
+    },
+    "observed_sha256": "171d4f5a9e2eff0bc4e6aefc3319c048424d9e75068483b68aac0d1129db1626"
+  },
+  "canonical_state": {
+    "configuration_equals_q0": true,
+    "models": {
+      "8080": [
+        "qwen38-27b"
+      ],
+      "8081": [
+        "maez-judge"
+      ]
+    },
+    "organism": "alive",
+    "units_active": 12,
+    "web_http_status": 200
+  },
+  "cause": {
+    "body_launched": "2026-09-15 18:29:40 CDT",
+    "canonical_restored": "2026-09-15 18:19 CDT",
+    "graphical_teardown": "2026-09-15 16:04:39 CDT (authorized owner maintenance)",
+    "inheritance_census": {
+      "user_units_started_after_teardown_with_graphical_vars": 0,
+      "user_units_started_after_teardown_without": 16,
+      "user_units_started_before_teardown_with_graphical_vars": 13,
+      "user_units_started_before_teardown_without": 5
+    },
+    "journal_evidence": [
+      "Stopped gnome-session-manager@ubuntu.service",
+      "Stopped target graphical-session.target"
+    ],
+    "q0_frozen": "2026-09-15 15:34:13 CDT",
+    "user_manager_pid": 2660,
+    "user_manager_restarted_since_q0": false,
+    "user_manager_started": "2026-09-10 20:49:38 CDT"
+  },
+  "classification": "RECOVERY_EXPECTED_BINDING_STALE",
+  "date": "2026-09-15",
+  "failed_a1_evidence": {
+    "archive_sha256": "f2168951e9238e7817d2e786962841eaff9e4f93cab091a594bb8d7847a56ea2",
+    "byte_exact": true,
+    "native_status": "FAILED",
+    "publication_authorized": false,
+    "retry_authorized": false,
+    "seal_sha256": "5a1554eeb18a2e58a70f947b4dada09a465d813cd4b760bff60988cd799fb877",
+    "worker_census": {
+      "completed": 4,
+      "required": 60
+    }
+  },
+  "follow_up_accepted_not_implemented": [
+    "process identity refactor separating session-scoped variables from durable identity",
+    "frozen identity digests retain canonical pre-images or field-level representation"
+  ],
+  "independent_body_audit": {
+    "append_only": true,
+    "birth": "42360858",
+    "body_source_files_verified": 45,
+    "bus_interruptions": 0,
+    "consumer_or_cognition_admissions": 0,
+    "duplicate_segments": 0,
+    "fresh_bus_segment": "bus_ab13de00ee21",
+    "fresh_channel_segments": {
+      "dev": "seg_d92baa164354",
+      "net": "seg_41c71ceb11ce",
+      "proc": "seg_37d43c680773",
+      "res": "seg_a94d9e85138a",
+      "unit": "seg_fac61ca8273c"
+    },
+    "gaps": 0,
+    "historical_prefixes_intact": true,
+    "interpreter": "/home/rohit/maez/.venv/bin/python -> /usr/bin/python3.14",
+    "invocation_id": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "losses": 0,
+    "n_restarts": "0",
+    "pid": 1804105,
+    "process_channel_standing": "FRESH_SEGMENT_CAPPED_NO_PROCESS_OUTPUT",
+    "registry_events": 10,
+    "repairs_present": [
+      "d0e21fe",
+      "e408108"
+    ],
+    "retention_cap_bytes": 536870912,
+    "started": "Tue 2026-09-15 18:29:40 CDT",
+    "unit": "maez-body-shadow.service"
+  },
+  "probe_stability": {
+    "conclusion": "BODY_PROCESS_BINDING_PROBE_UNSTABLE excluded",
+    "distinct_argv_digests": 1,
+    "distinct_environment_digests": 1,
+    "reads": 5
+  },
+  "r1_refusal": {
+    "comparison": "r3.body_process_binding(now) == base['body_process_binding']",
+    "content": {
+      "message": "BODY_LAUNCHED_PROCESS_CHANGED",
+      "native_status": "FAILED",
+      "phase": "restore-body",
+      "standing": "FAILED_STOP_NO_RETRY",
+      "type": "RuntimeError"
+    },
+    "never_converted_to_pass": true,
+    "phase": "restore-body",
+    "raised_at": "recovery.py:493",
+    "receipt": "/home/rohit/maez/research/native_continuity_a1_failed_calibration_recovery_run_01/restore-body/failure.json",
+    "receipt_sha256": "a58d52ed3274a4f1ae08f613607e7239fc6edd00ddba9b3504ae7a591eddb4ad"
+  },
+  "reconstruction": {
+    "combinations_excluded": "no other subset of the candidate session variables reproduces the expectation",
+    "matches_expected": true,
+    "method": "sha256(json.dumps(live_normalized_env | session_context_preimage, sort_keys=True))",
+    "preimage_source": {
+      "method": "surviving user-unit process started before the authorized graphical teardown",
+      "pid": 3409,
+      "teardown_utc_local": "2026-09-15 16:04:39 CDT",
+      "unit": "dconf.service"
+    },
+    "result_sha256": "883706a429a93e17b67b7afb112c17ceb1e1918e35685ee8c62d36396339de3b",
+    "session_context_preimage": {
+      "DISPLAY": ":0",
+      "GNOME_SETUP_DISPLAY": "unix:/tmp/.X11-unix/X1",
+      "WAYLAND_DISPLAY": "wayland-0",
+      "XAUTHORITY": "/run/user/1000/.mutter-Xwaylandauth.90PMV3"
+    }
+  },
+  "schema": "a1-failed-recovery-r1-body-binding-adjudication-v1",
+  "standing": "VALIDATOR_REFUSED / BODY_LAUNCH_INDEPENDENTLY_ACCEPTED / R1_REFUSAL_PRESERVED",
+  "why_not_satisfiable_by_reordering": [
+    "the frozen R1 phase order restores graphical after body, so the variables cannot be present at body time",
+    "XAUTHORITY carries a per-session random suffix, so a newly started graphical session regenerates the path"
+  ]
+}
