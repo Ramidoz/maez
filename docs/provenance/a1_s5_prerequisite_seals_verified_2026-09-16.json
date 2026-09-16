@@ -1,0 +1,121 @@
+{
+  "body": {
+    "active_state": "active",
+    "birth": "42360858",
+    "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "n_restarts": 0,
+    "pid": 1804105,
+    "same_interval": true,
+    "sub_state": "running"
+  },
+  "checks": 62,
+  "date": "2026-09-16",
+  "evidence_sets": {
+    "real_native_framing": {
+      "archive": null,
+      "checkpoints_exact": true,
+      "closure": "1f5661738813700a3f10e8d6e68d9005056a87f9e3b712a7cd0e74f7fb22e5c8",
+      "path": "/home/rohit/maez/research/native_continuity_native_framing_qualification_run_01",
+      "per_cell_delta_bytes": 18452,
+      "published": false,
+      "restore_performed": false,
+      "scored": false,
+      "shapes": 6
+    },
+    "s5_final_supervision": {
+      "archive": "a58d401ce002f32bddd2f7978e44d870149ccc0dabde232b4200cae50e22d793",
+      "archive_exact": true,
+      "loose_exact": true,
+      "members": 112,
+      "no_unsealed_file": true,
+      "path": "/home/rohit/maez/research/native_continuity_a1_s5_supervision_owner_run_01",
+      "seal": "009b03872f03e85907c7d57c64d54169e438a6fb20fa18d2f3fcbfc05db3f067"
+    },
+    "s5_supervision_transition": {
+      "archive": "ed2167d833e37b85f089c4b5d740752357251f0d0d4e18b5fdd6204fb5733ff6",
+      "archive_exact": true,
+      "loose_exact": true,
+      "members": 51,
+      "no_unsealed_file": true,
+      "path": "/home/rohit/maez/research/native_continuity_a1_s5_supervision_transition_01",
+      "pre_mutation_archive_retained": true,
+      "qualification_fragments_installed": 4,
+      "seal": "772c2f793b6a26c4cc22719259b61499131956624f3e95453f3326395e7cede9"
+    }
+  },
+  "failed_attempt": {
+    "attempt_files": 58,
+    "byte_exact": true,
+    "custody_files": 6,
+    "grant": "bacf70e87a566e4406eda1981cccea9e93c1052c1c97f35847b1f1bc8949669a",
+    "launches": 4,
+    "required": 60,
+    "seal": "5a1554eeb18a2e58a70f947b4dada09a465d813cd4b760bff60988cd799fb877",
+    "sealed_members": 57,
+    "status": "FAILED"
+  },
+  "failures": 0,
+  "grant_created": false,
+  "grant_expiry_constraint": {
+    "per_worker_timeout_seconds": "min(1800, seconds_remaining)",
+    "requested_48_hours_permitted": true,
+    "required": [
+      "iso_parsable",
+      "timezone_aware",
+      "strictly_future_at_admission",
+      "strictly_future_at_each_spawn"
+    ],
+    "schema_maximum_exists": false,
+    "short_expiry_truncates_rather_than_refuses": true,
+    "shortened": false
+  },
+  "installed_anything": false,
+  "m1_bindings_resolve": true,
+  "nothing_fresh_exists": {
+    "attempt": false,
+    "calibration_unit_installed": false,
+    "calibration_unit_loadstate": "not-found",
+    "custody": false,
+    "grant": false,
+    "grant_sha": false,
+    "maintenance_run": false
+  },
+  "package_seals": {
+    "calibration_unit_staging": "6a05facbe077099382119b7e944659c24e9501d9745b5488a3164bbebe92d728",
+    "calibration_unit_staging_executables_unchanged": {
+      "owner_install.py": "ba522ab274c9ef14e9648d4500de5f9938438b6881ba822de20dda363410b9ec",
+      "staging.py": "2892c08ef383fa0ee4505a38e5294f69bc0bc2581b15fe67825976bb0e645695"
+    },
+    "calibration_unit_staging_supersedes": "77a1764e46f1094c5699b86813c6e53433d0480ab9b2bc299c757e53c7cd27f7",
+    "grant_preparation": "ad6e6f5f4253e2a30769a22d3f7cefa3d565a0dd6c24d5b18613d07d67124b13",
+    "maintenance_m1_code": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "maintenance_m1_package": "e63cf187c8ebb32bce0d7044bfba20137e0929dab8085f4f647c9792af964787",
+    "seal_verification": "d975ef45f09a821e2576d9051c40758ed0e1df178eb9cf42127d2ad46052cadb"
+  },
+  "read_only": true,
+  "refuses_under_sudo": true,
+  "s5_target": {
+    "all_exact": true,
+    "attachment": "24998099f1221961a9c47d7e97928f08b547b5cbfb488823f40055ca022f4422",
+    "closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "inspector": "894617dd3e9919032dbca40b0a28e1db7254cd60ca4a2b4c784985fa16840835",
+    "members": 72
+  },
+  "schema": "a1-s5-seal-verification-v1",
+  "standing": [
+    "S5_PREREQUISITE_SEALS_VERIFIED",
+    "CALIBRATION_UNIT_NOT_INSTALLED",
+    "FRESH_GRANT_NOT_ISSUED",
+    "SUPERSEDED_UNITS_PRESERVED",
+    "NO_EXECUTION"
+  ],
+  "started_anything": false,
+  "superseded_units": {
+    "m1_isolation_refuses_if_active": true,
+    "maez-native-continuity-a1-provenance-r2-calibration.service": "inactive/dead",
+    "maez-native-continuity-a1-provenance-r3-calibration.service": "failed/failed",
+    "removed": false,
+    "reset_failed_run": false,
+    "started": false
+  }
+}
