@@ -1,0 +1,89 @@
+{
+  "checks": 27,
+  "date": "2026-09-16",
+  "executed": false,
+  "failures": 0,
+  "finalize_will_write": {
+    "archive": "calibration-raw.tar.gz",
+    "census_retained": "18 of 60, implicitly and exactly; finalize records no count of its own",
+    "contains_start_stop_or_restore_call": false,
+    "native_seal_sha256": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "native_status": "FAILED",
+    "protected_equality": true,
+    "receipts": [
+      "post-calibration-resources.json",
+      "restoration-ready.json"
+    ],
+    "scientific_result": false,
+    "terminal_outcome": "CALIBRATION_FAILED_EVIDENCE_SEALED"
+  },
+  "independent_seal": {
+    "INDEPENDENT_SEAL.json": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef",
+    "archive": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "attempt_files": 253,
+    "custody_files": 6,
+    "drift": 0,
+    "unchanged": true
+  },
+  "not_authorized": [
+    "restore",
+    "restore-body",
+    "restore-graphical",
+    "verify-restored",
+    "retry",
+    "segfault diagnosis",
+    "scientific interpretation"
+  ],
+  "predicates": {
+    "archive_destination_absent": true,
+    "bindings_false": "ACCEPTED",
+    "calibration_active_state": "failed",
+    "calibration_cgroup": false,
+    "calibration_control_group": "",
+    "calibration_main_pid": 0,
+    "ceiling": 60,
+    "consumed_phases": [
+      "q0",
+      "stop-canonical",
+      "q2",
+      "start-ready"
+    ],
+    "controller_or_worker_processes": 0,
+    "custody_files": 6,
+    "disk_free_gib": 382.9,
+    "epochs_equal_q0": true,
+    "failure_receipts": [],
+    "gpu_clients": 0,
+    "launches": 18,
+    "members_present_to_archive": 252,
+    "phase_admission": "ADMITTED",
+    "predecessor": "start-ready.json",
+    "protected_entries": 2747,
+    "protected_snapshot_equals_q2_exit": true,
+    "reaped": 18,
+    "receipts_exact": [
+      "Q0.json",
+      "Q2.json",
+      "start-ready.json"
+    ],
+    "seal_members": 252,
+    "seal_status": "FAILED",
+    "sixty_requirement_applies": false,
+    "unreaped": 0,
+    "verify_seal": "ACCEPTED"
+  },
+  "requested_binding_not_made": {
+    "equivalent_assurance": "after finalize, verify its archive and the independent archive cover byte-identical content for every sealed member, and record the equivalence",
+    "frozen_behaviour": "binds its own archive digest and the controller SEAL.json digest",
+    "independent_seal_preserved_regardless": true,
+    "reason_not_added": "it would edit maintenance.py, the load-bearing code manifest, mid-run after five phases have executed against it, unchanged at d921cd35",
+    "references_to_independent_seal_in_controller": 0,
+    "request": "finalize should bind the independent archive and seal"
+  },
+  "schema": "a1-s5-finalize-failed-admission-v1",
+  "standing": [
+    "S5_FINALIZE_FAILED_ADMISSION_CLEAN",
+    "FINALIZE_AUTHORIZED",
+    "RESTORE_NOT_AUTHORIZED"
+  ]
+}
