@@ -1,0 +1,119 @@
+{
+  "date": "2026-09-16",
+  "executing_packages_unchanged": true,
+  "finding": {
+    "body_session_context_empty": true,
+    "consequence": "the historical R1 refusal hazard cannot recur at restore-body in this cycle; H1 still applies but has nothing to absorb",
+    "fields": [
+      "DISPLAY",
+      "WAYLAND_DISPLAY",
+      "XAUTHORITY",
+      "GNOME_SETUP_DISPLAY"
+    ],
+    "reason": "this interval launched while the graphical stack was down during the earlier recovery"
+  },
+  "q0": {
+    "command_kinds": {
+      "git merge-base": 1,
+      "runuser systemctl show": 21,
+      "systemctl show": 2
+    },
+    "commands_issued": 24,
+    "failure_receipts": [],
+    "mutating_commands": 0,
+    "nonzero_exits": 0,
+    "phases_consumed": [
+      "q0"
+    ],
+    "receipt_sha256": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "standing": "PASS"
+  },
+  "schema": "a1-s5-q0-verification-v1",
+  "seal_verification": {
+    "checks": 92,
+    "current": "6a37493f53f2bd31c5f714aa8b035fd15d65ffecdf32cc29c962b304872b53e3",
+    "failures": 0,
+    "prior": "9480165b36ad805056ad1e724bfc5aa855fe9dd2555d077aad0b64c9548d0a68",
+    "prior_seals_rewritten": false
+  },
+  "standing": [
+    "A1_S5_Q0_VERIFIED",
+    "STOP_CANONICAL_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "still_unauthorized": [
+    "stop-canonical",
+    "body stop",
+    "graphical shutdown",
+    "q2",
+    "start-ready",
+    "calibration start",
+    "workers"
+  ],
+  "verified_independently": {
+    "attempt_exists": false,
+    "auxiliary": {
+      "all_quiet": true,
+      "maez-backup-drill.service": "inactive/dead",
+      "maez-backup.service": "inactive/dead",
+      "maez-replicate.service": "failed/failed"
+    },
+    "baseline_exact": true,
+    "baselined_services": 10,
+    "body": {
+      "active": true,
+      "birth": "42360858",
+      "body_code_files": 42,
+      "body_code_matches_live": true,
+      "channels": 6,
+      "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+      "n_restarts": 0,
+      "one_active_segment_each": true,
+      "pid": 1804105,
+      "process_capped": true
+    },
+    "calibration_unit": "inactive/dead, no process, no cgroup",
+    "config_entries": 35,
+    "config_reproduces": true,
+    "custody_empty": true,
+    "epochs_reproduce": true,
+    "grant_digest_matches_file_and_accepted_value": true,
+    "grant_hash_file_agrees": true,
+    "gui": {
+      "gdm.service": "active",
+      "gnome-remote-desktop.service": "active"
+    },
+    "identity_decomposition": {
+      "durable_fields": 6,
+      "interval_fields": [
+        "pid",
+        "birth",
+        "invocation_id"
+      ],
+      "session_context_is_identity": false
+    },
+    "models": {
+      "8080": [
+        "qwen38-27b"
+      ],
+      "8081": [
+        "maez-judge"
+      ],
+      "unchanged": true
+    },
+    "protected_path_roots": 51,
+    "recorded_units": 13,
+    "unit_census_matches_stop_set": true,
+    "units_identical_to_live": true
+  },
+  "verifier_change": {
+    "authorized_through": "q0",
+    "now": [
+      "phases lie inside the frozen sequence",
+      "phases are an in-order prefix",
+      "no phase beyond authorized_through"
+    ],
+    "reason": "third stage assertion to age out; made stage-aware instead of re-pinned",
+    "was": "no maintenance phase consumed, by absence of any phase directory"
+  }
+}
