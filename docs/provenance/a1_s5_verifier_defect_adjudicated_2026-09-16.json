@@ -1,0 +1,58 @@
+{
+  "access_proof_waived": false,
+  "classification": "VERIFIER_PREDICATE_DEFECT",
+  "date": "2026-09-16",
+  "defect": {
+    "claim_asserted": "the process running the verifier has no controlling terminal",
+    "owner_observation": "/dev/pts/2",
+    "predicate": "not os.isatty(0)",
+    "remedy": "removed, not waived or loosened; no real claim underneath it",
+    "substantive_checks_passing_at_the_time": 86,
+    "why_wrong": "an incidental property of the runtime it was written in, promoted to a requirement"
+  },
+  "live_action_taken": false,
+  "not": "SEAL_VERIFICATION_FAILURE",
+  "revision": {
+    "access_proof_absence_can_fail_a_run": false,
+    "access_proof_certifiable_here": false,
+    "certification": "S5_PREREQUISITES_AND_EVIDENCE_VERIFIED",
+    "checks": 86,
+    "failures": 0,
+    "nonce_read_or_echoed": false,
+    "owner_access_proof": "OWNER_ACCESS_PROOF_PENDING",
+    "scope": "verifier only",
+    "tests": 12
+  },
+  "schema": "a1-s5-verifier-adjudication-v1",
+  "seal_verification": {
+    "current": "1deddb32ff241b7095a9edf10bc97069e7ceee0786195566da0da22622db2994",
+    "prior": "31cfa196a90cfbdb5033344cc3a75e7f3fe7fcc84ae3aecba34ea84cb4cb9b6b",
+    "prior_seals_rewritten": false,
+    "verify_seals_sha256": "645749ceb5309dc886de28da8827ec6101daab92a4c66b3dd48663c7ba8d7f7d"
+  },
+  "session_admissibility": {
+    "answer": true,
+    "gate": "require(remote or re.fullmatch(r'/dev/tty[0-9]+',tty),'INDEPENDENT_SSH_OR_PHYSICAL_TTY_REQUIRED')",
+    "question": "is an SSH pseudo-terminal admissible for access-begin",
+    "reason": "SSH_CONNECTION makes remote true and short-circuits the console pattern; the terminal need only exist because os.ttyname is called first",
+    "verified_under_a_real_pty": true
+  },
+  "standing": [
+    "S5_PREREQUISITES_AND_EVIDENCE_VERIFIED",
+    "OWNER_ACCESS_PROOF_PENDING",
+    "Q0_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "unchanged": {
+    "attempt_exists": false,
+    "calibration_staging": "941a38dc1a079149251f14162aff029ea7ef943e2f5886a74643b238e2a00d80",
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_preparation": "126211850eae0674284753c0983ac19ade403d6f9708cffb43a873505760fc1e",
+    "historical_evidence_altered": false,
+    "installed_fragment": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "m1_code": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_package": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec",
+    "run_directory_exists": false,
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77"
+  }
+}
