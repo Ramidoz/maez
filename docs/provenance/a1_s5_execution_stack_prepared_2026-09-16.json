@@ -1,0 +1,112 @@
+{
+  "body_stop_policy": {
+    "body_in_intentional_stop_set": true,
+    "framing_counter_evidence_recorded_for_future_revision": true,
+    "live_during_maintenance_adopted": false,
+    "restored_as_fresh_interval": true,
+    "stop_order_unchanged_from_r4": true
+  },
+  "bound_qualifications": {
+    "framing_closure": "1f5661738813700a3f10e8d6e68d9005056a87f9e3b712a7cd0e74f7fb22e5c8",
+    "inspector": "894617dd3e9919032dbca40b0a28e1db7254cd60ca4a2b4c784985fa16840835",
+    "model": "bee238bbeb3dc0a34bde4d0dedbaee1f98c009e8bb4226f03070054c12fb1372",
+    "rerun": false,
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "supervision_archive": "a58d401ce002f32bddd2f7978e44d870149ccc0dabde232b4200cae50e22d793",
+    "supervision_attachment": "24998099f1221961a9c47d7e97928f08b547b5cbfb488823f40055ca022f4422",
+    "supervision_seal": "009b03872f03e85907c7d57c64d54169e438a6fb20fa18d2f3fcbfc05db3f067",
+    "transition_seal": "772c2f793b6a26c4cc22719259b61499131956624f3e95453f3326395e7cede9"
+  },
+  "date": "2026-09-16",
+  "executed": false,
+  "grant": {
+    "cuda_visible_devices": "GPU-2165a20b-6a83-a426-6223-d27881f463ce",
+    "issued": false,
+    "nonce": "45e0e1226ace5f1018c253940369020b8fc278f474296ff6cd22edd6e321ca2a",
+    "nonce_must_equal_attachment_attempt_nonce": true,
+    "restart": false,
+    "resume": false,
+    "short_expiry_truncates_rather_than_refuses": true,
+    "worker_census": {
+      "fixtures": 12,
+      "processes": 60
+    }
+  },
+  "maintenance_lane_changes": {
+    "changed_lines": 14,
+    "h1_inherited_byte_identical": true,
+    "h2_or_h3_adopted": false,
+    "new_phase": "restore-graphical",
+    "phase_order": [
+      "access-begin",
+      "access-confirm",
+      "q0",
+      "stop-canonical",
+      "q2",
+      "start-ready",
+      "finalize",
+      "restore",
+      "restore-body",
+      "restore-graphical",
+      "verify-restored"
+    ],
+    "refused_outcome": "MAINTENANCE_PHASE_FAILURE_NO_BODY_RESTART",
+    "terminal_outcomes": [
+      "CALIBRATION_COMPLETE",
+      "CALIBRATION_FAILED_EVIDENCE_SEALED"
+    ]
+  },
+  "packages": {
+    "calibration_unit_staging": {
+      "binding_manifest_sha256": "77a1764e46f1094c5699b86813c6e53433d0480ab9b2bc299c757e53c7cd27f7",
+      "installed": false,
+      "path": "/home/rohit/maez/research/native_continuity_a1_s5_calibration_unit_staging_2026_09_16",
+      "tests": 13
+    },
+    "grant_preparation": {
+      "issued": false,
+      "package_manifest_sha256": "ad6e6f5f4253e2a30769a22d3f7cefa3d565a0dd6c24d5b18613d07d67124b13",
+      "path": "/home/rohit/maez/research/native_continuity_a1_s5_grant_preparation_2026_09_16",
+      "tests": 21
+    },
+    "maintenance": {
+      "code_manifest_sha256": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+      "package_manifest_sha256": "e63cf187c8ebb32bce0d7044bfba20137e0929dab8085f4f647c9792af964787",
+      "path": "/home/rohit/maez/research/native_continuity_a1_s5_maintenance_m1_2026_09_16",
+      "tests": 169
+    }
+  },
+  "restoration_available_from_both_terminal_outcomes": true,
+  "schema": "a1-s5-execution-stack-v1",
+  "scientific_contract": {
+    "atol": 0.0001,
+    "changed_by_this_preparation": false,
+    "checkpoint_hash_equality_is_a_threshold": false,
+    "divergence_from_replay_is_a_success_criterion": false,
+    "fixtures": 12,
+    "greedy_exact": true,
+    "long_history_claim_from_fixture_labels": false,
+    "mtp": false,
+    "pass_requires": "numerical_agreement AND greedy_agreement",
+    "processes": 60,
+    "retention_across_later_updates_claimed": false,
+    "rtol": 1e-05,
+    "tv": 1e-05,
+    "workers_per_fixture": 5
+  },
+  "standing": [
+    "A1_S5_EXECUTION_STACK_PREPARED",
+    "BODY_STOP_POLICY_PRESERVED",
+    "CALIBRATION_UNIT_NOT_INSTALLED",
+    "FRESH_GRANT_NOT_ISSUED",
+    "NO_EXECUTION"
+  ],
+  "surfaced_not_acted_on": {
+    "removed": false,
+    "reset_failed_run": false,
+    "superseded_calibration_units": {
+      "maez-native-continuity-a1-provenance-r2-calibration.service": "inactive",
+      "maez-native-continuity-a1-provenance-r3-calibration.service": "failed (preserved latch)"
+    }
+  }
+}
