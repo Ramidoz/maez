@@ -1,0 +1,89 @@
+{
+  "actions_taken_on_the_unit": "none; read-only observation only",
+  "current_timer_properties": {
+    "ActiveState": "active",
+    "LastTriggerUSec": "Tue 2026-09-15 00:19:56 CDT",
+    "NextElapseUSecRealtime": "Wed 2026-09-16 00:27:06 CDT",
+    "SubState": "waiting"
+  },
+  "current_unit_properties": {
+    "ActiveEnterTimestamp": "",
+    "ActiveState": "inactive",
+    "CollectMode": "inactive",
+    "ControlGroup": "",
+    "ExecMainCode": "1",
+    "ExecMainExitTimestamp": "Tue 2026-09-15 00:19:56 CDT",
+    "ExecMainStartTimestamp": "Tue 2026-09-15 00:19:56 CDT",
+    "ExecMainStatus": "3",
+    "FragmentPath": "/home/rohit/.config/systemd/user/maez-replicate.service",
+    "InactiveEnterTimestamp": "Tue 2026-09-15 00:19:56 CDT",
+    "InvocationID": "7925ebd59ce24d9c9272d20aa6e54691",
+    "LoadState": "loaded",
+    "MainPID": "0",
+    "NRestarts": "0",
+    "Result": "success",
+    "StateChangeTimestamp": "Tue 2026-09-15 19:11:13 CDT",
+    "SubState": "dead",
+    "UnitFileState": "static"
+  },
+  "date": "2026-09-15",
+  "historical_failure_authoritative": {
+    "exec_main_code": 1,
+    "exec_main_exit_timestamp": "Tue 2026-09-15 00:19:56 CDT",
+    "exec_main_start_timestamp": "Tue 2026-09-15 00:19:56 CDT",
+    "exec_main_status": 3,
+    "invocation_id": "7925ebd59ce24d9c9272d20aa6e54691",
+    "journal": [
+      "Sep 15 00:19:56 maez-main systemd[2660]: Starting maez-replicate.service - Maez offsite replication \u2014 second physical device...",
+      "Sep 15 00:19:56 maez-main systemd[2660]: maez-replicate.service: Main process exited, code=exited, status=3/NOTIMPLEMENTED",
+      "Sep 15 00:19:56 maez-main systemd[2660]: maez-replicate.service: Failed with result 'exit-code'.",
+      "Sep 15 00:19:56 maez-main systemd[2660]: Failed to start maez-replicate.service - Maez offsite replication \u2014 second physical device."
+    ],
+    "service_reran_since": false
+  },
+  "kind": "administrative manager-state observation, not evidence that the historical failure disappeared",
+  "latch_change": {
+    "actor": "UNKNOWN",
+    "approximate_time": "2026-09-15 19:11:13 CDT",
+    "cause": "UNKNOWN \u2014 not inferred",
+    "coincident_with": "GNOME session bring-up under the restored gdm.service during R2 restore-graphical",
+    "from": {
+      "ActiveState": "failed",
+      "Result": "exit-code",
+      "SubState": "failed"
+    },
+    "observed_state_change_timestamp": "Tue 2026-09-15 19:11:13 CDT",
+    "r2_command_census": {
+      "read_only_show": 19,
+      "resets": 0,
+      "starts": [
+        "gdm.service",
+        "gnome-remote-desktop.service"
+      ],
+      "total": 21
+    },
+    "r2_issued_a_reset": false,
+    "searched_without_result": [
+      "R2 phase command records",
+      "user journal 19:11:00-19:12:00 for any reset",
+      "gnome-session, gnome-session-service, gnome-shell, gdm3, gdm-session-worker binaries",
+      "/usr/lib/systemd/user unit files, /usr/libexec, /etc/xdg/autostart, /etc/gdm3"
+    ],
+    "to": {
+      "ActiveState": "inactive",
+      "Result": "success",
+      "SubState": "dead"
+    }
+  },
+  "owner_disposition": [
+    "preserve the original failure evidence exactly",
+    "record the latch change",
+    "actor remains UNKNOWN",
+    "do not infer a cause",
+    "do not run reset-failed, re-fail, restart, or otherwise manipulate the unit to reproduce the old latch"
+  ],
+  "schema": "maez-replicate-failed-latch-observation-v1",
+  "standing": "REPLICATE_FAILED_LATCH_CLEARED_DURING_GRAPHICAL_RESTORE / HISTORICAL_FAILURE_PRESERVED / ACTOR_UNKNOWN",
+  "unit": "maez-replicate.service",
+  "unrelated_to": "A1 failed-calibration recovery; this unit is not bound by R1 or R2 and is absent from the Q0 service census"
+}
