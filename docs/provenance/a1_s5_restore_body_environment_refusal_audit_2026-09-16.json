@@ -1,0 +1,254 @@
+{
+  "body_touched": false,
+  "canonical": {
+    "8080": [
+      "qwen38-27b"
+    ],
+    "8081": [
+      "maez-judge"
+    ],
+    "gdm": "inactive/dead",
+    "gnome-remote-desktop": "inactive/dead",
+    "organism": "alive",
+    "units_active": 12,
+    "web": 200
+  },
+  "classification": "H1_DURABLE_ENVIRONMENT_SCHEMA_DEFECT",
+  "continuation_design": {
+    "approach": "adopt this exact already-live interval; restart nothing",
+    "path_ruling_is_separate": "whether PATH belongs in durable identity is a deliberate ruling to take after restoration",
+    "would": [
+      "bind pid 1909002, birth 49816188, invocation 71ded088",
+      "re-verify every launch-audit check at execution time and refuse on any difference",
+      "record the PATH difference explicitly with its traced manager-level origin",
+      "write an interval receipt verify-restored can consume",
+      "refuse on a second interval, a second claim or any body restart",
+      "leave M1 unchanged at code manifest d921cd35"
+    ],
+    "would_not": [
+      "restart the body",
+      "stop the body",
+      "patch the live environment",
+      "delete or alter the restart claim",
+      "rewrite the failure receipt",
+      "relax H1",
+      "add PATH to the exclusion list"
+    ]
+  },
+  "date": "2026-09-16",
+  "disproved": [
+    "H1_SESSION_CONTEXT_EXCLUSION_NOT_APPLIED",
+    "BODY_IDENTITY_PROBE_DEFECT"
+  ],
+  "environment_diff": {
+    "body_resolves_executable_through_path": false,
+    "changed": [
+      "PATH"
+    ],
+    "directories_added": [],
+    "directories_lost": [],
+    "directory_set_identical": true,
+    "duplicated": [
+      "/home/rohit/.local/bin",
+      "/snap/bin"
+    ],
+    "durable_keys_fresh": 38,
+    "durable_keys_q0": 38,
+    "exec_start_interpreter_absolute": true,
+    "name_collisions_between_those_directories": [],
+    "now_path": "/home/rohit/.local/bin:/home/rohit/.local/bin:/home/rohit/.cargo/bin:/home/rohit/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin",
+    "only_in_fresh": [],
+    "only_in_q0": [],
+    "order_change": "~/.local/bin now precedes ~/.cargo/bin",
+    "q0_path": "/home/rohit/.cargo/bin:/home/rohit/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin",
+    "resolution_can_flip": false,
+    "working_directory_pinned": "/home/rohit/maez"
+  },
+  "h1_schema": {
+    "all_existing_env_tests_use_contract_variables": true,
+    "durable": [
+      "exe",
+      "exe_sha256",
+      "argv_sha256",
+      "unit_files",
+      "control_group",
+      "environment"
+    ],
+    "existing_env_tests": [
+      "injected variable",
+      "changed MAEZ_PROVENANCE_CLASS",
+      "removed contract variable"
+    ],
+    "interval": [
+      "pid",
+      "birth",
+      "invocation_id"
+    ],
+    "module_byte_identical_to_qualified_hardening": true,
+    "refusal_reproducible_from_frozen_functions": true,
+    "rule": "durable environment is every key except runtime-only and session-context",
+    "runtime_only": [
+      "INVOCATION_ID",
+      "JOURNAL_STREAM",
+      "SYSTEMD_EXEC_PID"
+    ],
+    "session_context": [
+      "DISPLAY",
+      "WAYLAND_DISPLAY",
+      "XAUTHORITY",
+      "GNOME_SETUP_DISPLAY"
+    ],
+    "test_coverage_for_a_manager_inherited_variable": false
+  },
+  "instrument_errors_this_cycle": [
+    "process scan matched its own shell, at canonical-stop verification",
+    "verification process segfaulted reading 512 MiB and 450 MiB sinks whole",
+    "the same self-matching process scan repeated at the calibration start admission",
+    "two mis-staged predicates in this audit plus a naive live-segment scan producing three spurious failures"
+  ],
+  "launch_audit": {
+    "admissions": 0,
+    "argv_digest_equals_q0": true,
+    "birth_fresh": true,
+    "body_code_equals_q0": true,
+    "body_code_files": 42,
+    "body_independently_healthy": true,
+    "bound_drift": 0,
+    "bound_files": 45,
+    "bus_segment": "bus_aeb690762ee1",
+    "channel_segments": {
+      "dev": "seg_961f5f3a2f00",
+      "net": "seg_a22d49dcbf49",
+      "proc": "seg_9f0b5cecb50d",
+      "res": "seg_54e95f2bd840",
+      "unit": "seg_9eb36d6b30c9"
+    },
+    "channels_appended": 13,
+    "conflicts": 0,
+    "consumer_cognition_admissions": 0,
+    "executable_digest_equals_q0": true,
+    "fresh_bus_segments": 1,
+    "fresh_channel_segments": 5,
+    "gaps": 0,
+    "interpreter_exact": true,
+    "invocation_fresh": true,
+    "lineage": {
+      "closed_by_this_maintenance": "bus_ab13de00ee21",
+      "correct_because": "predecessor linkage is reserved for restart_after_interruption; a clean start after an intentional closure does not chain",
+      "fresh_open_reason": "start",
+      "fresh_previous_segment_id": null,
+      "other_unclosed_row": "bus_294c3a8450ce",
+      "other_unclosed_row_is": "historical, ended by an interruption, successor chain records it"
+    },
+    "losses": 0,
+    "n_restarts": 0,
+    "new_bus_interruptions": 0,
+    "nonstart_opens": 0,
+    "pid_fresh": true,
+    "pinned_unit_properties": 7,
+    "prefixes_unchanged_and_append_only": true,
+    "process_standing": "FRESH_SEGMENT_CAPPED_NO_PROCESS_OUTPUT",
+    "reference_errors": 0,
+    "registry_events": 10,
+    "retention_cap_bytes": 536870912,
+    "unit_argv_unchanged": true
+  },
+  "live_state": {
+    "active_state": "active",
+    "birth": "49816188",
+    "cgroup": "/user.slice/user-1000.slice/user@1000.service/app.slice/maez-body-shadow.service",
+    "invocation": "71ded088f06b494e8d8a5f0a204efb21",
+    "n_restarts": 0,
+    "pid": 1909002,
+    "q0_birth": "42360858",
+    "q0_invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "q0_pid": 1804105,
+    "started_cdt": "2026-09-16 15:12:13",
+    "sub_state": "running"
+  },
+  "phase": {
+    "body_new_interval_written": false,
+    "commands": 17,
+    "exactly_one_start": true,
+    "failure_receipt_sha256": "398715057fce0727ccc6b433db23997b2ca345644fe13e4d3c83908e520f0307",
+    "message": "BODY_LAUNCHED_PROCESS_CHANGED:[\"environment\"]",
+    "restart_claim_exists": true,
+    "standing": "FAILED_STOP_NO_RETRY",
+    "start_commands": 1,
+    "start_returncode": 0
+  },
+  "preserved_evidence": {
+    "attempt_files": 253,
+    "controller_archive": "43cd09b0199f7763c7593359a8c9996ec34ee537c7a8d11e8d62356455cdbccf",
+    "controller_seal": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "custody_files": 6,
+    "drift": 0,
+    "independent_archive": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "independent_seal": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef"
+  },
+  "read_only": true,
+  "runtime_only": {
+    "exclusion_applied": true,
+    "fields": [
+      "INVOCATION_ID",
+      "JOURNAL_STREAM",
+      "SYSTEMD_EXEC_PID"
+    ],
+    "in_either_durable": false,
+    "in_raw_environ": true
+  },
+  "schema": "a1-s5-restore-body-refusal-audit-v1",
+  "session_context": {
+    "exclusion_applied_on_both_sides": true,
+    "fields": [
+      "DISPLAY",
+      "WAYLAND_DISPLAY",
+      "XAUTHORITY",
+      "GNOME_SETUP_DISPLAY"
+    ],
+    "fresh_present": [],
+    "in_fresh_durable": false,
+    "in_q0_durable": false,
+    "in_raw_environ": false,
+    "q0_absent": [
+      "DISPLAY",
+      "GNOME_SETUP_DISPLAY",
+      "WAYLAND_DISPLAY",
+      "XAUTHORITY"
+    ],
+    "q0_present": [],
+    "session_context_differences": {
+      "changed": [],
+      "newly_present": [],
+      "no_longer_present": []
+    }
+  },
+  "standing": [
+    "A1_S5_RESTORE_BODY_POSTLAUNCH_REFUSED",
+    "BODY_INDEPENDENTLY_HEALTHY",
+    "CAUSE_H1_DURABLE_ENVIRONMENT_SCHEMA_DEFECT",
+    "ADOPTION_DESIGN_AWAITING_RULING",
+    "GRAPHICAL_RESTORE_NOT_AUTHORIZED",
+    "FAILED_CALIBRATION_EVIDENCE_PRESERVED"
+  ],
+  "trace": {
+    "all_twelve_canonical_units_carry_the_new_path": true,
+    "body_restarted_at": "15:12:13",
+    "body_unit_environment": [
+      "MAEZ_HOME",
+      "MAEZ_PROVENANCE_CLASS",
+      "PYTHONUNBUFFERED"
+    ],
+    "body_unit_sets_path": false,
+    "canonical_units_restarted_at": "2026-09-16 15:02-15:03",
+    "import_environment_callers_found": 0,
+    "manager_environment_block_mutated_in_place": true,
+    "mutation_author": "UNKNOWN",
+    "mutation_level": "user manager, unit-independent",
+    "user_manager_active_since": "2026-09-10 20:49:40 CDT",
+    "user_manager_invocation": "2f4f4837d8084ec3bdbb850cde3c2498",
+    "user_manager_pid": 2660,
+    "user_manager_restarted": false
+  },
+  "true_at_face_value_but_symptom_not_fault": "ACTUAL_DURABLE_ENVIRONMENT_DRIFT"
+}
