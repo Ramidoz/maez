@@ -1,0 +1,111 @@
+{
+  "attempt_and_custody": {
+    "attempt_exists": false,
+    "calibration_directory": [
+      "custody",
+      "owner_grant.json",
+      "owner_grant.sha256"
+    ],
+    "custody_empty": true
+  },
+  "calibration_unit": {
+    "active_state": "inactive",
+    "cgroup_exists": false,
+    "control_group": "",
+    "ever_activated": false,
+    "main_pid": 0,
+    "n_restarts": 0,
+    "sub_state": "dead"
+  },
+  "checks": {
+    "failures": 0,
+    "standing_verifier": 95,
+    "targeted": 34
+  },
+  "date": "2026-09-16",
+  "live_state": {
+    "body_pid_gone": true,
+    "failed_a1_drift": 0,
+    "failed_a1_members": 57,
+    "gpu_compute_clients": 0,
+    "grant_hours_remaining": 46.0,
+    "superseded_r2": "inactive/dead",
+    "superseded_r3": "failed/failed",
+    "units_stopped": 13
+  },
+  "phase": {
+    "command_kinds": {
+      "nvidia-smi": 1,
+      "runuser show": 16,
+      "systemctl show": 3
+    },
+    "command_receipts": 20,
+    "consumed": [
+      "q0",
+      "stop-canonical",
+      "q2",
+      "start-ready"
+    ],
+    "failure_receipts": [],
+    "files_created": 21,
+    "mutating_commands": 0,
+    "nonzero_exits": 0,
+    "only_new_top_level_receipt": "start-ready.json",
+    "receipt_sha256": "67db9bbc8f1c75acf9f7fd4afb36cb5a3d51b73d484b1634936a0237dd9322b9",
+    "standing": "PASS"
+  },
+  "protected_state": {
+    "entries": 2747,
+    "epochs_equal_q0": true,
+    "live_snapshot_equals_q2_exit": true,
+    "q0_receipt_unchanged": true,
+    "q2_receipt_unchanged": true
+  },
+  "receipt": {
+    "fields": [
+      "Q2_sha256",
+      "checked_monotonic_ns",
+      "grant_sha256",
+      "standing"
+    ],
+    "grant_binding_matches_accepted": true,
+    "grant_binding_matches_hash_channel": true,
+    "grant_binding_matches_live_file": true,
+    "grant_binding_matches_q0_record": true,
+    "grant_sha256": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "q2_binding_matches_accepted": true,
+    "q2_binding_matches_live_file": true,
+    "q2_sha256": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+    "seconds_after_q2_exit_probe": 777.3,
+    "standing": "PASS_START_SEPARATE_OWNER_COMMAND"
+  },
+  "remaining": {
+    "acts": 1,
+    "grant_expires_utc": "2026-09-18T17:23:25+00:00",
+    "per_worker_timeout_seconds": 1800,
+    "why": "readiness and the start were designed as two separate owner decisions",
+    "window_renewable_without_a_new_grant": false,
+    "window_sufficient": true,
+    "workers": 60
+  },
+  "schema": "a1-s5-start-ready-verification-v1",
+  "standing": [
+    "A1_S5_START_READY_VERIFIED",
+    "CALIBRATION_AWAITING_FINAL_OWNER_AUTHORIZATION"
+  ],
+  "still_unauthorized": [
+    "calibration start",
+    "workers",
+    "finalize",
+    "restoration"
+  ],
+  "verifier": {
+    "authorized_through": "start-ready",
+    "checks": 95,
+    "current": "68ec05291eaf16adf0ad4271234032c03a1413012742df49a2d71f39e3185dab",
+    "failures": 0,
+    "predicates_changed": 0,
+    "prior": "5a82e13c0f4d44096989b9931db48916db49ab8aae6bb8620ea2e022eaa1c8e5",
+    "prior_seals_rewritten": false
+  }
+}
