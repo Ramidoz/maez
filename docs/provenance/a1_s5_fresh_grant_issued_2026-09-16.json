@@ -1,0 +1,151 @@
+{
+  "attempt": {
+    "exists": false,
+    "path": "/home/rohit/maez/research/native_continuity_a1_provenance_s5_calibration_01/attempt"
+  },
+  "attempt_created": false,
+  "body": {
+    "active_state": "active",
+    "birth": "42360858",
+    "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "n_restarts": 0,
+    "pid": 1804105,
+    "sub_state": "running",
+    "unchanged": true
+  },
+  "calibration_directory_contents": [
+    "custody",
+    "owner_grant.json"
+  ],
+  "calibration_started": false,
+  "calibration_unit": {
+    "active_state": "inactive",
+    "cgroup_directory": false,
+    "control_group": "",
+    "enabled": false,
+    "fragment_sha256": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "load_state": "loaded",
+    "main_pid": 0,
+    "mode": "0644",
+    "n_restarts": 0,
+    "owner": "root",
+    "started": false,
+    "sub_state": "dead",
+    "unit_file_state": "static"
+  },
+  "canonical_services": {
+    "count": 10,
+    "drifted": 0
+  },
+  "custody": {
+    "empty": true,
+    "exists": true,
+    "path": "/home/rohit/maez/research/native_continuity_a1_provenance_s5_calibration_01/custody",
+    "reason": "Required to exist and be empty at Q0; the supervision wrapper writes its claim there at launch."
+  },
+  "date": "2026-09-16",
+  "expiry_consequences": {
+    "per_worker_timeout_seconds": "min(1800, seconds_remaining)",
+    "phases_requiring_live_authority": [
+      "q0",
+      "q2",
+      "start-ready"
+    ],
+    "restoration_requires_grant_digest_match": true,
+    "restoration_requires_unexpired_grant": false
+  },
+  "failed_a1_attempt": {
+    "attempt_files": 58,
+    "byte_exact": true,
+    "drifted": 0,
+    "sealed_members": 57,
+    "status": "FAILED"
+  },
+  "grant": {
+    "bindings": {
+      "baseline": "61c313cdc7d5adc471d3d520e3a9b51415a13afc8474eeb3cd069da2d76178bd",
+      "census": "dd189d801a7d24ee13084782717c8b67c328ab8a044260e9fc209896efabba58",
+      "closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+      "config": "439a93a420870bc7248c399960e21896a49347ff2b4654f0d10f054be86c2f2c",
+      "critical_libraries": "4fd8a3add144a7a28e91b5a01fc12388a490de78c4d63cc8b7bd2a53428b7851",
+      "external_provenance_amendment": "1ce611a0194c2d4343005e7a114a42b65438cca294a0a94b02b8b050837c9c01",
+      "resource_plan": "ff7d17ea0f4e3ffda79a044771701794332b4c7e5fd979b8042e945f7ca20ae2",
+      "runtime": "4fcc91a08736fe5f2ea9e774ca8b4c2262d4141a41f94f29d69809d548157c8a",
+      "supervision_attachment_sha256": "24998099f1221961a9c47d7e97928f08b547b5cbfb488823f40055ca022f4422"
+    },
+    "cuda_visible_devices": "GPU-2165a20b-6a83-a426-6223-d27881f463ce",
+    "expires_utc": "2026-09-18T17:23:25+00:00",
+    "file_mode": "0444",
+    "hours": 48,
+    "issued_utc": "2026-09-16T17:23:25+00:00",
+    "mode": "calibration",
+    "nonce": "45e0e1226ace5f1018c253940369020b8fc278f474296ff6cd22edd6e321ca2a",
+    "nonce_is_attachment_attempt_nonce": true,
+    "path": "/home/rohit/maez/research/native_continuity_a1_provenance_s5_calibration_01/owner_grant.json",
+    "resume": false,
+    "retry": false,
+    "schema_maximum_exists": false,
+    "sha256": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "shortened": false,
+    "worker_census": {
+      "fixtures": 12,
+      "processes": 60
+    }
+  },
+  "grant_sha_file": {
+    "exists": false,
+    "path": "/home/rohit/maez/research/native_continuity_a1_provenance_s5_calibration_01/owner_grant.sha256",
+    "reason": "The supervision wrapper reads it at launch and refuses unless it equals the grant digest; writing both from one act would collapse two independent channels.",
+    "written_by_agent": false
+  },
+  "inspection_receipt_sha256": "4ceb91215aa829b12d2b18fe658e07b6d078ce05d4b62e40ab4556357394ceaa",
+  "installation_receipt_sha256": "799cd216a22eda79eee4c1a50dbb5f95b667c0ef65961241696e44f0cbe83e40",
+  "maintenance_started": false,
+  "next_handoff": {
+    "covers": [
+      "grant hash file",
+      "freshness re-check",
+      "access-begin",
+      "access-confirm"
+    ],
+    "path": "/home/rohit/maez/research/native_continuity_a1_s5_maintenance_m1_2026_09_16/OWNER_HANDOFF_ACCESS.md",
+    "q0_authorized": false
+  },
+  "package_seals": {
+    "calibration_unit_staging": "941a38dc1a079149251f14162aff029ea7ef943e2f5886a74643b238e2a00d80",
+    "calibration_unit_staging_prior": "0c5989328086192ab7f2a46e59e0f414d8007239047027684919b68c1f0ee9d3",
+    "grant_preparation": "126211850eae0674284753c0983ac19ade403d6f9708cffb43a873505760fc1e",
+    "grant_preparation_prior": "ad6e6f5f4253e2a30769a22d3f7cefa3d565a0dd6c24d5b18613d07d67124b13",
+    "maintenance_m1_code": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "maintenance_m1_code_unchanged": true,
+    "maintenance_m1_package": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec",
+    "maintenance_m1_package_prior": "e63cf187c8ebb32bce0d7044bfba20137e0929dab8085f4f647c9792af964787",
+    "prior_seals_rewritten": false,
+    "seal_verification": "ae17852d4d8c2635c7857de3db967a5d22e47f3f99e5b716afe23181bbad2843",
+    "seal_verification_prior": "d975ef45f09a821e2576d9051c40758ed0e1df178eb9cf42127d2ad46052cadb"
+  },
+  "schema": "a1-s5-grant-issuance-v1",
+  "service_stopped": false,
+  "standing": [
+    "A1_S5_FRESH_GRANT_ISSUED",
+    "M1_MAINTENANCE_NOT_STARTED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "suites": {
+    "calibration_unit_staging": 21,
+    "failures": 0,
+    "grant_preparation": 28,
+    "maintenance_m1": 169
+  },
+  "superseded_units": {
+    "r2": "inactive/dead",
+    "r3": "failed/failed",
+    "reset_failed_run": false,
+    "touched": false
+  },
+  "superseded_units_mutated": false,
+  "verification": {
+    "checks": 77,
+    "failures": 0
+  }
+}
