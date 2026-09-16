@@ -1,0 +1,70 @@
+{
+  "authorized_commands": {
+    "binding_sha256": "0c5989328086192ab7f2a46e59e0f414d8007239047027684919b68c1f0ee9d3",
+    "inspect": "python3 inspect_installed.py --receipt evidence/owner-inspection.json",
+    "install": "sudo python3 owner_install.py --binding-sha256 0c5989328086192ab7f2a46e59e0f414d8007239047027684919b68c1f0ee9d3",
+    "working_directory": "/home/rohit/maez/research/native_continuity_a1_s5_calibration_unit_staging_2026_09_16"
+  },
+  "checks_added_for_this_authorization": [
+    "no calibration controller, wrapper or worker process, with unreadable cmdlines counted",
+    "no calibration cgroup anywhere under the hierarchy",
+    "all ten baselined canonical services unchanged in pid, birth tick and invocation",
+    "body interval unchanged at pid 1804105, birth 42360858, invocation 96e4ab14a2e44ee4bed4047a4f0a4f3f, zero restarts",
+    "r2 inactive/dead and r3 failed/failed named exactly, with fragment digests pinned"
+  ],
+  "date": "2026-09-16",
+  "defect_found_and_repaired": "The superseded-unit check compared sub-state against the active-state value, asserting inactive/inactive for r2. Found by dry run before any execution.",
+  "executables_unchanged_across_every_supersession": {
+    "owner_install.py": "ba522ab274c9ef14e9648d4500de5f9938438b6881ba822de20dda363410b9ec",
+    "staging.py": "2892c08ef383fa0ee4505a38e5294f69bc0bc2581b15fe67825976bb0e645695"
+  },
+  "grant_created": false,
+  "inspection_checks": 50,
+  "inspector_sha256": "fa5730690964f10499da3577cc94346a7c7d5acea7238c667b7178548e86967f",
+  "installed_anything": false,
+  "prohibited": [
+    "start the calibration service",
+    "enable it",
+    "create a grant",
+    "create the S5 attempt",
+    "create custody state",
+    "enter maintenance",
+    "touch the preserved r2 or r3 units",
+    "reset the r3 failed latch",
+    "rewrite a prior staging seal"
+  ],
+  "schema": "a1-s5-install-authorization-v1",
+  "staging_seal_history": [
+    {
+      "sha256": "77a1764e46f1094c5699b86813c6e53433d0480ab9b2bc299c757e53c7cd27f7",
+      "status": "historical"
+    },
+    {
+      "sha256": "6a05facbe077099382119b7e944659c24e9501d9745b5488a3164bbebe92d728",
+      "status": "historical"
+    },
+    {
+      "sha256": "0c5989328086192ab7f2a46e59e0f414d8007239047027684919b68c1f0ee9d3",
+      "status": "current"
+    }
+  ],
+  "standing": [
+    "INSTALL_AUTHORIZED_NOT_EXECUTED",
+    "CALIBRATION_UNIT_NOT_INSTALLED",
+    "FRESH_GRANT_NOT_ISSUED",
+    "SUPERSEDED_UNITS_PRESERVED"
+  ],
+  "started_anything": false,
+  "suites": {
+    "calibration_unit_staging": 19,
+    "failures": 0,
+    "grant_preparation": 21,
+    "maintenance_m1": 169,
+    "seal_verification_checks": 62
+  },
+  "target_standing": [
+    "A1_S5_CALIBRATION_UNIT_INSTALLED_AND_INSPECTED",
+    "FRESH_GRANT_NOT_ISSUED",
+    "NO_EXECUTION"
+  ]
+}
