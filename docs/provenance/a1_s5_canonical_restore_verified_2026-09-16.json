@@ -1,0 +1,144 @@
+{
+  "body_and_graphical": {
+    "body": "inactive/dead PID 0",
+    "body_cgroup": false,
+    "body_pid_1804105_gone": true,
+    "body_writer_process": false,
+    "gdm": "inactive/dead",
+    "gnome-remote-desktop": "inactive/dead"
+  },
+  "checks": 48,
+  "date": "2026-09-16",
+  "failed_calibration_evidence": {
+    "attempt_files": 253,
+    "controller_archive": "43cd09b0199f7763c7593359a8c9996ec34ee537c7a8d11e8d62356455cdbccf",
+    "controller_seal": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "custody_files": 6,
+    "drift": 0,
+    "independent_archive": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "independent_seal": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef",
+    "restoration_ready_status": "FAILED",
+    "scientific_result": false
+  },
+  "failures": 0,
+  "health": {
+    "8080": {
+      "equals_q0": true,
+      "ids": [
+        "qwen38-27b"
+      ],
+      "status": "ok"
+    },
+    "8081": {
+      "equals_q0": true,
+      "ids": [
+        "maez-judge"
+      ],
+      "status": "ok"
+    },
+    "organism_11435": "alive",
+    "web_11437": 200
+  },
+  "not_authorized": [
+    "restore-graphical",
+    "verify-restored",
+    "retry",
+    "segfault diagnosis",
+    "scientific interpretation"
+  ],
+  "phase": {
+    "consumed": [
+      "q0",
+      "stop-canonical",
+      "q2",
+      "start-ready",
+      "finalize",
+      "restore"
+    ],
+    "failure_receipts": [],
+    "mutating_verbs_other_than_start": 0,
+    "nonzero_exits": 0,
+    "order_matches_frozen": true,
+    "per_unit_receipts": 12,
+    "standing": "PASS",
+    "start_commands": 12
+  },
+  "protected_state": {
+    "added": 0,
+    "body_sinks_changed": 0,
+    "changed": 37,
+    "changed_under_config": 0,
+    "changed_under_logs": 8,
+    "changed_under_memory": 29,
+    "config_entries": 35,
+    "config_subtree_equals_q0": true,
+    "entries_total": 2747,
+    "epochs_equal_q0": true,
+    "jsonl_ledgers_shrank": 0,
+    "largest_growth": "maez.log +32684 bytes",
+    "my_check_was_over_strict": true,
+    "note": "whole-file state rewritten on update, not append-only ledgers; recorded because two samples would otherwise appear to contradict",
+    "removed": 0,
+    "unit_fragments_changed": 0,
+    "what_m1_requires_after_restore": "config subtree and epochs",
+    "what_m1_requires_before_restore": "full-snapshot equality, inside finalize",
+    "whole_file_json_moved_between_samples": [
+      "memory/perception_cache.json",
+      "memory/runtime_presence.json"
+    ]
+  },
+  "restore_body_admission": {
+    "gates_individually_verified": [
+      "no prior restart claim",
+      "no failure receipt",
+      "restoration-ready present",
+      "terminal outcome admits a restart",
+      "protected_equality true",
+      "no recovery flag",
+      "canonical-restored configuration checked",
+      "closure receipt present",
+      "closure validates against the sinks",
+      "body cleanly stopped",
+      "unit config unchanged",
+      "42-file body code census unchanged",
+      "no writer process or cgroup",
+      "45 bound body files exact"
+    ],
+    "phase_admitted": true,
+    "remaining_gate": "verify_body_sources, needs root via runuser, runs in the phase under sudo",
+    "session_context_hazard": "cannot recur; the Q0 body interval had empty session context and the graphical stack is down now"
+  },
+  "schema": "a1-s5-canonical-restore-verification-v1",
+  "standing": [
+    "A1_S5_CANONICAL_RESTORE_VERIFIED",
+    "RESTORE_BODY_AUTHORIZED",
+    "RESTORE_GRAPHICAL_NOT_AUTHORIZED"
+  ],
+  "units": {
+    "active": 12,
+    "fresh_pid_and_invocation": true,
+    "receipts_agree_with_live": true,
+    "samples": {
+      "llama-judge.service": {
+        "now": 1907497,
+        "q0": 1862317,
+        "restarts": 0
+      },
+      "llama-server.service": {
+        "now": 1907411,
+        "q0": 1862234,
+        "restarts": 0
+      },
+      "maez-web.service": {
+        "now": 1907645,
+        "q0": 1864377,
+        "restarts": 0
+      },
+      "maez.service": {
+        "now": 1907638,
+        "q0": 1864372,
+        "restarts": 0
+      }
+    }
+  }
+}
