@@ -1,0 +1,176 @@
+{
+  "body_evidence": {
+    "bus_segment_id": "bus_ab13de00ee21",
+    "channel_segment_ids": {
+      "dev": "seg_d92baa164354",
+      "net": "seg_41c71ceb11ce",
+      "proc": "seg_37d43c680773",
+      "res": "seg_a94d9e85138a",
+      "unit": "seg_fac61ca8273c"
+    },
+    "consumer_cognition_admissions": 0,
+    "new_bus_interruptions": 0,
+    "process_standing": "FRESH_SEGMENT_CAPPED_NO_PROCESS_OUTPUT",
+    "registry_events": 10,
+    "retention_cap_bytes": 536870912
+  },
+  "body_interval": {
+    "birth": "42360858",
+    "boot_id": "eec65611-7fe3-40f4-b4de-b8d8d967011d",
+    "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "node_id": "856ad8d4be823518edc434d462461db2",
+    "pid": 1804105,
+    "start_ns": 423608582246000
+  },
+  "canonical": {
+    "models": {
+      "8080": [
+        "qwen38-27b"
+      ],
+      "8081": [
+        "maez-judge"
+      ]
+    },
+    "organism": {
+      "boot_time": "2026-09-15T23:19:13.123977+00:00",
+      "cycle_count": 354,
+      "model": "qwen36-27b",
+      "status": "alive"
+    },
+    "web_http_status": 200
+  },
+  "date": "2026-09-15",
+  "environment_adjudication": {
+    "adjudication": "RECOVERY_EXPECTED_BINDING_STALE",
+    "frozen_expectation_sha256": "883706a429a93e17b67b7afb112c17ceb1e1918e35685ee8c62d36396339de3b",
+    "identity_predicate_excludes_session_context": true,
+    "live_environment_sha256": "171d4f5a9e2eff0bc4e6aefc3319c048424d9e75068483b68aac0d1129db1626",
+    "reconstruction_sha256": "883706a429a93e17b67b7afb112c17ceb1e1918e35685ee8c62d36396339de3b",
+    "session_context_absent": [
+      "DISPLAY",
+      "GNOME_SETUP_DISPLAY",
+      "WAYLAND_DISPLAY",
+      "XAUTHORITY"
+    ]
+  },
+  "failed_attempt": {
+    "archive_sha256": "f2168951e9238e7817d2e786962841eaff9e4f93cab091a594bb8d7847a56ea2",
+    "attempt_files": 58,
+    "byte_exact": true,
+    "custody_files": 6,
+    "grant_sha256": "bacf70e87a566e4406eda1981cccea9e93c1052c1c97f35847b1f1bc8949669a",
+    "native_status": "FAILED",
+    "publication_authorized": false,
+    "retry_authorized": false,
+    "seal_sha256": "5a1554eeb18a2e58a70f947b4dada09a465d813cd4b760bff60988cd799fb877",
+    "worker_census": {
+      "completed": 4,
+      "required": 60
+    }
+  },
+  "final_receipt": {
+    "body_started_by_this_package": false,
+    "calibration_retry_authorized": false,
+    "graphical_restored_last": true,
+    "native_status": "FAILED",
+    "prior_validator_refusal_preserved": true,
+    "scientific_publication_authorized": false,
+    "standing": "MAEZ_RESTORED_BODY_ADOPTED_FAILED_EVIDENCE_PRESERVED"
+  },
+  "not_authorized": [
+    "A1 calibration retry",
+    "new A1 grant",
+    "checkpoint inspector repair",
+    "scientific publication",
+    "generic recovery"
+  ],
+  "open_follow_up_not_implemented": [
+    "process identity refactor separating session-scoped variables from durable identity",
+    "frozen identity digests retain canonical pre-images or field-level representation",
+    "read-only recovery phases should also record their query trail"
+  ],
+  "phases": [
+    {
+      "executed": "2026-09-15 17:42",
+      "package": "R1",
+      "phase": "prepare-failed-restoration",
+      "receipt": "failed-restoration-ready.json",
+      "result": "PASS"
+    },
+    {
+      "executed": "2026-09-15 18:19",
+      "package": "R1",
+      "phase": "restore-canonical",
+      "receipt": "canonical-restored.json",
+      "result": "PASS"
+    },
+    {
+      "adjudication": "RECOVERY_EXPECTED_BINDING_STALE",
+      "executed": "2026-09-15 18:29",
+      "note": "the body started and is healthy; the refusal is preserved as history and never converted to a pass",
+      "package": "R1",
+      "phase": "restore-body",
+      "preserved": true,
+      "receipt": "restore-body/failure.json",
+      "refusal": "BODY_LAUNCHED_PROCESS_CHANGED",
+      "result": "REFUSED",
+      "standing": "FAILED_STOP_NO_RETRY"
+    },
+    {
+      "executed": "2026-09-15 19:04",
+      "package": "R2",
+      "phase": "adopt-verified-live-body",
+      "receipt": "live-body-adopted.json",
+      "result": "PASS"
+    },
+    {
+      "executed": "2026-09-15 19:11",
+      "package": "R2",
+      "phase": "restore-graphical",
+      "receipt": "graphical-restored.json",
+      "result": "PASS"
+    },
+    {
+      "executed": "2026-09-15 21:30",
+      "note": "an earlier attempt at 21:11 never reached the controller; sudo authentication failed and no phase directory or receipt was created",
+      "package": "R2",
+      "phase": "verify-restored",
+      "receipt": "restored-verified.json",
+      "result": "PASS"
+    }
+  ],
+  "receipts": {
+    "R1/body-restart-claim.json": "c3e180e63645bcf0dc29571ff0ce31d38a1b4c0fa42d559792a407425f5b72ba",
+    "R1/canonical-restored.json": "319cf28027db564dec6bd33cdf177d0d49d3b1d8a1b3c7834c47aa7461c40930",
+    "R1/failed-restoration-ready.json": "8498c30ac6e19352fae4b46afae7d034e23ad4fae5c375e7703f7de009aec970",
+    "R1/organism-health.json": "52d2f50c9f4a37885fe5498da0d494015ae8fecbb48d8abc6acbb8e7be08b602",
+    "R1/restore-body/failure.json": "a58d52ed3274a4f1ae08f613607e7239fc6edd00ddba9b3504ae7a591eddb4ad",
+    "R2/graphical-restored.json": "2c8ed07171d9a907accfd10eb9cb2403b52d3fd2ef8e0ce105d2341e265f86e4",
+    "R2/live-body-adopted.json": "afd032a4ddfd0165855c585524fa7cce44e15147031a16572ab52d5dc8e7883c",
+    "R2/restored-verified.json": "7de6e2973199247458863233170f20a30e2427247cb8abd1ef0416ae7801861b"
+  },
+  "related_records": [
+    "a1_failed_recovery_r1_body_binding_adjudication_2026-09-15",
+    "maez_replicate_failed_latch_observation_2026-09-15"
+  ],
+  "restored_units": [
+    "gdm.service",
+    "gnome-remote-desktop.service",
+    "llama-judge.service",
+    "llama-server.service",
+    "maez-backup-drill.timer",
+    "maez-backup.timer",
+    "maez-body-shadow.service",
+    "maez-replicate.timer",
+    "maez-searxng.service",
+    "maez-slice-a-checker.service",
+    "maez-subscription-proxy.service",
+    "maez-watchdog.service",
+    "maez-web.service",
+    "maez.service",
+    "minicheck-verifier.service"
+  ],
+  "schema": "a1-failed-calibration-recovery-closure-v1",
+  "scope": "restoration only; the failed A1 calibration attempt is permanently FAILED and was never retried",
+  "standing": "A1_FAILED_RECOVERY_COMPLETE / MAEZ_RESTORED / BODY_INTERVAL_ADOPTED_NOT_RESTARTED / FAILED_EVIDENCE_PRESERVED / NO_RETRY"
+}
