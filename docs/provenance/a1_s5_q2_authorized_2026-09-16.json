@@ -1,0 +1,78 @@
+{
+  "admission": {
+    "bindings": "ACCEPTED",
+    "canonical_stopped_present": true,
+    "consumed_phases": [
+      "q0",
+      "stop-canonical"
+    ],
+    "epochs_unchanged": true,
+    "failure_receipts": [],
+    "grant_hours_remaining": 46.3,
+    "phase_admission_q2": "ADMITTED",
+    "q2_evidence_exists": false
+  },
+  "date": "2026-09-16",
+  "dwell_rehearsal": {
+    "epochs_unchanged": true,
+    "events": 0,
+    "evidence_written": false,
+    "gpu_clients_after": 0,
+    "oom_kill": 0,
+    "protected_entries": 2747,
+    "psi_full_total_after": 41926489,
+    "psi_full_total_before": 41926489,
+    "roots": 51,
+    "seconds": 60.1,
+    "snapshot_identical": true,
+    "used_m1_own_watcher": true,
+    "was_the_q2_phase": false
+  },
+  "executed": false,
+  "not_authorized": [
+    "start-ready",
+    "calibration start",
+    "workers",
+    "restoration"
+  ],
+  "phase_behaviour": {
+    "counters": "oom_kill and psi_full_total must be equal between entry and exit",
+    "entry": "drain, snapshot, probe, validate against itself",
+    "event_refusal": "PROTECTED_STATE_EVENT on the first relevant filesystem event",
+    "exit": "probe, snapshot, validate entry/exit pair, require identical snapshots",
+    "expected_wall_time": "several minutes, not sixty seconds",
+    "loop": "re-probe and re-validate against entry every second, draining the watch each time",
+    "then": "epochs check, write Q2.json"
+  },
+  "quiescence_receipt": {
+    "checks": 26,
+    "evidence_written": false,
+    "failures": 0,
+    "path": "/tmp/graphical-quiescence.json",
+    "q2_entered": false,
+    "root": true,
+    "sha256": "60192539249007a711eb8682b89fb660bbc1986be0fd17a6c53b2a09b6f24c9c",
+    "standing": "A1_S5_GRAPHICAL_GPU_QUIESCENCE_VERIFIED"
+  },
+  "resource_contract": {
+    "calibration": "inactive/dead/PID 0/no control group, 0 restarts",
+    "calibration_cgroup": false,
+    "disk_floor_gib": 100,
+    "disk_free_gib": 388.6,
+    "gpu_clients": 0,
+    "mem_available_gib": 58.0,
+    "research_processes": 0,
+    "stopped_units_satisfying_tuple": 13,
+    "superseded_r2": "inactive/dead",
+    "superseded_r3": "failed/failed",
+    "validate_resources": "ACCEPTED",
+    "writable_fd_term_source": "root quiescence receipt; the scan needs root"
+  },
+  "schema": "a1-s5-q2-admission-v1",
+  "standing": [
+    "S5_Q2_ADMISSION_CLEAN",
+    "Q2_AUTHORIZED",
+    "START_READY_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ]
+}
