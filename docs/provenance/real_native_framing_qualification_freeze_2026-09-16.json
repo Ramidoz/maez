@@ -1,0 +1,138 @@
+{
+  "body": {
+    "admissions": 0,
+    "birth": "42360858",
+    "bus_interruptions": 0,
+    "continuous_through": [
+      "quiescence",
+      "graphical teardown",
+      "six 17.9 GB model loads",
+      "graphical and canonical restoration"
+    ],
+    "invocation_id": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+    "losses": 0,
+    "n_restarts": 0,
+    "only_coverage_event": "one typed unit-sense gap of 25.460 ms at teardown, events_during_gap UNKNOWN, preserved not smoothed",
+    "pid": 1804105
+  },
+  "date": "2026-09-16",
+  "determinism": {
+    "interpretation": "the saved state reflects the decoded prefix, not the unused remainder of the fixture",
+    "witness_1": "cal0-2048-31 reproduced cal0-512-31 byte for byte",
+    "witness_2": "cal0-2048-32 matched a hash predicted in advance from cal0-512-32",
+    "witness_3": "cal0-2048-33 matched a hash predicted in advance from cal0-512-33"
+  },
+  "framing_shape_coverage": {
+    "calibration_family_fixtures": 12,
+    "comparison_family_fixtures": 24,
+    "every_comparison_fixture_uses_a_qualified_shape": true,
+    "qualified_shapes": [
+      [
+        31,
+        512
+      ],
+      [
+        32,
+        512
+      ],
+      [
+        33,
+        512
+      ],
+      [
+        31,
+        2048
+      ],
+      [
+        32,
+        2048
+      ],
+      [
+        33,
+        2048
+      ]
+    ]
+  },
+  "frozen_by_owner": true,
+  "identities": {
+    "framing_closure_sha256": "1f5661738813700a3f10e8d6e68d9005056a87f9e3b712a7cd0e74f7fb22e5c8",
+    "inspector_sha256": "894617dd3e9919032dbca40b0a28e1db7254cd60ca4a2b4c784985fa16840835",
+    "post_framing_baseline_sha256": "b6adad739b3be366131f8456c1e3998f54a1058ca196dcd2c5f7f7df77cc8a6b",
+    "restored_receipt_sha256": "bed805beea3fff0beb88cacfaf1e709815d11932e240cd230c0b46cee42acba7",
+    "s5_closure_sha256": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "s5_supervision_attachment_sha256": "24998099f1221961a9c47d7e97928f08b547b5cbfb488823f40055ca022f4422"
+  },
+  "matrix": {
+    "cal0-2048-31": {
+      "byte_count": 157466776,
+      "cut": 31,
+      "final_cursor": 157466776,
+      "history_length": 2048,
+      "members": 128,
+      "native_state_sha256": "5df09d2fad249ef669f37d9493108ac77280dae21f5a1dd35fb5e51341dd58c4"
+    },
+    "cal0-2048-32": {
+      "byte_count": 157485228,
+      "cut": 32,
+      "final_cursor": 157485228,
+      "history_length": 2048,
+      "members": 128,
+      "native_state_sha256": "75fd2398a677742fe99c0d6365f1a5cba01904ed0016f9fad4b6086ff62a25de"
+    },
+    "cal0-2048-33": {
+      "byte_count": 157503680,
+      "cut": 33,
+      "final_cursor": 157503680,
+      "history_length": 2048,
+      "members": 128,
+      "native_state_sha256": "f998c6ad457531e5382701b1ad5b19edb2cd56256f23d57a1b5e50af1365a6b4"
+    },
+    "cal0-512-31": {
+      "byte_count": 157466776,
+      "cut": 31,
+      "final_cursor": 157466776,
+      "history_length": 512,
+      "members": 128,
+      "native_state_sha256": "5df09d2fad249ef669f37d9493108ac77280dae21f5a1dd35fb5e51341dd58c4"
+    },
+    "cal0-512-32": {
+      "byte_count": 157485228,
+      "cut": 32,
+      "final_cursor": 157485228,
+      "history_length": 512,
+      "members": 128,
+      "native_state_sha256": "75fd2398a677742fe99c0d6365f1a5cba01904ed0016f9fad4b6086ff62a25de"
+    },
+    "cal0-512-33": {
+      "byte_count": 157503680,
+      "cut": 33,
+      "final_cursor": 157503680,
+      "history_length": 512,
+      "members": 128,
+      "native_state_sha256": "f998c6ad457531e5382701b1ad5b19edb2cd56256f23d57a1b5e50af1365a6b4"
+    }
+  },
+  "next_authorized_work": "prepare the fresh S5 A1 attempt; not more parser work",
+  "not_authorized": [
+    "a new calibration grant",
+    "an A1 retry",
+    "publishing a continuity result",
+    "H2 or H3 adoption",
+    "Experiment B"
+  ],
+  "per_cell_delta_bytes": 18452,
+  "preserved": {
+    "failed_a1_attempt": "byte-exact, 58 files, permanently FAILED at 4 of 60 workers",
+    "r1_restore_body_refusal": "preserved, never converted to a pass",
+    "r3_pre_mutation_refusal": "preserved as an adjudicated exception"
+  },
+  "schema": "real-native-framing-qualification-freeze-v1",
+  "scope_limits": [
+    "seq 0, FLAGS_NONE, build b9596, this model and config only",
+    "framing only; no restore, no resume, no scoring, no neural-continuity claim",
+    "the length axis adds no new framing shape because the fixtures share their prefix at the cut"
+  ],
+  "standing": "REAL_NATIVE_FRAMING_MATRIX_QUALIFIED / RESTORED / BODY_INTERVAL_UNBROKEN_THROUGHOUT / NO_GRANT_CONSUMED / NOTHING_PUBLISHED",
+  "what_closed": "whether the repaired inspector reads the native b9596 sequence state correctly, for the framing shapes A1 uses",
+  "what_remains_open": "whether a valid native state restored into a fresh compatible context behaves as the preregistered continuity experiment predicts"
+}
