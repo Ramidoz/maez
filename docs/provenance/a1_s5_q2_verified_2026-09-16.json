@@ -26,6 +26,14 @@
     "psi_unchanged": true,
     "validate_resources_reaccepts_recorded_pair": true
   },
+  "correction": {
+    "actual": 95,
+    "corrected_same_day": true,
+    "evidence_unaffected": true,
+    "field": "verifier.checks",
+    "stated": 97,
+    "why": "I wrote the count from memory instead of reading the run output, which says 95 certifying checks and 8 observations."
+  },
   "date": "2026-09-16",
   "dwell": {
     "between_probes_seconds": 61.108909526,
@@ -102,7 +110,7 @@
   ],
   "verifier": {
     "authorized_through": "q2",
-    "checks": 97,
+    "checks": 95,
     "current": "5a82e13c0f4d44096989b9931db48916db49ab8aae6bb8620ea2e022eaa1c8e5",
     "failures": 0,
     "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
@@ -112,6 +120,7 @@
       "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec"
     ],
     "m1_package_manifest_pin": "7fda35f516552dc891694ccd85fb6249dca5f10c503fee0fd0585b558c8ca49b",
+    "observations": 8,
     "predicates_changed": 0,
     "prior": "7530b325b39a30ec26b090a6b36fbcd78f0783e3a25b983951286ae60a3677ae",
     "prior_seals_rewritten": false
