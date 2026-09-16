@@ -1,0 +1,104 @@
+{
+  "admission": {
+    "attempt_exists": false,
+    "body": {
+      "birth": "42360858",
+      "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+      "n_restarts": 0,
+      "pid": 1804105
+    },
+    "body_code_files": 42,
+    "body_code_unchanged": true,
+    "calibration": "inactive/dead",
+    "custody_empty": true,
+    "drift": [],
+    "failure_receipts": [],
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_hash_channel_agrees": true,
+    "grant_hours_remaining": 47.0,
+    "phases_consumed": [
+      "q0"
+    ],
+    "q0_identities_equal_live": true,
+    "q0_receipt": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "q0_standing": "PASS",
+    "r2": "inactive/dead",
+    "r3": "failed/failed",
+    "units_checked": 13
+  },
+  "body_group_index": 4,
+  "body_group_number": 5,
+  "closure_rule": "exactly these six close with intentional_disarm; historical unresolved segments stay historical and are not closure targets",
+  "date": "2026-09-16",
+  "executed": false,
+  "graphical_units_touched": false,
+  "groups": 7,
+  "inference_servers_last": true,
+  "inference_servers_stopped": true,
+  "on_refusal": "failure.json consumes the phase; no retry, no generic recovery",
+  "phase_preconditions": {
+    "each_channel_one_active_segment": true,
+    "llama_server_slots": 1,
+    "slots_idle": true,
+    "units_active_at_q0": 13
+  },
+  "pre_stop_body_segments": {
+    "bus": "bus_ab13de00ee21",
+    "dev": "seg_d92baa164354",
+    "net": "seg_41c71ceb11ce",
+    "proc": "seg_37d43c680773",
+    "res": "seg_a94d9e85138a",
+    "unit": "seg_2208f297de0e"
+  },
+  "replicate": {
+    "disposition": "separate open engineering item for after A1",
+    "exit_status": 3,
+    "failed_at": "2026-09-16T09:49:22 CDT",
+    "in_auxiliary_observation_only": true,
+    "investigated": false,
+    "invocation": "cb4a497e96c146199cb784b076337b45",
+    "is_a_stop_target": false,
+    "merged_with_historical_latch": false,
+    "reset": false,
+    "restarted": false,
+    "service": "failed/failed",
+    "timer_group": 1,
+    "timer_is_a_stop_target": true
+  },
+  "schema": "a1-s5-stop-canonical-admission-v1",
+  "standing": [
+    "S5_STOP_CANONICAL_ADMISSION_CLEAN",
+    "STOP_CANONICAL_AUTHORIZED",
+    "GRAPHICAL_GPU_QUIESCENCE_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "stop_order": [
+    [
+      "maez-watchdog.service",
+      "maez-slice-a-checker.service",
+      "maez-backup.timer",
+      "maez-backup-drill.timer",
+      "maez-replicate.timer"
+    ],
+    [
+      "maez-web.service"
+    ],
+    [
+      "maez.service"
+    ],
+    [
+      "maez-subscription-proxy.service",
+      "maez-searxng.service",
+      "minicheck-verifier.service"
+    ],
+    [
+      "maez-body-shadow.service"
+    ],
+    [
+      "llama-judge.service"
+    ],
+    [
+      "llama-server.service"
+    ]
+  ]
+}
