@@ -1,0 +1,87 @@
+{
+  "access_nonce": {
+    "exists": false,
+    "private_to_owner": true,
+    "will_appear_in_summaries": false
+  },
+  "access_proof": {
+    "delegable": false,
+    "performed": false,
+    "reasons": [
+      "access-begin reads the controlling terminal before any predicate and this process has none",
+      "access-confirm requires a different session id and the original session leader gone",
+      "access-confirm prompts for the nonce interactively"
+    ]
+  },
+  "calibration_directory_contents": [
+    "custody",
+    "owner_grant.json",
+    "owner_grant.sha256"
+  ],
+  "checks": 87,
+  "date": "2026-09-16",
+  "failures": 0,
+  "grant_hash_channel": {
+    "contents": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "equals_grant_digest": true,
+    "independence_note": "The grant and this file come from the same actor. The load-bearing independent channel is the --grant-sha256 value the owner types, read from the file directly.",
+    "mode": "0444",
+    "path": "/home/rohit/maez/research/native_continuity_a1_provenance_s5_calibration_01/owner_grant.sha256",
+    "written_by_agent": true
+  },
+  "grant_nonce_is_a_binding_not_the_access_nonce": true,
+  "package_seals": {
+    "calibration_unit_staging": "941a38dc1a079149251f14162aff029ea7ef943e2f5886a74643b238e2a00d80",
+    "executing_packages_unchanged": true,
+    "grant_preparation": "126211850eae0674284753c0983ac19ade403d6f9708cffb43a873505760fc1e",
+    "maintenance_m1": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec",
+    "prior_seals_rewritten": false,
+    "seal_verification": "31cfa196a90cfbdb5033344cc3a75e7f3fe7fcc84ae3aecba34ea84cb4cb9b6b",
+    "seal_verification_prior": "ae17852d4d8c2635c7857de3db967a5d22e47f3f99e5b716afe23181bbad2843"
+  },
+  "prerequisites": {
+    "linger": "yes",
+    "non_graphical_session_available": true,
+    "seated_sessions": 1,
+    "sessions": 6,
+    "ssh_listening_sockets": 2,
+    "ssh_unit": "ssh.service active/running",
+    "sudo_requires_interactive_auth": true,
+    "user_manager": "active/running",
+    "user_manager_bus_reachable": true,
+    "user_state": "active"
+  },
+  "schema": "a1-s5-access-prerequisites-v1",
+  "standing": [
+    "S5_ACCESS_PREREQUISITES_VERIFIED",
+    "OWNER_ACCESS_PROOF_PENDING",
+    "Q0_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "state_unchanged": {
+    "attempt_exists": false,
+    "body": {
+      "birth": "42360858",
+      "n_restarts": 0,
+      "pid": 1804105
+    },
+    "calibration_unit": "loaded/static/inactive/dead, MainPID 0, no cgroup",
+    "canonical_drifted": 0,
+    "canonical_services": 10,
+    "custody_empty": true,
+    "failed_attempt_byte_exact": true,
+    "maintenance_run_exists": false,
+    "r2": "inactive/dead",
+    "r3": "failed/failed"
+  },
+  "still_unauthorized": [
+    "q0",
+    "stop-canonical",
+    "graphical shutdown",
+    "q2",
+    "start-ready",
+    "calibration start",
+    "worker execution"
+  ],
+  "target_standing_not_yet_reached": "A1_S5_OWNER_ACCESS_VERIFIED"
+}
