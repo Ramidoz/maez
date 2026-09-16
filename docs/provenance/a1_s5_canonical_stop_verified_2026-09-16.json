@@ -1,0 +1,177 @@
+{
+  "body": {
+    "cgroup_remains": false,
+    "closed_interval": {
+      "birth": "42360858",
+      "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+      "pid": 1804105
+    },
+    "closure_reason": "OWNER_AUTHORIZED_MAINTENANCE_NOT_REVIEW_FAILURE",
+    "exit_code": 1,
+    "exit_status": 0,
+    "pid_gone": true,
+    "result": "success",
+    "writer_process_remains": false
+  },
+  "date": "2026-09-16",
+  "executing_packages_unchanged": true,
+  "historical": {
+    "bus_segments_total": 5,
+    "closed": 4,
+    "selected_as_closure_target": false,
+    "still_unresolved": [
+      "bus_294c3a8450ce"
+    ]
+  },
+  "instrument_errors_corrected": [
+    {
+      "corrected_by": "the controller's own predicate, which matches an argv element rather than a substring",
+      "error": "process scan matched its own shell command line, reporting a body writer that did not exist",
+      "implicates_maez": false
+    },
+    {
+      "corrected_by": "incremental prefix hashing and bounded reads of the appended region only",
+      "error": "verification process segfaulted reading 512 MiB and 450 MiB sinks whole",
+      "implicates_maez": false
+    }
+  ],
+  "phase": {
+    "consumed": [
+      "q0",
+      "stop-canonical"
+    ],
+    "failure_receipts": [],
+    "forbidden_verbs_present": false,
+    "nonzero_exits": 0,
+    "receipts": {
+      "body-before-stop.json": "167a318dce86ea709d3bfc5264f3ccf5b07870035c5369be40b95d7d7127ccdf",
+      "body-clean-closure.json": "a236a42582d47b5d63680153ef204ffbd120f0de01a861c6ea74328a4cef3cb9",
+      "canonical-stopped.json": "432015be5df36242ecbf6ed4adca2dfac5dd4264659159fd2fe893c750fe3c04",
+      "shutdown-boundary.json": "6228b1676f68366c05749e1f39235a1a26c28194e7a883c77e94f80b9178fe81"
+    },
+    "standing": "PASS",
+    "stop_commands": 13,
+    "total_commands": 44
+  },
+  "schema": "a1-s5-canonical-stop-verification-v1",
+  "segments": {
+    "admissions": 0,
+    "appended_bytes": {
+      "bus": 609,
+      "dev": 892,
+      "net": 5551,
+      "proc": 869,
+      "res": 923,
+      "unit": 977
+    },
+    "appended_kinds": {
+      "bus_segment": 1,
+      "intentional_disarm": 6,
+      "sensor_record": 2,
+      "sensor_segment": 5
+    },
+    "bus_interruptions": 0,
+    "bytes_after_closure": 0,
+    "closed": {
+      "bus": "bus_ab13de00ee21",
+      "dev": "seg_d92baa164354",
+      "net": "seg_41c71ceb11ce",
+      "proc": "seg_37d43c680773",
+      "res": "seg_a94d9e85138a",
+      "unit": "seg_2208f297de0e"
+    },
+    "equals_pre_stop_witness": true,
+    "extra": [],
+    "gaps": 0,
+    "losses": 0,
+    "missing": [],
+    "no_open_segment_remains": true,
+    "prefix_bytes": {
+      "bus": 4830,
+      "dev": 2217012,
+      "net": 449825351,
+      "proc": 536869915,
+      "res": 6596117,
+      "unit": 24781295
+    }
+  },
+  "shutdown_boundary": {
+    "all_idle": true,
+    "payloads_not_retained": true,
+    "pid_and_invocation_match_q0": true,
+    "slots": 1
+  },
+  "standing": [
+    "A1_S5_CANONICAL_STOP_VERIFIED",
+    "GRAPHICAL_GPU_QUIESCENCE_NOT_YET_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "still_unauthorized": [
+    "graphical teardown",
+    "gpu quiescence",
+    "q2",
+    "start-ready",
+    "calibration start",
+    "workers",
+    "recovery"
+  ],
+  "units": {
+    "all_live_inactive": true,
+    "all_receipts_clean": true,
+    "body_position": 11,
+    "cgroups_remaining": 0,
+    "inference_servers_last": true,
+    "llama_judge": "inactive/dead exit 1/0",
+    "llama_server": "inactive/dead exit 1/0",
+    "order_exact": true,
+    "stopped": 13
+  },
+  "untouched": {
+    "attempt_exists": false,
+    "calibration_unit": "inactive/dead, PID 0, NRestarts 0, no cgroup",
+    "custody_empty": true,
+    "failed_a1": {
+      "attempt_files": 58,
+      "custody_files": 6,
+      "drifted": 0,
+      "members": 57,
+      "original_grant": "bacf70e87a566e4406eda1981cccea9e93c1052c1c97f35847b1f1bc8949669a",
+      "seal": "5a1554eeb18a2e58a70f947b4dada09a465d813cd4b760bff60988cd799fb877",
+      "status": "FAILED"
+    },
+    "gdm.service": {
+      "invocation_unchanged": true,
+      "pid": 1862379,
+      "state": "active/running"
+    },
+    "gnome-remote-desktop.service": {
+      "invocation_unchanged": true,
+      "pid": 1862395,
+      "state": "active/running"
+    },
+    "grant_unchanged": true,
+    "replicate_service": {
+      "exit_status": 3,
+      "exit_timestamp": "Wed 2026-09-16 09:49:22 CDT",
+      "invocation": "cb4a497e96c146199cb784b076337b45",
+      "modified": false,
+      "n_restarts": 0,
+      "state": "failed/failed"
+    },
+    "replicate_timer": {
+      "service_state_affected": false,
+      "state": "inactive/dead",
+      "stopped_by_phase": true
+    }
+  },
+  "verifier_change": {
+    "authorized_through": "stop-canonical",
+    "checks": 95,
+    "current": "7530b325b39a30ec26b090a6b36fbcd78f0783e3a25b983951286ae60a3677ae",
+    "failures": 0,
+    "now": "stage-aware from consumed phases",
+    "prior": "6a37493f53f2bd31c5f714aa8b035fd15d65ffecdf32cc29c962b304872b53e3",
+    "prior_seals_rewritten": false,
+    "section": "body"
+  }
+}
