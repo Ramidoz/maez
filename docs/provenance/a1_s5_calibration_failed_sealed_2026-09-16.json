@@ -1,0 +1,119 @@
+{
+  "controller_seal": {
+    "attempt_files": 253,
+    "attempt_files_explained": "252 sealed raw files plus SEAL.json",
+    "members": 252,
+    "raw_files_missing_from_seal": 0,
+    "status": "FAILED",
+    "verified_by_package_verifier": true
+  },
+  "date": "2026-09-16",
+  "independent_seal": {
+    "INDEPENDENT_SEAL.json": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef",
+    "archive_members_verified_against_live_bytes": true,
+    "archive_mib": 2772.4,
+    "attempt_files_inventoried": 253,
+    "custody_files_inventoried": 6,
+    "drift": 0,
+    "failed-calibration-raw.tar.gz": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "path": "/home/rohit/maez/research/native_continuity_a1_s5_calibration_failure_seal_2026_09_16",
+    "taken_before": [
+      "finalize",
+      "restoration",
+      "interpretation"
+    ]
+  },
+  "live_state": {
+    "body_pid_gone": true,
+    "calibration_cgroup": false,
+    "canonical_units_stopped": 13,
+    "gpu_compute_clients": 0,
+    "grant_hours_remaining": 45.7,
+    "grant_unchanged": true,
+    "graphical": "inactive/dead"
+  },
+  "not_a": [
+    "continuity result",
+    "negative result",
+    "evidence about restoration behaviour"
+  ],
+  "not_done": [
+    "finalize",
+    "restore",
+    "restore-body",
+    "restore-graphical",
+    "retry",
+    "second start",
+    "reading worker output"
+  ],
+  "operational_cause": {
+    "controller_exit_status": 1,
+    "exits": 18,
+    "is_a_scientific_result": false,
+    "label": "cal0-2048-31-repeat2",
+    "launches": 18,
+    "refusal": "PROCESS_EXIT: -11",
+    "required": 60,
+    "returncode_nonzero": 1,
+    "returncode_zero": 17,
+    "signal": 11,
+    "signal_name": "SIGSEGV",
+    "unreaped": 0,
+    "why_it_segfaulted": "open question, not answered here",
+    "worker_output_read": false
+  },
+  "qualified_route_exists": {
+    "each_separately_authorized": true,
+    "finalize_types_outcome": "CALIBRATION_FAILED_EVIDENCE_SEALED",
+    "records_scientific_result": false,
+    "run": false,
+    "same_checks_as_complete_route": true,
+    "then": [
+      "restore",
+      "restore-body",
+      "restore-graphical",
+      "verify-restored"
+    ]
+  },
+  "schema": "a1-s5-calibration-failed-seal-v1",
+  "standing": [
+    "A1_S5_CALIBRATION_TERMINAL_FAILED",
+    "RAW_EVIDENCE_INDEPENDENTLY_SEALED",
+    "NOT_FINALIZED",
+    "NOT_RESTORED",
+    "NOT_INTERPRETED",
+    "NO_RETRY"
+  ],
+  "start": {
+    "attempt_directories": 1,
+    "claim_binds": {
+      "attachment_attempt_nonce": true,
+      "attachment_sha256": "24998099f1221961a9c47d7e97928f08b547b5cbfb488823f40055ca022f4422",
+      "attempt_path": true,
+      "grant_sha256": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+      "manager": "system"
+    },
+    "controller_admitted": true,
+    "controller_entered": true,
+    "controller_pid": 1905388,
+    "custody_claims": 1,
+    "invocation": "3646d4655ceb4a01beb5d1197fd596ce",
+    "n_restarts": 0,
+    "started_cdt": "2026-09-16 14:33:57"
+  },
+  "terminal": {
+    "active_state": "failed",
+    "cgroup_remains": false,
+    "control_group": "",
+    "duration_seconds": 153,
+    "exec_main_code": 1,
+    "exec_main_status": 1,
+    "exited_cdt": "2026-09-16 14:36:30",
+    "main_pid": 0,
+    "restart": false,
+    "result": "exit-code",
+    "resume": false,
+    "sub_state": "failed",
+    "supervision_standing": "NONZERO_CONTROLLER_EXIT"
+  }
+}
