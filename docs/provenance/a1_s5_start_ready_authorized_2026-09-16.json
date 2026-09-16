@@ -1,0 +1,88 @@
+{
+  "bindings": {
+    "accepted_with_authority": true,
+    "framing_witness": "exact",
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_hash_channel_agrees": true,
+    "grant_hours_remaining": 46.1,
+    "installed_fragment": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "s5_drift": 0,
+    "s5_members": 72,
+    "supervision_witness": "exact"
+  },
+  "checks": 33,
+  "consumed_phases": [
+    "q0",
+    "stop-canonical",
+    "q2"
+  ],
+  "date": "2026-09-16",
+  "executed": false,
+  "failure_receipts": [],
+  "failures": 0,
+  "in_order": true,
+  "not_authorized": [
+    "calibration start",
+    "workers",
+    "finalize",
+    "restoration"
+  ],
+  "phase_behaviour": {
+    "creates_attempt": false,
+    "durable_calls": 1,
+    "mkdir_in_body": false,
+    "note": "readiness and the calibration start are two separate owner acts; this phase performs only the first",
+    "receipt_fields": [
+      "Q2_sha256",
+      "grant_sha256",
+      "standing",
+      "checked_monotonic_ns"
+    ],
+    "standing_written": "PASS_START_SEPARATE_OWNER_COMMAND",
+    "start_or_stop_verb_in_body": false,
+    "subprocess_activity": "read-only, via probe() and bindings(): systemctl show, nvidia-smi, descriptor scan",
+    "writes": [
+      "start-ready.json"
+    ]
+  },
+  "phase_history": {
+    "q0": {
+      "receipt": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+      "standing": "PASS"
+    },
+    "q2": {
+      "receipt": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+      "standing": "PASS"
+    },
+    "stop-canonical": {
+      "body_closure_receipts": true,
+      "standing": "PASS"
+    }
+  },
+  "resource_gates": {
+    "calibration": "inactive/dead PID 0, 0 restarts, no cgroup",
+    "gpu_clients": 0,
+    "protected_writable_fds_at_q2_entry": 0,
+    "protected_writable_fds_at_q2_exit": 0,
+    "research_processes": 0,
+    "superseded_r2": "inactive/dead",
+    "superseded_r3": "failed/failed",
+    "units_stopped": 13,
+    "writable_gate_rescanned_by_start_ready_under_sudo": true
+  },
+  "schema": "a1-s5-start-ready-admission-v1",
+  "standing": [
+    "S5_START_READY_ADMISSION_CLEAN",
+    "START_READY_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "start_ready_predicates": {
+    "attempt_pristine": true,
+    "custody_empty": true,
+    "epochs_equal_q0": true,
+    "grant_hash_file_matches": true,
+    "live_snapshot_equals_q2_exit": true,
+    "snapshot_entries": 2747
+  }
+}
