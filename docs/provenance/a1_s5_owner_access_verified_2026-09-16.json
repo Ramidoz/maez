@@ -1,0 +1,86 @@
+{
+  "access_proof": {
+    "begin": {
+      "remote": true,
+      "session": 1738444,
+      "tty_class": "pseudo-terminal"
+    },
+    "complete": true,
+    "confirm": {
+      "remote": true,
+      "session": 1894023,
+      "standing": "RECONNECTED_BEFORE_GUI_SHUTDOWN",
+      "tty_class": "pseudo-terminal"
+    },
+    "prior_leader_gone": true,
+    "receipts": {
+      "access-begin.json": "585337de3a56249948f95474779b0a83f16edc7ed05070788bac2ba40928b714",
+      "access-confirm.json": "7b1a0f5ea12bdfc7790ec4aac285ff6518c7791496c89d32e7311d43f8d47b6c"
+    },
+    "same_pty_name_is_expected": "pseudo-terminal numbers are reused; the session leader is the discriminator",
+    "session_differs": true
+  },
+  "checks": 87,
+  "date": "2026-09-16",
+  "failures": 0,
+  "nonce_disclosure": {
+    "already_consumed_by_access_confirm": true,
+    "channel": "assistant conversation, pasted terminal transcript",
+    "evidence_altered": false,
+    "occurred": true,
+    "receipt_rewritten": false,
+    "replay_possible": false,
+    "single_use": true,
+    "standing_practice": "never echoed in summaries; the verifier reads the receipt without reading the value"
+  },
+  "phase_failures": [],
+  "phases_consumed": [],
+  "predicate_correction": {
+    "class": "stage predicate with a real claim underneath, unlike the removed terminal predicate",
+    "now": [
+      "no maintenance phase consumed",
+      "no maintenance phase failure recorded"
+    ],
+    "reason": "access-begin legitimately creates the run directory; the real claim is that no maintenance work has begun",
+    "was": "maintenance run not started, by absence of the run directory"
+  },
+  "schema": "a1-s5-owner-access-v1",
+  "seal_verification": {
+    "current": "e331517083baacff215ec035d5463c014dedc47ad118aa32fb62d89921d32da0",
+    "prior": "1deddb32ff241b7095a9edf10bc97069e7ceee0786195566da0da22622db2994",
+    "prior_seals_rewritten": false
+  },
+  "standing": [
+    "A1_S5_OWNER_ACCESS_VERIFIED",
+    "Q0_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "still_unauthorized": [
+    "q0",
+    "stop-canonical",
+    "graphical shutdown",
+    "q2",
+    "start-ready",
+    "calibration start",
+    "worker execution"
+  ],
+  "unchanged": {
+    "attempt_exists": false,
+    "body": {
+      "birth": "42360858",
+      "n_restarts": 0,
+      "pid": 1804105
+    },
+    "calibration_staging": "941a38dc1a079149251f14162aff029ea7ef943e2f5886a74643b238e2a00d80",
+    "canonical_drifted": 0,
+    "custody_empty": true,
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_preparation": "126211850eae0674284753c0983ac19ade403d6f9708cffb43a873505760fc1e",
+    "installed_fragment": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "m1_code": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_package": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec",
+    "r2": "inactive/dead",
+    "r3": "failed/failed",
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77"
+  }
+}
