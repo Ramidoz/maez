@@ -1,0 +1,137 @@
+{
+  "archive_equivalence": {
+    "anchored_not_merely_mutual": true,
+    "common_files": 259,
+    "controller_files": 259,
+    "controller_is_subset_of_independent": true,
+    "controller_mib": 2772.4,
+    "controller_vs_live_disagreements": 0,
+    "digest_disagreements": 0,
+    "independent_files": 261,
+    "independent_mib": 2772.4,
+    "independent_vs_live_disagreements": 0,
+    "modified_either_archive": false,
+    "only_in_controller": [],
+    "only_in_independent": [
+      "owner_grant.json",
+      "owner_grant.sha256"
+    ],
+    "purpose": "the assurance promised in place of a binding the frozen controller could not make",
+    "read_only": true
+  },
+  "body_route": {
+    "open": true,
+    "recovery_flag": false,
+    "terminal_outcome_admits_restart": true
+  },
+  "census": {
+    "launches": 18,
+    "preserved_exactly": true,
+    "reaped": 18,
+    "required": 60,
+    "returncode_minus_11": 1,
+    "returncode_zero": 17,
+    "seal_members": 252,
+    "seal_status": "FAILED",
+    "unreaped": 0
+  },
+  "checks": 50,
+  "controller_archive_vs_seal": {
+    "carries_seal_json": true,
+    "custody_files": 6,
+    "digest_matches_receipt": true,
+    "members_mismatched": 0,
+    "members_missing": 0,
+    "raw_files": 252,
+    "raw_membership_equals_seal": true
+  },
+  "date": "2026-09-16",
+  "failures": 0,
+  "finalize": {
+    "archive_sha256": "43cd09b0199f7763c7593359a8c9996ec34ee537c7a8d11e8d62356455cdbccf",
+    "consumed_phases": [
+      "q0",
+      "stop-canonical",
+      "q2",
+      "start-ready",
+      "finalize"
+    ],
+    "failure_receipts": [],
+    "native_seal_sha256": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "native_status": "FAILED",
+    "protected_equality": true,
+    "scientific_result": false,
+    "seal_digest_still_equals_live": true,
+    "seal_digest_was_precomputed_before_the_phase": true,
+    "standing": "PASS",
+    "terminal_outcome": "CALIBRATION_FAILED_EVIDENCE_SEALED"
+  },
+  "no_scientific_result": {
+    "analysis_comparison_publication_score_receipts": 0,
+    "calibration_receipt_file": false,
+    "restoration_ready_flag": false,
+    "scientific_path_entered": false
+  },
+  "not_authorized": [
+    "restore-body",
+    "restore-graphical",
+    "verify-restored",
+    "retry",
+    "segfault diagnosis",
+    "scientific interpretation"
+  ],
+  "residue_and_state": {
+    "epochs_equal_q0": true,
+    "live_controller_worker_model_processes": 0,
+    "live_gpu_clients": 0,
+    "protected_entries": 2747,
+    "protected_snapshot_equals_q2_exit": true,
+    "recorded_cgroup": false,
+    "recorded_gpu_clients": 0,
+    "recorded_protected_writable_fds": 0,
+    "recorded_research_processes": false
+  },
+  "restore_admission": {
+    "admitted": true,
+    "all_inactive_with_unchanged_config": true,
+    "bindings_false": "ACCEPTED",
+    "body_included": false,
+    "graphical_included": false,
+    "order": [
+      "llama-server.service",
+      "llama-judge.service",
+      "maez-subscription-proxy.service",
+      "maez-searxng.service",
+      "minicheck-verifier.service",
+      "maez.service",
+      "maez-web.service",
+      "maez-slice-a-checker.service",
+      "maez-backup.timer",
+      "maez-backup-drill.timer",
+      "maez-replicate.timer",
+      "maez-watchdog.service"
+    ],
+    "post_start_requirements": [
+      "fresh pid and invocation per unit",
+      "healthy runtime for services",
+      "model identities equal Q0",
+      "35-entry config snapshot equal Q0",
+      "organism health on 11435",
+      "web surface on 11437"
+    ],
+    "restoration_ready_present": true,
+    "units": 12,
+    "writes": [
+      "organism-health.json",
+      "canonical-restored.json"
+    ]
+  },
+  "restored": false,
+  "schema": "a1-s5-finalize-verification-v1",
+  "standing": [
+    "A1_S5_FAILED_FINALIZE_VERIFIED",
+    "ARCHIVES_EQUIVALENT",
+    "RESTORE_AUTHORIZED",
+    "RESTORE_BODY_NOT_AUTHORIZED"
+  ]
+}
