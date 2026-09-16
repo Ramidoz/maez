@@ -1,0 +1,104 @@
+{
+  "added_to_m1": {
+    "OWNER_HANDOFF_GRAPHICAL.md": "a21900191d7aeb28fad0523f4abbd3d9b225c7adbe4662bad487dc8dde9047cc",
+    "code_manifest_drift": 0,
+    "code_manifest_sha256": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "code_manifest_unchanged": true,
+    "graphical_quiescence_check.py": "a7afbbae960c73023100ce627a7e76ef5bd3006599f43da0950dbb2c7c979fdb",
+    "on_phase_execution_path": false,
+    "package_manifest": "7fda35f516552dc891694ccd85fb6249dca5f10c503fee0fd0585b558c8ca49b",
+    "package_manifest_prior": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec"
+  },
+  "checker_dry_run": {
+    "checks": 21,
+    "enters_q2_phase": false,
+    "everything_else_passes": true,
+    "failing": [
+      "gdm is stopped",
+      "gnome-remote-desktop is stopped",
+      "zero GPU compute clients",
+      "no graphical GPU process remains",
+      "no GDM, GNOME, Xorg, Xwayland or remote-desktop process remains",
+      "no seated graphical session remains"
+    ],
+    "failures": 6,
+    "root_required_for": "protected writable-handle gate",
+    "writes_q2_evidence": false
+  },
+  "date": "2026-09-16",
+  "executed": false,
+  "finding": {
+    "commands_returned_are": "written now from the frozen q2 contract and the historical R3 text, both named",
+    "m1_controller_teardown_code": false,
+    "m1_freezes": "the acceptance target, in q2.py validate_resources and gpu_clients_xml",
+    "m1_has_frozen_teardown_handoff": false,
+    "only_written_procedure": "superseded R3 OWNER_HANDOFF.md, pinned to a consumed run and superseded target",
+    "presented_as_frozen_m1_content": false
+  },
+  "frozen_contract": {
+    "blind_kill": false,
+    "calibration_cgroup": "absent",
+    "calibration_restarts": 0,
+    "disk_free_floor_gib": 100,
+    "gpu_clients": "must be empty",
+    "memory_observable": true,
+    "parser_refuses_unexpected_payload": true,
+    "protected_writable_fds": "none",
+    "research_processes": "none",
+    "stopped_units_and_calibration": "inactive/dead/PID 0/no control group"
+  },
+  "not_authorized": [
+    "q2",
+    "start-ready",
+    "calibration start",
+    "workers",
+    "recovery",
+    "restart of any canonical service or the body"
+  ],
+  "pre_teardown_gpu": {
+    "clients": 3,
+    "processes": [
+      {
+        "mib": 392,
+        "name": "gnome-remote-desktop-daemon",
+        "pid": 1862395,
+        "type": "C+G"
+      },
+      {
+        "mib": 321,
+        "name": "gnome-shell",
+        "pid": 1862600,
+        "type": "G"
+      },
+      {
+        "mib": 8,
+        "name": "Xwayland",
+        "pid": 1863000,
+        "type": "G"
+      }
+    ],
+    "seat_tty": "tty2",
+    "seated_session": 253,
+    "total_mib": 24564,
+    "used_mib": 776
+  },
+  "preserved": [
+    "ssh",
+    "networking",
+    "systemd-logind",
+    "system manager",
+    "lingering user manager"
+  ],
+  "schema": "a1-s5-graphical-teardown-authorization-v1",
+  "test_migration": {
+    "failures": 0,
+    "now": [
+      "distinct from every consumed predecessor",
+      "consumed phases are an in-order prefix",
+      "no failure receipt"
+    ],
+    "reason": "the authorized access phases create the run directory",
+    "tests": 170,
+    "was": "run directory must not exist"
+  }
+}
