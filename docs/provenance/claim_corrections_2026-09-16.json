@@ -1,0 +1,33 @@
+{
+  "corrections": [
+    "A_REPLAY_DIVERGENCE_OVERCLAIM",
+    "FRAMING_FIXTURE_LENGTH_VS_CONSUMED_PREFIX",
+    "CHECKPOINT_PERSISTENCE_VS_INFORMATION_RETENTION",
+    "LATENT_PORTABILITY_VS_READER_COMPATIBILITY",
+    "BODY_RUNTIME_VS_SENSOR_COVERAGE"
+  ],
+  "date": "2026-09-16",
+  "experiment_b_untouched": true,
+  "framing_scope": {
+    "cuts": [
+      31,
+      32,
+      33
+    ],
+    "distinct_consumed_prefix_cases": 3,
+    "independent_framing_regimes": 3,
+    "long_history_retention_evidence": false,
+    "paired_repetitions": true
+  },
+  "frozen_criteria_as_coded": {
+    "atol": 0.0001,
+    "greedy_exact": true,
+    "pass_requires": "numerical_agreement AND greedy_agreement",
+    "rtol": 1e-05,
+    "tv": 1e-05
+  },
+  "frozen_criteria_changed": false,
+  "rewrites_historical_evidence": false,
+  "schema": "claim-corrections-v1",
+  "sources_are_design_references_not_admission_dependencies": true
+}
