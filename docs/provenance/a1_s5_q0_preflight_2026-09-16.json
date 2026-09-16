@@ -1,0 +1,97 @@
+{
+  "checks": 90,
+  "date": "2026-09-16",
+  "failures": 0,
+  "live_action_taken": false,
+  "new_observation": {
+    "acted_on": false,
+    "blocks_q0": false,
+    "exit_status": 3,
+    "failed_at": "2026-09-16T09:49:22 CDT",
+    "historical_failure_invocation": "7925ebd59ce2",
+    "historical_preserved": true,
+    "invocation": "cb4a497e96c146199cb784b076337b45",
+    "is_the_historical_latch": false,
+    "note": "Repeated status-3 failure worth a separate look later; not folded into this cycle.",
+    "state": "failed/failed",
+    "timer_next": "2026-09-17T00:08:38 CDT",
+    "trigger": "timer",
+    "unit": "maez-replicate.service"
+  },
+  "q0_own_preconditions": {
+    "auxiliary_quiet": true,
+    "body_bound_files": 45,
+    "body_drifted": 0,
+    "both_healthy": true,
+    "bytecode_caches_consistent": true,
+    "graphical_units_active": [
+      "gdm.service",
+      "gnome-remote-desktop.service"
+    ],
+    "model_8080": "qwen38-27b",
+    "model_8081": "maez-judge",
+    "repair_commit_is_ancestor": true,
+    "runuser_step_requires_root": "not exercisable unprivileged; runs under sudo during Q0",
+    "units_loaded_and_settled": 13
+  },
+  "q0_semantics": {
+    "mutating_commands": false,
+    "starts": false,
+    "stops": false,
+    "writes": [
+      "Q0.json",
+      "q0 phase directory"
+    ]
+  },
+  "required_items": {
+    "access_begin": "585337de3a56249948f95474779b0a83f16edc7ed05070788bac2ba40928b714",
+    "access_confirm": "7b1a0f5ea12bdfc7790ec4aac285ff6518c7791496c89d32e7311d43f8d47b6c",
+    "attempt_exists": false,
+    "body": {
+      "birth": "42360858",
+      "invocation": "96e4ab14a2e44ee4bed4047a4f0a4f3f",
+      "n_restarts": 0,
+      "pid": 1804105
+    },
+    "calibration_unit": "loaded/static/inactive/dead, MainPID 0, NRestarts 0, no cgroup",
+    "canonical_drifted": 0,
+    "canonical_services": 10,
+    "custody_empty": true,
+    "failed_a1_attempt_byte_exact": true,
+    "framing_witness_exact": true,
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_expired": false,
+    "grant_expires_utc": "2026-09-18T17:23:25+00:00",
+    "grant_hash_file_matches": true,
+    "installed_fragment": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "m1_code": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_package": "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec",
+    "phase_failures": [],
+    "phases_consumed": [],
+    "r2": "inactive/dead",
+    "r3": "failed/failed",
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "supervision_witness_exact": true
+  },
+  "schema": "a1-s5-q0-preflight-v1",
+  "seal_verification": {
+    "current": "9480165b36ad805056ad1e724bfc5aa855fe9dd2555d077aad0b64c9548d0a68",
+    "prior": "e331517083baacff215ec035d5463c014dedc47ad118aa32fb62d89921d32da0",
+    "prior_seals_rewritten": false
+  },
+  "standing": [
+    "S5_Q0_PREFLIGHT_CLEAN",
+    "Q0_AUTHORIZED",
+    "STOP_CANONICAL_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "still_unauthorized": [
+    "stop-canonical",
+    "body stop",
+    "graphical shutdown",
+    "q2",
+    "start-ready",
+    "calibration start",
+    "workers"
+  ]
+}
