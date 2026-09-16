@@ -1,0 +1,153 @@
+{
+  "date": "2026-09-16",
+  "dry_run": {
+    "body_execution_depends_on_path": false,
+    "body_unit_sets_path": false,
+    "bus_segment": "bus_aeb690762ee1",
+    "durable_keys_each_side": 38,
+    "environment_changed_keys": [
+      "PATH"
+    ],
+    "failures": 0,
+    "groups": 7,
+    "keys_unique_to_either_side": 0,
+    "package_modified": false,
+    "path_directory_set_identical": true,
+    "path_duplicated": [
+      "/home/rohit/.local/bin",
+      "/snap/bin"
+    ],
+    "read_only": true,
+    "registry_events": 10,
+    "runuser_addressing_substituted_for_the_dry_run_only": true,
+    "services_inheriting_manager_path": 9,
+    "session_context_present": [],
+    "wrote_nothing": true
+  },
+  "executed": false,
+  "not_authorized": [
+    "restore-graphical",
+    "verify-restored",
+    "every A1 action"
+  ],
+  "not_decided": {
+    "asserted_by_tests": true,
+    "does_path_belong_in_durable_identity": "separate owner ruling, after restoration",
+    "h1_changed": false,
+    "path_excluded": false
+  },
+  "package": {
+    "OWNER_HANDOFF.md": "b97e063f093d0d3ec5b765ccec030aa4cfdb55bec66beef8d473be85bc620431",
+    "adoption.py": "b74a6eb4a413db9a352ba3ae1dfaac7ff493f067e7e0e6678acdf6f8e6739eda",
+    "failures": 0,
+    "mutates_m1": false,
+    "package_manifest": "d52b7c42c87afb0ba62b021e6473ed471eed6e3106c0e8d3c29fe4072262ac2a",
+    "path": "/home/rohit/maez/research/native_continuity_a1_s5_live_body_adoption_2026_09_16",
+    "run_directory": "native_continuity_a1_s5_live_body_adoption_run_01",
+    "run_exists": false,
+    "test_adoption.py": "b3fc487bf9124820643f93e38c14aa3eaff28c514e73da7f0e196203c90c14b4",
+    "tests": 30
+  },
+  "phases": [
+    "adopt-verified-live-body",
+    "restore-graphical",
+    "verify-restored"
+  ],
+  "predicates": {
+    "body_evidence": [
+      "one fresh bus segment bus_aeb690762ee1",
+      "five fresh channel segments",
+      "zero new interruptions",
+      "ten registry events",
+      "capped-process standing",
+      "zero consumer admissions",
+      "prefixes append-only"
+    ],
+    "bound_body_files": 45,
+    "canonical": [
+      "twelve units healthy",
+      "both model identities",
+      "Maez alive",
+      "web 200",
+      "config snapshot and epochs equal Q0"
+    ],
+    "environment": [
+      "both complete pre-images recorded",
+      "key sets identical",
+      "one changed key",
+      "the key is PATH",
+      "both values exactly as adjudicated",
+      "PATH directory sets identical",
+      "difference is ordering and duplication only",
+      "four session-context variables absent from both durable pre-images",
+      "H1 report agrees"
+    ],
+    "executable_argv_unit_and_code_census": true,
+    "manager_independence": [
+      "manager block carries the live value",
+      "every restored service inherits it",
+      "body unit sets no PATH",
+      "interpreter is absolute"
+    ],
+    "preserved": [
+      "M1 refusal receipt and standing",
+      "restart claim",
+      "no interval receipt",
+      "M1 code manifest and members",
+      "M1 receipts",
+      "controller seal and archive",
+      "independent seal and archive",
+      "253 attempt and 6 custody files",
+      "FAILED terminal outcome with no scientific result"
+    ],
+    "running_interpreter": true,
+    "subject_identity_and_health": true
+  },
+  "safety": {
+    "all_durable_writes_inside_own_run_or_phase": true,
+    "ast_test_asserts_no_command_names_the_body": true,
+    "body_start_restart_or_stop_commands": 0,
+    "forbidden_strings_absent": [
+      "stop",
+      "restart",
+      "kill",
+      "reset-failed",
+      "isolate"
+    ],
+    "start_calls_in_controller": 1,
+    "that_call_is": "graphical, from a pinned two-unit constant"
+  },
+  "schema": "a1-s5-live-body-adoption-preparation-v1",
+  "standing": [
+    "A1_S5_LIVE_BODY_ADOPTION_PREPARED",
+    "M1_REFUSAL_PRESERVED",
+    "GRAPHICAL_RESTORE_NOT_AUTHORIZED"
+  ],
+  "subject": {
+    "birth": "49816188",
+    "invocation": "71ded088f06b494e8d8a5f0a204efb21",
+    "pid": 1909002,
+    "rechecked_after_all_other_checks": true,
+    "reverified_every_phase": true
+  },
+  "unchanged": {
+    "attempt_files": 253,
+    "body_new_interval_written": false,
+    "controller_archive": "43cd09b0199f7763c7593359a8c9996ec34ee537c7a8d11e8d62356455cdbccf",
+    "controller_seal": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "converted_to_pass": false,
+    "custody_files": 6,
+    "evidence_drift": 0,
+    "independent_archive": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "independent_seal": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef",
+    "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_members_drifted": 0,
+    "native_status": "FAILED",
+    "q0_receipt": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "q2_receipt": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+    "restore_body_failure": "398715057fce0727ccc6b433db23997b2ca345644fe13e4d3c83908e520f0307",
+    "restore_body_standing": "FAILED_STOP_NO_RETRY",
+    "scientific_result": false,
+    "start_ready_receipt": "67db9bbc8f1c75acf9f7fd4afb36cb5a3d51b73d484b1634936a0237dd9322b9"
+  }
+}
