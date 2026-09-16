@@ -1,0 +1,125 @@
+{
+  "changed_after_q0": [
+    {
+      "change": "added",
+      "file": "graphical_quiescence_check.py",
+      "time": "13:40"
+    },
+    {
+      "change": "added",
+      "file": "OWNER_HANDOFF_GRAPHICAL.md",
+      "time": "13:41"
+    },
+    {
+      "change": "one assertion migrated",
+      "file": "test_m1_bindings.py",
+      "time": "13:41"
+    },
+    {
+      "change": "resealed",
+      "file": "package_manifest.json",
+      "time": "13:41"
+    }
+  ],
+  "changed_elsewhere": [],
+  "changed_files_in_bindings": {
+    "framing_witness": [],
+    "m1_code_manifest": [],
+    "referenced_by_any_code_manifest_member": [],
+    "s5_closure": [],
+    "supervision_witness": []
+  },
+  "closure_phrase_resolution": {
+    "any_package_manifest_in_a_load_bearing_closure": false,
+    "belongs_to": "S5 package history",
+    "member": "history/supersession2-package_manifest.json",
+    "related_to_m1": false,
+    "unchanged": true
+  },
+  "date": "2026-09-16",
+  "distinction": {
+    "code_manifest_members": 10,
+    "m1_code_manifest": "machine binding verified by bindings() before every phase; answers will a phase refuse",
+    "m1_package_manifest": "human out-of-band inventory; answers did anything in the directory change",
+    "note": "verifying only one answers only one question; the package manifest moving is the signal it exists to give",
+    "package_manifest_members": 46
+  },
+  "drift": {
+    "framing_witness": 0,
+    "m1_code_manifest": 0,
+    "s5_closure": 0,
+    "supervision_witness": 0
+  },
+  "frozen_paths_run": {
+    "attempt_pristine": true,
+    "bindings_authority_false": "ACCEPTED",
+    "bindings_authority_true": "ACCEPTED",
+    "custody_empty": true,
+    "finalize": "refused only on missing predecessor",
+    "grant_sha_file_matches": true,
+    "phase_admission_q2": "ADMITTED",
+    "restore": "refused only on missing predecessor",
+    "start_ready": "refused only on PHASE_PREDECESSOR_MISSING:Q2.json"
+  },
+  "grant_bindings": {
+    "binds_grant_package_manifest": false,
+    "binds_m1_code_manifest": false,
+    "binds_m1_package_manifest": false,
+    "keys": [
+      "baseline",
+      "census",
+      "closure",
+      "config",
+      "critical_libraries",
+      "external_provenance_amendment",
+      "resource_plan",
+      "runtime",
+      "supervision_attachment_sha256"
+    ],
+    "mentions_m1_directory": false
+  },
+  "live_state_unchanged": {
+    "body_pid_1804105_gone": true,
+    "calibration": "inactive/dead PID 0",
+    "canonical_units_stopped": 13,
+    "consumed_phases": [
+      "q0",
+      "stop-canonical"
+    ],
+    "gdm": "active/running",
+    "gnome_remote_desktop": "active/running",
+    "gpu_compute_apps": 1,
+    "grant_digest": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "q0_digest": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "teardown_executed": false
+  },
+  "modified_anything": false,
+  "protected_state": {
+    "changed_files_in_config_snapshot": 0,
+    "changed_files_inside_any_root": 0,
+    "config_snapshot_entries": 35,
+    "config_snapshot_reproduces": true,
+    "epochs_reproduce": true,
+    "full_snapshot_entries": 2747,
+    "m1_directory_under_a_protected_root": false,
+    "protected_roots": 51,
+    "q2_baseline_exists": false
+  },
+  "q0_bindings": {
+    "mentions_code_manifest_string": false,
+    "mentions_m1_directory": false,
+    "mentions_package_manifest_string": false,
+    "stores_code_manifest": false,
+    "stores_new_package_manifest": false,
+    "stores_old_package_manifest": false
+  },
+  "read_only": true,
+  "schema": "a1-s5-post-q0-package-audit-v1",
+  "secondary": "Q0_AND_GRANT_STILL_VALID",
+  "standing": [
+    "A1_S5_CANONICAL_STOP_VERIFIED",
+    "GRAPHICAL_GPU_QUIESCENCE_NOT_YET_EXECUTED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "verdict": "POST_Q0_PACKAGE_CHANGE_NON_LOAD_BEARING"
+}
