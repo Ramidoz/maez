@@ -1,0 +1,119 @@
+{
+  "contract": {
+    "entry": {
+      "calibration_restarts": 0,
+      "cgroup": false,
+      "disk_free_gib": 388.6,
+      "gpu_clients": 0,
+      "research": false,
+      "stopped_units": 13,
+      "superseded_idle": true,
+      "writable_fds": 0
+    },
+    "exit": {
+      "calibration_restarts": 0,
+      "cgroup": false,
+      "disk_free_gib": 388.6,
+      "gpu_clients": 0,
+      "research": false,
+      "stopped_units": 13,
+      "superseded_idle": true,
+      "writable_fds": 0
+    },
+    "oom_kill": 0,
+    "oom_unchanged": true,
+    "psi_full_total": 41926489,
+    "psi_unchanged": true,
+    "validate_resources_reaccepts_recorded_pair": true
+  },
+  "date": "2026-09-16",
+  "dwell": {
+    "between_probes_seconds": 61.108909526,
+    "elapsed_seconds": 62.475714303029235,
+    "protected_roots": 51,
+    "protected_state_event": false,
+    "requested_seconds": 60,
+    "snapshot_entries": 2747,
+    "snapshots_identical": true
+  },
+  "live_state": {
+    "attempt_exists": false,
+    "body_pid_gone": true,
+    "calibration": "inactive/dead PID 0, 0 restarts, no cgroup",
+    "canonical_units_stopped": 13,
+    "custody_empty": true,
+    "gdm": "inactive/dead",
+    "gnome_remote_desktop": "inactive/dead",
+    "gpu_compute_clients": 0,
+    "grant_hours_remaining": 46.2,
+    "grant_unchanged": true
+  },
+  "phase": {
+    "commands": 780,
+    "consumed": [
+      "q0",
+      "stop-canonical",
+      "q2"
+    ],
+    "failure_receipts": [],
+    "mutating_commands": 0,
+    "nonzero_exits": 0,
+    "nvidia_smi": 39,
+    "q2_receipt_sha256": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+    "runuser_show": 624,
+    "standing": "PASS",
+    "systemctl_show": 117
+  },
+  "preserved": {
+    "body_closure_segments": 6,
+    "canonical_stopped_receipt": "432015be5df36242ecbf6ed4adca2dfac5dd4264659159fd2fe893c750fe3c04",
+    "failed_a1_drift": 0,
+    "failed_a1_members": 57,
+    "q0_receipt": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "replicate": "failed/failed cb4a497e status 3"
+  },
+  "rehearsal_vs_outcome": {
+    "agree": true,
+    "phase_events": 0,
+    "rehearsal_events": 0,
+    "rehearsal_seconds": 60.1,
+    "same_roots": 51,
+    "same_snapshot_entries": 2747
+  },
+  "schema": "a1-s5-q2-verification-v1",
+  "standing": [
+    "A1_S5_STABLE_Q2_VERIFIED",
+    "START_READY_NOT_AUTHORIZED",
+    "CALIBRATION_NOT_AUTHORIZED"
+  ],
+  "start_ready_predicate": {
+    "bindings_accepted": true,
+    "epochs_equal_q0": true,
+    "live_snapshot_equals_q2_exit": true,
+    "phase_admission_admitted": true,
+    "start_ready_json_exists": false,
+    "start_ready_phase_exists": false
+  },
+  "still_unauthorized": [
+    "start-ready",
+    "calibration start",
+    "workers",
+    "restoration"
+  ],
+  "verifier": {
+    "authorized_through": "q2",
+    "checks": 97,
+    "current": "5a82e13c0f4d44096989b9931db48916db49ab8aae6bb8620ea2e022eaa1c8e5",
+    "failures": 0,
+    "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_code_manifest_drift": 0,
+    "m1_package_manifest_history": [
+      "e63cf187c8ebb32bce0d7044bfba20137e0929dab8085f4f647c9792af964787",
+      "983735351f759fa454cf68d9dcd9f35c829dea801da67ea9415410ba3258cfec"
+    ],
+    "m1_package_manifest_pin": "7fda35f516552dc891694ccd85fb6249dca5f10c503fee0fd0585b558c8ca49b",
+    "predicates_changed": 0,
+    "prior": "7530b325b39a30ec26b090a6b36fbcd78f0783e3a25b983951286ae60a3677ae",
+    "prior_seals_rewritten": false
+  }
+}
