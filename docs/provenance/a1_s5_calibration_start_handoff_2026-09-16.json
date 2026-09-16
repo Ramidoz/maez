@@ -1,0 +1,156 @@
+{
+  "admission": {
+    "attempt_absent": true,
+    "bindings_with_authority": "ACCEPTED",
+    "calibration_cgroup": false,
+    "census_calibration": 12,
+    "census_comparison": 24,
+    "controller_wrapper_worker_model_processes": 0,
+    "custody_empty": true,
+    "epochs_equal_q0": true,
+    "failure_receipts": [],
+    "fragment_identical_to_source": true,
+    "framing_witness": "exact",
+    "gpu_compute_clients": 0,
+    "grant_digest": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "grant_equals_hash_channel": true,
+    "grant_expires_utc": "2026-09-18T17:23:25+00:00",
+    "grant_hours_remaining": 45.9,
+    "grant_unexpired": true,
+    "grant_worker_census": {
+      "fixtures": 12,
+      "processes": 60
+    },
+    "installed_fragment": "2310173141e83481ddbe9f893468e21e298236018006737032d9a8863b45a44a",
+    "model_bytes": 17923394624,
+    "model_rehashed_in_full": true,
+    "model_sha256": "bee238bbeb3dc0a34bde4d0dedbaee1f98c009e8bb4226f03070054c12fb1372",
+    "mtp": false,
+    "protected_drift_since_start_ready": false,
+    "protected_entries": 2747,
+    "receipts": {
+      "Q0.json": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+      "Q2.json": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+      "start-ready.json": "67db9bbc8f1c75acf9f7fd4afb36cb5a3d51b73d484b1634936a0237dd9322b9"
+    },
+    "s5_closure": "07758ac9c48822148fe6abf1fb1c7adbdf5ccfc1828ff1eba7733a0548788a77",
+    "s5_drift": 0,
+    "s5_members": 72,
+    "supervision_claim_absent": true,
+    "supervision_witness": "exact",
+    "unit": {
+      "active_state": "inactive",
+      "control_group": "",
+      "control_pid": 0,
+      "ever_activated": false,
+      "main_pid": 0,
+      "n_restarts": 0,
+      "remain_after_exit": "no",
+      "restart": "no",
+      "sub_state": "dead",
+      "type": "exec"
+    }
+  },
+  "after_terminal": [
+    "seal and independently verify raw evidence",
+    "then finalize",
+    "then restoration",
+    "then any scientific reading",
+    "each separately authorized"
+  ],
+  "checks": {
+    "admission": 37,
+    "failures": 0,
+    "standing_verifier": 95
+  },
+  "command": {
+    "exact": "sudo systemctl start maez-native-continuity-a1-provenance-s5-calibration.service",
+    "no_block": false,
+    "owner_start_sh_starts": "the four qualification units, not this one",
+    "quick_return_means_completion": false,
+    "reconstructed": false,
+    "returns_quickly_because": "Type=exec reports activation once the main process is executed",
+    "source": "the installed unit contract itself; M1 froze no start procedure",
+    "wrapper": false
+  },
+  "date": "2026-09-16",
+  "duration": {
+    "fits": true,
+    "model_gib": 17.9,
+    "per_worker_ceiling_seconds": 1800,
+    "window_hours": 45.9,
+    "workers": 60,
+    "worst_case_hours": 30
+  },
+  "grant_resume": false,
+  "grant_retry": false,
+  "instrument_error": {
+    "corrected_by": "matching the executable rather than a substring of the command line, cross-checked against the controller predicate in probe()",
+    "error": "process scan matched the shell running the verification script and reported a controller or worker that did not exist",
+    "finding_after_correction": "no controller, wrapper, worker, llama-server or llama-judge process",
+    "implicates_maez": false,
+    "matched_pid_command": "/bin/bash",
+    "second_occurrence_in_this_cycle": true
+  },
+  "not_authorized": [
+    "calibration service start",
+    "workers",
+    "finalize",
+    "restore",
+    "restore-body",
+    "restore-graphical",
+    "interpretation of a result"
+  ],
+  "on_failure": [
+    "preserve evidence",
+    "do not retry",
+    "do not start again",
+    "do not finalize",
+    "do not restore"
+  ],
+  "one_start_only": [
+    {
+      "layer": "claim_attempt",
+      "mechanism": "exclusive mkdir",
+      "refusal": "ATTEMPT_EXISTS"
+    },
+    {
+      "layer": "supervision.claim",
+      "mechanism": "exclusive mkdir of custody/claim",
+      "refusal": "SUPERVISION_ALREADY_CLAIMED"
+    },
+    {
+      "layer": "unit",
+      "mechanism": "Restart=no"
+    },
+    {
+      "layer": "terminal recorder",
+      "mechanism": "a rejected second invocation cannot overwrite or claim the prior attempt"
+    }
+  ],
+  "schema": "a1-s5-calibration-start-handoff-v1",
+  "seals": {
+    "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_code_manifest_drift": 0,
+    "m1_package_manifest": "39ea6b99748e20956fe09c32de59deaaab24465c99e06cca42e8eab0ffb24b31",
+    "m1_package_manifest_prior": "7fda35f516552dc891694ccd85fb6249dca5f10c503fee0fd0585b558c8ca49b",
+    "prior_seals_rewritten": false,
+    "start_handoff": "78fb67297552ffa1509cc2f7aa52124898fc297e5a24b9c51d606b3cd82c553a",
+    "verifier": "93f365e37bfafd85cf9422273b18eca0d563f410268729cedf709660b7521836",
+    "verifier_prior": "68ec05291eaf16adf0ad4271234032c03a1413012742df49a2d71f39e3185dab"
+  },
+  "standing": [
+    "A1_S5_CALIBRATION_START_HANDOFF_READY",
+    "OWNER_START_NOT_YET_AUTHORIZED"
+  ],
+  "started": false,
+  "while_running": {
+    "interpretation": false,
+    "liveness_only": [
+      "unit state",
+      "raw attempt directory listing",
+      "gpu compute census"
+    ],
+    "partial_output_read_as_result": false
+  }
+}
