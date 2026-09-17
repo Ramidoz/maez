@@ -1,0 +1,348 @@
+{
+  "authorities": [
+    {
+      "path": "research/native_continuity_a1_s5_live_body_adoption_run_01/live-body-adopted.json",
+      "role": "adoption receipt, written 15:31:01 by the controller",
+      "sha256": "75d75287fbfa004e7853a3604e656660259cb04e4d18f64c61ef5929235fedcd"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_live_body_adoption_run_01/adopt-verified-live-body/standing.json",
+      "role": "phase standing",
+      "sha256": "d46f29811a1aa652612039f3a6afbab134b1a5796dbaddf646d50791be33769d"
+    },
+    {
+      "count": 27,
+      "path": "research/native_continuity_a1_s5_live_body_adoption_run_01/adopt-verified-live-body/command-*.json",
+      "role": "phase command record"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_live_body_adoption_2026_09_16/package_manifest.json",
+      "role": "adoption package",
+      "sha256": "d52b7c42c87afb0ba62b021e6473ed471eed6e3106c0e8d3c29fe4072262ac2a"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_live_body_adoption_2026_09_16/adoption.py",
+      "role": "adoption controller",
+      "sha256": "b74a6eb4a413db9a352ba3ae1dfaac7ff493f067e7e0e6678acdf6f8e6739eda"
+    },
+    {
+      "path": "research/native_continuity_a1_owner_maintenance_s5_01/restore-body/failure.json",
+      "role": "M1 refusal",
+      "sha256": "398715057fce0727ccc6b433db23997b2ca345644fe13e4d3c83908e520f0307"
+    },
+    {
+      "path": "research/native_continuity_a1_owner_maintenance_s5_01/body-restart-claim.json",
+      "role": "M1 consumed restart claim",
+      "sha256": "01a74420f8df2ee981a9083f38a988d9e6b0c65518835d489dec1062fa7a8e52"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_maintenance_m1_2026_09_16/code_manifest.json",
+      "role": "M1 code",
+      "sha256": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_host_panic_2026_09_16/package_manifest.json",
+      "role": "preserved panic evidence",
+      "sha256": "b8ee2bce4059341a8e89a04cca19d06803be8548adfd3b0ed9606bf7715d5b09"
+    },
+    {
+      "path": "research/native_continuity_a1_s5_host_panic_2026_09_16/crashed-kernel-dmesg.txt",
+      "role": "crashed kernel log, from kdump",
+      "sha256": "76afe5cfe555476d04c7ae4edb3aa9120f9ac9fba6be26a5029d7870bc74f4c3"
+    },
+    {
+      "path": ".git/logs/HEAD",
+      "pinned": false,
+      "role": "lost commit subject and time; recovery entry",
+      "sha256": null
+    },
+    {
+      "path": "docs/provenance/a1_s5_restore_graphical_never_launched_host_panic_2026-09-16.{md,json}",
+      "pinned": false,
+      "role": "incident record, untouched",
+      "sha256": null
+    },
+    {
+      "path": "logs/body/bus/segments.jsonl and dev/res/unit channels",
+      "pinned": false,
+      "reason": "live and growing",
+      "role": "body record of the break",
+      "sha256": null
+    },
+    {
+      "path": "systemd user manager; journalctl --list-boots",
+      "pinned": false,
+      "reason": "live observation",
+      "role": "post-reboot body and boot ids",
+      "sha256": null
+    }
+  ],
+  "known_before_panic": {
+    "adoption_monotonic_end_ns": 499287835557204,
+    "body_evidence": {
+      "bus_segment_id": "bus_aeb690762ee1",
+      "channel_segment_ids": {
+        "dev": "seg_961f5f3a2f00",
+        "net": "seg_a22d49dcbf49",
+        "proc": "seg_9f0b5cecb50d",
+        "res": "seg_54e95f2bd840",
+        "unit": "seg_9eb36d6b30c9"
+      },
+      "consumer_cognition_admissions": 0,
+      "new_bus_interruptions": 0,
+      "process_standing": "FRESH_SEGMENT_CAPPED_NO_PROCESS_OUTPUT",
+      "registry_events": 10,
+      "retention_cap_bytes": 536870912
+    },
+    "body_source_files": 45,
+    "body_started_by_package": false,
+    "boot_id": "eec65611-7fe3-40f4-b4de-b8d8d967011d",
+    "canonical_health": {
+      "models": {
+        "8080": [
+          "qwen38-27b"
+        ],
+        "8081": [
+          "maez-judge"
+        ]
+      },
+      "organism": "alive",
+      "web_http_status": 200
+    },
+    "environment": {
+      "difference_is_ordering_and_duplication_only": true,
+      "durable_keys_frozen": 38,
+      "durable_keys_live": 38,
+      "h1_changed_globally": false,
+      "h1_durable_differences": {
+        "environment": {
+          "added": [],
+          "changed": [
+            "PATH"
+          ],
+          "removed": []
+        }
+      },
+      "h1_interval_ok": true,
+      "keys_changed": [
+        "PATH"
+      ],
+      "keys_only_in_frozen": [],
+      "keys_only_in_live": [],
+      "live_path": "/home/rohit/.local/bin:/home/rohit/.local/bin:/home/rohit/.cargo/bin:/home/rohit/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin",
+      "path_directories_added": [],
+      "path_directories_removed": [],
+      "path_directory_set_identical": true,
+      "path_duplicated": [
+        "/home/rohit/.local/bin",
+        "/snap/bin"
+      ],
+      "path_excluded_from_durable_identity": false,
+      "q0_path": "/home/rohit/.cargo/bin:/home/rohit/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin",
+      "session_context_differences": {
+        "changed": [],
+        "is_identity": false,
+        "newly_present": [],
+        "no_longer_present": []
+      },
+      "session_context_present": []
+    },
+    "launch_bindings_verified": true,
+    "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_refusal": {
+      "converted_to_pass": false,
+      "message": "BODY_LAUNCHED_PROCESS_CHANGED:[\"environment\"]",
+      "preserved": true,
+      "sha256": "398715057fce0727ccc6b433db23997b2ca345644fe13e4d3c83908e520f0307",
+      "standing": "FAILED_STOP_NO_RETRY"
+    },
+    "manager_path": {
+      "all_agree": true,
+      "body_exec_start_interpreter": "/home/rohit/maez/.venv/bin/python",
+      "body_execution_depends_on_path": false,
+      "body_interpreter_is_absolute": true,
+      "body_unit_sets_path": false
+    },
+    "phase_command_breakdown": {
+      "git merge-base --is-ancestor": 1,
+      "systemctl --user show": 26
+    },
+    "phase_command_verbs": [
+      "git merge-base --is-ancestor",
+      "systemctl --user show"
+    ],
+    "phase_commands": 27,
+    "phase_commands_read_only": true,
+    "phase_nonzero_exits": 0,
+    "phase_standing": "PASS",
+    "preserved_calibration": {
+      "attempt_files": 253,
+      "custody_files": 6,
+      "drift": 0
+    },
+    "receipt_standing": "BODY_LIVE_INTERVAL_INDEPENDENTLY_ADOPTED",
+    "receipt_written": "2026-09-16 15:31:01 CDT",
+    "source": "adoption receipt and the artifacts it names",
+    "subject": {
+      "birth": "49816188",
+      "invocation": "71ded088f06b494e8d8a5f0a204efb21",
+      "pid": 1909002
+    },
+    "subject_started": "Wed 2026-09-16 15:12:13 CDT",
+    "subject_state_at_adoption": {
+      "active": "active",
+      "n_restarts": "0",
+      "sub": "running"
+    }
+  },
+  "learned_after_reboot": {
+    "adopted_interval_end": {
+      "bus_ledger": [
+        "bus_aeb690762ee1 never closed",
+        "bus_interruption row",
+        "bus_847591282ddb opened restart_after_interruption, previous_segment_id bus_aeb690762ee1"
+      ],
+      "ended_no_later_than": "the panic",
+      "evidence_of_earlier_stop": false,
+      "intentional_closure": false,
+      "last_subject_record_uptime_s": {
+        "res": 499434.2,
+        "unit": 499446.7
+      },
+      "later_writes_may_be_lost": true,
+      "seconds_before_panic": {
+        "res": 93.4,
+        "unit": 80.9
+      },
+      "subject_pid_exists_now": false
+    },
+    "adoption_phases": {
+      "must_not_run": true,
+      "restore-graphical": "inapplicable; would refuse at the subject check",
+      "verify-restored": "inapplicable"
+    },
+    "boots": [
+      {
+        "id": "eec656117fe340f4b4deb8d8d967011d",
+        "role": "maintenance boot; journal ends 15:34:27, no shutdown sequence"
+      },
+      {
+        "id": "d84f013cbb4343f7862d6de37b4903ab",
+        "role": "kdump capture kernel, 15:35:06 to 15:39:28"
+      },
+      {
+        "id": "36eaa1af830142789fdef79d62155a71",
+        "role": "ordinary boot from 15:40:11"
+      }
+    ],
+    "current_body": {
+      "boot_id": "36eaa1af-8301-4278-9fde-f79d62155a71",
+      "described_or_adopted_by_this_record": false,
+      "invocation": "65ffc7fbabe44b329ee0545fa5651806",
+      "is_the_adopted_interval": false,
+      "pid": 5657,
+      "segments": {
+        "bus": "bus_847591282ddb",
+        "dev": "seg_46a5ec9942f8",
+        "res": "seg_e2640f99bea8",
+        "unit": "seg_f2fbb2c1417c"
+      },
+      "started": "2026-09-16 15:40:41 CDT",
+      "started_by": "user manager at boot"
+    },
+    "panic": {
+      "bug": "kernel NULL pointer dereference, address 0x59",
+      "comm": "llama-server",
+      "cpu": 5,
+      "pid": 1907411,
+      "rip": "pick_task_fair+0x39/0x140",
+      "same_boot_same_clock": true,
+      "seconds_after_adoption_stamp": 239.8,
+      "subject_pid_in_crashed_log": false,
+      "uptime_s": 499527.602557
+    },
+    "repository": {
+      "codex_refs": {
+        "classification": "pre-existing malformed refs, not host-panic damage",
+        "dates": [
+          "2026-07-10",
+          "2026-07-19"
+        ]
+      },
+      "lost_commit": "2c700cd36ca8a7d709c588f8b584373ced332d89",
+      "lost_commit_reflog_time": "2026-09-16 15:34:36 CDT",
+      "owner_reported": [
+        ".git backed up",
+        "six empty objects quarantined, not deleted",
+        "two zero-byte originals of this record quarantined outside the repository",
+        "main moved to 2f5d4e37",
+        "two zero-byte refs/codex/turn-diffs refs quarantined separately"
+      ],
+      "verified_here": {
+        "empty_loose_objects": 0,
+        "empty_refs": 0,
+        "fsck_full_no_reflogs_no_dangling_exit": 0,
+        "main": "2f5d4e37ce53f015f73e7657fcd5760878cea3f6",
+        "reflog_has_lost_subject": true,
+        "reflog_has_recovery_entry": true,
+        "six_objects_in_store": 0
+      }
+    },
+    "restore_graphical": {
+      "crashed_kernel_messages_between_1531_and_oops": 0,
+      "last_sudo_in_maintenance_boot": "15:30:54 adoption.py adopt-verified-live-body",
+      "launched": false,
+      "run_directory_entries": [
+        "adopt-verified-live-body/",
+        "live-body-adopted.json"
+      ],
+      "sudo_in_current_boot_when_examined": 0
+    }
+  },
+  "not_done": [
+    "no service started, stopped, rerun or repaired",
+    "no historical receipt rewritten",
+    "incident record not modified",
+    "nothing committed"
+  ],
+  "not_relied_on": {
+    "facts_depending_on_it": 0,
+    "is_authority": false,
+    "item": "my pre-panic independent verification of the adoption",
+    "only_trace": "session conversation log",
+    "reported": "no failures"
+  },
+  "reconstruction": {
+    "banner": "RECONSTRUCTED AFTER 2026-09-16 HOST PANIC",
+    "claims_to_match_original": false,
+    "kind": "semantic reconstruction, not byte-identical recovery",
+    "original_bytes_recoverable": false,
+    "original_commit": "2c700cd36ca8a7d709c588f8b584373ced332d89",
+    "original_commit_state": "corrupted in the host panic; commit object and five tree/blob objects zero bytes",
+    "original_commit_subject": "provenance(a1): live body interval adopted; M1 refusal preserved, graphical authorized",
+    "original_commit_subject_source": ".git/logs/HEAD",
+    "original_written_at": "2026-09-16 15:34:36 CDT",
+    "reconstructed_on": "2026-09-16, after reboot",
+    "values_drawn_programmatically_from_authorities": true
+  },
+  "standing": {
+    "at_adoption_before_panic": [
+      "A1_S5_LIVE_BODY_INTERVAL_ADOPTED",
+      "M1_REFUSAL_PRESERVED"
+    ],
+    "now_after_reboot": [
+      "ADOPTED_INTERVAL_ENDED_IN_UNCONTROLLED_HOST_PANIC",
+      "RESTORE_GRAPHICAL_NEVER_LAUNCHED",
+      "ADOPTION_PHASES_INAPPLICABLE",
+      "RECORD_RECONSTRUCTED"
+    ],
+    "original_authorized_restore_graphical": true,
+    "that_authorization_now": "void; its subject no longer exists and the phase never launched"
+  },
+  "unrecoverable": [
+    "original bytes of both files",
+    "original wording and exact check list",
+    "wording accompanying the restore-graphical authorization",
+    "original commit tree"
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "adoption_package_consequence": {
+    "also_meets": "gdm already active on a non-Q0 invocation",
+    "remaining_phases_applicable": false,
+    "restore_graphical_would_refuse": "SUBJECT_PID_CHANGED",
+    "should_run": false,
+    "subject_exists": false
+  },
+  "boots": [
+    {
+      "end": "2026-09-16 15:34:27",
+      "id": "eec656117fe340f4b4deb8d8d967011d",
+      "index": -2,
+      "role": "maintenance cycle; journal stops mid-stream",
+      "start": "2026-09-10 20:49:32"
+    },
+    {
+      "end": "15:39:28",
+      "id": "d84f013cbb4343f7862d6de37b4903ab",
+      "index": -1,
+      "role": "kdump capture kernel",
+      "start": "15:35:06"
+    },
+    {
+      "id": "36eaa1af830142789fdef79d62155a71",
+      "index": 0,
+      "role": "ordinary boot",
+      "start": "15:40:11"
+    }
+  ],
+  "calibration_coincidence": {
+    "causation_established": false,
+    "coincidence_established": true,
+    "libc_segfault_and_scheduling_while_atomic_same_second": "14:36:31",
+    "pid": 1905946,
+    "scientific_interpretation": false,
+    "worker": "cal0-2048-31-repeat2"
+  },
+  "correction": {
+    "earlier_attribution": "allocation pressure from reading whole sinks",
+    "now": "cause unknown; earlier attribution withdrawn",
+    "process": "python3 pid 1896927",
+    "time": "13:33:38"
+  },
+  "current_state": {
+    "body": {
+      "adopted_subject_1909002_alive": false,
+      "body_evidence_audited": false,
+      "by": "user manager at boot",
+      "intentional_closure_of_subject": false,
+      "invocation": "65ffc7fbabe44b329ee0545fa5651806",
+      "n_restarts": 0,
+      "pid": 5657,
+      "started": "15:40:41"
+    },
+    "canonical": {
+      "identity_vs_q0_checked": false,
+      "llama_server_gpu_mib": 18788,
+      "services_running": 9,
+      "started_by": "boot",
+      "timers_active": 3
+    },
+    "gpu": {
+      "nvrm_fault_lines_this_boot": 0,
+      "scheduling_while_atomic_this_boot": 0
+    },
+    "graphical": {
+      "gdm_pid": 2777,
+      "gnome_remote_desktop_pid": 3381,
+      "started_by": "boot: graphical.target, display-manager.service -> gdm3, GDM autologin for rohit"
+    }
+  },
+  "date": "2026-09-16",
+  "finalize_integrity": {
+    "integrity_rests_on": "member-by-member verification against the seal and the independent archive",
+    "scheduling_while_atomic_during_finalize": 5,
+    "still_byte_exact_after_crash": true
+  },
+  "intact_on_disk": {
+    "adoption_package": "d52b7c42c87afb0ba62b021e6473ed471eed6e3106c0e8d3c29fe4072262ac2a",
+    "calibration_files_drifted": 0,
+    "controller_archive": "43cd09b0199f7763c7593359a8c9996ec34ee537c7a8d11e8d62356455cdbccf",
+    "controller_seal": "3403f7241220febe8589218fd0d750ea553ef0e4e0dc2cebca5c9c35e3d67075",
+    "grant": "ac188a7d05a9854a4c33ef577de4354b614b92cd31d8784357514738a0161f06",
+    "independent_archive": "e00f6c998fd53603eec6aa791d7b45b5e78544215fdd5e5a000775d0c90fb244",
+    "independent_seal": "3342a67d96c1e9d975acf4fb31ba6680c7e698ddd0736416d8abca8f148414ef",
+    "live_body_adopted": "75d75287fbfa004e7853a3604e656660259cb04e4d18f64c61ef5929235fedcd",
+    "m1_code_manifest": "d921cd35348808f94a34acb9756953281bcf655f47d8877e7d86872331a1c954",
+    "m1_members_drifted": 0,
+    "m1_restore_body_failure": "398715057fce0727ccc6b433db23997b2ca345644fe13e4d3c83908e520f0307",
+    "q0": "5d388a10d13216bac9496f48f3860a2e7d83bae86362d3aeeac2d48beb512cd6",
+    "q2": "49016a41771c888291c6b1c996203e48979cbb861d9b32e27fdf4cb4feac2716",
+    "start_ready": "67db9bbc8f1c75acf9f7fd4afb36cb5a3d51b73d484b1634936a0237dd9322b9"
+  },
+  "lost_by_any_phase": false,
+  "lost_with_tmpfs": [
+    "all native A1 unit fragments in /run/systemd/system",
+    "r3 calibration failed latch (unit now not-found)",
+    "replicate failed latch (now inactive/dead, new invocation)",
+    "/tmp/graphical-quiescence.json (digest 60192539 survives in provenance)"
+  ],
+  "never_launched_evidence": {
+    "crashed_kernel_ring_buffer_covers_gap": true,
+    "failure_receipts": [],
+    "graphical_restored_json": false,
+    "journal_gap_seconds": 32,
+    "journal_persisted_through": "15:34:27",
+    "kernel_messages_between_1531_and_oops": 0,
+    "last_sudo_in_maintenance_boot": "2026-09-16 15:30:54 adoption.py adopt-verified-live-body",
+    "restore_graphical_directory": false,
+    "run_directory_entries": [
+      "adopt-verified-live-body/",
+      "live-body-adopted.json"
+    ],
+    "sudo_in_current_boot": 0
+  },
+  "panic": {
+    "approx_time": "2026-09-16 15:34:59 CDT",
+    "bug": "kernel NULL pointer dereference, address 0x59",
+    "comm": "llama-server",
+    "cpu": 5,
+    "kdump_vmcore": "/var/crash/202609161538",
+    "kernel": "7.0.0-31-generic",
+    "nvidia_module": "open 595.84",
+    "pid": 1907411,
+    "rip": "pick_task_fair+0x39/0x140",
+    "root_cause": "UNRESOLVED",
+    "syscall": "sched_yield",
+    "taint": [
+      "W",
+      "O"
+    ]
+  },
+  "precursors": [
+    {
+      "comm": "python3.14",
+      "note": "first; timer-interrupt return from user code; taint O only",
+      "pid": 1806503,
+      "time": "09-15 18:54:26"
+    },
+    {
+      "comm": "llama-server",
+      "pid": 1862234,
+      "time": "09-16 12:53:57"
+    },
+    {
+      "comm": "native_worker",
+      "pid": 1905946,
+      "time": "09-16 14:36:31"
+    },
+    {
+      "comm": "python3",
+      "count": 5,
+      "note": "during finalize",
+      "pid": 1906769,
+      "time": "09-16 14:51:35..14:52:25"
+    },
+    {
+      "comm": "llama-server",
+      "pid": 1907411,
+      "time": "09-16 15:11:00"
+    }
+  ],
+  "preserved_evidence": {
+    "crashed_kernel_dmesg": "76afe5cfe555476d04c7ae4edb3aa9120f9ac9fba6be26a5029d7870bc74f4c3",
+    "package_manifest": "b8ee2bce4059341a8e89a04cca19d06803be8548adfd3b0ed9606bf7715d5b09",
+    "path": "research/native_continuity_a1_s5_host_panic_2026_09_16",
+    "source_crash_report": "f9d4ce3e4feec1b2d8285dab0a4c1839010af06361156852c18c896bc7725fd0",
+    "vmcore_copied": false
+  },
+  "read_only": true,
+  "repository_damage": {
+    "commits_possible": false,
+    "committed_at": "2026-09-16 15:34:36 CDT",
+    "head_parseable": false,
+    "intact_parent": "2f5d4e37ce53f015f73e7657fcd5760878cea3f6",
+    "lost_commit": "2c700cd36ca8a7d709c588f8b584373ced332d89",
+    "lost_commit_subject": "provenance(a1): live body interval adopted; M1 refusal preserved, graphical authorized",
+    "lost_record_authorized_restore_graphical": true,
+    "lost_record_likely_unseen_by_owner": true,
+    "other_truncations_in_window": 0,
+    "parent_history_verifies": true,
+    "repair_requires_owner_authorization": true,
+    "seconds_before_panic": 23,
+    "this_record_committed": false,
+    "unrelated_preexisting": "two zero-byte refs/codex refs from July 2026",
+    "zero_byte_objects": [
+      "2c700cd36ca8a7d709c588f8b584373ced332d89",
+      "4120f51c7aa507f4a28d01d46161296b94518a9a",
+      "59451774a1735815c31f294ce1da719913a66187",
+      "6b16182fa73f3826c94520491162d527a2484d13",
+      "84bd5c75dfa811b1360df4e20a1b7146476ca2f8",
+      "e7f87d4033b6d01f74cc09979ded57c4e0c8c532"
+    ],
+    "zero_byte_working_files": [
+      "docs/provenance/a1_s5_live_body_adopted_2026-09-16.md",
+      "docs/provenance/a1_s5_live_body_adopted_2026-09-16.json"
+    ]
+  },
+  "schema": "a1-s5-host-panic-audit-v1",
+  "standing": [
+    "HOST_KERNEL_PANIC_1534",
+    "ADOPTED_BODY_INTERVAL_ENDED_BY_CRASH",
+    "GRAPHICAL_AND_BODY_RESTARTED_BY_BOOT_NOT_BY_PHASE",
+    "ON_DISK_EVIDENCE_INTACT",
+    "TMPFS_STATE_LOST",
+    "ADOPTION_PHASES_NOW_INAPPLICABLE"
+  ],
+  "verdict": "RESTORE_GRAPHICAL_NEVER_LAUNCHED"
+}
