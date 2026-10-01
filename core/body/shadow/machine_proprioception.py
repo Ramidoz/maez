@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from core.actions.execution_identity import PROVENANCE_SHADOW, provenance_class  # noqa: E402
 from core.body.afferent import bus as ab  # noqa: E402
+from core.body.afferent import io as iso  # noqa: E402
 from core.body.afferent import ledgers as lg  # noqa: E402
 from core.body.afferent import node_identity as ni  # noqa: E402
 from core.body.afferent import registry as rg  # noqa: E402
@@ -141,15 +142,14 @@ class Sink:
         line = json.dumps(rec, sort_keys=True, default=str) + "\n"
         if size + len(line) > CAPS["bytes"]:
             self.capped = True
-            with self.caps_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"kind": "retention.cap@1", "sink": self.name, "cap_bytes": CAPS["bytes"],
-                                     "first_not_persisted": {"kind": rec.get("kind"), "sequence": rec.get("sequence"),
-                                                             "event_id": rec.get("event_id")},
-                                     "at_unix": time.time(), "provenance_class": PROVENANCE_SHADOW,
-                                     "note": "persistence stopped for this sink; cadence unchanged"}) + "\n")
+            iso.append_durably(self.caps_path,
+                               json.dumps({"kind": "retention.cap@1", "sink": self.name, "cap_bytes": CAPS["bytes"],
+                                           "first_not_persisted": {"kind": rec.get("kind"), "sequence": rec.get("sequence"),
+                                                                   "event_id": rec.get("event_id")},
+                                           "at_unix": time.time(), "provenance_class": PROVENANCE_SHADOW,
+                                           "note": "persistence stopped for this sink; cadence unchanged"}) + "\n")
             return False
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
+        iso.append_durably(self.path, line)
         return True
 
 
@@ -199,8 +199,7 @@ class ShadowOrgan:
             if any(f in target.parts or f in target.name for f in forbidden):
                 raise ShadowRefused(f"shadow evidence may never reach {target}")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+            iso.append_durably(target, json.dumps(rec, ensure_ascii=False, sort_keys=True, default=str) + "\n")
             return target
         return write
 

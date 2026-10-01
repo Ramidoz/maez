@@ -37,11 +37,48 @@ def sink(path) -> Path:
     return resolved
 
 
+class ShortRecordAppend(RuntimeError):
+    pass
+
+
+def append_durably(path, line: str) -> None:
+    """One record: one atomic O_APPEND write, on disk before this returns.
+
+    A record a crash can erase was never evidence. Buffered appends are durable
+    only after page-cache writeback, up to `vm.dirty_expire_centisecs` later; two
+    kernel panics on 2026-09-16 left seven NUL gaps in this tree, each one the
+    records written since the last writeback. See
+    research/body_log_corruption_investigation_2026_09_17.
+
+    O_APPEND makes the write atomic against any other appender, and one write()
+    carries the whole record, so a reader never sees half of one.
+    """
+    p = Path(path)
+    data = line.encode("utf-8")
+    existed = p.exists()
+    fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        written = os.write(fd, data)
+        while written < len(data):          # a signal can shorten a write; never leave a torn record
+            more = os.write(fd, data[written:])
+            if more <= 0:
+                raise ShortRecordAppend(f"{p}: {written} of {len(data)} bytes")
+            written += more
+        os.fdatasync(fd)
+    finally:
+        os.close(fd)
+    if not existed:                         # the directory entry must survive the crash too
+        dir_fd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
 def write_jsonl(record: dict, path) -> Path:
     p = sink(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+    append_durably(p, json.dumps(record, ensure_ascii=False, sort_keys=True, default=str) + "\n")
     return p
 
 
