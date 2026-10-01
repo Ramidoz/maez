@@ -606,13 +606,19 @@ class ShellCommandError(Exception):
     actually installed.
     """
 
-    def __init__(self, stdout: str, stderr: str, returncode: int, cmd: str = ""):
+    def __init__(self, stdout: str, stderr: str, returncode: int, cmd: str = "",
+                 detected: str = ""):
         self.stdout = stdout
         self.stderr = stderr
+        # Always the exit code the process actually returned (R2): a failure
+        # found in the OUTPUT of a process that exited 0 keeps returncode 0
+        # and is named in `detected`, never encoded as an invented number.
         self.returncode = returncode
         self.cmd = cmd
+        self.detected = detected
         summary = stderr.strip() or stdout.strip() or f"exit={returncode}"
-        super().__init__(f"exit={returncode}: {summary[:200]}")
+        prefix = f"detected_failure ({detected}), exit={returncode}" if detected else f"exit={returncode}"
+        super().__init__(f"{prefix}: {summary[:200]}")
 
 
 class ActionTrustTracker:
@@ -755,7 +761,8 @@ class ActionResult:
                  execution_completed: bool = False,
                  result_status: str = RESULT_UNKNOWN,
                  failure_phase: str = "",
-                 failure_reason: str = ""):
+                 failure_reason: str = "",
+                 returncode: int | None = None):
         self.action = action
         self.tier = tier
         self.success = success
@@ -773,6 +780,9 @@ class ActionResult:
         self.result_status = result_status
         self.failure_phase = failure_phase
         self.failure_reason = failure_reason
+        # The exit code an executed process actually returned (R2). None when
+        # no process ran or none returned a code: never a stand-in number.
+        self.returncode = returncode if isinstance(returncode, int) and not isinstance(returncode, bool) else None
 
     def exec_state(self) -> dict:
         """Typed state as a plain dict, for transcript/packet carriage."""
@@ -1297,6 +1307,7 @@ class ActionEngine:
                 execution_started=True,
                 execution_completed=True,
                 result_status=RESULT_SUCCESS,
+                returncode=(self._last_shell_result or {}).get("returncode"),
             )
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
@@ -1307,6 +1318,8 @@ class ActionEngine:
             # success was recorded for every failed install.
             duration = time.time() - start
             parts = [f"exit={e.returncode}"]
+            if getattr(e, "detected", ""):
+                parts.append(f"detected_failure: {e.detected}")
             if e.stderr:
                 parts.append(f"stderr: {e.stderr}")
             if e.stdout:
@@ -1332,6 +1345,7 @@ class ActionEngine:
                 result_status=RESULT_RUNTIME_ERROR,
                 failure_phase=PHASE_RUNTIME,
                 failure_reason=diag,
+                returncode=e.returncode,
             )
         except ForbiddenActionError as e:
             # A path/covenant guard inside the handler itself. Authority
@@ -1507,13 +1521,15 @@ class ActionEngine:
             returncode=result.returncode, cmd=cmd,
         )
         if sig is not None:
-            # Synthesize a non-zero returncode for ShellCommandError so
-            # downstream consequence_memory.note_tool_failure receives
-            # exit!=0 (matching the existing failure-branch contract).
+            # The process exited 0; the failure is in its output. Keep the
+            # real exit code and carry the detection as a reason (R2): an
+            # invented returncode=2 used to stand in for it. Raising still
+            # routes the outcome through the failure branch.
             raise ShellCommandError(
                 stdout=out, stderr=err,
-                returncode=2,  # synthetic — distinguishable from real exits
+                returncode=result.returncode,
                 cmd=cmd,
+                detected=f"{sig.kind}: {sig.marker}"[:200],
             )
 
         if not out:

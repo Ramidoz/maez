@@ -1,0 +1,117 @@
+{
+ "schema": "maez-provenance-annotation-v1",
+ "standing": "LEGACY_SYNTHETIC_EXIT_CODE_NOT_OS_RETURN",
+ "recorded_at_utc": "2026-10-01T13:53:07+00:00",
+ "store": "memory/wonderings.db",
+ "table": "wondering_probes",
+ "field": "returncode",
+ "row_canonical_form": "sha256 of json.dumps(dict(row), sort_keys=True, ensure_ascii=False) over every column of the row as stored",
+ "rows": [
+  {
+   "probe_id": 3,
+   "wondering_id": 3,
+   "created_at": 1776619855.046874,
+   "created_local": "2026-04-19T12:30:55",
+   "stored_returncode": 0,
+   "cmd_sha256": "41f201bab6eb0fa8a9ead4c638179d3a2833fb0c7e8bbf30984c3d2ccadb7b8e",
+   "row_canonical_sha256": "e88dec1d616c4706ac12a632dd7a479bf0f5834a9f94d102c313432b10fecea7"
+  },
+  {
+   "probe_id": 5,
+   "wondering_id": 3,
+   "created_at": 1776619957.0863805,
+   "created_local": "2026-04-19T12:32:37",
+   "stored_returncode": 0,
+   "cmd_sha256": "035b8852eb028f793f968f2f7d8959d018ab760727c013f2738b7bd3632c3277",
+   "row_canonical_sha256": "9a7ff9fde9a2a367c54383bbd64cb2fa0aefb28386b87cc58a59cd5e9c7fa25f"
+  },
+  {
+   "probe_id": 7,
+   "wondering_id": 4,
+   "created_at": 1776620058.59329,
+   "created_local": "2026-04-19T12:34:18",
+   "stored_returncode": 0,
+   "cmd_sha256": "7c21a5c3fe89c9d4756367bf8a8f428bc8b7b780fd1d1e27ca40f9f136cdc1f1",
+   "row_canonical_sha256": "fdf011cf03dbe0f033782b12caebcbe12048049b1a08059cfb377873b13784ef"
+  },
+  {
+   "probe_id": 8,
+   "wondering_id": 4,
+   "created_at": 1776620095.938302,
+   "created_local": "2026-04-19T12:34:55",
+   "stored_returncode": 0,
+   "cmd_sha256": "b112d2854f1a4b089fc323b95503364dcc18edddf28be15aa4ed718d93c52f83",
+   "row_canonical_sha256": "4cd2a9ddfd63d9b93d668f17f33112be0a8c668cb42312fade7121ec15ff36eb"
+  },
+  {
+   "probe_id": 10,
+   "wondering_id": 6,
+   "created_at": 1776640763.2638896,
+   "created_local": "2026-04-19T18:19:23",
+   "stored_returncode": 0,
+   "cmd_sha256": "11f9be7333dce3feb41b408c41da6ca28b7e888f26952105acc0795b318d9814",
+   "row_canonical_sha256": "8919ccd14d432483f85c5179d24466055e360aa420b3c65b95158cedaf7df7e1"
+  },
+  {
+   "probe_id": 11,
+   "wondering_id": 6,
+   "created_at": 1776640832.713224,
+   "created_local": "2026-04-19T18:20:32",
+   "stored_returncode": 0,
+   "cmd_sha256": "f42c48d40ddacdf4dcc60bd74258f1142118734407cadecbcdab0c7a9c8d05d2",
+   "row_canonical_sha256": "d67997abf95eb46066883a49815272d5775088deccd3865a7b195945c586b019"
+  },
+  {
+   "probe_id": 12,
+   "wondering_id": 7,
+   "created_at": 1776873523.3755064,
+   "created_local": "2026-04-22T10:58:43",
+   "stored_returncode": 0,
+   "cmd_sha256": "a0a666b8c900b774ec4939b202c617c8934b3b54e2dfbb08aa3b98eb6081af28",
+   "row_canonical_sha256": "4a343d1927fba2f4f3e7de129d9dc611b8f999fadace00546ae59dd48d4a9429"
+  },
+  {
+   "probe_id": 24,
+   "wondering_id": 7,
+   "created_at": 1776873973.0840497,
+   "created_local": "2026-04-22T11:06:13",
+   "stored_returncode": 0,
+   "cmd_sha256": "0e7abb2ba3c30da2f602fd094ee9ab8131f52a74dc412865a69dbbda9155ad5c",
+   "row_canonical_sha256": "621cb32a1376165136bf6fa8eee461c8f08d362f333aec7ba21bdc5fba60469a"
+  },
+  {
+   "probe_id": 25,
+   "wondering_id": 8,
+   "created_at": 1776874012.8395724,
+   "created_local": "2026-04-22T11:06:52",
+   "stored_returncode": 0,
+   "cmd_sha256": "d1bce45cd7ea0238e23092e874b3dfcbc53659157379e483b541f6cf5d19bede",
+   "row_canonical_sha256": "1bd0f03052f36f7a74905e10f02b2fc6da38d15a93bee466ffe4aeac87bea26c"
+  },
+  {
+   "probe_id": 26,
+   "wondering_id": 7,
+   "created_at": 1776874048.733801,
+   "created_local": "2026-04-22T11:07:28",
+   "stored_returncode": 0,
+   "cmd_sha256": "068097186b059e6270ca39e02a05da6b32e220e32e03659fbcb9f7d60777a00f",
+   "row_canonical_sha256": "f440fd5cc71a4dcc32f8036a8d317b664384c51e6dfa87b94565179c5619acb8"
+  },
+  {
+   "probe_id": 27,
+   "wondering_id": 8,
+   "created_at": 1776874089.7878857,
+   "created_local": "2026-04-22T11:08:09",
+   "stored_returncode": 0,
+   "cmd_sha256": "f427f89f1b2694953998e9ee28b6836a3326308008716b42ad210f28625bc825",
+   "row_canonical_sha256": "4295e66a090a7d80a7692b5849f928feb766359c9cc6250077ef83453f25c086"
+  }
+ ],
+ "why": "These 11 probes never executed: each is deferred=1, with empty stdout and stderr, no pending card, never resolved from a card, and no execution root. daemon/wondering_cycle.py wrote rc=0 for the 'no probe proposed' and card-queued branches (2026-04-19 and 2026-04-22). Zero is not an exit code any process returned.",
+ "statement": [
+  "The stored returncode=0 on these rows is a legacy synthetic value, not an OS return code.",
+  "The rows are not rewritten: the stored bytes stay exactly as they are; this annotation alters standing, not history.",
+  "Any path that shows these rows to Maez must render them as having no trusted OS exit code. The prompt path daemon/wondering_cycle._probe_prompt reads this file by probe_id. The web feeds read deferred=0 rows only, so they never show these rows."
+ ],
+ "repair": "R2 (2026-09-30/10-01): producers no longer invent exit codes; see docs/superpowers/plans/2026-09-30-five-narrow-repairs.md"
+}

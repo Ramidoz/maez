@@ -2205,6 +2205,8 @@ class DecisionPipeline:
             ok = bool(getattr(result, "success", False))
             out = str(getattr(result, "output", "") or "")
             err = str(getattr(result, "error", "") or "")
+            # The exit code an executed process actually returned, or None (R2).
+            _exit_code = getattr(result, "returncode", None)
             if ok and s7_required:
                 post_ok, post_err = _verify_s7_expected_post_mutation_hash(execute_params)
                 if not post_ok:
@@ -2214,6 +2216,7 @@ class DecisionPipeline:
             ok = False
             out = ""
             err = f"execution exception: {e!r}"
+            _exit_code = None
 
         # 02-B1: mark_done / mark_failed can raise CardStoreError if the
         # card was terminally resolved by a racing path (will-I deny,
@@ -2306,7 +2309,9 @@ class DecisionPipeline:
                 # outcome as the learning if it can be evidence-tied;
                 # otherwise the synthesis-blocked sentinel. The next daemon
                 # cycle can propose a follow-up probe.
-                rc = 0 if ok else 1
+                # Only a code the process actually returned; None when no
+                # process ran or none returned a code (R2). Never derived from ok.
+                rc = _exit_code if isinstance(_exit_code, int) and not isinstance(_exit_code, bool) else None
                 candidate = (out or err or "").strip().splitlines()
                 candidate = candidate[0].strip()[:200] if candidate else ""
                 tied = bool(candidate) and validate_learning(

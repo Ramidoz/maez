@@ -59,7 +59,7 @@ class ToolRun:
     cmd: str
     stdout: str = ""
     stderr: str = ""
-    returncode: int = 0
+    returncode: Optional[int] = None   # the process's own exit code; None if none ran / none returned (R2)
     skipped: bool = False
     refused_reason: str = ""
 
@@ -229,11 +229,17 @@ def is_read_only(cmd: str) -> bool:
 
 # ── execution ──────────────────────────────────────────────────────────
 def run_shell(cmd: str, timeout: Optional[int] = None,
-              output_max: Optional[int] = None) -> tuple[str, str, int]:
+              output_max: Optional[int] = None) -> tuple[str, str, Optional[int]]:
     """Run a shell command via `bash -lc`, capture output.
 
     Truncates each of stdout and stderr to output_max chars.
-    On timeout, returns ("", "[timeout after Ns]", 124).
+
+    The third element is the exit code the process actually returned, or
+    None when no process exit code exists: on timeout it returns
+    ("", "[timeout after Ns]", None), and on a runner exception it returns
+    ("", "[runner error: ...]", None). No code is invented for a process
+    that never returned one (R2, 2026-09-30); the reason is in stderr's
+    bracketed marker.
     """
     t = timeout if timeout is not None else TOOL_TIMEOUT_SEC
     m = output_max if output_max is not None else TOOL_OUTPUT_MAX
@@ -247,9 +253,9 @@ def run_shell(cmd: str, timeout: Optional[int] = None,
         err = (r.stderr or "")[:m]
         return out, err, r.returncode
     except subprocess.TimeoutExpired:
-        return "", f"[timeout after {t}s]", 124
+        return "", f"[timeout after {t}s]", None
     except Exception as e:
-        return "", f"[runner error: {e}]", 1
+        return "", f"[runner error: {e}]", None
 
 
 # Backward-compat alias for the existing CLI callers.
@@ -271,7 +277,10 @@ def format_tool_results_for_model(runs: list[ToolRun]) -> str:
             lines.append(f"_(skipped: {tr.refused_reason or 'user declined'})_")
             lines.append("")
             continue
-        lines.append(f"exit code: {tr.returncode}")
+        if tr.returncode is None:
+            lines.append("exit code: no exit code (the process did not return one; see stderr)")
+        else:
+            lines.append(f"exit code: {tr.returncode}")
         if tr.stdout.strip():
             lines.append("stdout:")
             lines.append("```")

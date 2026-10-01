@@ -238,7 +238,7 @@ def render_tool_result(tr: ToolRun) -> None:
         body.append("[dim](no output)[/dim]")
     console.print(Panel(
         "\n".join(body),
-        title=f"exit {tr.returncode}",
+        title=f"exit {tr.returncode}" if tr.returncode is not None else "no exit code",
         border_style=status_color, expand=False,
     ))
 

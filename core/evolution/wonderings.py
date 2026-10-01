@@ -192,7 +192,7 @@ def validate_learning(
     learning: str,
     stdout: str,
     stderr: str,
-    returncode: int,
+    returncode: Optional[int],
 ) -> bool:
     """Return True if the learning is plausibly tied to its evidence.
 
@@ -721,7 +721,7 @@ class Wonderings:
         cmd: str,
         stdout: str,
         stderr: str,
-        rc: int,
+        rc: Optional[int],
         learning: str,
         evidence_tied: bool,
         deferred: bool = False,
@@ -797,7 +797,7 @@ class Wonderings:
         wondering_id: int,
         stdout: str,
         stderr: str,
-        rc: int,
+        rc: Optional[int],
         learning: str,
         evidence_tied: bool,
     ):

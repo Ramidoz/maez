@@ -18,8 +18,10 @@ Hard contract:
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
 from typing import Optional
 
 from core import llm_client as _llm_client
@@ -40,7 +42,7 @@ except Exception:
 _cog_logger = logging.getLogger("maez.cognition")
 
 
-def run_probe_with_identity(cmd: str, *, timeout: int) -> tuple[str, str, int, str]:
+def run_probe_with_identity(cmd: str, *, timeout: int) -> tuple[str, str, Optional[int], str]:
     """Identity Spine V0 closure: a wondering probe is an attempted action.
 
     It runs through `tool_loop.run_shell`, not the ActionEngine, so until
@@ -56,13 +58,20 @@ def run_probe_with_identity(cmd: str, *, timeout: int) -> tuple[str, str, int, s
     root = new_root_id()
     started = _t.time()
     stdout, stderr, rc = tool_loop.run_shell(cmd, timeout=timeout)
+    # rc is None when the process returned no exit code (timeout, runner
+    # error): it did not complete, and the reason is tool_loop's stderr marker.
+    if rc is None:
+        failure_reason = f"no_exit_code: {(stderr or '').strip()[:200]}"
+    else:
+        failure_reason = "" if rc == 0 else f"exit={rc}"
     try:
         record_execution_receipt(build_execution_receipt(
             execution_root_id=root, action="wondering_probe", params={"cmd": cmd},
             tier=1, authority_decision="permitted", execution_started=True,
-            execution_completed=True, result_status="success" if rc == 0 else "runtime_error",
+            execution_completed=rc is not None,
+            result_status="success" if rc == 0 else "runtime_error",
             failure_phase="" if rc == 0 else "runtime",
-            failure_reason="" if rc == 0 else f"exit={rc}",
+            failure_reason=failure_reason,
             returncode=rc, stdout=stdout, stderr=stderr,
             started_at=started, ended_at=_t.time(),
         ))
@@ -133,6 +142,27 @@ _SYNTH_LLM_TOKENS = 120
 _MIN_REMAINING_FOR_ADVANCE = 10.0  # skip if less than this available
 
 
+# Probe rows whose stored returncode is a legacy synthetic 0 (the probe never ran).
+# Bound by probe id in an append-only provenance annotation; the rows themselves
+# are never rewritten (R2, 2026-10-01).
+LEGACY_SYNTHETIC_RC_ANNOTATION = (
+    Path(__file__).resolve().parent.parent
+    / "docs" / "provenance" / "wondering_legacy_synthetic_rc_2026-10-01.json"
+)
+
+
+def _legacy_synthetic_rc_probe_ids() -> frozenset[int]:
+    try:
+        rec = json.loads(LEGACY_SYNTHETIC_RC_ANNOTATION.read_text())
+        if rec.get("standing") != "LEGACY_SYNTHETIC_EXIT_CODE_NOT_OS_RETURN":
+            raise ValueError("unexpected standing")
+        return frozenset(int(r["probe_id"]) for r in rec["rows"])
+    except Exception as e:
+        logger.warning("legacy synthetic-rc annotation unreadable (%s); "
+                       "annotated rows may render with their stored rc", e)
+        return frozenset()
+
+
 def _probe_prompt(wondering: dict, prior_probes: list[dict]) -> str:
     """Build the single-probe prompt. Short on purpose."""
     lines: list[str] = []
@@ -148,11 +178,17 @@ def _probe_prompt(wondering: dict, prior_probes: list[dict]) -> str:
     if prior_probes:
         lines.append("")
         lines.append("Prior probes (most recent last):")
+        legacy_rc = _legacy_synthetic_rc_probe_ids()
         for p in reversed(prior_probes):
             cmd = (p.get("cmd") or "").strip().splitlines()[0][:120]
             learn = (p.get("learning") or "").strip()[:160]
             rc = p.get("returncode")
-            lines.append(f"  - `{cmd}` (rc={rc}) → {learn}")
+            if p.get("id") in legacy_rc:
+                # Stored rc=0 was invented for a probe that never ran.
+                rc_txt = "no trusted OS exit code"
+            else:
+                rc_txt = f"rc={rc}" if rc is not None else "no exit code"
+            lines.append(f"  - `{cmd}` ({rc_txt}) → {learn}")
     lines.append("")
     lines.append("Reply with EXACTLY ONE of:")
     lines.append("  1. A single ```bash fenced command (one line, no "
@@ -171,11 +207,14 @@ def _probe_prompt(wondering: dict, prior_probes: list[dict]) -> str:
 
 
 def _synthesis_prompt(wondering: dict, cmd: str, stdout: str, stderr: str,
-                       rc: int) -> str:
+                       rc: Optional[int]) -> str:
     lines: list[str] = []
     lines.append(f"Wondering: {wondering['question']}")
     lines.append(f"Probe: {cmd}")
-    lines.append(f"exit code: {rc}")
+    if rc is None:
+        lines.append("exit code: no exit code (the process did not return one; see stderr)")
+    else:
+        lines.append(f"exit code: {rc}")
     if stdout.strip():
         lines.append("stdout:")
         lines.append(stdout.strip()[:1500])
@@ -338,7 +377,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     if kind == "none" or not payload:
         store.record_probe(
             wid, cmd="(no command proposed)", stdout="", stderr="",
-            rc=0, learning="no probe proposed this cycle",
+            rc=None, learning="no probe proposed this cycle",
             evidence_tied=False, deferred=True,
         )
         _emit_outcome(wondering=wondering, action="no_probe")
@@ -354,7 +393,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         _refused_root = record_probe_refusal(cmd, reason=str(refused))
         store.record_probe(
             wid, cmd=cmd, stdout="", stderr=f"refused: {refused}",
-            rc=0, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
+            rc=None, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
             evidence_tied=False, deferred=True,
             execution_root_id=_refused_root,
         )
@@ -372,7 +411,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         card_id = _queue_card(cmd, wid, daemon)
         probe_id = store.record_probe(
             wid, cmd=cmd, stdout="", stderr="",
-            rc=0, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
+            rc=None, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
             evidence_tied=False, deferred=True,
             pending_card_id=card_id if isinstance(card_id, int) else None,
             execution_root_id=_probe_root,
@@ -399,7 +438,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         return None
     exec_timeout = max(3, min(int(remaining - 2), tool_loop.TOOL_TIMEOUT_SEC))
     stdout, stderr, rc, _probe_root = run_probe_with_identity(cmd, timeout=exec_timeout)
-    logger.info("wondering #%d probe ran: `%s` (rc=%d, %d bytes stdout)",
+    logger.info("wondering #%d probe ran: `%s` (rc=%s, %d bytes stdout)",
                 wid, cmd[:100], rc, len(stdout))
 
     # 5) Synthesis — evidence-tied learning, split sentinels:

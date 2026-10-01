@@ -48,7 +48,7 @@ class GroundTruthSnapshot:
         return {name: fact.to_dict() for name, fact in self.facts.items()}
 
 
-def _run(cmd: list[str], *, timeout: float = 2.0) -> tuple[int, str, str]:
+def _run(cmd: list[str], *, timeout: float = 2.0) -> tuple[int | None, str, str]:
     try:
         proc = subprocess.run(
             cmd,
@@ -60,7 +60,9 @@ def _run(cmd: list[str], *, timeout: float = 2.0) -> tuple[int, str, str]:
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except Exception as exc:
-        return 999, "", str(exc)
+        # No process exit code exists (timeout, missing binary, ...): None,
+        # never an invented number (R2). Callers treat rc != 0 as failure.
+        return None, "", str(exc)
 
 
 def current_model(*, url: str = "http://127.0.0.1:8080/v1/models") -> GroundTruthFact:
@@ -99,7 +101,7 @@ def current_model(*, url: str = "http://127.0.0.1:8080/v1/models") -> GroundTrut
 
 def service_active(service: str) -> GroundTruthFact:
     rc, out, err = _run(["systemctl", "is-active", service], timeout=2.0)
-    state = out or err or f"exit={rc}"
+    state = out or err or (f"exit={rc}" if rc is not None else "no exit code")
     return GroundTruthFact(
         name=f"service:{service}",
         value=(state == "active"),
@@ -191,7 +193,7 @@ def vram_snapshot() -> GroundTruthFact:
             value={},
             ok=False,
             source="nvidia-smi --query-gpu=memory.used,memory.total,temperature.gpu",
-            detail=err or out or f"exit={rc}",
+            detail=err or out or (f"exit={rc}" if rc is not None else "no exit code"),
         )
     first = (out.splitlines() or [""])[0]
     parts = [p.strip() for p in first.split(",")]

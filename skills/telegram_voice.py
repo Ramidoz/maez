@@ -765,6 +765,7 @@ def _summarize_shell_error(err: str) -> str:
     err = err.strip()
     lines = err.split("\n")
     exit_line = ""
+    detected = ""
     stderr_first = ""
     for line in lines:
         line = line.strip()
@@ -772,10 +773,16 @@ def _summarize_shell_error(err: str) -> str:
             continue
         if line.startswith("exit="):
             exit_line = line[:40]
+        elif line.startswith("detected_failure:") and not detected:
+            # R2: a failure found in the output of a process that exited 0.
+            # Without it the recap would show a bare "exit=0" for a failed attempt.
+            detected = line[:160]
         elif line.startswith("stderr:") and not stderr_first:
             # First non-empty stderr content
             stderr_content = line[len("stderr:") :].strip()
             stderr_first = stderr_content.split("\n", 1)[0][:180]
+    if detected:
+        exit_line = f"{exit_line} ({detected})" if exit_line else detected
     if exit_line and stderr_first:
         return f"{exit_line}: {stderr_first}"
     if exit_line:
