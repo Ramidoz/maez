@@ -1,0 +1,140 @@
+{
+ "schema": "maez-provenance-annotation-v1",
+ "recorded_at_utc": "2026-10-01T19:16:04+00:00",
+ "standing": "SENSOR_OBSERVATION_GAP_UNRECOVERABLE",
+ "statement": "Between each bound below, the body shadow organ kept observing at unchanged cadence but persisted nothing for this channel: the pre-R3 Sink stopped writing once records.jsonl reached CAPS['bytes'] (512 MiB). Those observations were never written anywhere and cannot be recovered. This annotation binds the gap; it does not alter, backfill or reinterpret any record.",
+ "repair": {
+  "commit": "b672975d",
+  "subject": "fix(body): sensor history rolls over losslessly instead of stopping at the cap (R3)"
+ },
+ "gaps": {
+  "proc": {
+   "final_trustworthy_pre_cap_record": {
+    "path": "logs/body/proc/records.jsonl",
+    "byte_offset": 536861574,
+    "line_sha256": "f37df8f9e517a5588ebc55c4a7a9f5c316b2f2520176b3009ac4828c97f6c137",
+    "event_id": "ev_0ef0c8875ad5e9c0",
+    "kind": "proc.delta@2",
+    "segment_id": "seg_714773374da4",
+    "sequence": 163651,
+    "observed_wall_utc": "2026-09-15T16:42:04.654084+00:00",
+    "observed_mono": {
+     "clock_domain": "mono:856ad8d4be823518edc434d462461db2:eec65611-7fe3-40f4-b4de-b8d8d967011d",
+     "mono_ns": 399152696705567
+    },
+    "payload_sha256": "c240b24d77b733510cc97e784cfbf7e555272d99a8ff7c61efe519f76344eb75",
+    "payload_hash_recomputes": true
+   },
+   "first_trustworthy_post_r3_record": {
+    "path": "logs/body/proc/records.000001.jsonl",
+    "byte_offset": 599,
+    "line_sha256": "cac36c0d9e8d5d64d80978257b9e4aa4fc2cb9987c9e43df678893555dbeb580",
+    "event_id": "ev_f81f9e12e0e33323",
+    "kind": "proc.snapshot@1",
+    "segment_id": "seg_c2f624652601",
+    "sequence": 0,
+    "observed_wall_utc": "2026-10-01T19:10:32.028423+00:00",
+    "observed_mono": {
+     "clock_domain": "mono:856ad8d4be823518edc434d462461db2:dc00b6a9-4b35-42c5-8e78-a56d1cf4de46",
+     "mono_ns": 181139064437428
+    },
+    "payload_sha256": "a7ce44ac4df4aecc4eaf15f89fecc30e67025383f97dc1188568e8cc183ca69b",
+    "payload_hash_recomputes": true
+   },
+   "cap_evidence": {
+    "cap_rows": 38,
+    "first_cap_at_unix": 1789490525.8683403,
+    "first_not_persisted": {
+     "kind": "proc.delta@2",
+     "sequence": 163653,
+     "event_id": "ev_30699ccde2ac9d1d"
+    }
+   },
+   "sequence_unaccounted_for": {
+    "sequence": 163652,
+    "note": "present neither in records.jsonl nor named by the cap row (which names the next sequence as the first not persisted); its fate is UNKNOWN and is not inferred"
+   },
+   "trust_basis": "payload_sha256 recomputed from the record bytes for both bounds; ref-resolved in both generations",
+   "unrecorded_interval_utc": [
+    "2026-09-15T16:42:04.654084+00:00",
+    "2026-10-01T19:10:32.028423+00:00"
+   ],
+   "note_on_clocks": "the two bounds lie in different boot clock domains; only wall time spans the gap"
+  },
+  "net": {
+   "final_trustworthy_pre_cap_record": {
+    "path": "logs/body/net/records.jsonl",
+    "byte_offset": 536867123,
+    "line_sha256": "644eb991a7c3cb3337a9c5550f103b3e0cf013fc9eac415cd57aa2169f9e088d",
+    "event_id": "ev_84ca3aa3648fb9d1",
+    "kind": "net.socket_delta@2",
+    "segment_id": "seg_1a464a02ffa9",
+    "sequence": 170879,
+    "observed_wall_utc": "2026-09-20T05:12:59.793895+00:00",
+    "observed_mono": {
+     "clock_domain": "mono:856ad8d4be823518edc434d462461db2:589b03ba-fc82-4e89-aed9-c818ae1c85b8",
+     "mono_ns": 124696835654111
+    },
+    "payload_sha256": "6a0d5100a401e0c8de424098e87977af82e4aa5bbe1056ff93e30330ce51dfef",
+    "payload_hash_recomputes": true
+   },
+   "first_trustworthy_post_r3_record": {
+    "path": "logs/body/net/records.000001.jsonl",
+    "byte_offset": 613,
+    "line_sha256": "7384e73f55e23de2d9d9632283831c376ddb7b96b2dd5bf216b6340783a21301",
+    "event_id": "ev_d145cc8b849d505c",
+    "kind": "net.socket_snapshot@1",
+    "segment_id": "seg_c4989b2bc043",
+    "sequence": 0,
+    "observed_wall_utc": "2026-10-01T19:10:33.533328+00:00",
+    "observed_mono": {
+     "clock_domain": "mono:856ad8d4be823518edc434d462461db2:dc00b6a9-4b35-42c5-8e78-a56d1cf4de46",
+     "mono_ns": 181140569342001
+    },
+    "payload_sha256": "7a21157b15878553e1528e1f0f6747fa14645a21c04514166036932a1cc62511",
+    "payload_hash_recomputes": true
+   },
+   "cap_evidence": {
+    "cap_rows": 9,
+    "first_cap_at_unix": 1789881181.008074,
+    "first_not_persisted": {
+     "kind": "net.socket_delta@2",
+     "sequence": 170881,
+     "event_id": "ev_a81837d620bdf42f"
+    }
+   },
+   "sequence_unaccounted_for": {
+    "sequence": 170880,
+    "note": "present neither in records.jsonl nor named by the cap row (which names the next sequence as the first not persisted); its fate is UNKNOWN and is not inferred"
+   },
+   "trust_basis": "payload_sha256 recomputed from the record bytes for both bounds; ref-resolved in both generations",
+   "unrecorded_interval_utc": [
+    "2026-09-20T05:12:59.793895+00:00",
+    "2026-10-01T19:10:33.533328+00:00"
+   ],
+   "note_on_clocks": "the two bounds lie in different boot clock domains; only wall time spans the gap"
+  }
+ },
+ "activation": {
+  "old_process": {
+   "pid": 5187,
+   "stopped_by": "owner-ordered SIGKILL at 2026-10-01T14:10:24-05:00",
+   "why_sigkill": "a graceful stop of the pre-R3 code would have appended segment-close records to the legacy proc/net records.jsonl through the old cap bypass, changing the legacy bytes pinned by S7 and the R3 seal; the owner chose SIGKILL to keep them exact",
+   "consequence": "the old process's proc/net sensor segments (proc seg_5e920b063454, net seg_f2e2e618ac5e) were left without close records, and the bus recorded the stop as an interruption of bus_f485aaacd4d6 (refs_during_interruption UNKNOWN). That is an intentional owner-ordered stop, not a crash. All earlier writes were durable."
+  },
+  "new_process": {
+   "pid": 1733613,
+   "started": "2026-10-01T14:10:29-05:00",
+   "restart": "systemd Restart=on-failure after the SIGKILL"
+  },
+  "legacy_segment_0_seals": {
+   "proc": "b9b68587226f0b70e2ea173dc64c0355f893ad6c01aeb02a4060386a1353124b",
+   "net": "996c2a594505c385cd94ac31a811291cc8a07981b4e422c10e922c8e33a210ce"
+  }
+ },
+ "not_done": [
+  "no historical record rewritten or backfilled",
+  "no observation inferred or synthesized for the gap",
+  "no migration or compression of the legacy records.jsonl files"
+ ]
+}
