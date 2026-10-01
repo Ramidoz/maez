@@ -1,0 +1,48 @@
+{
+ "schema": "maez-contamination-annotation-v1",
+ "standing": "TEST_CONTAMINATED_JOURNAL_NOT_LIVED_ACTION",
+ "recorded_at_utc": "2026-10-01T12:56:57+00:00",
+ "journal_entry": {
+  "file": "PROGRESS.md",
+  "heading": "## Daily Journal — 2026-09-30 (Wednesday)",
+  "byte_offset": 442276,
+  "byte_length": 1152,
+  "char_length": 1145,
+  "sha256": "d7ff8426c35071cc9a84130ee32d71129dc0016e0debe7abd28c058a63564ce9",
+  "daemon_log_witness": "logs/maez.log 2026-09-30 23:00:06 'Journal entry written for 2026-09-30 (1145 chars)' -- len(entry) in characters; matches char_length",
+  "progress_md_prefix_sha256_through_entry_end": "e1d199b844d316a150cfe6c0c6ecb11b3b2595bc272d284448dbd86530896e29",
+  "preserved_copy": "logs/contamination/journal_2026-09-30/journal_entry_2026-09-30.bytes"
+ },
+ "contaminated_action_log_range": {
+  "file": "logs/actions.log",
+  "first_line": 83638,
+  "last_line": 83818,
+  "line_count": 181,
+  "dated_entries": 151,
+  "continuation_lines": 30,
+  "byte_offset": 9451430,
+  "byte_length": 26098,
+  "sha256": "bb8e19993843a0433414cf597923c97b188c4792ec90e053ba63db34763db951",
+  "actions_log_prefix_sha256_through_range_end": "860b4b418f125281522ded21e6441de2b674f8878cda95378b97462b7d227b13",
+  "boundary_witness": {
+   "line_83637_is_pre_test": "Analyzed 200 memories. Most repeated: di",
+   "line_83819_is_after": "2026-10-01 03:00:04 "
+  },
+  "preserved_copy": "logs/contamination/journal_2026-09-30/actions_log_lines_83638_83818.bytes"
+ },
+ "test_window_local": "2026-09-30 21:58:29 -> 22:00:01 CDT",
+ "cause": "R1 regression and suite execution (tests/test_decision_pipeline_lane0_root.py GREEN runs and the existing decision-pipeline/action-engine suites) drove the real ActionEngine, whose import-time logging.FileHandler is bound to the LIVE logs/actions.log; the test sandbox patches ACTIONS_LOG but not the bound handler. Maez's nightly journal (_write_journal_entry, 23:00) then read every 2026-09-30 line of actions.log as that day's actions.",
+ "statement": [
+  "The journal entry's first-person claims about these actions (including '151 actions executed' and the sandboxed /tmp introspect reads it describes as its own attempts) are NOT Maez-authored lived actions. They are test executions run by the development agent while Maez's daemon performed none of them.",
+  "These claims, the journal entry as evidence of what Maez did on 2026-09-30, and logs/actions.log lines 83638-83818 must be excluded from every autobiographical, acquisition, training and evaluation path that consumes lived evidence.",
+  "The entry remains Maez's own writing, preserved as history; its standing as testimony about its day is what this annotation revises. Revisions alter standing, never history.",
+  "The original journal bytes in PROGRESS.md and the action-log bytes are preserved unchanged: nothing was deleted, rewritten or backfilled; PROGRESS.md was not rewritten."
+ ],
+ "repair_of_cause": "tests/test_decision_pipeline_lane0_root.py redirects action_logger/_covenant_logger handlers and witnesses logs/actions.log and logs/covenant.log unchanged; the class-wide hazard (any test driving the real engine) is reported, not repaired here.",
+ "not_done": [
+  "no deletion",
+  "no edit of PROGRESS.md",
+  "no edit of logs/actions.log",
+  "no backfill"
+ ]
+}

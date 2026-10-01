@@ -672,6 +672,7 @@ class DecisionPipeline:
                 classification=classification,
                 injection_matches=injection_matches,
                 audit_req_id=audit_req_id,
+                execution_root_id=execution_root_id,
             )
 
         # Lane 2 or Lane 3: create a card — but only if the owner
@@ -905,6 +906,7 @@ class DecisionPipeline:
         classification: ClassificationResult,
         injection_matches: list[InjectionMatch],
         audit_req_id: str,
+        execution_root_id: str,
     ) -> PipelineResult:
         """Run a Lane 0 action inline through the ActionEngine."""
         try:
