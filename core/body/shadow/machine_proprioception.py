@@ -11,8 +11,10 @@ research-qualified donors; nothing under research/ is imported at runtime.
 The unit sense runs its own thread with the qualified systemd user-manager
 D-Bus mechanics under the frozen C1 coverage ruling. The runner refuses to start
 without a minted node carrier or with an open identity conflict, redacts
-command-line hashes, and never reduces cadence under storage pressure: a cap
-writes `retention.cap@1` and stops persisting that sink, explicitly.
+command-line hashes, and never reduces cadence under storage pressure. Since R3 a
+cap bounds one SEGMENT of a channel, never its history: a full segment is sealed,
+the next opened (`retention.rollover@1`), and sealed segments are archived
+losslessly (core.body.afferent.segments). Persistence does not stop.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from core.body.afferent import io as iso  # noqa: E402
 from core.body.afferent import ledgers as lg  # noqa: E402
 from core.body.afferent import node_identity as ni  # noqa: E402
 from core.body.afferent import registry as rg  # noqa: E402
+from core.body.afferent import segments as sg  # noqa: E402
 from core.body.afferent import state as st  # noqa: E402
 from core.body.afferent import topology as tp  # noqa: E402
 from core.body.senses import device_sense as dv  # noqa: E402
@@ -84,6 +87,39 @@ def tail_since_last_snapshot(path: Path, snapshot_kind: str, block: int = 1 << 2
     return recs, len(buf)
 
 
+def tail_since_last_snapshot_across_segments(channel_dir: Path, snapshot_kind: str) -> tuple:
+    """tail_since_last_snapshot over a segmented channel (R3): the active segment first, then
+    earlier segments (plain or archived) until the last full snapshot is found. Records are
+    returned in order from that snapshot to the end of the channel."""
+    global BYTES_READ_FOR_FOLD
+    d = Path(channel_dir)
+    indices = sorted(sg.channel_indices(d, allow_recorded_gaps=True), reverse=True)
+    collected: list = []
+    total = 0
+    marker = '"kind": "%s"' % snapshot_kind
+    for i in indices:
+        plain = sg.segment_path(d, i)
+        if plain.is_file():
+            recs, nbytes = tail_since_last_snapshot(plain, snapshot_kind)
+            total += nbytes
+            found = any(r.get("kind") == snapshot_kind for r in recs)
+        else:
+            # archived segment: two streamed passes (never the whole segment in memory)
+            start, nbytes = 0, 0
+            for k, x in enumerate(sg.iter_segment_lines(d, i)):
+                nbytes += len(x)
+                if marker.encode() in x:
+                    start = k
+            BYTES_READ_FOR_FOLD += nbytes
+            total += nbytes
+            recs = [json.loads(x) for k, x in enumerate(sg.iter_segment_lines(d, i)) if k >= start and x.strip()]
+            found = any(r.get("kind") == snapshot_kind for r in recs)
+        collected = recs + collected
+        if found:
+            break
+    return collected, total
+
+
 class ShadowRefused(RuntimeError):
     pass
 
@@ -129,28 +165,44 @@ def redact_proc(snapshot: dict) -> dict:
 
 
 class Sink:
-    """Append-only, capped. A cap is explicit, never a cadence change."""
+    """Append-only and segmented (R3). CAPS["bytes"] bounds each SEGMENT, not the history:
+    a full segment is sealed (sha256 recorded) and the next one opened, so persistence never
+    stops. Sealed segments other than the legacy records.jsonl are archived losslessly (see
+    core.body.afferent.segments). A rollover is announced in retention.jsonl."""
 
-    def __init__(self, path: Path, caps_path: Path, name: str):
-        self.path, self.caps_path, self.name, self.capped = path, caps_path, name, False
+    def __init__(self, path: Path, caps_path: Path, name: str, *, check=None):
+        self.path, self.caps_path, self.name = path, caps_path, name
+        self.capped = False          # kept for readers of the attribute; never set since R3
+        self._check = check or (lambda target: None)
+        self.store = sg.SegmentedChannel(path.parent, cap_bytes=CAPS["bytes"], name=name)
+        self.last_path = None
 
-    def write(self, rec: dict) -> bool:
-        if self.capped:
-            return False
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        size = self.path.stat().st_size if self.path.exists() else 0
-        line = json.dumps(rec, sort_keys=True, default=str) + "\n"
-        if size + len(line) > CAPS["bytes"]:
-            self.capped = True
+    def write(self, rec: dict, *, ensure_ascii: bool = True):
+        """Persist one record; returns the segment Path it was written to (always truthy)."""
+        line = json.dumps(rec, sort_keys=True, default=str, ensure_ascii=ensure_ascii) + "\n"
+        with self.store._lock:                        # rollover detection is atomic with the append
+            self.store.cap = CAPS["bytes"]
+            self._check(self.store.active_path())
+            before = self.store.active_index()
+            t0 = time.monotonic()
+            written = self.store.append(line)
+            spent = time.monotonic() - t0
+            rolled = self.store.active_index() != before
+        self._check(written)
+        if rolled:
             iso.append_durably(self.caps_path,
-                               json.dumps({"kind": "retention.cap@1", "sink": self.name, "cap_bytes": CAPS["bytes"],
-                                           "first_not_persisted": {"kind": rec.get("kind"), "sequence": rec.get("sequence"),
-                                                                   "event_id": rec.get("event_id")},
+                               json.dumps({"kind": "retention.rollover@1", "sink": self.name, "cap_bytes": CAPS["bytes"],
+                                           "sealed_index": before, "active_path": written.name,
+                                           "first_record_in_new_segment": {"kind": rec.get("kind"),
+                                                                           "sequence": rec.get("sequence"),
+                                                                           "event_id": rec.get("event_id")},
+                                           "rollover_wall_s": round(spent, 3),
                                            "at_unix": time.time(), "provenance_class": PROVENANCE_SHADOW,
-                                           "note": "persistence stopped for this sink; cadence unchanged"}) + "\n")
-            return False
-        iso.append_durably(self.path, line)
-        return True
+                                           "note": ("segment sealed and next opened; persistence continues. The organ "
+                                                    "loop was blocked for rollover_wall_s (seal hash and archival); "
+                                                    "scans due in that window were not taken")}) + "\n")
+        self.last_path = written
+        return written
 
 
 class ShadowOrgan:
@@ -159,7 +211,9 @@ class ShadowOrgan:
             raise ShadowRefused(f"this organ runs only as provenance {PROVENANCE_SHADOW!r}")
         self.p = _paths(root)
         self.node = node or load_node(carrier, self.p["genesis"])
-        self.sinks = {c: Sink(path, self.p["caps"], c) for c, path in self.p["channels"].items()}
+        _check = self._guard_check(self.p["root"])
+        self.sinks = {c: Sink(path, self.p["caps"], c, check=_check) for c, path in self.p["channels"].items()}
+        self._channel_of = {str(path): c for c, path in self.p["channels"].items()}
         self.bus = ab.Bus(node=self.node, store=self.p["bus"], capacity=1024, drain_every=64,
                           writer=self._guarded_writer(root))
         self.segments, self.seq = {}, {}
@@ -186,24 +240,39 @@ class ShadowOrgan:
             self._append(self.p["registry"], dict(rg.armed(organ_id=organ, node=self.node, at_mono=t + 1), provenance_class=PROVENANCE_SHADOW))
 
     @staticmethod
-    def _guarded_writer(root: Path):
+    def _guard_check(root: Path):
         """The canonical body-evidence guard: only beneath this organ's root, never a
         cognition, memory, trace or receipt store."""
         root = root.resolve()
         forbidden = ("traces", "memory", "execution_receipts", "telegram_egress", "consequence")
 
-        def write(rec: dict, path) -> Path:
+        def check(path) -> Path:
             target = Path(path).resolve()
             if root not in target.parents:
                 raise ShadowRefused(f"shadow evidence may only be written beneath {root}: {target}")
             if any(f in target.parts or f in target.name for f in forbidden):
                 raise ShadowRefused(f"shadow evidence may never reach {target}")
+            return target
+        return check
+
+    @staticmethod
+    def _guarded_writer(root: Path):
+        check = ShadowOrgan._guard_check(root)
+
+        def write(rec: dict, path) -> Path:
+            target = check(path)
             target.parent.mkdir(parents=True, exist_ok=True)
             iso.append_durably(target, json.dumps(rec, ensure_ascii=False, sort_keys=True, default=str) + "\n")
             return target
         return write
 
     def _append(self, path: Path, rec: dict):
+        ch = getattr(self, "_channel_of", {}).get(str(path))
+        if ch is not None:
+            # channel records (segment open/close, gaps, unit status) go through the same
+            # segmented sink as observations: no write bypasses rollover (R3)
+            self.sinks[ch].write(rec, ensure_ascii=False)
+            return
         self._guarded_writer(self.p["root"])(rec, path)
         return
 
@@ -221,8 +290,10 @@ class ShadowOrgan:
         rec = dict(rec, provenance_class=PROVENANCE_SHADOW)
         if rec.get("evidence_kind") == "snapshot":
             self._latest = getattr(self, "_latest", {}); self._latest[ch] = rec
-        if self.sinks[ch].write(rec):
-            self.bus.ingest(rec, organ_id=organ_id, location={"kind": "jsonl_record", "path": str(self.p["channels"][ch])})
+        written = self.sinks[ch].write(rec)
+        if written:
+            # the locator names the segment file this record was actually written to
+            self.bus.ingest(rec, organ_id=organ_id, location={"kind": "jsonl_record", "path": str(written)})
             self._append(self.p["ledgers"], dict(lg.output_link(organ_id=organ_id, evidence_id=rec["event_id"], opportunity_id=None,
                                                                 node=self.node, at_mono=rec["observed_mono"]["mono_ns"]),
                                                  provenance_class=PROVENANCE_SHADOW))
@@ -383,7 +454,7 @@ class ShadowOrgan:
         from core.body.senses import delta_state as ds
         out = {}
         for ch in ("proc", "net"):
-            recs, nbytes = tail_since_last_snapshot(self.p["channels"][ch], SNAPSHOT_KIND[ch])
+            recs, nbytes = tail_since_last_snapshot_across_segments(self.p["channels"][ch].parent, SNAPSHOT_KIND[ch])
             rows_key, id_key = ROW_KEY[ch]
             snap = next((r for r in recs if r.get("kind") == SNAPSHOT_KIND[ch]), None)
             if snap is None:
@@ -438,8 +509,13 @@ class UnitLoop(threading.Thread):
         try:
             asyncio.run(self._main())
         except Exception as exc:                      # pragma: no cover - last resort, recorded not hidden
-            self.organ._append(self.organ.p["channels"]["unit"], {"kind": "unit.loop_error@1", "error": f"{type(exc).__name__}: {exc}",
-                                                                  "provenance_class": PROVENANCE_SHADOW})
+            err = f"{type(exc).__name__}: {exc}"
+            try:
+                self.organ._append(self.organ.p["channels"]["unit"], {"kind": "unit.loop_error@1", "error": err,
+                                                                      "provenance_class": PROVENANCE_SHADOW})
+            except Exception as rec_exc:               # the channel itself failed: say so in the journal
+                print(f"unit.loop_error@1 NOT RECORDED ({type(rec_exc).__name__}: {rec_exc}); loop error: {err}",
+                      file=sys.stderr, flush=True)
 
     async def _main(self):
         try:

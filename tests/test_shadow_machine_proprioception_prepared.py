@@ -111,12 +111,16 @@ class ShadowOrganPrepared(unittest.TestCase):
         self.assertEqual(len([r for r in rows if r.get("kind") == "sensor.gap@1"]), 1)
 
     def test_a_cap_is_explicit_and_cadence_is_unchanged(self):
+        # R3: the cap bounds a SEGMENT, not the history: a full segment is sealed and the
+        # next opened, announced as retention.rollover@1; persistence never stops.
         self._mint()
         o = mp.ShadowOrgan(root=self.root, carrier=self.carrier); o.register(); o.bus.open()
         with mock.patch.dict(mp.CAPS, {"bytes": 1000}):
             o.tick(now=0.0)
         caps = _rows(self.root / "retention.jsonl")
-        self.assertTrue(caps and caps[0]["kind"] == "retention.cap@1" and caps[0]["note"].endswith("cadence unchanged"))
+        self.assertTrue(caps and all(c["kind"] == "retention.rollover@1" for c in caps))
+        self.assertIn("persistence continues", caps[0]["note"])
+        self.assertFalse([c for c in caps if c["kind"] == "retention.cap@1"])
         self.assertEqual(mp.CADENCE["proc_scan_s"], 1.0)
         o.close()
 

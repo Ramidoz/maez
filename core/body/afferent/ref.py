@@ -129,6 +129,14 @@ def resolve(ref: dict) -> tuple:
     """(record_or_bytes, None) or (None, REFERENCE_*). Never consumes a stranger."""
     loc = ref["content_location"]
     path = Path(loc["path"])
+    if loc["kind"] == "jsonl_record" and not path.is_file():
+        # R3: a rolled channel segment may since have been archived losslessly; the
+        # same logical record is read from its archive and verified exactly as before
+        from core.body.afferent import segments as _sg
+        found = _sg.locate_record_file(path)
+        if found is None:
+            return None, REFERENCE_UNRESOLVABLE
+        return _resolve_archived(ref, path)
     if not path.is_file():
         return None, REFERENCE_UNRESOLVABLE
     if loc["kind"] == "bytes_file":
@@ -137,19 +145,43 @@ def resolve(ref: dict) -> tuple:
             return None, REFERENCE_CONTENT_MISMATCH
         return data, None
     if loc["kind"] == "jsonl_record":
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            rec = json.loads(line)
-            try:
-                eid, _, sha, *_ = _identity_of(rec)
-            except ValueError:
-                continue
-            if eid == ref["evidence_id"]:
-                # the hash is RECOMPUTED from what the locator now holds; a stale
-                # hash field inside a tampered record proves nothing
-                if sha != ref["content_sha256"] or _recomputed_hash(rec) != ref["content_sha256"]:
-                    return None, REFERENCE_CONTENT_MISMATCH
-                return rec, None
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:                       # archived between the check and the read
+            from core.body.afferent import segments as _sg
+            if _sg.locate_record_file(path) is None:
+                return None, REFERENCE_UNRESOLVABLE
+            return _resolve_archived(ref, path)
+        return _resolve_jsonl_lines(ref, text.splitlines())
+    return None, REFERENCE_UNRESOLVABLE
+
+
+def _resolve_archived(ref: dict, path: Path) -> tuple:
+    """Resolve from a segment's archive; an archive that vanished or fails to decode is
+    unresolvable, never an exception."""
+    from compression import zstd
+    from core.body.afferent import segments as _sg
+    try:
+        return _resolve_jsonl_lines(ref, _sg.iter_segment_lines(path.parent, _sg.segment_index_of(path)))
+    except (OSError, EOFError, zstd.ZstdError):
         return None, REFERENCE_UNRESOLVABLE
+
+
+def _resolve_jsonl_lines(ref: dict, lines) -> tuple:
+    for line in lines:
+        if isinstance(line, bytes):
+            line = line.decode("utf-8")
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        try:
+            eid, _, sha, *_ = _identity_of(rec)
+        except ValueError:
+            continue
+        if eid == ref["evidence_id"]:
+            # the hash is RECOMPUTED from what the locator now holds; a stale
+            # hash field inside a tampered record proves nothing
+            if sha != ref["content_sha256"] or _recomputed_hash(rec) != ref["content_sha256"]:
+                return None, REFERENCE_CONTENT_MISMATCH
+            return rec, None
     return None, REFERENCE_UNRESOLVABLE
