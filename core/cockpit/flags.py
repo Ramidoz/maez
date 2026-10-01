@@ -143,6 +143,30 @@ def default_registry() -> dict[str, FlagRegistryEntry]:
             witness="Set MAEZ_SCAR_TISSUE=1, restart maez.service, reject one dream with owner words, verify scar receipt.",
         ),
         _entry(
+            "MAEZ_SALIENCE_BROKER_ENABLED",
+            label="C1 Salience broker (live)",
+            tier="T2",
+            description=("LIVE (owner ruling A, 2026-10-01; R4). A broker pulse with proposals on the "
+                         "'proposed' arm marks the cycle so metabolic memory may keep its thought "
+                         "(salience_rescue); the control_withheld arm receives no rescue. While "
+                         "MAEZ_LEAN_IDLE_HEARTBEAT_ENABLED=1 intercepts eligible idle cycles as silent, "
+                         "no rescue can reach storage."),
+            witness=("Set MAEZ_SALIENCE_BROKER_ENABLED=1, restart maez.service, verify maez.log carries "
+                     "'salience_assignment receipt=' lines with mode live and broker_rescue false on control_withheld."),
+            revert=("Set BOTH MAEZ_SALIENCE_BROKER_ENABLED and the legacy MAEZ_SALIENCE_BROKER_SHADOW to 0 "
+                    "(or remove both); either one alone keeps the broker on. Restart maez.service."),
+            owner_review_status="pending_owner_review",
+        ),
+        _entry(
+            "MAEZ_SALIENCE_BROKER_SHADOW",
+            label="C1 Salience broker (legacy name; LIVE)",
+            tier="T2",
+            description=("Legacy name of MAEZ_SALIENCE_BROKER_ENABLED, still honoured. Despite 'SHADOW' in "
+                         "the name, the broker it enables is LIVE (owner ruling A, 2026-10-01; R4)."),
+            witness="As MAEZ_SALIENCE_BROKER_ENABLED.",
+            owner_review_status="pending_owner_review",
+        ),
+        _entry(
             "MAEZ_METABOLIC_MEMORY",
             label="A3 Metabolic Memory",
             tier="T2",

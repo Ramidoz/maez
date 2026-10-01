@@ -499,7 +499,7 @@ class LeanIdleDaemonTest(unittest.TestCase):
         daemon._lean_idle_recent_private_thoughts = lambda: ()
         captured = {}
         daemon._record_salience_outcomes = (
-            lambda proposals, heartbeat, *, strategy, pulse_signature, cold_start: captured.update(
+            lambda proposals, heartbeat, *, strategy, pulse_signature, cold_start, assignment=None: captured.update(
                 {
                     "proposals": proposals,
                     "heartbeat": heartbeat,
@@ -545,7 +545,7 @@ class LeanIdleDaemonTest(unittest.TestCase):
         daemon._lean_idle_recent_private_thoughts = lambda: ()
         captured = {}
         daemon._record_salience_outcomes = (
-            lambda proposals, heartbeat, *, strategy, pulse_signature, cold_start: captured.update(
+            lambda proposals, heartbeat, *, strategy, pulse_signature, cold_start, assignment=None: captured.update(
                 {
                     "proposals": proposals,
                     "heartbeat": heartbeat,

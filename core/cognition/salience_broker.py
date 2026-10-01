@@ -1,7 +1,11 @@
-"""Slice C / C1 shadow attention broker.
+"""Slice C / C1 attention broker: LIVE (owner ruling A, 2026-10-01; R4).
 
 This is a motion detector, not a taste-maker: it observes only which idle-window
 facts changed since the last pulse. It never claims a fact is important.
+
+Live, not observational: in the daemon, a pulse with proposals on a treatment arm
+marks the cycle so metabolic memory may keep its thought (``salience_rescue``);
+the ``control_withheld`` arm receives no such rescue.
 """
 
 from __future__ import annotations

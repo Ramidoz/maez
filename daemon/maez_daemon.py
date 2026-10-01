@@ -2242,8 +2242,21 @@ def _lean_idle_heartbeat_any_enabled(environ: object | None = None) -> bool:
     return _lean_idle_heartbeat_shadow_enabled(environ) or _lean_idle_heartbeat_enabled(environ)
 
 
-def _salience_broker_shadow_enabled(environ: object | None = None) -> bool:
-    return _env_flag("MAEZ_SALIENCE_BROKER_SHADOW", environ=environ)
+def _salience_broker_enabled(environ: object | None = None) -> bool:
+    """The salience broker is LIVE (owner ruling A, 2026-10-01; R4): its
+    proposals can rescue a cycle thought into durable memory, except on the
+    control_withheld arm. MAEZ_SALIENCE_BROKER_ENABLED is its name; the legacy
+    MAEZ_SALIENCE_BROKER_SHADOW, still set in owner-local config, keeps it on."""
+    return (_env_flag("MAEZ_SALIENCE_BROKER_ENABLED", environ=environ)
+            or _env_flag("MAEZ_SALIENCE_BROKER_SHADOW", environ=environ))
+
+
+# Arms on which the broker's proposals may rescue a thought. Before R4 the rescue
+# applied to every pulse with proposals; a cold_start pulse never has any
+# (propose_changes returns [] without a baseline), so "proposed" is exactly where
+# it ever applied. control_withheld is the counterfactual and gets none; cold_start
+# is unrandomised and is deliberately not a rescue arm.
+_SALIENCE_RESCUE_ARMS = ("proposed",)
 
 
 def _fresh_moment_receipts_shadow_enabled(environ: object | None = None) -> bool:
@@ -6470,7 +6483,7 @@ class MaezDaemon:
             return ()
 
     def _maybe_run_salience_broker(self, window: dict) -> dict | None:
-        if not _salience_broker_shadow_enabled():
+        if not _salience_broker_enabled():
             return None
         try:
             from core.cognition.salience_broker import (
@@ -6496,6 +6509,56 @@ class MaezDaemon:
             }
         logger.info("salience_broker receipt=%s", json.dumps(receipt, sort_keys=True))
         return receipt
+
+    def _next_salience_pulse_id(self) -> str:
+        """Mint the next pulse id (process run namespace + sequence)."""
+        from core.cognition.salience_ledger import make_pulse_id, new_run_id
+
+        if getattr(self, "_salience_run_id", None) is None:
+            self._salience_run_id = new_run_id(now_ms=int(time.time() * 1000), pid=os.getpid())
+        self._salience_pulse_seq = int(getattr(self, "_salience_pulse_seq", 0)) + 1
+        return make_pulse_id(self._salience_run_id, self._salience_pulse_seq)
+
+    def _assign_salience_arm(self, proposals, *, pulse_signature: str, cold_start: bool) -> dict:
+        """Assign this pulse's counterfactual arm and record it before it is used (R4).
+
+        The assignment rule is salience_ledger.assign_arm, unchanged. The broker
+        may rescue only on _SALIENCE_RESCUE_ARMS and only with proposals; a
+        control_withheld pulse gets no broker rescue. Stored per pulse and
+        replaced every pulse, so nothing carries from one pulse to the next."""
+        from core.cognition.salience_ledger import assign_arm
+
+        pulse_id = self._next_salience_pulse_id()
+        try:
+            arm, rows = assign_arm(list(proposals or []), pulse_signature, cold_start=bool(cold_start))
+            rows = [dict(row) for row in rows]
+        except Exception as exc:
+            # Fail closed: an unassignable pulse gets no broker rescue.
+            arm, rows = "assignment_error", [{"fact_key": "none", "change_kind": exc.__class__.__name__}]
+        assignment = {
+            "pulse_id": pulse_id,
+            "pulse_signature": pulse_signature,
+            "arm": arm,
+            "rows": rows,
+            "broker_rescue": bool(proposals) and arm in _SALIENCE_RESCUE_ARMS,
+        }
+        self._salience_assignment = assignment
+        logger.info(
+            "salience_assignment receipt=%s",
+            json.dumps(
+                {
+                    "schema_version": "salience_assignment.v1",
+                    "mode": "live",
+                    "pulse_id": pulse_id,
+                    "pulse_signature": pulse_signature,
+                    "arm": arm,
+                    "proposal_count": len(list(proposals or [])),
+                    "broker_rescue": assignment["broker_rescue"],
+                },
+                sort_keys=True,
+            ),
+        )
+        return assignment
 
     def _salience_ledger_get(self):
         ledger = getattr(self, "_salience_ledger", None)
@@ -6699,29 +6762,27 @@ class MaezDaemon:
         strategy: str,
         pulse_signature: str,
         cold_start: bool = False,
+        assignment: dict | None = None,
     ) -> str | None:
-        if not _salience_broker_shadow_enabled():
+        if not _salience_broker_enabled():
             return None
         from core.cognition.salience_ledger import (
             assign_arm,
             derive_outcome,
             make_proposal_hash,
-            make_pulse_id,
-            new_run_id,
         )
 
-        if getattr(self, "_salience_run_id", None) is None:
-            self._salience_run_id = new_run_id(
-                now_ms=int(time.time() * 1000),
-                pid=os.getpid(),
+        if assignment is not None:
+            # R4: the very assignment (and pulse id) that governed this pulse's rescue.
+            pulse_id = assignment["pulse_id"]
+            arm, rows = assignment["arm"], tuple(assignment["rows"])
+        else:
+            pulse_id = self._next_salience_pulse_id()
+            arm, rows = assign_arm(
+                list(proposals or []),
+                pulse_signature,
+                cold_start=bool(cold_start),
             )
-        self._salience_pulse_seq = int(getattr(self, "_salience_pulse_seq", 0)) + 1
-        pulse_id = make_pulse_id(self._salience_run_id, self._salience_pulse_seq)
-        arm, rows = assign_arm(
-            list(proposals or []),
-            pulse_signature,
-            cold_start=bool(cold_start),
-        )
         current = {
             "pulse_id": pulse_id,
             "strategy": str(strategy or "changed_since_last"),
@@ -6779,7 +6840,7 @@ class MaezDaemon:
     ) -> str | None:
         self._last_cycle_salience_marked = False
         heartbeat_active = _lean_idle_heartbeat_any_enabled()
-        broker_active = _salience_broker_shadow_enabled()
+        broker_active = _salience_broker_enabled()
         if not heartbeat_active and not broker_active:
             return None
         if not _lean_idle_heartbeat_eligible(gate_decision):
@@ -6887,6 +6948,7 @@ class MaezDaemon:
                     ),
                 )
         broker_receipt = None
+        salience_assignment = None
         proposals = []
         strategy = "changed_since_last"
         pulse_signature = "salience-broker-off"
@@ -6914,10 +6976,15 @@ class MaezDaemon:
             broker_receipt = self._maybe_run_salience_broker(window)
             if broker_receipt:
                 proposals = list(broker_receipt.get("proposals", []) or [])
-                if proposals or int(broker_receipt.get("proposal_count") or 0) > 0:
-                    self._last_cycle_salience_marked = True
                 strategy = str(broker_receipt.get("strategy") or strategy)
                 cold_start = bool(broker_receipt.get("cold_start", False))
+            # R4: the arm is assigned and recorded HERE, at the pulse, before the
+            # rescue flag and before any durability decision; the rescue obeys it.
+            salience_assignment = self._assign_salience_arm(
+                proposals, pulse_signature=pulse_signature, cold_start=cold_start,
+            )
+            if salience_assignment["broker_rescue"]:
+                self._last_cycle_salience_marked = True
         if not heartbeat_active:
             if broker_active:
                 self._record_salience_outcomes(
@@ -6930,6 +6997,7 @@ class MaezDaemon:
                     strategy=strategy,
                     pulse_signature=pulse_signature,
                     cold_start=cold_start,
+                    assignment=salience_assignment,
                 )
             return None
         enabled = _lean_idle_heartbeat_enabled()
@@ -6987,6 +7055,7 @@ class MaezDaemon:
                     strategy=strategy,
                     pulse_signature=pulse_signature,
                     cold_start=cold_start,
+                    assignment=salience_assignment,
                 )
             return _HEARTBEAT_OK if enabled else None
 
@@ -7016,6 +7085,7 @@ class MaezDaemon:
                 strategy=strategy,
                 pulse_signature=pulse_signature,
                 cold_start=cold_start,
+                assignment=salience_assignment,
             )
         return result.return_text if result.intercepted else None
 

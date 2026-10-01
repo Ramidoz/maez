@@ -1,0 +1,37 @@
+{
+ "schema": "maez-operational-observation-v1",
+ "recorded_at_utc": "2026-10-01T17:35:07+00:00",
+ "standing": "OBSERVED_NULL_CURRENT_COMPOSITION",
+ "statement": "With MAEZ_LEAN_IDLE_HEARTBEAT_ENABLED=1, the live salience broker has produced zero durable salience_rescue memories: eligible quiet cycles are answered HEARTBEAT_OK by the enabled heartbeat and the cycle loop treats them as silent (no cycle thought is stored), so the broker's rescue mark is cleared before it can reach metabolic storage. This is an observed null result of the current composition, not a target to tune around.",
+ "evidence": {
+  "durable_reasons_all_chroma_stores": {
+   "covenant": 371,
+   "novel_event": 2,
+   "owner_interaction": 1
+  },
+  "salience_rescue": 0,
+  "lean_idle_heartbeat_receipts_in_maez_log_0_to_2": {
+   "enabled": 3265,
+   "other": 0
+  },
+  "heartbeat_ok_silent_cycles_logged": 6401,
+  "salience_ledger_pulses_by_arm": {
+   "cold_start": 219,
+   "control_none": 8505,
+   "control_withheld": 276,
+   "proposed": 1012
+  },
+  "active_config_lines": [
+   "MAEZ_METABOLIC_MEMORY=1",
+   "MAEZ_LEAN_IDLE_HEARTBEAT_SHADOW=1",
+   "MAEZ_LEAN_IDLE_HEARTBEAT_ENABLED=1",
+   "MAEZ_SALIENCE_BROKER_SHADOW=1"
+  ],
+  "code_path": "daemon/maez_daemon.py: run loop 'elif result.strip() == _HEARTBEAT_OK' branch sets result=None (no _metabolic_store_cycle_thought); tests/test_r4_salience_broker_live.py pins the branch statically"
+ },
+ "not_done": [
+  "no change to the idle heartbeat",
+  "no change to memory-storage ordering",
+  "the heartbeat-interaction question is not opened"
+ ]
+}
