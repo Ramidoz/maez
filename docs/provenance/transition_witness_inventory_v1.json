@@ -1,0 +1,86 @@
+{
+ "schema": "transition-witness-inventory-v1",
+ "freeze_status": "frozen",
+ "source": "docs/superpowers/specs/2026-09-30-stage1-transition-shadow-design.md section 4, revised by owner amendment A2 (2026-10-01): a refusal before the effectful primitive crosses its execution boundary is always attempt_only, including a refusal inside the handler; lived_witnessed requires mechanical evidence, carried by the execution channel itself, that the effectful primitive genuinely began; amended and approved by the owner as Witness Inventory V1 (2026-10-01)",
+ "admissible_origin": "in_process_receipt",
+ "execution_boundary_evidence": {
+  "process_returncode": "under a process_channel_action (primitive ActionEngine._do_run_shell, which spawns exactly one process and is the only producer of an execution channel): the channel returned a process exit code (returncode_origin = channel); covers exit success, exit failure and post-execution failure after the process returned. A shell's own 126/127 is admissible: the witnessed fact is the shell/process-channel result (the shell process began and returned), NOT execution of the requested inner command",
+  "process_timeout": "under a process_channel_action: subprocess.TimeoutExpired (the exception or its __cause__) from that one spawn",
+  "state_transition": "under a state_transition_action: a WC3 state_transition {target_path, pre_sha256, post_sha256} attached only after the write succeeded",
+  "none": "no mechanical evidence that the effectful primitive began: any refusal (gate or in-handler), execution not started, dispatch rejection, unavailable tool, a handler that returned a refusal/skip/error string, a timeout or exit code outside the process_channel_actions, and any primitive that returned without a channel or state transition (a normal return is NOT boundary evidence: many handlers return a refusal string)"
+ },
+ "rules": [
+  {
+   "rule_id": "WI1:same_root_same_process_primitive_boundary",
+   "join_class": "witnessed",
+   "standing": "lived_witnessed",
+   "requires": [
+    "an execution-receipt-v1 row written by ActionEngine._receipt and durably appended",
+    "the same execution_root_id as exactly one frame",
+    "the same process_instance and clock_domain as that frame",
+    "frame.recorded_mono_ns < outcome.recorded_mono_ns",
+    "the same action and execution_fingerprint as the frame",
+    "authority_decision = permitted",
+    "execution_started = true (necessary, never sufficient: it is set when the handler is entered)",
+    "execution_boundary in {process_returncode, process_timeout} (process_channel_actions only)"
+   ]
+  },
+  {
+   "rule_id": "WI2:wc3_state_transition",
+   "join_class": "witnessed",
+   "standing": "lived_witnessed",
+   "requires": [
+    "everything WI1 requires except the boundary set",
+    "execution_boundary = state_transition (state_transition_actions only)"
+   ]
+  },
+  {
+   "rule_id": "WA:same_root_same_process_attempt",
+   "join_class": "attempt_outcome",
+   "standing": "attempt_only",
+   "requires": [
+    "the same pairing requirements as WI1",
+    "authority_decision != permitted OR execution_boundary = none"
+   ],
+   "meaning": "the attempt is first-class (refusal before or inside the handler, unavailable tool, dispatch rejection, a handler that returned without channel evidence). Stage 1 has no admissible mechanical evidence establishing a world consequence. This standing does not assert that no external effect occurred."
+  }
+ ],
+ "never_witnessed": [
+  "temporal proximity",
+  "body events without an identity the action minted",
+  "any LLM, classifier, judge or owner text",
+  "consequence_memory feedback",
+  "routing outcome_quality",
+  "audit or quality verdicts",
+  "synthetic return codes",
+  "cross-process ingestion of historical receipts",
+  "the receipt's execution_started flag on its own (it is set when the handler is entered, before the primitive's boundary)"
+ ],
+ "defined_never_minted_in_stage1": [
+  {
+   "join_class": "attributed",
+   "standing": "hypothesis",
+   "requires": [
+    "rule_id",
+    "rule_version"
+   ]
+  }
+ ],
+ "process_channel_actions": [
+  "run_shell",
+  "query_system",
+  "run_readonly_command",
+  "run_safe_command",
+  "run_script"
+ ],
+ "state_transition_actions": [
+  "write_any_file"
+ ],
+ "standing_meaning": {
+  "lived_witnessed": "the execution channel itself mechanically evidences that the effectful primitive began (process exit code or timeout under a process-channel action, or a WC3 write)",
+  "attempt_only": "Stage 1 has no admissible mechanical evidence establishing a world consequence. This standing does not assert that no external effect occurred."
+ },
+ "v1_limitations": [
+  "V1 limitation: successful non-process actions without a frozen execution-boundary marker, and effectful operations that fail before producing such a marker (e.g. a write_any_file that fails partway, before WC3), are deliberately undercounted as attempt_only."
+ ]
+}

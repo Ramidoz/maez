@@ -1,0 +1,105 @@
+"""Pure replay of transition atoms into one status per root (§5).
+
+project(atoms, live_process_instance) reads no clock, does no I/O, and ignores input
+order. Statuses:
+
+  WITNESSED         one frame, one outcome, a stored join the frozen inventory re-admits as 'witnessed'
+  ATTEMPT_RESOLVED  same, admitted as 'attempt_outcome' (standing attempt_only: Stage 1 has no admissible
+                    mechanical evidence establishing a world consequence. This standing does not assert
+                    that no external effect occurred.)
+  FRAMED            a frame without an outcome, written by the live process (still in flight)
+  UNRESOLVED        a frame without an outcome whose process is not the live one; never
+                    inferred as success or failure
+  UNFRAMED_OUTCOME  an outcome without a frame (kept; never joined)
+  CONFLICT          more than one distinct frame or outcome for a root, or a stored join the
+                    inventory does not re-admit, or a frame+outcome pair with no admissible join
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+from core.transitions import schema as sc
+from core.transitions import witness_inventory as wi
+
+STATUSES = ("WITNESSED", "ATTEMPT_RESOLVED", "FRAMED", "UNRESOLVED", "UNFRAMED_OUTCOME", "CONFLICT")
+
+
+def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
+    by_id, invalid = {}, set()
+    for a in atoms:
+        try:
+            aid = sc.atom_id(a)
+        except Exception:                        # not even addressable: unrootable, cannot be placed
+            continue
+        by_id[aid] = a
+        try:                                     # replay re-checks every atom; nothing is trusted
+            sc.validate(a)
+        except Exception:
+            invalid.add(aid)
+    slot = {sc.KIND_FRAME: "frames", sc.KIND_OUTCOME: "outcomes", sc.KIND_JOIN: "joins"}
+    roots: dict[str, dict] = {}
+    for aid in sorted(by_id):
+        a = by_id[aid]
+        r = roots.setdefault(str(a.get("execution_root_id")), {"frames": [], "outcomes": [], "joins": [], "other": []})
+        r[slot.get(a.get("kind"), "other")].append(aid)
+    out = {}
+    for root in sorted(roots):
+        r = roots[root]
+        f, o, j = r["frames"], r["outcomes"], r["joins"]
+        status, reasons = None, []
+        if any(x in invalid for x in f + o + j + r["other"]) or r["other"]:
+            reasons.append("an atom fails the closed schema (e.g. phase or boundary)")
+        for jid in j:
+            jn = by_id[jid]
+            if jn.get("frame_atom_id") not in by_id or jn.get("outcome_atom_id") not in by_id:
+                reasons.append("join references an absent atom")
+        if len(f) > 1:
+            reasons.append("more than one decision frame for this root")
+        if len(o) > 1:
+            reasons.append("more than one distinct outcome for this root")
+        if not reasons and f and o:
+            frame, outcome = by_id[f[0]], by_id[o[0]]
+            rule, join_class = wi.admit(frame, outcome)
+            stored = [by_id[x] for x in j]
+            ok = [x for x in stored if x["frame_atom_id"] == f[0] and x["outcome_atom_id"] == o[0]
+                  and x["witness_rule"] == rule and x["join_class"] == join_class
+                  and x["witness_inventory_sha256"] == wi.INVENTORY_SHA256 and x["standing"] == sc.STANDING.get(join_class)]
+            if rule is None:
+                reasons.append(f"outcome not admissible for its frame: {join_class}")
+            elif len(stored) != 1 or not ok:
+                reasons.append("stored join absent or not re-admitted by the frozen inventory")
+            else:
+                status = "WITNESSED" if join_class == sc.JOIN_WITNESSED else "ATTEMPT_RESOLVED"
+        elif not reasons and j:
+            reasons.append("join without both a frame and an outcome")
+        elif not reasons and f:
+            status = "FRAMED" if by_id[f[0]]["process_instance"] == live_process_instance else "UNRESOLVED"
+        elif not reasons and o:
+            status = "UNFRAMED_OUTCOME"
+        if reasons:
+            status = "CONFLICT"
+        out[root] = {"status": status, "frames": f, "outcomes": o, "joins": j, "reasons": sorted(set(reasons))}
+    return out
+
+
+def projection_sha256(projection: dict) -> str:
+    return hashlib.sha256(sc.canonical(projection)).hexdigest()
+
+
+def joins_of_class(atoms, join_class: str) -> list[dict]:
+    """Class-explicit read API: there is no reader that returns classes mixed (I4). Only
+    joins that replay re-admits are returned: a join whose root projects to CONFLICT (or
+    a forged/unadmitted join) is never handed out with its standing."""
+    if join_class not in sc.STANDING:
+        raise ValueError("a join class is required")
+    want = {sc.JOIN_WITNESSED: "WITNESSED", sc.JOIN_ATTEMPT: "ATTEMPT_RESOLVED"}.get(join_class)
+    if want is None:
+        return []
+    atoms = list(atoms)
+    by_id = {sc.atom_id(a): a for a in atoms}
+    out = []
+    for r in project(atoms, None).values():
+        if r["status"] == want:
+            out += [by_id[j] for j in r["joins"] if by_id[j]["join_class"] == join_class]
+    return sorted(out, key=sc.atom_id)

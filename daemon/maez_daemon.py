@@ -15120,6 +15120,20 @@ def _arm_live_witness_sinks() -> None:
     _atomic = _P(_paths.logs_dir()) / "speaker_atomic_turns.jsonl"
     _set_atomic_sink(_atomic)
     logger.info("live witness sink armed: speaker_atomic_turns -> %s", _atomic)
+    # Stage 1 transition shadow: armed only by its flag (default off) AND only once the owner
+    # has frozen the witness inventory; never a default.
+    from core.transitions.witness_inventory import frozen as _inventory_frozen
+
+    if os.environ.get("MAEZ_TRANSITION_SHADOW") == "1" and not _inventory_frozen():
+        logger.warning("live witness sink NOT armed: transition_shadow (witness inventory not frozen)")
+    elif os.environ.get("MAEZ_TRANSITION_SHADOW") == "1":
+        from core.transitions.store import set_live_sink as _set_transition_sink
+        from core.transitions.store import transition_shadow_db_path as _transition_db
+
+        _set_transition_sink(_transition_db())
+        logger.info("live witness sink armed: transition_shadow -> %s", _transition_db())
+    else:
+        logger.info("live witness sink NOT armed: transition_shadow (MAEZ_TRANSITION_SHADOW off)")
     # Observable, because log silence is not dormancy and a silently
     # disarmed witness is worse than a contaminated one.
     # RS2b: the revision organ joins the same arming lifecycle as the other

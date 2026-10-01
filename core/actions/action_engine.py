@@ -57,6 +57,7 @@ from core.actions.execution_identity import (  # noqa: E402
     record_execution_receipt as _record_execution_receipt,
     sha256_file as _sha256_file,
 )
+from core.transitions import hooks as _transition_hooks  # Stage 1 shadow; inert unless armed
 
 
 def _valid_fetch_mapping(payload: object) -> bool:
@@ -1226,6 +1227,7 @@ class ActionEngine:
         if not action_id:
             action_id = _new_root_id()
             _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
+        _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
 
         # Session 11z: deterministic covenant gate runs BEFORE the
         # audit LLM (item 3 of Project A). Survival instincts first.
@@ -1481,7 +1483,8 @@ class ActionEngine:
                 state_transition=state_transition,
                 **fields,
             )
-            _record_execution_receipt(row)
+            _persisted = _record_execution_receipt(row)
+            _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
         except Exception:
             logger.debug("execution receipt not written", exc_info=True)
 
