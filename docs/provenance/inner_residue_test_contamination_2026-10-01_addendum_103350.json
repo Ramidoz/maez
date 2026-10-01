@@ -1,0 +1,32 @@
+{
+ "schema": "maez-contamination-annotation-v1",
+ "addendum_to": {
+  "path": "docs/provenance/inner_residue_test_contamination_2026-10-01.json",
+  "sha256": "33a2edce810dfa1148bd2f2038407db7315bb09b85ea105c5ff47ffa2e161fb2"
+ },
+ "standing": "TEST_CONTAMINATION_NOT_LIVED_RESIDUE",
+ "recorded_at_utc": "2026-10-01T15:14:52+00:00",
+ "store": "memory/inner_residue.db",
+ "table": "residue_events",
+ "row_canonical_form": "sha256 of json.dumps(dict(row), sort_keys=True, ensure_ascii=False) over every column of the row as stored",
+ "rows": [
+  {
+   "row_id": 103350,
+   "ts": 1790866300.5415487,
+   "ts_local": "2026-10-01T09:51:40.541",
+   "kind": "card_rejected",
+   "intensity": 0.25,
+   "context": "{\"action\": \"want_terminal_proposal\", \"request_id\": \"09fff2b21045713e143226ed\"}",
+   "row_canonical_bytes": "{\"context\": \"{\\\"action\\\": \\\"want_terminal_proposal\\\", \\\"request_id\\\": \\\"09fff2b21045713e143226ed\\\"}\", \"id\": 103350, \"intensity\": 0.25, \"kind\": \"card_rejected\", \"ts\": 1790866300.5415487}",
+   "row_canonical_sha256": "bb58a05d736cee91987eb3fab2bd3d02cf9b9b7d73a3dd961b416dfa2c16cb0d",
+   "card_request_id_absent_from_live_pending_cards": "09fff2b21045713e143226ed",
+   "origin": "independent R5b review: tests/test_wants_approval_satisfaction_pipeline run through the guarded runner before the runner redirected inner_residue; its deny test reached DecisionPipeline._on_deny -> core.inner_residue.record(kind='card_rejected') on the LIVE store"
+  }
+ ],
+ "statement": [
+  "This card_rejected event is a test execution by a development agent; Maez proposed no such card and the owner rejected none; its card request_id is absent from the live pending_cards store.",
+  "It must be excluded from every path that consumes residue or lived evidence (tone/level over history, autobiographical, acquisition, training, evaluation).",
+  "The row is not rewritten or deleted; this annotation alters standing, not history."
+ ],
+ "repair_of_cause": "scratchpad guarded runner now redirects core.learning.inner_residue (_DB_PATH, _initialized) for every module it runs; the legacy test modules themselves are unchanged (owner ruling: no legacy test infrastructure in R5b)."
+}

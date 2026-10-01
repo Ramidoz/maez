@@ -278,8 +278,9 @@ class CardApprovalPassesOnlyRealCodes(_Isolated):
     def _approve_with(self, engine):
         pipe = self.DecisionPipeline(action_engine=engine, card_store=self.cards, audit_log=self.audit,
                                      renderer=None)
+        # Since R5 a wondering card always carries its probe's lineage root (R5b refuses rootless ones).
         card = self.cards.create_card(action="run_shell", params={"cmd": "systemctl is-active maez", "wondering_id": 7},
-                                      reason="r2")
+                                      reason="r2", execution_root_id="ab" * 16)
         cls = mock.Mock(source="keyword", reasoning="owner approved")  # the reply classifier's result
         pipe._on_approve(card, cls, "rohit")
         self.assertEqual(len(self.unblocked), 1, "the wondering must be unblocked exactly once")

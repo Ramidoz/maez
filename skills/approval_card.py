@@ -265,6 +265,17 @@ def format_resolution_text(card: CardRecord) -> str:
         # did not. Those are different things and the text says so.
         note = (card.resolution_notes or "").strip()
         detail = f" ({note})" if note else ""
+        if getattr(card, "resolved_via", None) == "lineage":
+            # R5b: refused for lacking a lineage identity, not by S7. The
+            # stored resolved_via is the structural signal; the note is text.
+            approved = bool(str(getattr(card, "resolved_by_user_id", "") or "").strip())
+            why = note[len("lineage:"):].strip() if note.startswith("lineage:") else note
+            return (
+                "⚠️ Not run — this card has no lineage identity to execute under "
+                f"({why}).\n"
+                + ("Your approval was received; " if approved else "")
+                + "nothing ran and nothing was observed."
+            )
         # A receipt must describe the event that actually occurred.
         # `resolved_by_user_id` is set only when the owner's approval is
         # what brought the card to this gate. Without it, no approval

@@ -140,6 +140,20 @@ def _strip_s7_execution_metadata(params: dict) -> dict:
     }
 
 
+# Card-row links that tie a card to its origin. They belong to the card, to
+# provenance and to what S7 binds, never to the primitive's argument set (R5b).
+_CARD_LINK_KEYS_BY_ACTION = {"run_shell": ("wondering_id",)}
+# Prefix of a blocked card's resolution note when it was refused for lacking a
+# lineage root (R5b) rather than by S7; skills/approval_card renders it as such.
+LINEAGE_REFUSAL_PREFIX = "lineage:"
+
+
+def _primitive_params_for_card(action: str, params: dict) -> dict:
+    """The argument set the engine primitive receives for a card's action."""
+    links = _CARD_LINK_KEYS_BY_ACTION.get(action, ())
+    return {k: v for k, v in _strip_s7_execution_metadata(params).items() if k not in links}
+
+
 def _verify_s7_expected_post_mutation_hash(params: dict) -> tuple[bool, str]:
     expected = (params or {}).get("s7_expected_post_mutation_hash")
     if not expected:
@@ -1922,6 +1936,28 @@ class DecisionPipeline:
             execution_error=err,
         )
 
+    def _refuse_card_without_lineage(self, card: CardRecord, *, approving_user_id: str) -> PipelineResult:
+        """Refuse an approved wondering probe card that has no lineage root (R5b).
+
+        Not an S7 decision: the owner's approval arrived (recorded), and the
+        card is refused because executing it would mint an identity that joins
+        no probe. The receipt says exactly that."""
+        reason = (f"{LINEAGE_REFUSAL_PREFIX} wondering probe card has no lineage root; "
+                  "refusing to mint one at approval")
+        try:
+            blocked = self.card_store.block(card.request_id, reason, approving_user_id=approving_user_id,
+                                            via="lineage")
+        except CardStoreError as e:
+            logger.warning("card %s could not enter blocked state (%s)", card.request_id, e)
+            blocked = self.card_store.get(card.request_id) or card
+        if self.renderer:
+            try:
+                self.renderer.send_resolution(blocked)
+            except Exception:
+                logger.warning("lineage refusal notice failed for card %s (the refusal stands)",
+                               getattr(blocked, "request_id", "?"), exc_info=True)
+        return PipelineResult(status=PipelineStatus.BLOCKED, message=reason, card=blocked)
+
     def _block_s7_card(
         self,
         card: CardRecord,
@@ -2016,6 +2052,15 @@ class DecisionPipeline:
         s7_artifact_id: Optional[str] = None,
         pre_execute_block_reason: str = "pre-execution gate blocked",
     ) -> PipelineResult:
+        # A wondering PROBE card's identity is minted where its probe/card
+        # lineage begins (R5). One without it is refused here rather than given
+        # a root minted at approval (R5b): the execution would join no probe.
+        # Scoped to the probe card's action: other cards (e.g. a terminal-want
+        # proposal) may also carry wondering_id and are not probe executions.
+        if (card.action in _CARD_LINK_KEYS_BY_ACTION
+                and (card.params or {}).get("wondering_id") is not None
+                and not getattr(card, "execution_root_id", None)):
+            return self._refuse_card_without_lineage(card, approving_user_id=user_id)
         s7_required = self._card_requires_s7_authorization(card)
         if s7_required and pre_execute_hook is None:
             return self._block_s7_card(
@@ -2190,7 +2235,9 @@ class DecisionPipeline:
         # those queue fields would be NULL on real-card approvals.
         # (Step 4b post-review fix.)
         execute_params = self._execution_params_for_card(card)
-        engine_execute_params = _strip_s7_execution_metadata(execute_params)
+        # S7 keeps binding the full execute_params (s7_authorization_params
+        # below); only the primitive's argument set drops card links (R5b).
+        engine_execute_params = _primitive_params_for_card(card.action, execute_params)
         try:
             result = self.action_engine._execute_action(
                 card.action, engine_execute_params,

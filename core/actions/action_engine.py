@@ -8,6 +8,7 @@ Every action is logged before execution. Every destructive action creates a back
 Actions decided in cycle N execute in cycle N+1 (30-second intervention window).
 """
 
+import inspect
 import json
 import logging
 import os
@@ -1332,6 +1333,14 @@ class ActionEngine:
             # line on, the capability is RUNNING. This flag is the single
             # source of truth for "did execution start" — never elapsed
             # time, never the shape of an exception string.
+            # R5b: arguments that do not bind to the primitive are a DISPATCH
+            # failure, decided before the flag: the primitive never ran.
+            try:
+                inspect.signature(method).bind(**params)
+            except TypeError as bind_error:
+                raise ValueError(
+                    f"dispatch: {action} arguments do not match its primitive: {bind_error}"
+                ) from bind_error
             execution_started = True
             output = method(**params)
             duration = time.time() - start

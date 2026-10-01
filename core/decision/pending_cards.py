@@ -940,8 +940,10 @@ class PendingCardStore:
         reason: str,
         *,
         approving_user_id: Optional[str] = None,
+        via: str = "s7",
     ) -> CardRecord:
-        """Block a card at the S7 gate.
+        """Block a card at the S7 gate (or, with via="lineage", for lacking a
+        lineage root — R5b; the default keeps every S7 caller unchanged).
 
         `approving_user_id` records that this block was reached BECAUSE
         the owner said yes. The S7 execution check runs before approve()
@@ -954,7 +956,7 @@ class PendingCardStore:
         """
         extras = {
             "resolved_at": time.time(),
-            "resolved_via": "s7",
+            "resolved_via": via,
             "resolution_notes": reason,
         }
         if approving_user_id:
