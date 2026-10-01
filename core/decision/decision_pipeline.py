@@ -2321,6 +2321,8 @@ class DecisionPipeline:
                 _w_store().unblock_from_card(
                     int(wid), stdout=out, stderr=err, rc=rc,
                     learning=learning, evidence_tied=tied,
+                    # R5: the result belongs to the probe row with this card's root.
+                    execution_root_id=getattr(card, "execution_root_id", None) or None,
                 )
         except Exception as _e:
             import logging

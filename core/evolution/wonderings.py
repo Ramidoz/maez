@@ -800,19 +800,33 @@ class Wonderings:
         rc: Optional[int],
         learning: str,
         evidence_tied: bool,
+        *,
+        execution_root_id: Optional[str],
     ):
         """Called when a pending card attached to this wondering has
         been APPROVED and its command executed. Fills in the real
-        probe result (the most recent deferred probe) and returns the
-        wondering to active state."""
+        probe result on the deferred probe that carries the card's
+        execution root, and returns the wondering to active state.
+
+        R5: the probe row and its card share one lineage root, so the
+        result goes to exactly that row. With no root, or no deferred row
+        holding it, no probe row is filled: the result is never written
+        onto another attempt's row (a wondering usually has two deferred
+        card probes before it blocks)."""
         with self._lock, self._conn() as c:
-            # Find the latest deferred probe with a matching card id
-            row = c.execute(
-                "SELECT id FROM wondering_probes "
-                "WHERE wondering_id = ? AND deferred = 1 "
-                "ORDER BY id DESC LIMIT 1",
-                (wondering_id,),
-            ).fetchone()
+            row = None
+            if execution_root_id:
+                row = c.execute(
+                    "SELECT id FROM wondering_probes "
+                    "WHERE wondering_id = ? AND deferred = 1 "
+                    "AND execution_root_id = ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (wondering_id, execution_root_id),
+                ).fetchone()
+            if row is None:
+                logger.warning("wondering #%d: no deferred probe holds root %s; "
+                               "card result not written to any probe row",
+                               wondering_id, execution_root_id)
             if row:
                 c.execute(
                     """

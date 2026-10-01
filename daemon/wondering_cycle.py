@@ -276,8 +276,12 @@ def _parse_decision(text: str) -> tuple[str, Optional[str]]:
     return "none", None
 
 
-def _queue_card(cmd: str, wondering_id: int, daemon) -> Optional[int]:
-    """Queue a pending_card with a wondering_id link. Returns card id."""
+def _queue_card(cmd: str, wondering_id: int, daemon, *, execution_root_id: str) -> Optional[int]:
+    """Queue a pending_card with a wondering_id link. Returns card id.
+
+    The card carries the probe's lineage root (R5), so approval executes
+    under the same root the probe row records; nothing downstream mints one.
+    """
     try:
         pipe = (daemon.telegram._get_pipeline()
                 if hasattr(daemon, "telegram")
@@ -292,6 +296,7 @@ def _queue_card(cmd: str, wondering_id: int, daemon) -> Optional[int]:
             params={"cmd": cmd, "wondering_id": wondering_id},
             reason=f"wondering #{wondering_id} probe needs approval",
             plain_english=f"Run `{cmd}` to advance a wondering.",
+            execution_root_id=execution_root_id,
         )
         return getattr(card, "request_id", None) or getattr(card, "id", None)
     except Exception as e:
@@ -408,13 +413,18 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
 
     # 3) Read-only gate — auto-exec, else queue a card
     if not tool_loop.is_read_only(cmd):
-        card_id = _queue_card(cmd, wid, daemon)
+        # The probe/card lineage begins here: mint its root once and carry it
+        # on the card and the probe row; approval executes under it (R5).
+        # Nothing has executed yet, so no receipt is written here.
+        from core.actions.execution_identity import new_root_id
+        _card_root = new_root_id()
+        card_id = _queue_card(cmd, wid, daemon, execution_root_id=_card_root)
         probe_id = store.record_probe(
             wid, cmd=cmd, stdout="", stderr="",
             rc=None, learning=_wonderings.LEARNING_SYNTH_BLOCKED,
             evidence_tied=False, deferred=True,
             pending_card_id=card_id if isinstance(card_id, int) else None,
-            execution_root_id=_probe_root,
+            execution_root_id=_card_root,
         )
         if store.should_block(wid):
             store.mark_blocked(

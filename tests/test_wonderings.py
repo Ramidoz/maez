@@ -331,16 +331,19 @@ class WonderingsRoundTrip(unittest.TestCase):
 
     def test_unblock_from_card_resumes_active(self):
         wid = self.store.add("q", source="test")
-        for _ in range(DEFERRAL_BLOCK_THRESHOLD):
+        roots = [f"{i:032x}" for i in range(1, DEFERRAL_BLOCK_THRESHOLD + 1)]
+        for root in roots:
             self.store.record_probe(
                 wid, cmd="sudo x", stdout="", stderr="",
-                rc=0, learning=LEARNING_SYNTH_BLOCKED,
-                evidence_tied=False, deferred=True,
+                rc=None, learning=LEARNING_SYNTH_BLOCKED,
+                evidence_tied=False, deferred=True, execution_root_id=root,
             )
         self.store.mark_blocked(wid, pending_card_id=7)
+        # R5: the card approved here is the one whose probe holds roots[-1]
         self.store.unblock_from_card(
             wid, stdout="real output here", stderr="", rc=0,
             learning="real output here shows it", evidence_tied=True,
+            execution_root_id=roots[-1],
         )
         got = self.store.get(wid)
         self.assertEqual(got["status"], "active")

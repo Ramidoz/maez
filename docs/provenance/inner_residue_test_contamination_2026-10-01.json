@@ -1,0 +1,61 @@
+{
+ "schema": "maez-contamination-annotation-v1",
+ "standing": "TEST_CONTAMINATION_NOT_LIVED_RESIDUE",
+ "recorded_at_utc": "2026-10-01T14:43:29+00:00",
+ "store": "memory/inner_residue.db",
+ "table": "residue_events",
+ "row_canonical_form": "sha256 of json.dumps(dict(row), sort_keys=True, ensure_ascii=False) over every column of the row as stored",
+ "rows": [
+  {
+   "row_id": 103345,
+   "ts": 1790823599.474607,
+   "ts_local": "2026-09-30T21:59:59.474",
+   "kind": "card_rejected",
+   "intensity": 0.25,
+   "context": "{\"action\": \"write_any_file\", \"request_id\": \"8062f08ca5b8deaa5d315751\"}",
+   "card_request_id_absent_from_live_pending_cards": "8062f08ca5b8deaa5d315751",
+   "row_canonical_sha256": "47ab6ea2eeb42083d5da1dd85f0e9d214b5cea11fba361ad6bfb0f1e85e7345f",
+   "origin": "R1 suite run (tests/test_decision_pipeline.py deny cases), live tree"
+  },
+  {
+   "row_id": 103346,
+   "ts": 1790823668.4676619,
+   "ts_local": "2026-09-30T22:01:08.467",
+   "kind": "card_rejected",
+   "intensity": 0.25,
+   "context": "{\"action\": \"write_any_file\", \"request_id\": \"eb574f344815908c16bfc9a2\"}",
+   "card_request_id_absent_from_live_pending_cards": "eb574f344815908c16bfc9a2",
+   "row_canonical_sha256": "33632b3bbc6012897aac5eaf17812043f318142ac4bd02e5289fe42553005ecc",
+   "origin": "R1 suite run (tests/test_decision_pipeline.py deny cases), comparison tree"
+  },
+  {
+   "row_id": 103348,
+   "ts": 1790865071.0884225,
+   "ts_local": "2026-10-01T09:31:11.088",
+   "kind": "card_rejected",
+   "intensity": 0.25,
+   "context": "{\"action\": \"run_shell\", \"request_id\": \"765b0be5a8d426f017e9cdb0\"}",
+   "card_request_id_absent_from_live_pending_cards": "765b0be5a8d426f017e9cdb0",
+   "row_canonical_sha256": "c81cfff9ecfb2510f55de42d0fc199c71410c5d3fed6c3f3bb91258d10c63025",
+   "origin": "R5 first GREEN run (tests/test_r5_wondering_card_root.py, denied-card test, before inner_residue isolation)"
+  },
+  {
+   "row_id": 103349,
+   "ts": 1790865118.033732,
+   "ts_local": "2026-10-01T09:31:58.033",
+   "kind": "card_rejected",
+   "intensity": 0.25,
+   "context": "{\"action\": \"run_shell\", \"request_id\": \"5b7806033feaae11f7eeb576\"}",
+   "card_request_id_absent_from_live_pending_cards": "5b7806033feaae11f7eeb576",
+   "row_canonical_sha256": "43f661a8e7be7a5665cf6a33d88b19323b96b9a6fefefeb22ca658ae4f9b4922",
+   "origin": "R5 second GREEN run (same test)"
+  }
+ ],
+ "cause": "Test runs drove DecisionPipeline._on_deny, which calls core.inner_residue.record(kind='card_rejected'). The module-global _DB_PATH points at the LIVE store and was not redirected by those tests, and the live-store witness lists did not include inner_residue.db.",
+ "statement": [
+  "These four card_rejected events are test executions by the development agent. Maez proposed no such card and the owner rejected none; each card request_id is absent from the live pending_cards store.",
+  "They must be excluded from every path that consumes residue or lived evidence: tone and level computation over history, autobiographical, acquisition, training and evaluation.",
+  "The rows are not rewritten or deleted; the database bytes are preserved; this annotation alters standing, not history."
+ ],
+ "repair_of_cause": "tests/test_r5_wondering_card_root.py redirects core.learning.inner_residue._DB_PATH; memory/inner_residue.db is on that test's and the guarded runner's live-store witness lists. The legacy script tests/test_decision_pipeline.py still reaches the live store if run unguarded (reported)."
+}
