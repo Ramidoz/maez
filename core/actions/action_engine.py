@@ -593,6 +593,48 @@ class ForbiddenActionError(Exception):
     pass
 
 
+class ExecutionOutput(str):
+    """A primitive's returned text carrying ITS OWN execution's channel answer (R2b).
+
+    `channel` is the executed process's answer {returncode, stdout, stderr} as
+    the OS returned it; `state_transition` is a write's WC3 {target_path,
+    pre_sha256, post_sha256}. They travel back up the call chain with the
+    value, so `_execute_action` and `_receipt` read only the answer of the call
+    they made. Before R2b they lived in instance attributes on the engine,
+    which the daemon shares across threads, so overlapping executions could
+    read each other's answer. Behaves exactly as `str` everywhere else.
+    """
+
+    channel: "dict | None"
+    state_transition: "dict | None"
+
+    def __new__(cls, text: str, *, channel: "dict | None" = None,
+                state_transition: "dict | None" = None):
+        obj = super().__new__(cls, text)
+        obj.channel = channel
+        obj.state_transition = state_transition
+        return obj
+
+
+class PostExecutionError(Exception):
+    """The process ran and returned, then post-execution processing raised (R2b).
+
+    Carries the executed process's own channel answer {returncode, stdout,
+    stderr}: the process DID return an exit code, so the receipt keeps it.
+    The post-processing exception (the cause) is the reason the overall
+    action failed; it is never turned into "no exit code".
+    """
+
+    def __init__(self, stage: str, cause: BaseException, channel: dict):
+        self.stage = stage
+        self.cause = cause
+        self.channel = channel
+        super().__init__(
+            f"post-execution {stage} raised {type(cause).__name__}: {cause} "
+            f"(process returned exit={channel.get('returncode')})"
+        )
+
+
 class ShellCommandError(Exception):
     """Raised when a run_shell command exits with a non-zero status.
 
@@ -607,7 +649,7 @@ class ShellCommandError(Exception):
     """
 
     def __init__(self, stdout: str, stderr: str, returncode: int, cmd: str = "",
-                 detected: str = ""):
+                 detected: str = "", channel: "dict | None" = None):
         self.stdout = stdout
         self.stderr = stderr
         # Always the exit code the process actually returned (R2): a failure
@@ -616,6 +658,8 @@ class ShellCommandError(Exception):
         self.returncode = returncode
         self.cmd = cmd
         self.detected = detected
+        # This execution's own full channel answer, for its receipt (R2b).
+        self.channel = channel
         summary = stderr.strip() or stdout.strip() or f"exit={returncode}"
         prefix = f"detected_failure ({detected}), exit={returncode}" if detected else f"exit={returncode}"
         super().__init__(f"{prefix}: {summary[:200]}")
@@ -1181,8 +1225,6 @@ class ActionEngine:
         if not action_id:
             action_id = _new_root_id()
             _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
-        self._last_shell_result = None
-        self._last_state_transition = None
 
         # Session 11z: deterministic covenant gate runs BEFORE the
         # audit LLM (item 3 of Project A). Survival instincts first.
@@ -1296,7 +1338,12 @@ class ActionEngine:
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'executed')
             _trust_tracker.record_outcome(action, 'executed')
+            # This execution's own channel answer, carried by the value its
+            # primitive returned (R2b) — never read from shared engine state.
+            channel = getattr(output, "channel", None)
             self._receipt(action_id, action, params, tier, start,
+                          channel=channel,
+                          state_transition=getattr(output, "state_transition", None),
                           authority_decision=AUTHORITY_PERMITTED, execution_started=True,
                           execution_completed=True, result_status=RESULT_SUCCESS,
                           output=str(output))
@@ -1307,7 +1354,7 @@ class ActionEngine:
                 execution_started=True,
                 execution_completed=True,
                 result_status=RESULT_SUCCESS,
-                returncode=(self._last_shell_result or {}).get("returncode"),
+                returncode=(channel or {}).get("returncode"),
             )
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
@@ -1329,6 +1376,7 @@ class ActionEngine:
             _quality_tracker.record_outcome(action_id, 'failed')
             _trust_tracker.record_outcome(action, 'failed')
             self._receipt(action_id, action, params, tier, start,
+                          channel=getattr(e, "channel", None),
                           authority_decision=AUTHORITY_PERMITTED, execution_started=True,
                           execution_completed=False, result_status=RESULT_RUNTIME_ERROR,
                           failure_phase=PHASE_RUNTIME, failure_reason=diag,
@@ -1369,7 +1417,11 @@ class ActionEngine:
         except Exception as e:
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"ERROR: {e} ({action_id})", duration)
+            # A PostExecutionError carries the real channel of a process that
+            # did return; every other exception carries none (R2: None).
+            channel = getattr(e, "channel", None) if isinstance(e, PostExecutionError) else None
             self._receipt(action_id, action, params, tier, start,
+                          channel=channel,
                           authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
                           execution_completed=False,
                           result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
@@ -1393,27 +1445,31 @@ class ActionEngine:
                     PHASE_RUNTIME if execution_started else PHASE_DISPATCH
                 ),
                 failure_reason=str(e),
+                returncode=(channel or {}).get("returncode"),
             )
 
     # ------------------------------------------------------------------ #
     #  Session 11z primitives — run_shell and write_any_file                #
     # ------------------------------------------------------------------ #
 
-    def _receipt(self, action_id, action, params, tier, start, **fields) -> None:
+    def _receipt(self, action_id, action, params, tier, start, *,
+                 channel: "dict | None" = None, state_transition: "dict | None" = None,
+                 **fields) -> None:
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
-        The shell result and any state transition are read from the
-        per-execution stash the primitives fill; nothing is reconstructed
-        from the returned string. Never raises into the execution path.
+        The shell result and any state transition are THIS execution's own,
+        handed in by the caller from what its primitive returned or raised
+        (R2b); nothing is reconstructed from the returned string and nothing
+        is read from shared engine state. Never raises into the execution path.
         """
         try:
-            shell = getattr(self, "_last_shell_result", None) or {}
+            shell = channel or {}
             row = _build_execution_receipt(
                 execution_root_id=action_id, action=action, params=params, tier=tier,
                 started_at=start, ended_at=time.time(),
                 returncode=shell.get("returncode"),
                 stdout=shell.get("stdout"), stderr=shell.get("stderr"),
-                state_transition=getattr(self, "_last_state_transition", None),
+                state_transition=state_transition,
                 **fields,
             )
             _record_execution_receipt(row)
@@ -1493,7 +1549,7 @@ class ActionEngine:
         full_err = result.stderr or ""
         # Identity Spine V0: the execution channel's own answer, kept whole
         # for the receipt regardless of what the returned string keeps.
-        self._last_shell_result = {
+        channel = {
             "returncode": int(result.returncode),
             "stdout": full_out,
             "stderr": full_err,
@@ -1503,6 +1559,7 @@ class ActionEngine:
         if result.returncode != 0:
             raise ShellCommandError(
                 stdout=out, stderr=err, returncode=result.returncode, cmd=cmd,
+                channel=channel,
             )
 
         # R3 (2026-05-04 symphony audit, S4 BLOCKERs F5+F6): the
@@ -1515,11 +1572,16 @@ class ActionEngine:
         # The detector scans the FULL output for unambiguous failure
         # markers and raises ShellCommandError so decision_pipeline
         # routes the outcome through the failure branch.
-        from core.actions import shell_failure_detector as _sfd
-        sig = _sfd.detect_failures_in_output(
-            stdout=full_out, stderr=full_err,
-            returncode=result.returncode, cmd=cmd,
-        )
+        try:
+            from core.actions import shell_failure_detector as _sfd
+            sig = _sfd.detect_failures_in_output(
+                stdout=full_out, stderr=full_err,
+                returncode=result.returncode, cmd=cmd,
+            )
+        except Exception as det_exc:
+            # The process returned; the detector failed. Keep the process's
+            # real channel and make the detector's failure the reason (R2b).
+            raise PostExecutionError("failure detector", det_exc, channel) from det_exc
         if sig is not None:
             # The process exited 0; the failure is in its output. Keep the
             # real exit code and carry the detection as a reason (R2): an
@@ -1530,11 +1592,12 @@ class ActionEngine:
                 returncode=result.returncode,
                 cmd=cmd,
                 detected=f"{sig.kind}: {sig.marker}"[:200],
+                channel=channel,
             )
 
         if not out:
-            return "(no output) exit=0"
-        return out
+            return ExecutionOutput("(no output) exit=0", channel=channel)
+        return ExecutionOutput(out, channel=channel)
 
     def _check_covenant_command(self, cmd: str):
         """Deterministic covenant gate for shell commands.
@@ -1658,12 +1721,14 @@ class ActionEngine:
         p.write_text(content)
         # WC3: the exact target with pre/post content identity, recorded
         # by the hand that changed it.
-        self._last_state_transition = {
-            "target_path": str(p),
-            "pre_sha256": pre_sha,
-            "post_sha256": _sha256_file(p),
-        }
-        return f"Written: {p} ({len(content)} chars)"
+        return ExecutionOutput(
+            f"Written: {p} ({len(content)} chars)",
+            state_transition={
+                "target_path": str(p),
+                "pre_sha256": pre_sha,
+                "post_sha256": _sha256_file(p),
+            },
+        )
 
     # ------------------------------------------------------------------ #
     #  TIER 0 — Breathing (immediate)                                      #
