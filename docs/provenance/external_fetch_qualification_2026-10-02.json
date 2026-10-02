@@ -1,0 +1,35 @@
+{
+ "schema": "maez-provenance-annotation-v1",
+ "recorded_at_utc": "2026-10-02T13:28:07+00:00",
+ "standing": "QUALIFICATION_NOT_LIVED_EXTERNAL_FETCH",
+ "statement": "Two real external requests made by an operator qualification run for Search Organ V1, not by Maez's lived activity and not by a test. The run was meant to go through the organ but was launched without the daemon's MAEZ_SEARCH_AS_SENSE_ENABLED (it lives in ~/.config/maez/model.env), so it took the legacy direct-DuckDuckGo path. Both requests reached DuckDuckGo and were answered HTTP 202. The log is not modified.",
+ "occurred_utc": "2026-10-02T04:33:15Z",
+ "query": "SearXNG metasearch engine",
+ "log": {
+  "path": "logs/external_fetch_diagnostics.jsonl",
+  "census_bytes": 6693394,
+  "census_lines": 7197,
+  "census_prefix_sha256": "28b05859ca5f0f459b64fb4c7d1a356ee3cb9210269c1085e40940009fc30b35"
+ },
+ "binding_rule": "caller equals the legacy path's caller AND url_digest == HMAC(exact URL the run built); each row also bound by line number and sha256 of its exact bytes",
+ "rows": [
+  {
+   "line": 7194,
+   "sha256": "d543ea00a6af763513cceb3f7a4ed2a7b9aa378c3315b018723296b38f48c383",
+   "ts": "2026-10-02T04:33:15Z",
+   "caller": "skills.web_search.search.instant_answer",
+   "status_code": 202,
+   "url": "https://api.duckduckgo.com/?q=SearXNG+metasearch+engine&format=json&no_html=1&skip_disambig=1"
+  },
+  {
+   "line": 7195,
+   "sha256": "395cc1fa4208d20b4bf8d117e130f6984971bb99a639d67404c622408c9ef7df",
+   "ts": "2026-10-02T04:33:15Z",
+   "caller": "skills.web_search.html_search",
+   "status_code": 202,
+   "url": "https://html.duckduckgo.com/html/?q=SearXNG+metasearch+engine&kl=us-en"
+  }
+ ],
+ "not_annotated": "the subsequent, intended organ qualification search (04:33:39Z, via SearXNG) is not annotated here; this addendum covers only the two stray direct requests",
+ "separate_from": "docs/provenance/external_fetch_test_contamination_2026-10-02.json (test contamination)"
+}

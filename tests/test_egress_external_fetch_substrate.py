@@ -1,10 +1,33 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+
+# This suite drives the real egress rail; its diagnostics must never reach the canonical
+# logs/external_fetch_diagnostics.jsonl (see docs/provenance/external_fetch_test_contamination_2026-10-02.json).
+# Pinned at module level so it holds under any runner, with or without an outer guard; a test that
+# sets its own MAEZ_EXTERNAL_FETCH_LOG still nests inside this.
+_DIAG_DIR = None
+_DIAG_PATCH = None
+
+
+def setUpModule():
+    global _DIAG_DIR, _DIAG_PATCH
+    import tempfile as _tempfile
+    from unittest import mock as _mock
+    _DIAG_DIR = _tempfile.TemporaryDirectory(prefix="egress_diag_")
+    _DIAG_PATCH = _mock.patch.dict(os.environ, {"MAEZ_EXTERNAL_FETCH_LOG": os.path.join(_DIAG_DIR.name, "diag.jsonl")})
+    _DIAG_PATCH.start()
+
+
+def tearDownModule():
+    _DIAG_PATCH.stop()
+    _DIAG_DIR.cleanup()
 
 
 class _FakeResponse:
