@@ -37,6 +37,10 @@ _QUALITY_LINE_RE = re.compile(
     r"quality=(?:thin|adequate) result_count=\d+ snippet_chars=\d+\n?",
     re.MULTILINE,
 )
+# Search Organ V1 diagnostic, for Maez to read; never shown in a raw user-facing fallback. Anchored to
+# the two places the organ emits it, so result text that merely contains the words is never touched.
+_ORGAN_LINE_RE = re.compile(r"^[ \t]+\[search organ\] outcome=[^\n]*\n?", re.MULTILINE)
+_ORGAN_INLINE_RE = re.compile(r"(?<=No results found\.) \[search organ\] outcome=[^\n]*")
 
 
 def _thin_evidence_enabled() -> bool:
@@ -63,8 +67,8 @@ def _compute_quality(result: dict) -> tuple[str, int, int]:
 
 
 def strip_quality_lines(text: str) -> str:
-    """Remove Maez-authored thin-evidence diagnostic headers from raw fallbacks."""
-    return _QUALITY_LINE_RE.sub("", text or "")
+    """Remove Maez-authored diagnostic lines (thin-evidence header, search organ outcome) from raw fallbacks."""
+    return _ORGAN_INLINE_RE.sub("", _ORGAN_LINE_RE.sub("", _QUALITY_LINE_RE.sub("", text or "")))
 
 
 def _single_line(value: object) -> str:
@@ -124,23 +128,32 @@ def search(
         age = time.time() - _cache[cache_key]["timestamp"]
         if age < _cache_ttl:
             logger.debug("Web search cache hit: %s", query)
-            return _cache[cache_key]["result"]
+            cached = dict(_cache[cache_key]["result"])
+            if "organ" in cached:                   # a cached answer is labelled, never presented as fresh
+                cached["organ"] = dict(cached["organ"], cache={"hit": True, "age_s": int(age)})
+            return cached
 
     logger.info("Web search (searxng sense): %s", query[:100])
+    # Search Organ V1: the organ reports what mechanically happened; nothing here
+    # chooses another capability or retries.
     try:
-        rows = _sense_backend().search(query, max_results=max_results)
+        organ = _sense_backend().search_detailed(query, max_results=max_results)
     except Exception as e:
         logger.warning("searxng sense failed: %s", e)
-        return {"query": query, "success": False, "results": [], "source": "searxng"}
+        organ = {"schema": "search-organ-outcome-v1", "query": query, "outcome": "unavailable",
+                 "reason": "organ_error", "results": [], "result_count": 0, "backend_result_count": 0,
+                 "providers": [], "latency_ms": 0, "paced_ms": 0, "attempted_set_known": False,
+                 "timing_known": False, "engines_selected_by_query": False, "malformed_backend_entries": 0,
+                 "backend": "searxng", "backend_reason": type(e).__name__}
 
-    results = [
-        {
-            "title": r.get("title") or "",
-            "url": r.get("url") or "",
-            "snippet": r.get("content") or "",
-        }
-        for r in rows
-    ]
+    results = []
+    for r in organ.get("results") or []:
+        row = {"title": r.get("title") or "", "url": r.get("url") or "", "snippet": r.get("content") or ""}
+        if r.get("engines"):                        # provenance: which providers returned it, when known
+            row["engines"] = list(r["engines"])
+        results.append(row)
+    record = {k: v for k, v in organ.items() if k != "results"}
+    record["cache"] = {"hit": False, "age_s": 0}
     result = {
         "query": query,
         "success": bool(results),
@@ -148,7 +161,10 @@ def search(
         "result_count": len(results),
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "source": "searxng",
+        "organ": record,
     }
+    logger.info("search organ: outcome=%s reason=%s providers=%s", record.get("outcome"), record.get("reason"),
+                ",".join(f"{p.get('name')}={p.get('status')}" for p in record.get("providers") or []))
     if result["success"]:
         _cache[cache_key] = {"result": result, "timestamp": time.time()}
     return result
@@ -280,10 +296,56 @@ def _html_search(query: str, max_results: int = 5) -> list:
         return []
 
 
+def _organ_line(organ: dict) -> str:
+    """The Search Organ V1 outcome as one line: what mechanically happened, no interpretation."""
+    parts = [f"[search organ] outcome={organ.get('outcome')}"]
+    if organ.get("reason"):
+        parts.append(f"reason={organ['reason']}")
+    provs = []
+    for p in organ.get("providers") or []:
+        detail = []
+        if p.get("status") == "returned_results":
+            detail.append(str(p.get("results", 0)))
+        if p.get("other_content"):
+            detail.append(f"other_content {int(p['other_content'])}")
+        if p.get("latency_ms") is not None:
+            detail.append(f"{int(p['latency_ms'])}ms")
+        if p.get("organ_cooldown_remaining_s"):
+            detail.append(f"organ cooldown {int(p['organ_cooldown_remaining_s'])}s")
+        if p.get("backend_suspended"):
+            detail.append("suspended by backend")
+        name = str(p.get("name"))
+        name = f'"{name}"' if " " in name else name
+        provs.append(f"{name}={p.get('status')}" + (f"({', '.join(detail)})" if detail else ""))
+    if provs:
+        parts.append("providers: " + " ".join(provs))
+    if not organ.get("attempted_set_known", True):
+        parts.append("attempted_set=unknown")
+    if not organ.get("timing_known", True):
+        parts.append("timing=unknown")
+    if organ.get("engines_selected_by_query"):
+        parts.append("query_may_select_engines")
+    parts.append(f"latency_ms={organ.get('latency_ms', 0)}")
+    if organ.get("paced_ms"):
+        parts.append(f"paced_ms={organ['paced_ms']}")
+    cache = organ.get("cache") or {}
+    if cache.get("hit"):
+        parts.append(f"cache=hit age_s={cache.get('age_s', 0)}")
+    return " ".join(parts)
+
+
 def format_for_context(result: dict, *, include_quality: bool = False) -> str:
-    """Format search results for prompt injection."""
+    """Format search results for prompt injection.
+
+    With a Search Organ V1 record, a zero-result search keeps the leading
+    ``No results found.`` marker (routing reads it as "no usable web evidence")
+    and states the organ outcome right after it, so "nothing matched" and
+    "could not search" are never the same sentence.
+    """
+    organ = result.get("organ")
     if not result.get('success') or not result.get('results'):
-        return f"[WEB SEARCH: '{result.get('query', '')}'] No results found."
+        base = f"[WEB SEARCH: '{result.get('query', '')}'] No results found."
+        return f"{base} {_organ_line(organ)}" if organ else base
 
     emit_quality = include_quality and _thin_evidence_enabled()
     lines = [
@@ -306,7 +368,9 @@ def format_for_context(result: dict, *, include_quality: bool = False) -> str:
             f"quality={quality} result_count={result_count} "
             f"snippet_chars={snippet_chars}"
         )
-        return f"{quality_line}\n{rendered}"
+        rendered = f"{quality_line}\n{rendered}"
+    if organ:
+        rendered = f"{rendered}\n  {_organ_line(organ)}"
     return rendered
 
 

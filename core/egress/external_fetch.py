@@ -180,6 +180,7 @@ class ExternalFetchResult:
     preflight_refusal_kind: str | None = None
     response_bytes: int = 0
     content_type: str = ""
+    server_timing: str = ""        # the response's Server-Timing header, verbatim (Search Organ V1)
 
     def to_provenanced_text(self, *, source_ref: str | None = None) -> ProvenancedText:
         ref = source_ref or f"external_fetch:{self.fetch_type}:{self.request_id}"
@@ -255,6 +256,7 @@ def _result(
     preflight_status: str = "allowed",
     preflight_refusal_kind: str | None = None,
     content_type: str = "",
+    server_timing: str = "",
 ) -> ExternalFetchResult:
     return ExternalFetchResult(
         ok=ok,
@@ -270,6 +272,7 @@ def _result(
         preflight_refusal_kind=preflight_refusal_kind,
         response_bytes=len(text.encode("utf-8", errors="replace")),
         content_type=content_type,
+        server_timing=server_timing,
     )
 
 
@@ -561,6 +564,7 @@ def fetch_text(
         request_id=request_id,
         preflight_status="allowed",
         content_type=str(_response_header(response, "Content-Type") or ""),
+        server_timing=str(_response_header(response, "Server-Timing") or ""),
     )
     _write_diagnostic(result=result, caller=caller, url=current_url, query=preflight.query, host=preflight.host)
     return result
