@@ -17,8 +17,8 @@ import time
 from core.routing.cancellable_brain_call import BrainPreempted
 
 _CURRENT = contextvars.ContextVar('maez_technical_trial', default=None)
-CONTROL = Path('/home/rohit/maez-technical-trial-20261017-002')
-FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-002')
+CONTROL = Path('/home/rohit/maez-technical-trial-20261017-003')
+FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-003')
 CANONICAL = Path('/home/rohit/maez')
 SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/technical_experience.py',
                          'core/actions/action_engine.py', 'core/brain/brain_loop.py',

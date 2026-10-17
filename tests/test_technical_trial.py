@@ -44,15 +44,15 @@ class TrialTests(unittest.TestCase):
         spec.loader.exec_module(runner)
         return runner
 
-    def test_revision003_uses_fresh_agreed_paths_and_absent_approval_is_off(self):
+    def test_revision004_uses_fresh_agreed_paths_and_absent_approval_is_off(self):
         runner = self.runner()
-        control = Path('/home/rohit/maez-technical-trial-20261017-002')
-        fixtures = Path('/home/rohit/maez-technical-trial-fixtures-20261017-002')
+        control = Path('/home/rohit/maez-technical-trial-20261017-003')
+        fixtures = Path('/home/rohit/maez-technical-trial-fixtures-20261017-003')
         self.assertEqual(self.m.CONTROL, control)
         self.assertEqual(runner.CONTROL, control)
         self.assertEqual(self.m.FIXTURES, fixtures)
         self.assertEqual(runner.FIXTURES, fixtures)
-        self.assertEqual(runner.PINS.parent.name, 'revision_003')
+        self.assertEqual(runner.PINS.parent.name, 'revision_004')
         self.assertEqual(runner.GO_RECORD, runner.PINS.parent / 'ORCHESTRATION_GO.json')
         self.assertEqual(runner.OPERATOR_ONCE, runner.PINS.parent / 'OPERATOR_ONCE.json')
         with tempfile.TemporaryDirectory() as d:
