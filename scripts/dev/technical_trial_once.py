@@ -212,6 +212,7 @@ def wait_for_bound_route(before_pid, ready_by):
 
 
 def post_once(nonce, deadline):
+    from core.learning.technical_trial import PRE_TOOL_EXIT_CODES
     remaining = deadline - time.monotonic() - 2
     if remaining <= 10:
         raise RuntimeError('INSUFFICIENT_WINDOW')
@@ -240,7 +241,7 @@ def post_once(nonce, deadline):
             raise RuntimeError('RESPONSE_CAP')
         data = json.loads(raw)
         allowed = {'status', 'attempts', 'observations', 'packets_available',
-                   'cancellation_unverified', 'model_server_termination'}
+                   'cancellation_unverified', 'model_server_termination', 'pre_tool_exit'}
         if not isinstance(data, dict) or set(data) - allowed:
             raise RuntimeError('NONTECHNICAL_RESPONSE_REFUSED')
         if data.get('status') not in {'RETURNED', 'REFUSED_OR_FAILED', 'PREPARATION_OR_RUNTIME_REFUSED',
@@ -249,12 +250,15 @@ def post_once(nonce, deadline):
         for key in ('attempts', 'observations'):
             if key in data and (type(data[key]) is not int or not 0 <= data[key] <= 3):
                 raise RuntimeError('COUNTER_SCOPE')
+        exit_code = data.get('pre_tool_exit', 'UNKNOWN')
+        if type(exit_code) is not str or exit_code not in PRE_TOOL_EXIT_CODES:
+            raise RuntimeError('UNKNOWN_PRE_TOOL_EXIT')
         # Rebuild the projection rather than echoing strings or arbitrary values.
         return {'http_status': response.status, 'status': data['status'],
                 'attempts': data.get('attempts'), 'observations': data.get('observations'),
                 'packets_available': data.get('packets_available') if type(data.get('packets_available')) is int else None,
                 'cancellation_unverified': data.get('cancellation_unverified') is not False,
-                'model_server_termination': 'UNVERIFIED'}
+                'model_server_termination': 'UNVERIFIED', 'pre_tool_exit': exit_code}
     finally:
         timer.cancel()
         close()

@@ -24,6 +24,9 @@ SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/tec
                          'core/actions/action_engine.py', 'core/brain/brain_loop.py',
                          'core/routing/brain_gateway.py', 'core/routing/llm_client.py',
                          'core/routing/cancellable_brain_call.py', 'daemon/maez_daemon.py'})
+PRE_TOOL_EXIT_CODES = frozenset({'UNKNOWN', 'NO_ENGINE', 'CONVERSATIONAL_GATE',
+    'DISPATCHER_NO_ACTION', 'ACTION_IMPORT_FAILED', 'PLANNER_STAGE_EXCEPTION',
+    'DONE_TOKEN_NO_TOOL', 'PARSE_EXHAUSTED', 'PROPOSAL_SEEN', 'UNCLASSIFIED'})
 
 
 class TrialRefused(BrainPreempted):
@@ -109,6 +112,22 @@ class Token:
         self.cancel_failed = False
         self.packets_available = 0
         self.closed = False
+        self._pre_tool_exit = 'UNKNOWN'
+
+    @property
+    def pre_tool_exit(self):
+        return self._pre_tool_exit
+
+    def record_pre_tool_exit(self, code):
+        """First source-branch witness only; never text, motive or execution authority.
+
+        May record during deadline unwind, without renewing a deadline or permit.
+        """
+        if (current() is not self or self.closed or self._pre_tool_exit != 'UNKNOWN'
+                or type(code) is not str or code not in PRE_TOOL_EXIT_CODES or code == 'UNKNOWN'):
+            return False
+        self._pre_tool_exit = code
+        return True
 
     def remaining(self):
         return self.deadline - 5 - time.monotonic()
@@ -265,7 +284,8 @@ class Session:
                       'observations': self.observer.count if self.observer is not None else 0,
                       'packets_available': self.token.packets_available,
                       'cancellation_unverified': self.token.cancel_failed,
-                      'model_server_termination': 'UNVERIFIED'}
+                      'model_server_termination': 'UNVERIFIED',
+                      'pre_tool_exit': self.token.pre_tool_exit}
             create_record(CONTROL / 'RESULT.json', result)
             return result, 200
         except Exception:

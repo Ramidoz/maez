@@ -2454,10 +2454,16 @@ def run_brain_loop(
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
             return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet)
+    def _trial_exit(code):
+        if _trial is not None:
+            _trial.record_pre_tool_exit(code)
+
     def _empty():
+        _trial_exit('UNCLASSIFIED')
         return BrainLoopResult() if return_structured else ""
 
     if not action_engine:
+        _trial_exit('NO_ENGINE')
         return _empty()
 
     from core.routing.recall_stack_config import resolve_recall_stack
@@ -2484,10 +2490,12 @@ def run_brain_loop(
                     False,
                 )
                 if not _should_run_jarvis_loop(user_text):
+                    _trial_exit('CONVERSATIONAL_GATE')
                     return _empty()
             else:
                 dispatcher_path = True
         elif not _should_run_jarvis_loop(user_text):
+            _trial_exit('CONVERSATIONAL_GATE')
             return _empty()
 
     _dispatcher_ctx = ""
@@ -2506,6 +2514,7 @@ def run_brain_loop(
             ),
         )
         if dispatcher_result.transcript and not dispatcher_result.should_run_jarvis:
+            _trial_exit('DISPATCHER_NO_ACTION')
             # Recall-only turn: byte-identical to the pre-Phase-2 path.
             if return_structured:
                 return BrainLoopResult(
@@ -2515,6 +2524,7 @@ def run_brain_loop(
                 )
             return dispatcher_result.transcript
         if not dispatcher_result.should_run_jarvis:
+            _trial_exit('DISPATCHER_NO_ACTION')
             return _empty()
         # THE REJOINED NERVE (gate R1/P2): explicit action intent under
         # the ENABLED flag -- carry the dispatcher's recall as typed
@@ -2545,6 +2555,7 @@ def run_brain_loop(
         from core.action_engine import ACTION_TIERS, FORBIDDEN_ACTION_TYPES
     except Exception as e:
         logger.debug("jarvis loop unavailable: %s", e)
+        _trial_exit('ACTION_IMPORT_FAILED')
         return _empty()
 
     # Session 11z: flattened allowlist. The two primitives (run_shell,
@@ -3034,6 +3045,7 @@ def run_brain_loop(
             raise
         except Exception as e:
             logger.warning("jarvis loop LLM call failed at step %d: %s", step, e)
+            _trial_exit('PLANNER_STAGE_EXCEPTION')
             break
 
         # Record the planning LLM call into the turn trace. Silent on
@@ -3101,6 +3113,7 @@ def run_brain_loop(
             # Non-recovery or recovery with a concrete action already:
             # DONE is acceptable.
             if _re.search(r'\bdone\b', text, _re.IGNORECASE):
+                _trial_exit('DONE_TOKEN_NO_TOOL')
                 break
             history.append("PARSE_ERROR: could not extract a TOOL_CALL from your reply. Emit exactly one line in the form TOOL_CALL: {\"action\":\"<name>\",\"params\":{...}} or write DONE.")
             continue
@@ -3108,6 +3121,7 @@ def run_brain_loop(
         action = call.get("action")
         params = call.get("params", {}) or {}
         if _trial is not None:
+            _trial.record_pre_tool_exit('PROPOSAL_SEEN')
             try:
                 _trial.proposal(action, params)
             except Exception:
@@ -3431,6 +3445,11 @@ def run_brain_loop(
                 execution_root_id=_call_root,
             )
 
+    else:
+        if max_iters > 0:
+            _trial_exit('PARSE_EXHAUSTED')
+
+    _trial_exit('UNCLASSIFIED')
     if not transcript and consent_intent is not None and return_structured:
         return BrainLoopResult(
             consent_intent=consent_intent,
