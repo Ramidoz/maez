@@ -21,13 +21,13 @@ import time
 
 ROOT = Path('/home/rohit/maez')
 sys.path.insert(0, str(ROOT))
-CONTROL = Path('/home/rohit/maez-technical-trial-20261017-001')
-FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-001')
+CONTROL = Path('/home/rohit/maez-technical-trial-20261017-002')
+FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-002')
 SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/technical_experience.py',
                          'core/actions/action_engine.py', 'core/brain/brain_loop.py',
                          'core/routing/brain_gateway.py', 'core/routing/llm_client.py',
                          'core/routing/cancellable_brain_call.py', 'daemon/maez_daemon.py'})
-PINS = Path('/home/rohit/.paseo/worktrees/03mcjkd9/research-m6-source-lineage-sidecar-20261012/research/m6_experience_to_learning_vertical_dev_v0/native_technical_trial_preparation_001/revision_002/CANDIDATE_PINS.json')
+PINS = Path('/home/rohit/.paseo/worktrees/03mcjkd9/research-m6-source-lineage-sidecar-20261012/research/m6_experience_to_learning_vertical_dev_v0/native_technical_trial_preparation_001/revision_003/CANDIDATE_PINS.json')
 PHASE_B = Path('/home/rohit/maez-technical-history-authority-001/OWNER_AUTHORIZATION.json')
 OPERATOR_ONCE = PINS.parent / 'OPERATOR_ONCE.json'
 GO_RECORD = PINS.parent / 'ORCHESTRATION_GO.json'

@@ -44,6 +44,24 @@ class TrialTests(unittest.TestCase):
         spec.loader.exec_module(runner)
         return runner
 
+    def test_revision003_uses_fresh_agreed_paths_and_absent_approval_is_off(self):
+        runner = self.runner()
+        control = Path('/home/rohit/maez-technical-trial-20261017-002')
+        fixtures = Path('/home/rohit/maez-technical-trial-fixtures-20261017-002')
+        self.assertEqual(self.m.CONTROL, control)
+        self.assertEqual(runner.CONTROL, control)
+        self.assertEqual(self.m.FIXTURES, fixtures)
+        self.assertEqual(runner.FIXTURES, fixtures)
+        self.assertEqual(runner.PINS.parent.name, 'revision_003')
+        self.assertEqual(runner.GO_RECORD, runner.PINS.parent / 'ORCHESTRATION_GO.json')
+        self.assertEqual(runner.OPERATOR_ONCE, runner.PINS.parent / 'OPERATOR_ONCE.json')
+        with tempfile.TemporaryDirectory() as d:
+            fresh = Path(d) / 'new-control-absent'
+            with patch.object(self.m, 'CONTROL', fresh), \
+                    patch.object(self.m, 'read_control', side_effect=AssertionError('must not read old authority')):
+                self.assertEqual(self.m.bind_if_authorized(object()), 'OFF')
+            self.assertFalse(fresh.exists())
+
     def test_review_unscoped_none_none_hooks_are_noops(self):
         session = self.m.Session({'deadline_mono': time.monotonic() + 100})
         calls = []
