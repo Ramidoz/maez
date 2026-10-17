@@ -96,7 +96,7 @@ def native_function(trial, case, *, overrides=None, imports=None):
         '_parse_tool_call': lambda text: {'action': 'run_shell', 'params': {}} if case == 'proposal' else None,
         '_transcript_to_tool_call_dict': lambda item: {'name': item[0]},
     }
-    namespace.update(overrides or {})
+    namespace.update({k: v for k, v in (overrides or {}).items() if k != '__builtins__'})
     exec(compile(ast.Module(body=[fn], type_ignores=[]), '<native-run-brain-loop-TEST_ONLY>', 'exec'), namespace)
     turn = types.SimpleNamespace(llm_call=noop, tool_call=noop, event=noop, update=noop)
 

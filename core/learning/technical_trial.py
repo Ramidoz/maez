@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 import time
@@ -24,6 +25,11 @@ SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/tec
                          'core/actions/action_engine.py', 'core/brain/brain_loop.py',
                          'core/routing/brain_gateway.py', 'core/routing/llm_client.py',
                          'core/routing/cancellable_brain_call.py', 'daemon/maez_daemon.py'})
+# Fresh future authority only. Old spent control/fixtures/journal are immutable.
+SUCCESSOR_CONTROL = Path('/home/rohit/maez-technical-trial-20261017-004')
+SUCCESSOR_FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-004')
+ALLOWED_PREDECESSOR = Path('/home/rohit/maez-technical-trial-20261017-003/journal.jsonl')
+SUCCESSOR_SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py'}
 PRE_TOOL_EXIT_CODES = frozenset({'UNKNOWN', 'NO_ENGINE', 'CONVERSATIONAL_GATE',
     'DISPATCHER_NO_ACTION', 'ACTION_IMPORT_FAILED', 'PLANNER_STAGE_EXCEPTION',
     'DONE_TOKEN_NO_TOOL', 'PARSE_EXHAUSTED', 'PROPOSAL_SEEN', 'UNCLASSIFIED'})
@@ -31,6 +37,25 @@ PRE_TOOL_EXIT_CODES = frozenset({'UNKNOWN', 'NO_ENGINE', 'CONVERSATIONAL_GATE',
 
 class TrialRefused(BrainPreempted):
     pass
+
+
+def successor_spec(approval):
+    """Validate names/pins only; never stat/open the protected predecessor."""
+    if approval.get('schema') != 'technical_trial_successor.v2':
+        if 'predecessor' in approval or 'record_references' in approval:
+            raise TrialRefused('successor authority schema required')
+        return None
+    spec = approval.get('predecessor')
+    if (approval.get('record_references') is not True or not isinstance(spec, dict)
+            or set(spec) != {'path', 'sha256'} or spec['path'] != str(ALLOWED_PREDECESSOR)
+            or not isinstance(spec['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', spec['sha256'])):
+        raise TrialRefused('specific technical predecessor authority required')
+    return dict(spec)
+
+
+def successor_authority_sha(approval):
+    return hashlib.sha256(json.dumps({'predecessor': successor_spec(approval), 'record_references': True},
+                                    sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def current():
@@ -208,8 +233,12 @@ class Token:
 
 
 class Session:
-    def __init__(self, approval):
+    def __init__(self, approval, *, control=None, fixtures=None):
         self.approval = approval
+        self.predecessor = successor_spec(approval)
+        if self.predecessor is not None and (control != SUCCESSOR_CONTROL or fixtures != SUCCESSOR_FIXTURES):
+            raise TrialRefused('new successor control/fixtures required')
+        self.control, self.fixtures = control, fixtures
         self.deadline = min(approval['deadline_mono'], time.monotonic() + 300)
         self.used = False
         self.observer = None
@@ -244,6 +273,13 @@ class Session:
             return packet
         return ''
 
+    def reference_offer(self, packet):
+        token = self._scoped_token()
+        if token is None or self.predecessor is None:
+            return None
+        offer = self.observer.reference_offer(packet)
+        return _ScopedReferenceOffer(self, token, offer) if offer is not None else None
+
     def run(self, daemon, data, remote, headers):
         if (remote != '127.0.0.1' or headers.get('Origin') or headers.get('Referer')
                 or set(data) != {'technical_trial_nonce'}
@@ -256,24 +292,32 @@ class Session:
             if self.used:
                 return {'status': 'REFUSED_SPENT'}, 409
             self.used = True
-            create_record(CONTROL / 'REQUEST_SPENT.json', {'schema': 'technical_trial_request_spent.v1'})
+            control, fixtures = self.control or CONTROL, self.fixtures or FIXTURES
+            create_record(control / 'REQUEST_SPENT.json', {'schema': 'technical_trial_request_spent.v1'})
             from core.learning.technical_experience import TechnicalExperience
             from core.actions.workspace_lease import request_scope
             from core.brain.brain_loop import run_brain_loop
-            self.token = Token(FIXTURES, self.deadline)
+            self.token = Token(fixtures, self.deadline)
             self.token.check()
             remaining = min(300, int(self.deadline - time.monotonic()))
             text = ('Owner-approved engineer-authored technical fixture trial. You may abstain with DONE. '
                     'If you choose to inspect the fixtures, use only read_file with path and limit<=256, '
-                    'at most once each: ' + ', '.join(str(FIXTURES / f'{n}.txt') for n in 'abc') +
+                    'at most once each: ' + ', '.join(str(fixtures / f'{n}.txt') for n in 'abc') +
                     '. No other actions or recovery. These are supplied fixtures, not spontaneous experiences.')
             status = 'RETURNED'
             try:
                 with scoped(self.token), request_scope(inspection=self.token):
                     self.token.check()
-                    self.observer = TechnicalExperience(CONTROL / 'journal.jsonl', provenance='ordinary_life',
-                                                        actions=('read_file',), max_observations=3,
-                                                        ttl_seconds=remaining)
+                    if self.predecessor is None:
+                        self.observer = TechnicalExperience(control / 'journal.jsonl', provenance='ordinary_life',
+                                                            actions=('read_file',), max_observations=3,
+                                                            ttl_seconds=remaining)
+                    else:
+                        self.observer = TechnicalExperience.successor(
+                            control / 'journal.jsonl', predecessor_path=Path(self.predecessor['path']),
+                            predecessor_sha256=self.predecessor['sha256'], provenance='ordinary_life',
+                            actions=('read_file',), max_observations=3, ttl_seconds=remaining,
+                            record_references=True)
                     run_brain_loop(text, action_engine=daemon.actions,
                                    get_pipeline=daemon.telegram._get_pipeline,
                                    user_id='rohit', chat_id='technical_trial', surface='web',
@@ -286,7 +330,14 @@ class Session:
                       'cancellation_unverified': self.token.cancel_failed,
                       'model_server_termination': 'UNVERIFIED',
                       'pre_tool_exit': self.token.pre_tool_exit}
-            create_record(CONTROL / 'RESULT.json', result)
+            if self.predecessor is not None:
+                events = self.observer.reference_events if self.observer is not None else []
+                result['reference_counts'] = {stage: sum(e['stage'] == stage for e in events) for stage in (
+                    'OFFERED', 'MODEL_REFERENCED', 'NO_REFERENCE', 'INVALID_REFERENCE',
+                    'UNVERIFIED_REFERENCE', 'ACTION_SUBMITTED', 'ACTION_COMPLETED')}
+                result['wire_verified_replies'] = sum(e['stage'] == 'MODEL_REFERENCED'
+                                                      and e['wire_status'] == 'WIRE_FRAME' for e in events)
+            create_record(control / 'RESULT.json', result)
             return result, 200
         except Exception:
             return {'status': 'PREPARATION_OR_RUNTIME_REFUSED'}, 409
@@ -298,14 +349,36 @@ class Session:
             self.lock.release()
 
 
+class _ScopedReferenceOffer:
+    """A retained capability cannot observe/submit outside its exact trial token."""
+    def __init__(self, session, token, offer):
+        self.session, self.token, self.offer = session, token, offer
+        self.packet, self.label = offer.packet, offer.label
+
+    def observe_reply(self, text, pass_id):
+        if self.session._scoped_token() is not self.token:
+            return 'UNKNOWN'
+        return self.offer.observe_reply(text, pass_id)
+
+    def submit(self, root, action):
+        if self.session._scoped_token() is not self.token or self.token.attempts < 1:
+            return False
+        return self.offer.submit(root, action)
+
+
 def bind_if_authorized(daemon):
     """Startup stays ordinary unless an exclusive fresh owner control exists."""
-    if not (CONTROL / 'APPROVAL.json').exists():
+    successor = (SUCCESSOR_CONTROL / 'APPROVAL.json').exists()
+    control, fixtures = (SUCCESSOR_CONTROL, SUCCESSOR_FIXTURES) if successor else (CONTROL, FIXTURES)
+    if not (control / 'APPROVAL.json').exists():
         return 'OFF'
     try:
-        approval = json.loads(read_control(CONTROL / 'APPROVAL.json'))
-        if (set(approval) != {'schema', 'nonce', 'issued_at', 'not_after', 'issued_mono', 'deadline_mono', 'source_pins'}
-                or approval['schema'] != 'technical_trial_once.v1'
+        approval = json.loads(read_control(control / 'APPROVAL.json'))
+        keys = {'schema', 'nonce', 'issued_at', 'not_after', 'issued_mono', 'deadline_mono', 'source_pins'}
+        if successor:
+            keys |= {'predecessor', 'record_references'}
+        if (set(approval) != keys
+                or approval['schema'] != ('technical_trial_successor.v2' if successor else 'technical_trial_once.v1')
                 or not isinstance(approval['nonce'], str) or len(approval['nonce']) != 64
                 or type(approval['issued_at']) not in (float, int)
                 or type(approval['not_after']) not in (float, int)
@@ -317,7 +390,7 @@ def bind_if_authorized(daemon):
                 or not 0 < approval['deadline_mono'] - approval['issued_mono'] <= 300):
             raise TrialRefused('approval scope')
         # Closed source set, not arbitrary approval-file read paths.
-        if set(approval['source_pins']) != SOURCE_PATHS:
+        if set(approval['source_pins']) != (SUCCESSOR_SOURCE_PATHS if successor else SOURCE_PATHS):
             raise TrialRefused('source pin set')
         for path, digest in approval['source_pins'].items():
             source = CANONICAL / path
@@ -325,11 +398,16 @@ def bind_if_authorized(daemon):
                 raise TrialRefused('source symlink')
             if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
                 raise TrialRefused('source drift')
-        secure_directory(FIXTURES)
-        create_record(CONTROL / 'BIND_SPENT.json', {'schema': 'technical_trial_bind_spent.v1'})
-        session = Session(approval)
-        create_record(CONTROL / 'BOUND.json', {'status': 'ARMED_NO_JOURNAL',
-                                              'source_pins': approval['source_pins']})
+        secure_directory(fixtures)
+        session = Session(approval, control=control, fixtures=fixtures) if successor else Session(approval)
+        if successor and any((control / name).exists() or (control / name).is_symlink() for name in (
+                'BIND_SPENT.json', 'BOUND.json', 'REQUEST_SPENT.json', 'RESULT.json', 'journal.jsonl')):
+            raise TrialRefused('new unused successor state required')
+        create_record(control / 'BIND_SPENT.json', {'schema': 'technical_trial_bind_spent.v1'})
+        bound = {'status': 'ARMED_NO_JOURNAL', 'source_pins': approval['source_pins']}
+        if successor:
+            bound['successor_authority_sha256'] = successor_authority_sha(approval)
+        create_record(control / 'BOUND.json', bound)
         daemon._technical_trial_session = session
         daemon.actions.technical_experience = session
         return 'ARMED'

@@ -42,21 +42,55 @@ class EvidenceReferenceTests(unittest.TestCase):
     def stages(self, organ):
         return [e['stage'] for e in organ.reference_events]
 
+    def verified_reply(self, offer, text):
+        from core.cognition import cognitive_ancestry as ancestry
+        pid = 'ip_' + 'c' * 16
+        component = types.SimpleNamespace(label='technical_experience', sha256=offer.event['packet_sha256'],
+                                          verified=True, occurrences=1)
+        record = types.SimpleNamespace(pass_id=pid, declared_coverage=ancestry.DECLARED_COVERAGE_WIRE_FRAME,
+                                       declared_components=(component,))
+        token = ancestry._EPISODE_PASSES.set([record])
+        try:
+            return offer.observe_reply(text, pid)
+        finally:
+            ancestry._EPISODE_PASSES.reset(token)
+
+    def test_short_label_and_wrong_frame_replay_never_claim_reference(self):
+        from core.cognition import cognitive_ancestry as ancestry
+        organ = self.seed()
+        first, citation = self.offer(organ)
+        self.assertEqual(first.label, 'T1')
+        second, current_citation = self.offer(organ)
+        self.assertEqual(current_citation, citation)
+        self.assertNotEqual(first.event['packet_sha256'], second.event['packet_sha256'])
+        pid = 'ip_' + 'a' * 16
+        component = types.SimpleNamespace(label='technical_experience', sha256=first.event['packet_sha256'],
+                                          verified=True, occurrences=1)
+        record = types.SimpleNamespace(pass_id=pid, declared_coverage=ancestry.DECLARED_COVERAGE_WIRE_FRAME,
+                                       declared_components=(component,))
+        token = ancestry._EPISODE_PASSES.set([record])
+        try:
+            self.assertEqual(second.observe_reply(citation, pid), 'UNVERIFIED_REFERENCE')
+            self.assertEqual(first.observe_reply(citation, pid), 'UNKNOWN')
+        finally:
+            ancestry._EPISODE_PASSES.reset(token)
+        self.assertNotIn('MODEL_REFERENCED', self.stages(organ))
+
     def test_separate_reply_citation_never_changes_native_parser_params(self):
         organ = self.seed()
         offer, citation = self.offer(organ)
         text = 'TOOL_CALL: ' + json.dumps({'action': 'read_file', 'params': {'path': 'PRIVATE_SENTINEL'}})
         parse = parser()
         self.assertEqual(parse(text), parse(text + '\n' + citation))
-        self.assertEqual(offer.observe_reply(text + '\n' + citation, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(offer, text + '\n' + citation), 'MODEL_REFERENCED')
         self.assertEqual(self.stages(organ), ['OFFERED', 'MODEL_REFERENCED'])
-        self.assertEqual(organ.reference_events[-1]['wire_status'], 'UNKNOWN')
+        self.assertEqual(organ.reference_events[-1]['wire_status'], 'WIRE_FRAME')
         self.assertNotIn('PRIVATE_SENTINEL', self.path.read_text())
 
     def test_submitted_is_not_completed_and_native_receipt_is_required(self):
         organ = self.seed()
         offer, ref = self.offer(organ)
-        self.assertEqual(offer.observe_reply(ref, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(offer, ref), 'MODEL_REFERENCED')
         root = 'exec-' + '2'.zfill(32)
         self.assertTrue(offer.submit(root, 'read_file'))
         organ.prepare(root, 'read_file')
@@ -88,7 +122,7 @@ class EvidenceReferenceTests(unittest.TestCase):
         self.assertEqual(unobserved.event['stage'], 'OFFERED')
         self.assertIsNone(organ.reference_offer(organ.planner_packet() + 'PRIVATE_SENTINEL'))
         offer, citation = self.offer(organ)
-        self.assertEqual(offer.observe_reply(citation, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(offer, citation), 'MODEL_REFERENCED')
         root = 'exec-' + '2'.zfill(32)
         self.assertFalse(offer.submit(root, 'run_shell'))
         self.assertTrue(offer.submit(root, 'read_file'))
@@ -102,21 +136,21 @@ class EvidenceReferenceTests(unittest.TestCase):
         organ = self.seed()
         offer, ref = self.offer(organ)
         with patch.object(self.mod.time, 'monotonic', return_value=organ.deadline + 1):
-            self.assertNotEqual(offer.observe_reply(ref, ''), 'MODEL_REFERENCED')
+            self.assertNotEqual(self.verified_reply(offer, ref), 'MODEL_REFERENCED')
         root = 'exec-' + '2'.zfill(32)
         organ.prepare(root, 'read_file')
         organ.observe(self.receipt(root, 40), persisted=True)
-        self.assertNotEqual(offer.observe_reply(ref, ''), 'MODEL_REFERENCED')
+        self.assertNotEqual(self.verified_reply(offer, ref), 'MODEL_REFERENCED')
         newer, ref = self.offer(organ)
-        self.assertEqual(newer.observe_reply(ref, ''), 'MODEL_REFERENCED')
-        self.assertNotEqual(newer.observe_reply(ref, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(newer, ref), 'MODEL_REFERENCED')
+        self.assertNotEqual(self.verified_reply(newer, ref), 'MODEL_REFERENCED')
         organ.close()
         self.assertFalse(newer.submit('exec-' + '3'.zfill(32), 'read_file'))
 
     def test_replay_across_independent_calls_preserves_evidence_and_audit(self):
         organ = self.seed()
         offer, ref = self.offer(organ)
-        self.assertEqual(offer.observe_reply(ref, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(offer, ref), 'MODEL_REFERENCED')
         events = list(organ.reference_events)
         organ.close()
         self.organ = self.mod.TechnicalExperience(self.path, provenance='test', actions=('read_file',),
@@ -126,7 +160,7 @@ class EvidenceReferenceTests(unittest.TestCase):
         self.assertEqual(later.event['artifact_id'], offer.event['artifact_id'])
         self.assertNotEqual(later.offer_id, offer.offer_id)
         self.assertFalse(offer.submit('exec-' + '2'.zfill(32), 'read_file'))
-        self.assertEqual(later.observe_reply(later_ref, ''), 'MODEL_REFERENCED')
+        self.assertEqual(self.verified_reply(later, later_ref), 'MODEL_REFERENCED')
         self.assertEqual(self.organ.states['read_file']['inference']['support_count'], 1)
 
     def test_reference_option_off_and_fsync_failure_do_not_change_actions(self):
@@ -248,13 +282,15 @@ class EvidenceReferenceTests(unittest.TestCase):
         env = {}
         exec(compile(ast.Module(body=helpers, type_ignores=[]), '<native-seams-TEST_ONLY>', 'exec'), env)
         calls = []
+        wire = {}
         def chat(**kw):
             # Fake transport examines ONLY the synthetic fixture frame.
             message = kw['messages'][0]['content']
-            label = re.search(r'EVIDENCE_CITATION: \[(E\d+)\]', message).group(1)
+            wire['sha'] = hashlib.sha256(message[message.index('[TECHNICAL EXPERIENCE:'):].encode()).hexdigest()
+            label = re.search(r'EVIDENCE_CITATION: \[(T\d+)\]', message).group(1)
             reply = 'TOOL_CALL: {"action":"read_file","params":{"path":"TEST_ONLY_FIXTURE"}}'
             return types.SimpleNamespace(message=types.SimpleNamespace(content=reply + '\nEVIDENCE_CITATION: [' + label + ']'),
-                                         pass_id='')
+                                         pass_id='ip_' + 'd' * 16)
         def execute(action, params, reason, *, tier, action_id):
             calls.append((action, params))
             later.prepare(action_id, action)
@@ -266,7 +302,10 @@ class EvidenceReferenceTests(unittest.TestCase):
         overrides = dict(env, _parse_tool_call=native_parse, _llm_client=types.SimpleNamespace(chat=chat))
         run = native_function(trial_module(), 'done', overrides=overrides, imports=imports)
         engine = types.SimpleNamespace(technical_experience=later, _execute_action=execute)
-        run(action_engine=engine, max_iters=1)
+        from core.cognition import cognitive_ancestry as ancestry
+        with patch.object(ancestry, 'declared_wire_witness',
+                          side_effect=lambda pid, label, digest: pid == 'ip_' + 'd' * 16 and digest == wire['sha']):
+            run(action_engine=engine, max_iters=1)
         self.assertEqual(calls, [('read_file', {'path': 'TEST_ONLY_FIXTURE'})])
         self.assertEqual(self.stages(later), ['OFFERED', 'MODEL_REFERENCED', 'ACTION_SUBMITTED', 'ACTION_COMPLETED'])
         self.assertEqual(later.count, 1)

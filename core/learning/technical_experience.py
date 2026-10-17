@@ -59,6 +59,7 @@ class TechnicalExperience:
             raise ValueError('explicit sealed read scope required')
         self.read_only = read_only
         self.reference_events, self._offers = [], {}
+        self._current_offer_id = None
         self.seq, self.size, self.previous, self.count = 0, 0, '0' * 64, 0
         if (provenance not in {'ordinary_life', 'test'} or not actions
                 or len(actions) > 8 or any(not _TOKEN.fullmatch(a) for a in actions)
@@ -404,7 +405,7 @@ class TechnicalExperience:
             if event['content_sha256'] != _sha(projection):
                 raise ValueError('reference content')
         else:
-            expected = {'MODEL_REFERENCED': 'OFFERED', 'NO_REFERENCE': 'OFFERED',
+            expected = {'MODEL_REFERENCED': 'OFFERED', 'UNVERIFIED_REFERENCE': 'OFFERED', 'NO_REFERENCE': 'OFFERED',
                         'INVALID_REFERENCE': 'OFFERED', 'ACTION_SUBMITTED': 'MODEL_REFERENCED',
                         'ACTION_COMPLETED': 'ACTION_SUBMITTED'}
             if not previous or previous['stage'] != expected.get(stage):
@@ -429,6 +430,8 @@ class TechnicalExperience:
                 if p['execution_root_id'] != root or p['execution_completed'] is not True:
                     raise ValueError('reference completion')
         self._offers[event['offer_id']] = dict(event)
+        if stage == 'OFFERED':
+            self._current_offer_id = event['offer_id']
         self.reference_events.append(dict(event))
 
     def reference_offer(self, packet):
@@ -446,8 +449,9 @@ class TechnicalExperience:
             try:
                 envelope = json.loads(packet.rsplit('\n', 1)[1])[0]['envelope']
                 offer_id = secrets.token_hex(16)
-                label = 'E' + str(int(offer_id, 16))
-                packet = (packet + '\nOptional separate reply line EVIDENCE_CITATION: [' + label +
+                label = 'T1'
+                packet = (packet + '\nTechnical frame: ' + offer_id +
+                          '\nOptional separate reply line EVIDENCE_CITATION: [' + label +
                           '] refers only to artifact ' + envelope['artifact_id'] +
                           '. Omit freely; citation is not causal influence or endorsement. '
                           'Never put citations in tool parameters.')
@@ -475,6 +479,7 @@ class _ReferenceOffer:
     def _advance(self, stage, *, root='', pass_id=None, wire_status=None):
         o = self.organ
         if (not o._active() or not o.record_references
+                or o._current_offer_id != self.offer_id
                 or o.states.get('read_file', {}).get('id') != self.event['artifact_id']):
             return False
         try:
@@ -490,7 +495,6 @@ class _ReferenceOffer:
 
     def observe_reply(self, text, pass_id):
         """Read only the explicit separate citation line in-process; retain no text."""
-        from core.routing.attribution_render import parse_evidence_references
         from core.cognition.cognitive_ancestry import declared_wire_witness
         with self.organ.lock:
             if self.event['stage'] != 'OFFERED' or not isinstance(text, str):
@@ -498,11 +502,10 @@ class _ReferenceOffer:
             lines = [line.strip() for line in text.splitlines()
                      if line.strip().startswith('EVIDENCE_CITATION:')]
             valid = ['EVIDENCE_CITATION: [' + self.label + ']']
-            refs = parse_evidence_references(lines[0], (self.label,)) if lines else []
-            stage = ('MODEL_REFERENCED' if lines == valid and len(refs) == 1 and refs[0].issued
-                     else 'INVALID_REFERENCE' if lines else 'NO_REFERENCE')
             pass_id = pass_id if isinstance(pass_id, str) and re.fullmatch('ip_[0-9a-f]{16}', pass_id) else ''
-            wire = declared_wire_witness(pass_id, 'technical_experience', self.event['packet_sha256'])
+            wire = bool(pass_id) and declared_wire_witness(pass_id, 'technical_experience', self.event['packet_sha256'])
+            stage = (('MODEL_REFERENCED' if wire else 'UNVERIFIED_REFERENCE') if lines == valid
+                     else 'INVALID_REFERENCE' if lines else 'NO_REFERENCE')
             return stage if self._advance(stage, pass_id=pass_id,
                                          wire_status='WIRE_FRAME' if wire else 'UNKNOWN') else 'UNKNOWN'
 
