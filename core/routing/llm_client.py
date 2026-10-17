@@ -731,6 +731,7 @@ def _start_llamacpp_stream(
     max_tokens: int,
     extra_body: dict,
     timeout_s: Optional[float] = None,
+    history_ticket=None,
 ):
     payload: dict[str, Any] = {
         "model": model,
@@ -742,15 +743,21 @@ def _start_llamacpp_stream(
     if extra_body:
         payload.update(extra_body)
     body = json.dumps(payload).encode("utf-8")
+    target_url = _llamacpp_base_url()
+    if history_ticket is not None:
+        body = history_ticket.before_wire(body, target_url)
     sock = _connect_llamacpp_socket(
-        _llamacpp_base_url(),
+        target_url,
         body,
         timeout_s=timeout_s if timeout_s is not None else 90,
     )
+    if history_ticket is not None:
+        history_ticket.after_wire()
     stream = _LlamaCppSocketStream(sock=sock)
     # Ancestry: the exact bytes the server was handed, and the sampling
     # that was actually sent. Hash only — the body is not retained.
     stream.wire_input_sha256 = hashlib.sha256(body).hexdigest()
+    stream.actual_messages = json.loads(body).get('messages')
     stream.resolved_sampling = {
         "temperature": temperature, "max_tokens": max_tokens,
         **({"chat_template_kwargs": extra_body.get("chat_template_kwargs")}
@@ -764,14 +771,20 @@ def start_cancellable_chat(
     messages: list[dict],
     think: Optional[bool] = None,
     options: Optional[dict] = None,
+    history_ticket=None,
 ):
     """Start a cancellable streaming call for gateway-owned buffered chat."""
     from core.routing.cancellable_brain_call import CancellableBrainCall
 
     backend = active_backend()
+    if history_ticket is not None and backend != BACKEND_LLAMACPP:
+        messages = history_ticket.ordinary_only()
+        history_ticket = None
     if backend == BACKEND_LLAMACPP:
         _gateway_messages = messages
         messages = _sanitize_messages_for_llamacpp(messages)
+        if history_ticket is not None:
+            messages = history_ticket.prepare_messages(messages, _sanitize_messages_for_llamacpp)
         _input_transformation = (
             "sanitize_messages_for_llamacpp(strip_special_tokens)+openai_chat_payload"
             if messages != _gateway_messages else "openai_chat_payload"
@@ -794,8 +807,9 @@ def start_cancellable_chat(
             temperature=temperature,
             max_tokens=max_tokens,
             extra_body=extra_body,
+            history_ticket=history_ticket,
         )
-        stream.sanitized_messages = messages
+        stream.sanitized_messages = stream.actual_messages
         stream.input_transformation = _input_transformation
         stream.model_requested = LLAMACPP_MODEL
         return CancellableBrainCall(raw_stream=stream)
@@ -863,6 +877,7 @@ def chat(
     think: Optional[bool] = None,
     options: Optional[dict] = None,
     purpose: Any = None,
+    history_ticket=None,
 ) -> Any:
     """Unified chat entry point. Dispatches to the backend chosen by the
     MAEZ_LLM_BACKEND env var at call time.
@@ -875,6 +890,9 @@ def chat(
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
     """
+    if history_ticket is not None and stream:
+        messages = history_ticket.ordinary_only()
+        history_ticket = None
     if stream:
         backend = active_backend()
         if backend == BACKEND_LLAMACPP:
@@ -903,6 +921,7 @@ def chat(
             messages=messages,
             think=think,
             options=options,
+            history_ticket=history_ticket,
         )
         call_box["call"] = call
         return call
