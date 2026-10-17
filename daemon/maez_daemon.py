@@ -15348,8 +15348,11 @@ def main():
 
     daemon = MaezDaemon()
     # Separate prospective fixture trial; no approval file means default OFF.
-    from core.learning.technical_trial import bind_if_authorized as _bind_trial
-    _bind_trial(daemon)
+    try:
+        from core.learning.technical_trial import bind_if_authorized as _bind_trial
+        _bind_trial(daemon)
+    except Exception:
+        logger.warning('optional technical trial binding unavailable; continuing ordinary startup')
 
     # Optional technical-history organ: owner-supervised one-shot activation
     # seam. Inert unless the owner has created a fresh authorization file in

@@ -2,6 +2,7 @@
 import ast
 import importlib.util
 import hashlib
+import json
 from pathlib import Path
 import socket
 import sys
@@ -36,6 +37,103 @@ class TrialTests(unittest.TestCase):
 
     def token(self, seconds=60):
         return self.m.Token(Path('/fixture'), time.monotonic() + seconds)
+
+    def runner(self):
+        spec = importlib.util.spec_from_file_location('trial_review_operator', ROOT / 'scripts/dev/technical_trial_once.py')
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        return runner
+
+    def test_review_unscoped_none_none_hooks_are_noops(self):
+        session = self.m.Session({'deadline_mono': time.monotonic() + 100})
+        calls = []
+        session.observer = types.SimpleNamespace(
+            prepare=lambda *a: calls.append('forecast'), observe=lambda *a, **k: calls.append('observe'),
+            planner_packet=lambda: calls.append('packet'))
+        self.assertIsNone(self.m.current())
+        self.assertIsNone(session.token)
+        self.assertIsNone(session.prepare('fixture_root', 'read_file'))
+        self.assertFalse(session.observe({}, persisted=True))
+        self.assertEqual(session.planner_packet(), '')
+        self.assertEqual(calls, [])
+
+    def test_review_observer_ordinal_refuses_before_forecast(self):
+        session = self.m.Session({'deadline_mono': time.monotonic() + 100})
+        session.token = self.token()
+        calls = []
+        session.observer = types.SimpleNamespace(prepare=lambda *a: calls.append(True),
+                                                 observe=lambda *a, **k: calls.append(True))
+        with self.m.scoped(session.token):
+            self.assertIsNone(session.prepare('fixture_root', 'read_file'))
+            self.assertFalse(session.observe({}, persisted=True))
+            session.token.attempts = 4
+            self.assertRaises(self.m.TrialRefused, session.prepare, 'fixture_root', 'read_file')
+        self.assertEqual(calls, [])
+
+    def test_review_operator_imports_no_project_before_pins(self):
+        tree = ast.parse((ROOT / 'scripts/dev/technical_trial_once.py').read_text())
+        top = [n.module for n in tree.body if isinstance(n, ast.ImportFrom)]
+        self.assertFalse(any(name and name.startswith('core') for name in top))
+
+    def test_review_baseline_requires_five_services_headroom_posture_and_no_restarts(self):
+        runner = self.runner()
+        validate = getattr(runner, 'validate_baseline', None)
+        self.assertIsNotNone(validate)
+        rows = {name: {'ActiveState': 'active', 'SubState': 'running', 'MainPID': '123',
+                       'NRestarts': '0', 'Result': 'success'} for name in runner.UNITS}
+        rows['maez.service'].update(Type='simple', Restart='on-failure', StartLimitBurst='3',
+            StartLimitIntervalUSec='10min', TimeoutStopUSec='1min 30s', TimeoutStartUSec='1min 30s',
+            ExecMainStartTimestampMonotonic='1000000000')
+        validate(rows, 2000)
+        self.assertRaises(RuntimeError, validate, rows, 1599)
+        for unit, key, value in [('maez-web.service', 'NRestarts', '1'),
+                                 ('maez.service', 'TimeoutStopUSec', 'infinity'),
+                                 ('maez.service', 'Type', 'notify')]:
+            changed = {u: dict(row) for u, row in rows.items()}
+            changed[unit][key] = value
+            self.assertRaises(RuntimeError, validate, changed, 2000)
+        self.assertRaises(RuntimeError, validate, {'maez.service': rows['maez.service']}, 2000)
+
+    def test_review_go_requires_true_fresh_record_bound_to_both_hashes(self):
+        runner = self.runner()
+        validate = getattr(runner, 'validate_go', None)
+        self.assertIsNotNone(validate)
+        record = {'schema': 'technical_trial_orchestration_go.v1', 'second_orchestration_go': True,
+                  'candidate_pins_sha256': 'a' * 64, 'operator_sha256': 'b' * 64,
+                  'issued_at': 1000, 'expires_at': 1120, 'issued_mono': 100, 'expires_mono': 220,
+                  'cooperative_bound_accepted': True}
+        validate(record, 'a' * 64, 'b' * 64, 1010, 110)
+        for changes in ({'second_orchestration_go': False}, {'operator_sha256': 'c' * 64},
+                        {'candidate_pins_sha256': 'c' * 64}, {'expires_at': 1001},
+                        {'expires_mono': 101}, {'expires_at': 2000}):
+            self.assertRaises(RuntimeError, validate, dict(record, **changes), 'a' * 64, 'b' * 64, 1010, 110)
+
+    def test_review_cli_hash_alone_refuses_before_preflight(self):
+        runner = self.runner()
+        with tempfile.TemporaryDirectory() as d:
+            pins = Path(d) / 'pins.json'
+            raw = json.dumps({'operator_sha256': hashlib.sha256((ROOT / 'scripts/dev/technical_trial_once.py').read_bytes()).hexdigest(),
+                              'source_pins': {}}).encode()
+            pins.write_bytes(raw)
+            pins.chmod(0o600)
+            args = ['technical_trial_once', '--orchestration-go-sha256', hashlib.sha256(raw).hexdigest(),
+                    '--owner-accepts-cooperative-not-server-termination-bound']
+            with patch.object(runner, 'PINS', pins), patch.object(runner, 'GO_RECORD', Path(d) / 'ABSENT_GO.json', create=True), patch.object(sys, 'argv', args), patch.object(runner, 'preflight') as pre:
+                self.assertRaises(SystemExit, runner.main)
+                pre.assert_not_called()
+
+    def test_review_restart_is_once_nonblocking_and_final_snapshot_exists(self):
+        source = (ROOT / 'scripts/dev/technical_trial_once.py').read_text()
+        self.assertIn("'--no-block', 'restart', 'maez.service'", source)
+        self.assertIn("result['services_final']", source)
+
+    def test_review_daemon_optional_binding_has_exception_guard(self):
+        tree = ast.parse((ROOT / 'daemon/maez_daemon.py').read_text())
+        main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        protected = [n for n in main.body if isinstance(n, ast.Try)
+                     and any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
+                             and x.func.id == '_bind_trial' for x in ast.walk(n))]
+        self.assertTrue(protected)
 
     def test_default_none_and_context_restoration(self):
         self.assertIsNone(self.m.current())

@@ -197,22 +197,31 @@ class Session:
         self.token = None
         self.lock = threading.Lock()
 
+    def _scoped_token(self):
+        token = current()
+        if token is None or self.token is None or token is not self.token or self.observer is None:
+            return None
+        token.check()
+        if type(token.attempts) is not int or not 0 <= token.attempts <= 3:
+            raise TrialRefused('observer ordinal scope')
+        return token
+
     def prepare(self, root, action):
-        if self.observer and current() is self.token:
-            self.token.check()
+        token = self._scoped_token()
+        if token is not None and token.attempts > 0:
             return self.observer.prepare(root, action)
 
     def observe(self, receipt, *, persisted):
-        if self.observer and current() is self.token:
-            self.token.check()
+        token = self._scoped_token()
+        if token is not None and token.attempts > 0:
             return self.observer.observe(receipt, persisted=persisted)
         return False
 
     def planner_packet(self):
-        if self.observer and current() is self.token:
-            self.token.check()
+        token = self._scoped_token()
+        if token is not None:
             packet = self.observer.planner_packet()
-            self.token.packets_available += bool(packet)
+            token.packets_available += bool(packet)
             return packet
         return ''
 
@@ -235,9 +244,6 @@ class Session:
             self.token = Token(FIXTURES, self.deadline)
             self.token.check()
             remaining = min(300, int(self.deadline - time.monotonic()))
-            self.observer = TechnicalExperience(CONTROL / 'journal.jsonl', provenance='ordinary_life',
-                                                actions=('read_file',), max_observations=3,
-                                                ttl_seconds=remaining)
             text = ('Owner-approved engineer-authored technical fixture trial. You may abstain with DONE. '
                     'If you choose to inspect the fixtures, use only read_file with path and limit<=256, '
                     'at most once each: ' + ', '.join(str(FIXTURES / f'{n}.txt') for n in 'abc') +
@@ -245,6 +251,10 @@ class Session:
             status = 'RETURNED'
             try:
                 with scoped(self.token), request_scope(inspection=self.token):
+                    self.token.check()
+                    self.observer = TechnicalExperience(CONTROL / 'journal.jsonl', provenance='ordinary_life',
+                                                        actions=('read_file',), max_observations=3,
+                                                        ttl_seconds=remaining)
                     run_brain_loop(text, action_engine=daemon.actions,
                                    get_pipeline=daemon.telegram._get_pipeline,
                                    user_id='rohit', chat_id='technical_trial', surface='web',
@@ -252,7 +262,7 @@ class Session:
             except Exception:
                 status = 'REFUSED_OR_FAILED'  # never export exception/model/owner text
             result = {'status': status, 'attempts': self.token.attempts,
-                      'observations': self.observer.count,
+                      'observations': self.observer.count if self.observer is not None else 0,
                       'packets_available': self.token.packets_available,
                       'cancellation_unverified': self.token.cancel_failed,
                       'model_server_termination': 'UNVERIFIED'}

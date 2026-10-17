@@ -7,11 +7,13 @@ import argparse
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -19,24 +21,109 @@ import time
 
 ROOT = Path('/home/rohit/maez')
 sys.path.insert(0, str(ROOT))
-from core.learning.technical_trial import (
-    CONTROL, FIXTURES, SOURCE_PATHS, create_record, fixture_bytes, read_control, secure_directory,
-)
-
-PINS = Path('/home/rohit/.paseo/worktrees/03mcjkd9/research-m6-source-lineage-sidecar-20261012/research/m6_experience_to_learning_vertical_dev_v0/native_technical_trial_preparation_001/CANDIDATE_PINS.json')
+CONTROL = Path('/home/rohit/maez-technical-trial-20261017-001')
+FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-001')
+SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/technical_experience.py',
+                         'core/actions/action_engine.py', 'core/brain/brain_loop.py',
+                         'core/routing/brain_gateway.py', 'core/routing/llm_client.py',
+                         'core/routing/cancellable_brain_call.py', 'daemon/maez_daemon.py'})
+PINS = Path('/home/rohit/.paseo/worktrees/03mcjkd9/research-m6-source-lineage-sidecar-20261012/research/m6_experience_to_learning_vertical_dev_v0/native_technical_trial_preparation_001/revision_002/CANDIDATE_PINS.json')
 PHASE_B = Path('/home/rohit/maez-technical-history-authority-001/OWNER_AUTHORIZATION.json')
 OPERATOR_ONCE = PINS.parent / 'OPERATOR_ONCE.json'
+GO_RECORD = PINS.parent / 'ORCHESTRATION_GO.json'
+UNITS = ('maez.service', 'maez-web.service', 'maez-watchdog.service',
+         'maez-subscription-proxy.service', 'llama-server.service')
+
+
+def read_bootstrap(path):
+    """Stdlib-only verification before any project import; no record creation."""
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise RuntimeError('BOOTSTRAP_SYMLINK')
+    parent = path.parent.stat()
+    if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+        raise RuntimeError('BOOTSTRAP_DIRECTORY')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        s = os.fstat(fd)
+        if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid()
+                or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1 or s.st_size > 16384):
+            raise RuntimeError('BOOTSTRAP_FILE')
+        raw = os.read(fd, 16385)
+        if len(raw) > 16384:
+            raise RuntimeError('BOOTSTRAP_CAP')
+        return raw
+    finally:
+        os.close(fd)
+
+
+def validate_go(record, pins_sha, operator_sha, now_wall, now_mono):
+    expected = {'schema', 'second_orchestration_go', 'candidate_pins_sha256', 'operator_sha256',
+                'issued_at', 'expires_at', 'issued_mono', 'expires_mono', 'cooperative_bound_accepted'}
+    if (set(record) != expected or record['schema'] != 'technical_trial_orchestration_go.v1'
+            or record['second_orchestration_go'] is not True
+            or record['cooperative_bound_accepted'] is not True
+            or record['candidate_pins_sha256'] != pins_sha or record['operator_sha256'] != operator_sha
+            or any(type(record[k]) not in (int, float) for k in ('issued_at', 'expires_at', 'issued_mono', 'expires_mono'))
+            or not record['issued_at'] <= now_wall < record['expires_at']
+            or not 0 < record['expires_at'] - record['issued_at'] <= 120
+            or not record['issued_mono'] <= now_mono < record['expires_mono']
+            or not 0 < record['expires_mono'] - record['issued_mono'] <= 120):
+        raise RuntimeError('SECOND_GO_ABSENT_STALE_OR_MISMATCHED')
 
 
 def command(argv, timeout=5):
     return subprocess.check_output(argv, timeout=timeout, stderr=subprocess.DEVNULL, text=True)
 
 
-def service():
-    raw = command(['systemctl', '--user', 'show', 'maez.service', '-p', 'MainPID',
-                   '-p', 'NRestarts', '-p', 'ActiveState', '-p', 'SubState'])
+def service(unit='maez.service', timeout=5):
+    if unit not in UNITS:
+        raise RuntimeError('UNIT_SCOPE')
+    fields = ['MainPID', 'NRestarts', 'ActiveState', 'SubState', 'Result']
+    if unit == 'maez.service':
+        fields += ['Type', 'Restart', 'StartLimitBurst', 'StartLimitIntervalUSec',
+                   'TimeoutStopUSec', 'TimeoutStartUSec', 'ExecMainStartTimestampMonotonic']
+    raw = command(['systemctl', '--user', 'show', unit] + [x for key in fields for x in ('-p', key)], timeout)
     row = dict(line.split('=', 1) for line in raw.splitlines())
-    return {k: row[k] for k in ('MainPID', 'NRestarts', 'ActiveState', 'SubState')}
+    return {k: row[k] for k in fields}
+
+
+def services_final(deadline):
+    rows = {}
+    for unit in UNITS:
+        remaining = deadline - time.monotonic() - 1
+        if remaining <= 0:
+            rows[unit] = {'status': 'UNAVAILABLE_DEADLINE'}
+            continue
+        try:
+            rows[unit] = service(unit, min(3, remaining))
+        except Exception as exc:
+            rows[unit] = {'status': 'UNAVAILABLE', 'error_type': type(exc).__name__}
+    return rows
+
+
+def duration_seconds(value):
+    if not re.fullmatch(r'(?:\d+(?:\.\d+)?(?:us|ms|min|s|h)\s*)+', value):
+        raise RuntimeError('UNIT_DURATION_UNKNOWN')
+    factors = {'us': 0.000001, 'ms': 0.001, 's': 1, 'min': 60, 'h': 3600}
+    return sum(float(number) * factors[unit] for number, unit in re.findall(r'(\d+(?:\.\d+)?)(us|ms|min|s|h)', value))
+
+
+def validate_baseline(rows, now_mono):
+    if set(rows) != set(UNITS):
+        raise RuntimeError('FIVE_SERVICE_BASELINE_REQUIRED')
+    for row in rows.values():
+        if (row['ActiveState'] != 'active' or row['SubState'] != 'running' or int(row['MainPID']) <= 0
+                or int(row['NRestarts']) != 0 or row['Result'] != 'success'):
+            raise RuntimeError('SERVICE_BASELINE_NOT_ELIGIBLE')
+    maez = rows['maez.service']
+    interval = duration_seconds(maez['StartLimitIntervalUSec'])
+    if (maez['Type'] != 'simple' or maez['Restart'] != 'on-failure' or maez['StartLimitBurst'] != '3'
+            or interval != 600 or duration_seconds(maez['TimeoutStopUSec']) != 90
+            or duration_seconds(maez['TimeoutStartUSec']) != 90):
+        raise RuntimeError('UNIT_POSTURE_DRIFT')
+    started = int(maez['ExecMainStartTimestampMonotonic']) / 1000000
+    if started <= 0 or now_mono - started < max(600, interval):
+        raise RuntimeError('START_LIMIT_HEADROOM_UNPROVEN')
 
 
 def serious_kernel_alert():
@@ -59,7 +146,10 @@ def verify_pins(pins):
 
 
 def preflight(pins):
+    from core.learning.technical_trial import fixture_bytes, read_control, secure_directory
     verify_pins(pins)
+    if command(['systemctl', '--user', 'list-jobs', '--no-legend', '--plain']).strip():
+        raise RuntimeError('USER_MANAGER_HAS_PENDING_JOBS')
     if serious_kernel_alert():
         raise RuntimeError('FRESH_SERIOUS_KERNEL_ALERT')  # PRE refusal, never a service hold-stop
     if CONTROL.exists() or CONTROL.is_symlink() or PHASE_B.exists():
@@ -70,11 +160,10 @@ def preflight(pins):
     for name in 'abc':
         if read_control(FIXTURES / f'{name}.txt', 256) != fixture_bytes(name):
             raise RuntimeError('FIXTURE_DRIFT')
-    before = service()
-    if before['ActiveState'] != 'active' or before['SubState'] != 'running' or int(before['MainPID']) <= 0:
-        raise RuntimeError('MAEZ_NOT_RUNNING')
+    before = {unit: service(unit) for unit in UNITS}
+    validate_baseline(before, time.monotonic())
     listener = command(['ss', '-ltnp', 'sport = :11435'])
-    if '127.0.0.1:11435' not in listener or f"pid={before['MainPID']}," not in listener:
+    if '127.0.0.1:11435' not in listener or f"pid={before['maez.service']['MainPID']}," not in listener:
         raise RuntimeError('SOCKET_OWNERSHIP_UNVERIFIED')
     if Path('/sys/devices/system/cpu/cpu16/online').read_text().strip() != '1':
         raise RuntimeError('CPU16_OFFLINE')
@@ -142,38 +231,51 @@ def main():
     parser.add_argument('--orchestration-go-sha256', required=True)
     parser.add_argument('--owner-accepts-cooperative-not-server-termination-bound', action='store_true')
     args = parser.parse_args()
-    raw = read_control(PINS)
-    if (hashlib.sha256(raw).hexdigest() != args.orchestration_go_sha256
-            or not args.owner_accepts_cooperative_not_server_termination_bound):
-        raise SystemExit('NOT_DISPATCHED: reviewed pins and explicit cooperative scope required')
-    manifest = json.loads(raw)
-    if hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != manifest['operator_sha256']:
-        raise SystemExit('NOT_DISPATCHED: operator source drift')
-    pins = manifest['source_pins']
+    try:
+        raw = read_bootstrap(PINS)
+        manifest = json.loads(raw)
+        pins_sha = hashlib.sha256(raw).hexdigest()
+        operator_sha = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        if (pins_sha != args.orchestration_go_sha256 or operator_sha != manifest['operator_sha256']
+                or not args.owner_accepts_cooperative_not_server_termination_bound):
+            raise RuntimeError('PIN_OR_SCOPE_MISMATCH')
+        go_raw = read_bootstrap(GO_RECORD)  # absent record refuses; a public CLI hash grants nothing
+        go = json.loads(go_raw)
+        validate_go(go, pins_sha, operator_sha, time.time(), time.monotonic())
+        pins = manifest['source_pins']
+        verify_pins(pins)  # no project source is imported until all pins and GO are verified
+    except Exception:
+        raise SystemExit('NOT_DISPATCHED: fresh matching second-GO record and verified sources required') from None
+    from core.learning.technical_trial import create_record, read_control
+    create_record(PINS.parent / 'ORCHESTRATION_GO_SPENT.json',
+                  {'schema': 'technical_trial_go_spent.v1', 'go_sha256': hashlib.sha256(go_raw).hexdigest(),
+                   'candidate_pins_sha256': pins_sha, 'operator_sha256': operator_sha})
     start = time.monotonic()
     deadline = start + 300
     create_record(OPERATOR_ONCE, {'schema': 'technical_trial_operator_attempt.v1',
                                   'reviewed_pins_sha256': hashlib.sha256(raw).hexdigest()})
-    before = preflight(pins)  # PRE exactly once; no service effect on refusal
-    print(json.dumps({'phase': 'PRE_GREEN', 'service': before}), flush=True)
-    CONTROL.mkdir(mode=0o700)
-    create_record(CONTROL / 'OPERATOR_SPENT.json', {'scope': 'ONE_RESTART_ONE_POST',
-                                                   'model_server_termination': 'UNVERIFIED'})
-    nonce = secrets.token_hex(32)
-    issued = time.time()
-    create_record(CONTROL / 'APPROVAL.json', {'schema': 'technical_trial_once.v1', 'nonce': nonce,
-                  'issued_at': issued, 'not_after': issued + max(0, deadline - time.monotonic()),
-                  'issued_mono': time.monotonic(), 'deadline_mono': deadline,
-                  'source_pins': pins})
-    result = {'status': 'FAILED_PRESERVED', 'restart_commands': 1, 'post_commands': 0}
+    result = {'status': 'FAILED_PRESERVED', 'restart_commands': 0, 'post_commands': 0}
     try:
-        subprocess.run(['systemctl', '--user', 'restart', 'maez.service'],
-                       timeout=min(60, deadline - time.monotonic() - 10), check=True,
+        before = preflight(pins)  # PRE exactly once; no service effect on refusal
+        result['services_before'] = before
+        print(json.dumps({'phase': 'PRE_GREEN', 'services': before}), flush=True)
+        validate_go(go, pins_sha, operator_sha, time.time(), time.monotonic())
+        CONTROL.mkdir(mode=0o700)
+        create_record(CONTROL / 'OPERATOR_SPENT.json', {'scope': 'ONE_RESTART_ONE_POST',
+                                                       'model_server_termination': 'UNVERIFIED'})
+        nonce = secrets.token_hex(32)
+        issued = time.time()
+        create_record(CONTROL / 'APPROVAL.json', {'schema': 'technical_trial_once.v1', 'nonce': nonce,
+                      'issued_at': issued, 'not_after': issued + max(0, deadline - time.monotonic()),
+                      'issued_mono': time.monotonic(), 'deadline_mono': deadline, 'source_pins': pins})
+        result['restart_commands'] = 1
+        subprocess.run(['systemctl', '--user', '--no-block', 'restart', 'maez.service'],
+                       timeout=min(5, deadline - time.monotonic() - 10), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ready_by = min(deadline - 75, time.monotonic() + 90)
+        ready_by = deadline - 75  # leaves stop90s + startup90s room without a blocking CLI timeout
         after = service()
         while time.monotonic() < ready_by:
-            if (after['MainPID'] != before['MainPID'] and after['ActiveState'] == 'active'
+            if (after['MainPID'] != before['maez.service']['MainPID'] and after['ActiveState'] == 'active'
                     and after['SubState'] == 'running' and (CONTROL / 'BOUND.json').exists()):
                 break
             time.sleep(0.5)
@@ -185,16 +287,17 @@ def main():
         verify_pins(pins)
         if json.loads(read_control(CONTROL / 'BOUND.json')).get('source_pins') != pins:
             raise RuntimeError('BINDING_PINS_UNVERIFIED')
-        result['service_before'], result['service_after'] = before, after
+        result['service_after_binding'] = after
         result['post_commands'] = 1
         result['technical_response'] = post_once(nonce, deadline)
         result['status'] = 'RETURNED_TECHNICAL_RESPONSE_NOT_LEARNING_PROOF'
     except Exception as exc:
         result['failure_type'] = type(exc).__name__  # no exception/backend/model text
     finally:
+        result['services_final'] = services_final(deadline)  # allowlisted metadata; unknown stays unknown
         result['elapsed_seconds'] = round(time.monotonic() - start, 3)
         result['model_server_termination'] = 'UNVERIFIED'
-        create_record(CONTROL / 'OPERATOR_RESULT.json', result)
+        create_record(PINS.parent / 'OPERATOR_RESULT.json', result)
         print(json.dumps(result, sort_keys=True), flush=True)
     # No stop, second restart, rollback, retry, scheduled cleanup or service policy change.
 
