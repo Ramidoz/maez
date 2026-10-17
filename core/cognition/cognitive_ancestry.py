@@ -154,6 +154,20 @@ def current_episode() -> Episode | None:
     return _EPISODE.get()
 
 
+def declared_wire_witness(pass_id: str, label: str, digest: str) -> bool:
+    """Closed in-process lookup only; never reads logs or returns context/output.
+
+    Absence (including the default-OFF flag) is UNKNOWN to the caller.
+    """
+    if not pass_id:
+        return False
+    for rec in _EPISODE_PASSES.get() or ():
+        if rec.pass_id == pass_id and rec.declared_coverage == DECLARED_COVERAGE_WIRE_FRAME:
+            return any(c.label == label and c.sha256 == digest and c.verified
+                       and c.occurrences == 1 for c in rec.declared_components)
+    return False
+
+
 def drain_episode_passes() -> list:
     """Return (and clear) the passes recorded in the current episode."""
     lst = _EPISODE_PASSES.get()

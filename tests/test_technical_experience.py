@@ -179,6 +179,8 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
         tree = ast.parse(p.read_text())
         helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                       and n.name == '_technical_experience_packet')
+        reference_helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                                and n.name == '_technical_reference_offer')
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'run_brain_loop')
         loop = next(n for n in fn.body if isinstance(n, ast.For) and isinstance(n.target, ast.Name)
                     and n.target.id == 'step')
@@ -196,7 +198,7 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
                'transcript': types.SimpleNamespace(_current_step=[0]), 'step': 0,
                'history': ['ordinary input'], '_planner_system': 'native system',
                'temporal_packet': '', 'delivery_packet': ''}
-        exec(compile(ast.Module(body=[helper, prefix], type_ignores=[]), str(p), 'exec'), env)
+        exec(compile(ast.Module(body=[helper, reference_helper, prefix], type_ignores=[]), str(p), 'exec'), env)
         self.assertEqual(env['_planner_messages'], [{'role': 'system', 'content': 'native system'},
                                                    {'role': 'user', 'content': 'ordinary input'}])
         organ = self.ready()

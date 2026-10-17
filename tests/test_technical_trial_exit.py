@@ -29,7 +29,7 @@ def trial_module():
     return module
 
 
-def native_function(trial, case):
+def native_function(trial, case, *, overrides=None, imports=None):
     """Keep the entire actual run_brain_loop body; fake only its dependencies."""
     tree = ast.parse((ROOT / 'core/brain/brain_loop.py').read_text())
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'run_brain_loop')
@@ -60,6 +60,7 @@ def native_function(trial, case):
         'core.cognition.cognitive_ancestry': types.SimpleNamespace(with_declared_artifacts=lambda *a: nullcontext()),
         'core.infra.bounded_text': types.SimpleNamespace(bounded=lambda value, cap: value[:cap]),
     }
+    fake.update(imports or {})
 
     def importer(name, globals=None, locals=None, fromlist=(), level=0):
         if name == 'core.action_engine' and case == 'action_import':
@@ -90,10 +91,12 @@ def native_function(trial, case):
         '_json': json,
         '_TOOL_MANIFEST': 'TEST_ONLY read_file manifest',
         '_technical_experience_packet': lambda engine: '',
+        '_technical_reference_offer': lambda engine, packet: None,
         '_llm_client': types.SimpleNamespace(chat=chat),
         '_parse_tool_call': lambda text: {'action': 'run_shell', 'params': {}} if case == 'proposal' else None,
         '_transcript_to_tool_call_dict': lambda item: {'name': item[0]},
     }
+    namespace.update(overrides or {})
     exec(compile(ast.Module(body=[fn], type_ignores=[]), '<native-run-brain-loop-TEST_ONLY>', 'exec'), namespace)
     turn = types.SimpleNamespace(llm_call=noop, tool_call=noop, event=noop, update=noop)
 

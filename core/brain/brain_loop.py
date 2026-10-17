@@ -2398,6 +2398,16 @@ def _technical_experience_packet(action_engine):
         return ""
 
 
+def _technical_reference_offer(action_engine, packet):
+    """Optional per-iteration citation capability, never ambient request state."""
+    try:
+        observer = getattr(action_engine, 'technical_experience', None)
+        method = getattr(observer, 'reference_offer', None)
+        return method(packet) if method is not None else None
+    except Exception:
+        return None
+
+
 def run_brain_loop(
     user_text: str,
     *,
@@ -2973,6 +2983,9 @@ def run_brain_loop(
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
         _technical_packet = _technical_experience_packet(action_engine)
+        _technical_offer = _technical_reference_offer(action_engine, _technical_packet)
+        if _technical_offer is not None:
+            _technical_packet = _technical_offer.packet
         _planner_messages = [
             {
                 "role": "system",
@@ -3088,6 +3101,11 @@ def run_brain_loop(
                 ))
                 break
 
+        if _technical_offer is not None:
+            try:
+                _technical_offer.observe_reply(text, getattr(resp, 'pass_id', ''))
+            except Exception:
+                _technical_offer = None  # optional audit cannot redirect or retry an action
         call = _parse_tool_call(text)
         if call is None:
             # Recovery pass + plain DONE with no prior proposal =
@@ -3373,6 +3391,11 @@ def run_brain_loop(
         else:
             legacy_reason = f"chat: {user_text[:140]}"
         try:
+            if _technical_offer is not None:
+                try:
+                    _technical_offer.submit(_call_root, action)
+                except Exception:
+                    pass
             result = action_engine._execute_action(
                 action, params,
                 legacy_reason,
