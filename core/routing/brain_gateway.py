@@ -155,6 +155,10 @@ class BrainGateway:
             self._condition.notify_all()
 
     def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable]) -> str:
+        from core.learning.technical_trial import current as _trial_current
+        trial = _trial_current()
+        if trial is not None:
+            trial.check()
         purpose = _coerce_purpose(purpose)
         priority = priority_of(purpose)
         wait_started = time.monotonic()
@@ -174,6 +178,8 @@ class BrainGateway:
                 )
             )
             wait_ms = (time.monotonic() - wait_started) * 1000.0
+            if trial is not None:
+                trial.check()
             raw_stream = run_streaming_fn()
             call = (
                 raw_stream
@@ -190,7 +196,7 @@ class BrainGateway:
                 if call.cancel():
                     record.preempt_timeout = True
                     preempt_timeout = True
-            reply = call.collect()
+            reply = trial.collect(call) if trial is not None else call.collect()
             self._emit_event(
                 purpose=purpose,
                 priority=priority,
@@ -227,7 +233,11 @@ class BrainGateway:
         preempt_timeout: bool,
     ) -> tuple[_InFlight, bool, int, bool]:
         probe_started = time.monotonic()
+        from core.learning.technical_trial import current as _trial_current
+        trial = _trial_current()
         while True:
+            if trial is not None:
+                trial.check()
             call_to_cancel = None
             with self._condition:
                 current = self._in_flight

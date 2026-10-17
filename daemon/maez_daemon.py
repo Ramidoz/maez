@@ -15011,6 +15011,15 @@ class MaezDaemon:
             fallback path (non-tool LLM synthesis) still works.
             """
             data = request.get_json(silent=True) or {}
+            if isinstance(data, dict) and 'technical_trial_nonce' in data:
+                session = getattr(self, '_technical_trial_session', None)
+                if session is None:
+                    return jsonify({'status': 'TRIAL_OFF'}), 403
+                try:
+                    result, code = session.run(self, data, request.remote_addr, request.headers)
+                    return jsonify(result), code
+                except Exception:
+                    return jsonify({'status': 'TRIAL_REFUSED'}), 409
             text = (data.get("text") or "").strip()
             if not text:
                 return jsonify({"transcript": "", "error": "empty text"}), 400
@@ -15338,6 +15347,9 @@ def main():
         raise SystemExit(str(exc)) from exc
 
     daemon = MaezDaemon()
+    # Separate prospective fixture trial; no approval file means default OFF.
+    from core.learning.technical_trial import bind_if_authorized as _bind_trial
+    _bind_trial(daemon)
 
     # Optional technical-history organ: owner-supervised one-shot activation
     # seam. Inert unless the owner has created a fresh authorization file in

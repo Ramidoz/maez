@@ -1225,6 +1225,9 @@ class ActionEngine:
                         s7_execution_grant: object = None,
                         s7_authorization_params: dict | None = None) -> ActionResult:
         """Execute a single action with full safety and logging."""
+        from core.learning.technical_trial import current as _technical_trial
+        if (_trial := _technical_trial()) is not None:
+            _trial.before_dispatch(action, params)
         del s7_authorized
         start = time.time()
         # Generate ID for Tier 0 direct executions (not queued)
@@ -1372,6 +1375,8 @@ class ActionEngine:
                 raise ValueError(
                     f"dispatch: {action} arguments do not match its primitive: {bind_error}"
                 ) from bind_error
+            if _trial is not None:
+                _trial.check()  # gates may have consumed the remaining trial window
             execution_started = True
             output = method(**params)
             duration = time.time() - start

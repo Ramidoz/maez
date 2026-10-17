@@ -2446,6 +2446,10 @@ def run_brain_loop(
     """
     # Sentinel for empty / no-op early returns. Honors the
     # return_structured kwarg so all exit paths agree on type.
+    from core.learning.technical_trial import current as _trial_current
+    _trial = _trial_current()
+    if _trial is not None:
+        _trial.check()
     if technical_scope is not None:
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
@@ -2951,6 +2955,10 @@ def run_brain_loop(
         )
 
     for step in range(max_iters):
+        if _trial is not None:
+            _trial.check()
+            if _trial.attempts >= 3:
+                break
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
         _technical_packet = _technical_experience_packet(action_engine)
@@ -3099,6 +3107,11 @@ def run_brain_loop(
 
         action = call.get("action")
         params = call.get("params", {}) or {}
+        if _trial is not None:
+            try:
+                _trial.proposal(action, params)
+            except Exception:
+                break  # trial-only refusal; no card, recovery or alternate action
 
         if not action or action not in allowed or action in FORBIDDEN_ACTION_TYPES:
             msg = f"REFUSED: {action!r} is not in the chat-loop allowlist."

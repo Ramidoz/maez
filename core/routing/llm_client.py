@@ -388,6 +388,13 @@ def _connect_llamacpp_socket(
     timeout_s: float = 90,
 ):
     parsed = urlparse(base_url)
+    from core.learning.technical_trial import current as _trial_current, TrialRefused
+    _trial = _trial_current()
+    if _trial is not None:
+        _trial.check()
+        if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1':
+            raise TrialRefused('trial requires numeric loopback socket transport')
+        timeout_s = min(timeout_s, _trial.remaining(), 20)
     if parsed.scheme != "http":
         raise BackendError(f"socket transport requires http, got {parsed.scheme!r}")
     host = parsed.hostname or "127.0.0.1"
@@ -407,12 +414,17 @@ def _connect_llamacpp_socket(
         "Connection: close\r\n\r\n"
     ).encode("utf-8")
     try:
+        if _trial is not None:
+            _trial.check()
+            sock.settimeout(min(20, _trial.remaining()))
         sock.sendall(request_head + body)
-    except OSError as exc:
+    except (OSError, TrialRefused) as exc:
         try:
             sock.close()
         except OSError:
             pass
+        if isinstance(exc, TrialRefused):
+            raise
         raise BackendError(f"llamacpp socket send failed: {exc!r}") from exc
     return sock
 
@@ -609,6 +621,9 @@ def _chat_openai_compat(
     options: Optional[dict] = None,
     timeout_s: Optional[float] = None,
 ) -> _LlmResponse:
+    from core.learning.technical_trial import current as _trial_current, TrialRefused
+    if _trial_current() is not None:
+        raise TrialRefused('direct classifier transport not qualified for trial')
     if stream:
         raise BackendError("direct OpenAI-compatible classifier calls must be non-streaming")
 
@@ -777,6 +792,10 @@ def start_cancellable_chat(
     from core.routing.cancellable_brain_call import CancellableBrainCall
 
     backend = active_backend()
+    from core.learning.technical_trial import current as _trial_current, TrialRefused
+    if _trial_current() is not None:
+        if backend != BACKEND_LLAMACPP or history_ticket is not None:
+            raise TrialRefused('trial requires cancellable loopback transport without history ticket')
     if history_ticket is not None and backend != BACKEND_LLAMACPP:
         messages = history_ticket.ordinary_only()
         history_ticket = None
@@ -890,6 +909,9 @@ def chat(
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
     """
+    from core.learning.technical_trial import current as _trial_current, TrialRefused
+    if stream and _trial_current() is not None:
+        raise TrialRefused('trial requires buffered gateway calls')
     if history_ticket is not None and stream:
         messages = history_ticket.ordinary_only()
         history_ticket = None

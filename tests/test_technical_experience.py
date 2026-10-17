@@ -187,11 +187,16 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
         self.assertEqual(len(calls), 1, 'packet must refresh inside each real planner iteration')
         builder_end = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_planner_messages' for t in n.targets))
+        prefix = ast.fix_missing_locations(ast.For(
+            target=ast.Name(id='_fixture_once', ctx=ast.Store()),
+            iter=ast.Tuple(elts=[ast.Constant(value=0)], ctx=ast.Load()),
+            body=loop.body[:builder_end + 1], orelse=[]))
         env = {'action_engine': types.SimpleNamespace(technical_experience=None),
+               '_trial': None,
                'transcript': types.SimpleNamespace(_current_step=[0]), 'step': 0,
                'history': ['ordinary input'], '_planner_system': 'native system',
                'temporal_packet': '', 'delivery_packet': ''}
-        exec(compile(ast.Module(body=[helper] + loop.body[:builder_end + 1], type_ignores=[]), str(p), 'exec'), env)
+        exec(compile(ast.Module(body=[helper, prefix], type_ignores=[]), str(p), 'exec'), env)
         self.assertEqual(env['_planner_messages'], [{'role': 'system', 'content': 'native system'},
                                                    {'role': 'user', 'content': 'ordinary input'}])
         organ = self.ready()
@@ -199,12 +204,12 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
         root = 'exec-' + '1'.zfill(32)
         organ.prepare(root, 'read_file')
         organ.observe(self.receipt(root, 20), persisted=True)
-        exec(compile(ast.Module(body=loop.body[:builder_end + 1], type_ignores=[]), str(p), 'exec'), env)
+        exec(compile(ast.Module(body=[prefix], type_ignores=[]), str(p), 'exec'), env)
         self.assertIn('20.0', env['_planner_messages'][0]['content'])
         root = 'exec-' + '2'.zfill(32)
         organ.prepare(root, 'read_file')
         organ.observe(self.receipt(root, 40), persisted=True)
-        exec(compile(ast.Module(body=loop.body[:builder_end + 1], type_ignores=[]), str(p), 'exec'), env)
+        exec(compile(ast.Module(body=[prefix], type_ignores=[]), str(p), 'exec'), env)
         self.assertIn('30.0', env['_planner_messages'][0]['content'])
         env['action_engine'].technical_experience = types.SimpleNamespace(planner_packet=lambda: 1/0)
         self.assertEqual(env['_technical_experience_packet'](env['action_engine']), '')
