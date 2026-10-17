@@ -675,6 +675,7 @@ def _s7_authorization_route_material(
         surface="cockpit",
         origin="http://localhost:11437",
         action_params_hash=action_params_hash,
+        action_params=action_params,
         authority_context=authority_context,
         maez_voice_consultation=maez_voice_consultation,
         nonce=nonce,
@@ -697,6 +698,33 @@ def _s7_authorization_route_material(
         allow_degraded_primary_only=allow_degraded_primary_only,
         allow_degraded_backup_only=allow_degraded_backup_only,
     )
+
+
+def _s7_visible_statement_payload(rendered, body, *, request_id, precondition_hash):
+    """Expose only the already-rendered statement bound to THIS begin challenge.
+    No new store access, statement reconstruction, authorization or signature.
+    """
+    from core.governance import operator_user_boundary as s7
+    from core.governance.s7_webauthn_ceremony import _challenge_matches_rendered_d12
+
+    if not isinstance(rendered, s7.RenderedRequestStatement):
+        raise ValueError("s7_statement_type")
+    rendered.__post_init__()  # exact text/hash/renderer/signed-scope validation
+    if (not isinstance(body, dict) or body.get("ok") is not True
+            or rendered.request_id != request_id
+            or not _challenge_matches_rendered_d12(challenge=body,
+                rendered_statement=rendered, precondition_hash=precondition_hash)
+            or not isinstance(body.get("challenge_id"), str) or not body["challenge_id"]
+            or not isinstance(body.get("challenge_b64"), str) or not body["challenge_b64"]
+            or not isinstance(body.get("public_key_options"), dict)
+            or body["public_key_options"].get("challenge") != body["challenge_b64"]):
+        raise ValueError("s7_statement_challenge_mismatch")
+    return {"text": rendered.rendered_text,
+            "rendered_text_hash": rendered.rendered_text_hash,
+            "request_id": rendered.request_id,
+            "request_envelope_hash": rendered.request_envelope_hash,
+            "renderer_version": rendered.renderer_version,
+            "expires_at": rendered.expires_at}
 
 
 def _s7_voice_source_validation_for_material(
@@ -14498,7 +14526,8 @@ class MaezDaemon:
         @app.route("/internal/s7/cards/<request_id>/webauthn/begin", methods=["POST"])
         def s7_webauthn_authorize_begin(request_id: str):
             if live_webauthn_ceremony_enabled():
-                if not _s7_internal_channel_trusted(request):
+                if (not _s7_internal_channel_trusted(request)
+                        or request.headers.get(_OWNER_AUTHENTICATED_HEADER) != "1"): 
                     return jsonify({"ok": False, "error": "s7_internal_channel_untrusted"}), 403
                 _record_owner_interaction(self)
                 now = datetime.now(timezone.utc).isoformat()
@@ -14544,6 +14573,15 @@ class MaezDaemon:
                             }
                         ), 409
                     result.body.update(_s7_founder_visible_voice_payload_for_material(material))
+                if result.status_code == 200:
+                    try:
+                        result.body["signed_statement"] = _s7_visible_statement_payload(
+                            material.kwargs["rendered_statement"], result.body,
+                            request_id=request_id,
+                            precondition_hash=material.kwargs["precondition_hash"],
+                        )
+                    except ValueError:
+                        return jsonify({"ok": False, "error": "s7_statement_challenge_mismatch"}), 409
                 return jsonify(result.body), result.status_code
             return jsonify(
                 s7_ceremony_deferred_response(
@@ -14639,6 +14677,20 @@ class MaezDaemon:
                 )
             ), 503
 
+        @app.route("/internal/workspace-owner/<operation>", methods=["POST"])
+        def workspace_owner_operation(operation):
+            # Only strict-cookie/loopback cockpit adapter may set this marker;
+            # internal managed channel is mandatory before reading any body.
+            if not _s7_internal_channel_trusted(request) or request.headers.get(_OWNER_AUTHENTICATED_HEADER)!="1":
+                return jsonify({"ok":False,"error":"owner_channel_required"}),403
+            if request.get_json(silent=True)!={}:
+                return jsonify({"ok":False,"error":"empty_body_required"}),400
+            if operation not in ("request","disable"):
+                return jsonify({"ok":False,"error":"closed_operation"}),400
+            from core.actions.workspace_host import owner_operation
+            result=owner_operation(operation,_s7_route_pipeline_for_daemon(self) if operation=="request" else None)
+            return jsonify(result),200 if result["ok"] else 409
+
         @app.route("/internal/s7/cards/<request_id>/execute", methods=["POST"])
         def s7_guarded_card_execute(request_id: str):
             if live_webauthn_ceremony_enabled():
@@ -14662,24 +14714,28 @@ class MaezDaemon:
                 card = pipe.card_store.get(request_id)
                 if card is None:
                     return jsonify({"ok": False, "error": "s7_request_not_found"}), 404
-                if not callable(getattr(pipe, "_is_pending_dialog_card", None)):
-                    return jsonify({"ok": False, "error": "s7_execution_edge_unavailable"}), 503
-                if pipe._is_pending_dialog_card(card) is not True:
-                    return jsonify(
-                        {
-                            "ok": False,
-                            "error": "s7_narrow_path_required",
-                            "detail": "S7.3 live execution is limited to founder-present self-mod dialog cards",
-                        }
-                    ), 409
-                result = pipe._handle_pending_dialog_input(
-                    card=card,
-                    text=authorization.kwargs["text"],
-                    user_id=getattr(card, "user_id", None) or "owner",
-                    s7_execution_authorization=authorization.kwargs[
-                        "s7_execution_authorization"
-                    ],
-                )
+                if card.action == "workspace_lease_create":
+                    result = pipe.execute_workspace_owner_authorization(card,
+                        authorization.kwargs["s7_execution_authorization"])
+                else:
+                    if not callable(getattr(pipe, "_is_pending_dialog_card", None)):
+                        return jsonify({"ok": False, "error": "s7_execution_edge_unavailable"}), 503
+                    if pipe._is_pending_dialog_card(card) is not True:
+                        return jsonify(
+                            {
+                                "ok": False,
+                                "error": "s7_narrow_path_required",
+                                "detail": "S7.3 live execution is limited to founder-present self-mod dialog cards",
+                            }
+                        ), 409
+                    result = pipe._handle_pending_dialog_input(
+                        card=card,
+                        text=authorization.kwargs["text"],
+                        user_id=getattr(card, "user_id", None) or "owner",
+                        s7_execution_authorization=authorization.kwargs[
+                            "s7_execution_authorization"
+                        ],
+                    )
                 if result is None:
                     return jsonify({"ok": False, "error": "s7_execution_unrelated"}), 409
                 status = getattr(getattr(result, "status", None), "value", str(getattr(result, "status", "")))

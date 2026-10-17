@@ -39,6 +39,7 @@ ROLE_NAMES = s6.ROLE_NAMES
 S6_ACCESS_SCOPES = s6.ACCESS_SCOPES - s6.DEPRECATED_ACCESS_SCOPES
 
 WORK_CLASSES = frozenset({
+    "scoped_workspace_use",
     "routine_custody",
     "destructive_user_action",
     "founder_credential_management",
@@ -161,6 +162,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
 
 _CUSTODIAN_ROLES = frozenset({"operator", "maintainer"})
 _WORK_CLASS_STRENGTH = {
+    "scoped_workspace_use": 1,
     "routine_custody": 0,
     "destructive_user_action": 1,
     "founder_credential_management": 2,
@@ -502,6 +504,7 @@ MAEZ_UNAVAILABLE_REASON_CODES = frozenset({
 })
 
 RENDERER_VERSION = "s7.rendered_request.v2"
+WORKSPACE_RENDERER_VERSION = "s7.rendered_request.workspace.v1"
 FOUNDER_WEBAUTHN_RP_ID = "localhost"
 FOUNDER_WEBAUTHN_ORIGIN = "http://localhost:11437"
 FOUNDER_WEBAUTHN_HOST = "localhost:11437"
@@ -928,6 +931,11 @@ def _canonical_affected_refs(refs: tuple[str, ...]) -> tuple[str, ...]:
 def derive_affected_refs(*, action: str, params: dict[str, Any] | None = None) -> tuple[str, ...]:
     """Derive target refs from signed action material; caller refs are not authority."""
     params = dict(params or {})
+    if action in {"workspace_lease_create", "workspace_lease_revoke"}:
+        root = params.get("root")
+        if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/"):
+            raise ValueError("workspace ceremony requires exact signed root")
+        return _canonical_affected_refs(("file:" + root,))
     if action == "ledger.birth_ceremony":
         # Action-exact and BEFORE the params-path fallback: a caller-
         # smuggled path param must not redirect the birth's affected ref
@@ -1043,6 +1051,15 @@ def derive_work_class(
         validate_work_class(claimed_work_class)
     if not action:
         return "undeterminable_work_class"
+    # Exact new actions. Non-guarded classification is not lease authority:
+    # ActionEngine's closed workspace dispatcher checks the committed lease at use.
+    if action in {"workspace_lease_create", "workspace_lease_revoke"}:
+        return "capability_acquisition"  # genuine existing S7 ceremony, action-bound
+    if action == "workspace_file":
+        from core.actions.workspace_lease import valid_file_params
+        return "scoped_workspace_use" if valid_file_params(params) else "undeterminable_work_class"
+    if action == "self_inspect":
+        return "routine_custody"  # host-bound read aperture; no roots from model
     if action == "ledger.birth_ceremony":
         # Action-exact and FIRST: the arm is content-blind (params cannot
         # redirect it), and nothing else may reach this class — it exists
@@ -5126,6 +5143,17 @@ class RenderedRequestStatement:
             matches = [line for line in lines if line.startswith(prefix)]
             if matches != [expected_line]:
                 raise ValueError("S7 rendered metadata does not match signed text")
+        if self.action in {'workspace_lease_create','workspace_lease_revoke'}:
+            if self.renderer_version!=WORKSPACE_RENDERER_VERSION:
+                raise ValueError('workspace signed-scope renderer version required')
+            prefix='Workspace signed params: '
+            encoded=[line[len(prefix):] for line in lines if line.startswith(prefix)]
+            if len(encoded)!=1:raise ValueError('workspace signed scope missing/duplicated')
+            params=json.loads(encoded[0])
+            if canonical_hash(params)!=self.action_params_hash:
+                raise ValueError('workspace visible scope differs from signed params')
+            if [line for line in lines if line.startswith('Workspace ')]!=workspace_signed_scope_lines(self.action,params):
+                raise ValueError('workspace readable scope differs from signed policy')
         if self.rendered_text_hash != rendered_text_hash(self.rendered_text):
             raise ValueError("S7 rendered_text_hash mismatch")
         _validate_hash64(self.request_envelope_hash, field="request_envelope_hash")
@@ -5185,6 +5213,49 @@ class RenderedRequestStatement:
         return "not applicable"
 
 
+def workspace_signed_scope_lines(action: str, params: Mapping[str, Any]) -> list[str]:
+    """Closed workspace policy, visible inside the signed S7 statement itself.
+    No filesystem/auth-store access. A caption or an arbitrary policy hash is
+    never substituted for the policy implemented at the use-time seat.
+    """
+    from core.actions.workspace_lease import POLICY, POLICY_HASH
+    expected={'days':30,'files':50,'file_bytes':65536,'total_bytes':1048576,
+              'operations':['create','read','edit'],'delete':False}
+    if POLICY!=expected or canonical_hash(POLICY)!=POLICY_HASH:
+        raise ValueError('workspace renderer/use-time policy mismatch')
+    if action not in {'workspace_lease_create','workspace_lease_revoke'} or not isinstance(params,dict):
+        raise ValueError('workspace signed parameters required')
+    if params.get('policy_sha256')!=POLICY_HASH:
+        raise ValueError('unknown workspace policy')
+    root=params.get('root');identity=params.get('root_identity')
+    if (type(root) is not str or not root.startswith('/') or root=='/'
+            or '..' in root.split('/') or str(Path(root))!=root
+            or any(ord(c)<32 for c in root)
+            or not isinstance(identity,list) or len(identity)!=2
+            or any(type(x) is not int for x in identity)
+            or identity[0]<0 or identity[1]<=0):
+        raise ValueError('workspace root/identity invalid')
+    if action=='workspace_lease_create':
+        if params.get('workspace_id')!='personal':raise ValueError('workspace identity invalid')
+        disposition='create one lease; no automatic renewal'
+    else:
+        if not isinstance(params.get('lease_id'),str) or not params['lease_id']:
+            raise ValueError('workspace lease identity required')
+        disposition='revoke only; no new or extended authority'
+    # Include ALL signed params, including native S7/link metadata, and then a
+    # mechanically derived readable projection. JSON escaping prevents line spoofing.
+    encoded=json.dumps(params,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+    return [
+        'Workspace signed params: '+encoded,
+        'Workspace root: '+json.dumps(root,ensure_ascii=True),
+        f'Workspace root identity: device={identity[0]}, inode={identity[1]}',
+        'Workspace policy SHA256: '+POLICY_HASH,
+        'Workspace disposition: '+disposition,
+        'Workspace limits: 30 days from enrollment; 50 files; 65536 bytes/file; 1048576 bytes total including retained versions/control',
+        'Workspace permission: create/read/edit owned non-executable .txt; no delete, shell, network, install, execution, host action or self-modification; revocable',
+    ]
+
+
 def rendered_text_hash(rendered_text: str) -> str:
     return s6.canonical_hash({"rendered_text": rendered_text})
 
@@ -5203,7 +5274,16 @@ def render_request_statement(
     renderer_version: str = RENDERER_VERSION,
     consultation_exemption: Any | None = None,
     durable_cutover_selection: Any | None = None,
+    action_params: Mapping[str, Any] | None = None,
 ) -> RenderedRequestStatement:
+    workspace_lines=[]
+    if envelope.action in {'workspace_lease_create','workspace_lease_revoke'}:
+        if not isinstance(action_params,dict) or canonical_hash(action_params)!=action_params_hash:
+            raise ValueError('workspace signed parameter hash mismatch')
+        if renderer_version not in {RENDERER_VERSION,WORKSPACE_RENDERER_VERSION}:
+            raise ValueError('unsupported workspace renderer')
+        renderer_version=WORKSPACE_RENDERER_VERSION
+        workspace_lines=workspace_signed_scope_lines(envelope.action,action_params)
     _validate_hash64(action_params_hash, field="action_params_hash")
     if not nonce:
         raise ValueError("S7 nonce is required")
@@ -5311,6 +5391,7 @@ def render_request_statement(
         f"Expires at: {expires_at}",
         f"Maez voice consultation hash: {consultation_hash or 'none'}",
     ]
+    lines.extend(workspace_lines)
     rendered_text = "\n".join(lines)
     return RenderedRequestStatement(
         action=envelope.action,

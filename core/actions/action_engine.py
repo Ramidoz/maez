@@ -337,6 +337,8 @@ ACTION_TIERS = {
     'web_search': 0, 'fetch_url': 0, 'convert_currency': 0, 'quote_stock': 0,
     'read_file': 0, 'search_files': 0, 'query_system': 0,
     'runtime_observe': 0,
+    'self_inspect': 0, 'workspace_file': 0,
+    'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
     'occurrence_interval_report': 0,
     'lookup_proposal': 0,
     # Self-development evidence gathering (D1 seam 2). Lane 0 because the
@@ -1229,6 +1231,25 @@ class ActionEngine:
             _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
         _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
 
+        # Same intent/frame/audit plumbing as ordinary actions. Only these new
+        # closed actions use the lease authority check; S7 enrollment is consumed
+        # in Store.enroll at the effect boundary, never twice and never fabricated.
+        if action in {"self_inspect", "workspace_file", "workspace_lease_create", "workspace_lease_revoke"}:
+            from core.actions.workspace_lease import dispatch
+            refused = None
+            try:
+                self._covenant_gate(action, params)
+            except ForbiddenActionError as exc:
+                refused = str(exc)
+            result = dispatch(self, action, params, reasoning, tier, action_id,
+                              s7_execution_grant, authority_error=refused,
+                              authorization_params=s7_authorization_params)
+            self._log_action(tier, action, reasoning, params,
+                             f"{result.result_status} ({action_id})", result.duration)
+            _quality_tracker.record_outcome(action_id, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
+            _trust_tracker.record_outcome(action, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
+            return result
+
         # Session 11z: deterministic covenant gate runs BEFORE the
         # audit LLM (item 3 of Project A). Survival instincts first.
         try:
@@ -2025,50 +2046,16 @@ class ActionEngine:
 
     def _do_read_file(self, path: str, offset: int = 0,
                       limit: int = READ_FILE_WINDOW, **_ignored) -> str:
-        """Read a window of a file, always stating what the window is.
+        """Bounded nonprivate source or explicitly host-authorized ordinary data.
 
-        Session 11z: reads are an inalienable right. Only the
-        /home/rohit/ boundary is enforced — covenant paths are readable.
-
-        2026-08-30 aperture repair (trace 11518efe7574f0de172468f5). The
-        eye could see a file's first 5,000 characters and nothing else:
-        no offset, no limit, and `**_ignored` silently swallowing any
-        attempt to ask for more. Cognition holding a truncated view of a
-        module it had just identified did the rational thing and reached
-        for a shell hand, which is guarded, and was refused. The eye was
-        working; it simply could not turn its gaze.
-
-        Same contract as search_files: the FIRST line is a coverage
-        report, so it survives every downstream prose cap, and the
-        caller moves the window with `offset` instead of escalating to a
-        hand. An unusable offset never silently restarts at byte 0 —
-        that would render a later window as the first one and make a
-        re-read look like confirmation of what was already seen.
+        No home-wide fallback. Scope failures are authority refusals, before
+        private content open. Window/coverage semantics stay native.
         """
-        p = Path(path).resolve()
-        if not str(p).startswith("/home/rohit/"):
-            raise ForbiddenActionError(f"Path outside /home/rohit/: {path}")
-        if not p.exists():
-            return f"File not found: {p}"
+        from core.actions.workspace_lease import readable_scope
         try:
-            content = p.read_text()
-        except UnicodeDecodeError as e:
-            # 2026-08-30. This handler had already resolved the path,
-            # passed the /home/rohit/ boundary, confirmed the file
-            # exists, opened it and read its bytes — and then failed to
-            # decode them. Reporting a bare codec message upward made
-            # that look like "nothing happened".
-            #
-            # Report exactly what THIS handler observed and nothing
-            # more: no size, no format sniffing, no second inspection.
-            # The read really did occur; the content is simply not text.
-            raise RuntimeError(
-                f"read began and the file was opened, but its bytes are "
-                f"not UTF-8 text: decoding failed at byte {e.start} "
-                f"({e.reason}). The path resolved and the file exists; "
-                f"no readable content was returned."
-            ) from e
-        return file_window_view(content, offset=offset, limit=limit)
+            return file_window_view(readable_scope().read_text(path), offset=offset, limit=limit)
+        except PermissionError as exc:
+            raise ForbiddenActionError(str(exc)) from exc
 
     def runtime_observe(self, operation: str, target: str, reasoning: str,
                         **options) -> ActionResult:
@@ -2077,21 +2064,12 @@ class ActionEngine:
         params.update(options or {})
         return self._execute_action("runtime_observe", params, reasoning, tier=0)
 
-    def _do_runtime_observe(self, operation: str = "", target: str = "",
-                            **options) -> str:
-        """Delegate to the typed organ.
-
-        Observation only: the organ runs fixed-argv subprocesses with no
-        shell, accepts no lifecycle verb, and validates every target
-        against a closed vocabulary before use. A sensor failure raises,
-        so it is reported as an observation about the sensor rather than
-        as "nothing happened".
-        """
-        from core.actions.runtime_observe import runtime_observe as _observe
-
-        options.pop("reason", None)
-        options.pop("reasoning", None)
-        return _observe(operation, target, **options)
+    def _do_runtime_observe(self, operation: str = "", target: str = "", **options) -> str:
+        """Model-facing privacy default; raw operator sensor module is unchanged."""
+        if operation != 'service_status' or set(options)-{'reason','reasoning'}:
+            raise ForbiddenActionError('Only service_status metadata; no argv, journals, env or HTTP health bodies')
+        from core.actions.workspace_lease import safe_service_status
+        return safe_service_status(target)
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:
@@ -2127,68 +2105,14 @@ class ActionEngine:
         )
 
     def _do_search_files(self, pattern: str, directory: str = "",
-                         offset: int = 0, limit: int = 20,
-                         **_ignored) -> str:
-        """Deterministic, navigable file search with explicit coverage.
-
-        2026-08-30 epistemic-aperture repair. The old form returned the
-        first 3,000 characters of `find` in directory-enumeration order
-        with no coverage information: a 217-match search rendered as nine
-        documentation paths and cognition reasonably concluded the other
-        208 files did not exist. Now every response leads with a coverage
-        line — total_matches, returned, offset, truncated, next_offset —
-        placed FIRST so it survives any downstream prose cap, and the
-        caller can page with `offset` instead of reaching for shell.
-        Ordering is lexicographic: deterministic, and deliberately not
-        ranked — ranking would encode today's investigation into the
-        sensor.
-        """
-        if not directory:
-            directory = str(BASE_DIR)
-        p = Path(directory).resolve()
-        if not str(p).startswith("/home/rohit/"):
-            raise ForbiddenActionError(f"Search outside /home/rohit/: {directory}")
-        results = subprocess.run(
-            ["find", str(p), "-maxdepth", "5", "-name", pattern, "-type", "f"],
-            capture_output=True, text=True, timeout=15,
-            env=sanitize_env(),
-        )
-        matches = sorted(line for line in results.stdout.splitlines() if line.strip())
-        total = len(matches)
+                         offset: int = 0, limit: int = 20, **_ignored) -> str:
+        """Scoped descriptor traversal; no subprocess or global absence claim."""
+        from core.actions.workspace_lease import readable_scope
         try:
-            start = max(0, int(offset))
-        except (TypeError, ValueError):
-            start = 0
-        try:
-            page = max(1, min(int(limit), 50))
-        except (TypeError, ValueError):
-            page = 20
-        window = matches[start:start + page]
-        # Char budget: trim the window (never the coverage line) so the
-        # response stays bounded; the coverage numbers follow the trim.
-        budget, kept = 2800, []
-        used = 0
-        for path in window:
-            if used + len(path) + 1 > budget:
-                break
-            kept.append(path)
-            used += len(path) + 1
-        returned = len(kept)
-        end = start + returned
-        truncated = end < total or start > 0
-        next_offset = end if end < total else "none"
-        header = (
-            f"[SEARCH COVERAGE] total_matches={total} returned={returned} "
-            f"offset={start} truncated={'true' if truncated else 'false'} "
-            f"next_offset={next_offset} ordering=lexicographic "
-            + (f"(pass offset={next_offset} to continue)"
-               if next_offset != "none" else "(end of results)")
-            if total
-            else "[SEARCH COVERAGE] total_matches=0 — no matching evidence exists"
-        )
-        if not total:
-            return header
-        return header + "\n" + "\n".join(kept)
+            scope = readable_scope()
+            return scope.search(pattern, directory or str(scope.roots[0]), offset=offset, limit=limit)
+        except PermissionError as exc:
+            raise ForbiddenActionError(str(exc)) from exc
 
     def query_system(self, cmd: str, reasoning: str) -> ActionResult:
         """Tier 0: Run readonly system queries. Delegates to run_shell."""
