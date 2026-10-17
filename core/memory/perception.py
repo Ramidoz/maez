@@ -214,7 +214,7 @@ def _persist_cache(snap: "PerceptionSnapshot") -> None:
         pass
 
 
-def _safe(collector, default, label: str):
+def _safe(collector, default, label: str, *, witness=None):
     """Run a sensor collector; on ANY failure (notably a transient EMFILE /
     Errno 24 under file-descriptor exhaustion) return a shaped default instead
     of letting the exception escape.
@@ -224,8 +224,14 @@ def _safe(collector, default, label: str):
     shape so the loop's dereferences (cpu.percent, ram.percent, disk dict)
     stay valid and the heartbeat continues. The fresh dict/list literals the
     caller passes per call avoid any shared-mutable-default aliasing."""
+    started = None
+    if witness is not None:
+        try:
+            started = time.monotonic()
+        except Exception:
+            witness = None
     try:
-        return collector()
+        result = collector()
     except Exception as exc:  # noqa: BLE001 — proprioception over crashing
         logger.warning(
             "perception: '%s' sensor degraded (%s: %s) — using fallback so "
@@ -234,7 +240,18 @@ def _safe(collector, default, label: str):
             type(exc).__name__,
             exc,
         )
+        if witness is not None:
+            try:
+                witness(label, 'ERROR', None, started, time.monotonic())
+            except Exception:
+                pass
         return default
+    if witness is not None:
+        try:
+            witness(label, 'SUCCESS', result.get('percent'), started, time.monotonic())
+        except Exception:
+            pass  # a witness fault never changes the native sensor result
+    return result
 
 
 @dataclass(frozen=True)
@@ -309,7 +326,7 @@ def render_clock_fact(fact: ClockFact) -> str:
     )
 
 
-def snapshot() -> PerceptionSnapshot:
+def snapshot(*, witness=None) -> PerceptionSnapshot:
     """Collect a full system state snapshot. Side-effect: writes the
     result to memory/perception_cache.json for external consumers.
 
@@ -329,11 +346,13 @@ def snapshot() -> PerceptionSnapshot:
             _collect_cpu,
             {"percent": 0.0, "per_core": [], "core_count": None, "freq_mhz": None},
             "cpu",
+            witness=witness,
         ),
         "ram": _safe(
             _collect_ram,
             {"total_gb": 0.0, "used_gb": 0.0, "available_gb": 0.0, "percent": 0.0},
             "ram",
+            witness=witness,
         ),
         "gpu": _safe(_collect_gpu, None, "gpu"),
         "disk": _safe(_collect_disk, {}, "disk"),

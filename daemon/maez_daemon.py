@@ -3195,7 +3195,17 @@ def _build_cycle_focused_prompt(
     candidates,
     budget_tokens: int = 3000,
     time_sense_line: str = "",
+    technical_situation_packet: str = "",
 ) -> CycleFocusedPromptDecision:
+    # Separate optional inference slot, never a retrieval query or current fact.
+    _technical = ""
+    try:
+        if isinstance(technical_situation_packet, str) and len(technical_situation_packet.encode()) <= 4096:
+            if technical_situation_packet:
+                _technical = "\n\n=== OPTIONAL TECHNICAL INFERENCE ===\n" + technical_situation_packet
+    except Exception:
+        pass
+    legacy_prompt += _technical
     if not _cycle_focused_enabled():
         return CycleFocusedPromptDecision(prompt=legacy_prompt)
     try:
@@ -3218,6 +3228,7 @@ def _build_cycle_focused_prompt(
             "=== CYCLE REFLECTION INSTRUCTION ===\n"
             f"{working_set.owner_question}\n"
         )
+        prompt += _technical
         return CycleFocusedPromptDecision(prompt=prompt, working_set=working_set)
     except Exception as exc:
         logger.warning(
@@ -7585,6 +7596,7 @@ class MaezDaemon:
             legacy_prompt=legacy_prompt,
             candidates=_cycle_candidates,
             time_sense_line=self._cycle_feed_time_sense_line(),
+            technical_situation_packet=self._technical_situation_packet(snap),
         )
         _history_ordinary_prompt = _cycle_prompt_decision.prompt
         _cycle_prompt_decision, _history_lease = self._prepare_permissioned_history(_cycle_prompt_decision)
@@ -12851,6 +12863,47 @@ class MaezDaemon:
             logger.info("Developmental heartbeat stored: %s", memory_id)
         return memory_id
 
+    def _main_cycle_snapshot(self):
+        """Exactly one native acquisition; optional source receipt faults fail open."""
+        observer = getattr(self, '_technical_situation', None)
+        if observer is None:
+            return perception_snapshot()
+        self._technical_situation_binding = None
+        frame = None
+        witness = None
+        try:
+            frame = observer.begin()
+            if frame is not None:
+                witness = frame.sensor
+        except Exception:
+            frame = None
+        try:
+            snap = perception_snapshot(witness=witness) if witness is not None else perception_snapshot()
+        except Exception:
+            if frame is not None:
+                try:
+                    frame.finish(False)
+                except Exception:
+                    pass
+            raise
+        if frame is not None:
+            try:
+                root = frame.finish(True)
+                if root:
+                    self._technical_situation_binding = (snap, root)
+            except Exception:
+                pass
+        return snap
+
+    def _technical_situation_packet(self, snap):
+        try:
+            binding = getattr(self, '_technical_situation_binding', None)
+            if binding is not None and binding[0] is snap:
+                return self._technical_situation.packet(binding[1])
+        except Exception:
+            pass
+        return ''
+
     def _loop(self):
         """Main reasoning loop — runs every LOOP_INTERVAL seconds."""
         from core.routing.cancellable_brain_call import BrainPreempted
@@ -12975,7 +13028,7 @@ class MaezDaemon:
             # Collect system perception
             self._mark_cycle_stage("perception_snapshot")
             try:
-                snap = perception_snapshot()
+                snap = self._main_cycle_snapshot()
             except Exception as _perc_exc:
                 # Defense in depth (2026-06-02 daemon-cycle-stuck incident).
                 # Perception is now internally resilient — each sensor degrades
@@ -15361,6 +15414,13 @@ def main():
         _bind_ordinary_technical(daemon)
     except Exception:
         pass  # optional evidence must not change ordinary startup behavior
+
+    # Independent, typed main-cycle timing scope; absent owner config is OFF.
+    try:
+        from core.learning.technical_situation import bind_if_authorized as _bind_technical_situation
+        _bind_technical_situation(daemon)
+    except Exception:
+        pass
 
     # Optional technical-history organ: owner-supervised one-shot activation
     # seam. Inert unless the owner has created a fresh authorization file in

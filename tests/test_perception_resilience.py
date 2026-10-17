@@ -101,7 +101,12 @@ class CognitionLoopPerceptionGuardTests(unittest.TestCase):
 
     def test_perception_call_is_wrapped_in_try_except(self):
         block = self._loop_perception_block()
-        self.assertIn("snap = perception_snapshot()", block)
+        self.assertIn("snap = self._main_cycle_snapshot()", block)
+        source = (_REPO / "daemon" / "maez_daemon.py").read_text(encoding="utf-8")
+        helper = source.split('    def _main_cycle_snapshot(self):', 1)[1].split('\n    def ', 1)[0]
+        self.assertIn('return perception_snapshot()', helper)  # default OFF native call
+        self.assertIn('perception_snapshot(witness=witness)', helper)
+        self.assertIn('raise', helper)  # native failure reaches the same outer guard
         # the call sits inside a try/except, not bare
         self.assertIn("try:", block)
         self.assertRegex(block, r"except\s+Exception")
