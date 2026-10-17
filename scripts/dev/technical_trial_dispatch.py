@@ -44,6 +44,8 @@ def resources_ok():
 
 
 def precheck(m, manifest, *, fixtures_created=False):
+    if getattr(m, 'SUCCESSOR', False):
+        m.validate_successor_manifest(manifest)  # UNKNOWN blocks before host probes or mutation
     m.verify_pins(manifest['source_pins'])
     if (os.getuid() != 1000 or m.command(['git', '-C', str(m.ROOT), 'rev-parse', 'HEAD']).strip() != manifest['candidate_commit']
             or m.command(['git', '-C', str(m.ROOT), 'branch', '--show-current']).strip() != 'main'
@@ -94,10 +96,13 @@ def dispatch(m, manifest, pins_sha, operator_sha):
     m.validate_go(json.loads(raw), pins_sha, operator_sha, time.time(), time.monotonic())
     print(json.dumps({'phase': 'FRESH_FIXTURES_GO_VERIFIED', 'go_sha256': hashlib.sha256(raw).hexdigest()}), flush=True)
     # No chat pause, outer kill timeout, service action or retry; one foreground child.
-    return subprocess.call(['taskset', '-c', '16', str(m.ROOT / '.venv/bin/python'), '-I', '-S', '-B',
+    argv = ['taskset', '-c', '16', str(m.ROOT / '.venv/bin/python'), '-I', '-S', '-B',
                             str(m.ROOT / 'scripts/dev/technical_trial_once.py'),
                             '--orchestration-go-sha256', pins_sha,
-                            '--owner-accepts-cooperative-not-server-termination-bound'])
+                            '--owner-accepts-cooperative-not-server-termination-bound']
+    if getattr(m, 'SUCCESSOR', False):
+        argv.append('--successor-v2')
+    return subprocess.call(argv)
 
 
 def main():
@@ -105,6 +110,7 @@ def main():
     parser.add_argument('--orchestrator-go', action='store_true', required=True)
     parser.add_argument('--manifest-sha256', required=True)
     parser.add_argument('--operator-sha256', required=True)
+    parser.add_argument('--successor-v2', action='store_true')
     args = parser.parse_args()
     try:
         operator = ROOT / 'scripts/dev/technical_trial_once.py'
@@ -114,6 +120,8 @@ def main():
         spec = importlib.util.spec_from_file_location('reviewed_trial_operator', operator)
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)  # stdlib only; no main/project import
+        if args.successor_v2:
+            m.select_successor()
         raw = m.read_bootstrap(m.PINS)
         manifest = json.loads(raw)
         if (hashlib.sha256(raw).hexdigest() != args.manifest_sha256

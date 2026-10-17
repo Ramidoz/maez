@@ -31,8 +31,58 @@ PINS = Path('/home/rohit/.paseo/worktrees/03mcjkd9/research-m6-source-lineage-si
 PHASE_B = Path('/home/rohit/maez-technical-history-authority-001/OWNER_AUTHORIZATION.json')
 OPERATOR_ONCE = PINS.parent / 'OPERATOR_ONCE.json'
 GO_RECORD = PINS.parent / 'ORCHESTRATION_GO.json'
+SUCCESSOR = False
+PREDECESSOR = Path('/home/rohit/maez-technical-trial-20261017-003/journal.jsonl')
+PREDECESSOR_SHA256 = '4d2c637e76f7535edaafb5a6c834de781310a342a8d23e66518c9bc4e492d63c'
 UNITS = ('maez.service', 'maez-web.service', 'maez-watchdog.service',
          'maez-subscription-proxy.service', 'llama-server.service')
+
+
+def select_successor():
+    """Explicit future-v2 selection only; no source/store/service access."""
+    global SUCCESSOR, CONTROL, FIXTURES, PINS, OPERATOR_ONCE, GO_RECORD, SOURCE_PATHS
+    SUCCESSOR = True
+    CONTROL = Path('/home/rohit/maez-technical-trial-20261017-004')
+    FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-004')
+    PINS = PINS.parent.parent / 'revision_005' / 'CANDIDATE_PINS.json'
+    OPERATOR_ONCE, GO_RECORD = PINS.parent / 'OPERATOR_ONCE.json', PINS.parent / 'ORCHESTRATION_GO.json'
+    SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py'}
+
+
+def validate_successor_manifest(manifest):
+    """No environment/private probes. UNKNOWN/OFF eligibility blocks before effects.
+
+    VERIFIED_ENABLED is a future review/orchestration qualification, not a
+    flag change or proof manufactured by this runner. Preparation stays UNKNOWN.
+    """
+    if (manifest.get('schema') != 'technical_trial_candidate_pins.v5'
+            or manifest.get('trial_schema') != 'technical_trial_successor.v2'
+            or manifest.get('control_path') != str(CONTROL) or manifest.get('fixtures_path') != str(FIXTURES)
+            or manifest.get('predecessor') != {'path': str(PREDECESSOR), 'sha256': PREDECESSOR_SHA256}
+            or manifest.get('record_references') is not True or manifest.get('observe_ancestry') is not True):
+        raise RuntimeError('SUCCESSOR_MANIFEST_SCOPE')
+    if manifest.get('ancestry_eligibility') != 'VERIFIED_ENABLED':
+        raise RuntimeError('ANCESTRY_ELIGIBILITY_UNQUALIFIED')
+
+
+def trial_approval(pins, nonce, deadline):
+    issued, mono = time.time(), time.monotonic()
+    approval = {'schema': 'technical_trial_once.v1', 'nonce': nonce,
+                'issued_at': issued, 'not_after': issued + max(0, deadline - mono),
+                'issued_mono': mono, 'deadline_mono': deadline, 'source_pins': pins}
+    if SUCCESSOR:
+        approval.update(schema='technical_trial_successor.v2', record_references=True, observe_ancestry=True,
+                        predecessor={'path': str(PREDECESSOR), 'sha256': PREDECESSOR_SHA256})
+    return approval
+
+
+def validate_bound(bound, pins, approval):
+    if bound.get('source_pins') != pins:
+        raise RuntimeError('BINDING_PINS_UNVERIFIED')
+    if SUCCESSOR:
+        from core.learning.technical_trial import successor_authority_sha
+        if bound.get('successor_authority_sha256') != successor_authority_sha(approval):
+            raise RuntimeError('BINDING_SUCCESSOR_AUTHORITY_UNVERIFIED')
 
 
 def read_bootstrap(path):
@@ -304,7 +354,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orchestration-go-sha256', required=True)
     parser.add_argument('--owner-accepts-cooperative-not-server-termination-bound', action='store_true')
+    parser.add_argument('--successor-v2', action='store_true')
     args = parser.parse_args()
+    if args.successor_v2:
+        select_successor()
     try:
         raw = read_bootstrap(PINS)
         manifest = json.loads(raw)
@@ -318,6 +371,8 @@ def main():
         validate_go(go, pins_sha, operator_sha, time.time(), time.monotonic())
         pins = manifest['source_pins']
         verify_pins(pins)  # no project source is imported until all pins and GO are verified
+        if SUCCESSOR:
+            validate_successor_manifest(manifest)
     except Exception:
         raise SystemExit('NOT_DISPATCHED: fresh matching second-GO record and verified sources required') from None
     from core.learning.technical_trial import create_record, read_control
@@ -338,10 +393,8 @@ def main():
         create_record(CONTROL / 'OPERATOR_SPENT.json', {'scope': 'ONE_RESTART_ONE_POST',
                                                        'model_server_termination': 'UNVERIFIED'})
         nonce = secrets.token_hex(32)
-        issued = time.time()
-        create_record(CONTROL / 'APPROVAL.json', {'schema': 'technical_trial_once.v1', 'nonce': nonce,
-                      'issued_at': issued, 'not_after': issued + max(0, deadline - time.monotonic()),
-                      'issued_mono': time.monotonic(), 'deadline_mono': deadline, 'source_pins': pins})
+        approval = trial_approval(pins, nonce, deadline)
+        create_record(CONTROL / 'APPROVAL.json', approval)
         result['restart_commands'] = 1
         subprocess.run(['systemctl', '--user', '--no-block', 'restart', 'maez.service'],
                        timeout=min(5, deadline - time.monotonic() - 10), check=True,
@@ -351,11 +404,10 @@ def main():
         if int(after['NRestarts']) != 0:
             raise RuntimeError('AUTOMATIC_RESTART_OBSERVED')
         verify_pins(pins)
-        if json.loads(read_control(CONTROL / 'BOUND.json')).get('source_pins') != pins:
-            raise RuntimeError('BINDING_PINS_UNVERIFIED')
+        validate_bound(json.loads(read_control(CONTROL / 'BOUND.json')), pins, approval)
         result['service_after_binding'] = after
         result['post_commands'] = 1
-        result['technical_response'] = post_once(nonce, deadline)
+        result['technical_response'] = post_once(nonce, deadline, successor=SUCCESSOR)
         result['status'] = 'RETURNED_TECHNICAL_RESPONSE_NOT_LEARNING_PROOF'
     except Exception as exc:
         result['failure_type'] = type(exc).__name__  # no exception/backend/model text
