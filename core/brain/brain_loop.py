@@ -2386,6 +2386,18 @@ def repeat_suppressed_message(result_recorded: bool) -> str:
     return text
 
 
+def _technical_experience_packet(action_engine):
+    """Bounded opt-in inference through the native pre-planner evidence seam."""
+    observer = getattr(action_engine, "technical_experience", None)
+    if observer is None:
+        return ""
+    try:
+        packet = observer.planner_packet()
+        return packet if isinstance(packet, str) and len(packet) <= 8192 else ""
+    except Exception:
+        return ""
+
+
 def run_brain_loop(
     user_text: str,
     *,
@@ -2941,6 +2953,7 @@ def run_brain_loop(
     for step in range(max_iters):
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
+        _technical_packet = _technical_experience_packet(action_engine)
         _planner_messages = [
             {
                 "role": "system",
@@ -2957,7 +2970,7 @@ def run_brain_loop(
                 # selected candidate. It never chose it, and it is kept in
                 # its own slot so ancestry can say which is which.
                 "content": "\n\n".join(
-                    part for part in (_planner_system, temporal_packet, delivery_packet)
+                    part for part in (_planner_system, temporal_packet, delivery_packet, _technical_packet)
                     if part
                 ),
             },
@@ -2975,6 +2988,8 @@ def run_brain_loop(
             # in the real messages and records the component only on a
             # unique exact match. A declaration alone would be a claim.
             _declared = {}
+            if _technical_packet:
+                _declared["technical_experience"] = _technical_packet
             if temporal_packet:
                 _declared["temporal_proprioception"] = temporal_packet
             if delivery_packet:

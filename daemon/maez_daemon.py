@@ -3880,7 +3880,7 @@ class MaezDaemon:
             logger.debug("cycle feed time-sense line skipped", exc_info=True)
             return ""
 
-    def __init__(self):
+    def __init__(self, *, technical_experience=None):
         self.running = False
         self.boot_time = None
         # In-memory only for now; the boot_id guard is ready for persistence,
@@ -3979,6 +3979,7 @@ class MaezDaemon:
             memory=self.memory,
             telegram=self.telegram,
             daemon=self,
+            technical_experience=technical_experience,
         )
         # Session 11o: dream-state orchestration. Fires during idle time
         # (the owner AFK >30 min), runs pattern detection over recent raw
@@ -10882,7 +10883,6 @@ class MaezDaemon:
             from core.search.sense_flag import page_read_enabled, sense_enabled
             from core.routing.attribution_render import (
                 pop_turn_evidence,
-                render_natural,
                 retain_receipt,
             )
 

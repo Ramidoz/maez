@@ -19,7 +19,6 @@ import sqlite3
 import subprocess
 import threading
 import time
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -854,7 +853,7 @@ class ActionResult:
 
 
 class ActionEngine:
-    def __init__(self, memory=None, telegram=None, daemon=None):
+    def __init__(self, memory=None, telegram=None, daemon=None, *, technical_experience=None):
         self.memory = memory
         self.telegram = telegram
         # 5x.F.B: optional back-reference to MaezDaemon so action
@@ -865,6 +864,7 @@ class ActionEngine:
         # through to current behavior in any handler that consults
         # the daemon.
         self.daemon = daemon
+        self.technical_experience = technical_experience  # host injection; default OFF
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         # T2.D (2026-05-04): re-entrant lock guarding `_pending` against
         # concurrent access from sync entry points (telegram callbacks,
@@ -1231,6 +1231,12 @@ class ActionEngine:
         if not action_id:
             action_id = _new_root_id()
             _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
+        observer = getattr(self, "technical_experience", None)
+        if observer is not None:
+            try:
+                observer.prepare(action_id, action)
+            except Exception:
+                pass  # optional journal must not block or retry an action
         _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
@@ -1509,6 +1515,12 @@ class ActionEngine:
             )
             _persisted = _record_execution_receipt(row)
             _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
+            observer = getattr(self, "technical_experience", None)
+            if observer is not None:
+                try:
+                    observer.observe(row, persisted=_persisted)
+                except Exception:
+                    pass  # the native receipt was written; only optional observation failed
         except Exception:
             logger.debug("execution receipt not written", exc_info=True)
 
