@@ -2068,6 +2068,13 @@ def _log_focused_cognition_prompt_shape(
     )
 
 
+def _history_message_pair(system_content, ordinary_prompt, history_prompt):
+    """Independent host-owned ordinary messages; no reverse prompt parsing."""
+    ordinary=[{"role":"system","content":system_content},{"role":"user","content":ordinary_prompt}]
+    selected=[{"role":"system","content":system_content},{"role":"user","content":history_prompt}]
+    return selected, ordinary
+
+
 @dataclass(frozen=True)
 class CycleFocusedPromptDecision:
     prompt: str
@@ -7578,6 +7585,8 @@ class MaezDaemon:
             candidates=_cycle_candidates,
             time_sense_line=self._cycle_feed_time_sense_line(),
         )
+        _history_ordinary_prompt = _cycle_prompt_decision.prompt
+        _cycle_prompt_decision, _history_lease = self._prepare_permissioned_history(_cycle_prompt_decision)
         prompt = _cycle_prompt_decision.prompt
 
         # The body manifest goes on the prompt that is ACTUALLY SENT.
@@ -7604,6 +7613,7 @@ class MaezDaemon:
                 )
                 _cap_block = _cm.render_manifest(_cap_entries)
                 prompt += "\n" + _cap_block
+                _history_ordinary_prompt += "\n" + _cap_block
                 # Receipt for a prompt-boundary feature: a merged wrap is not
                 # a fired wrap, so record what was probed and how much text
                 # actually joined the prompt that was sent.
@@ -7644,10 +7654,8 @@ class MaezDaemon:
         # once at startup; _STATIC_CYCLE_INSTRUCTIONS is a module constant.
         # Their concatenation is identical every cycle.
         system_content = self.system_prompt + "\n\n" + _STATIC_CYCLE_INSTRUCTIONS
-        chat_messages = [
-            {"role": "system", "content": system_content},
-            {"role": "user", "content": prompt},
-        ]
+        chat_messages, ordinary_chat_messages = _history_message_pair(
+            system_content, _history_ordinary_prompt, prompt)
         chat_options = {"temperature": 0.7, "num_predict": 300}
         _cycle_chat_started = time.monotonic()
 
@@ -7656,12 +7664,23 @@ class MaezDaemon:
         # a backend error and must not enter this retry path.
         try:
             with _brain_purpose("daemon_cycle_generation", producer="daemon.cycle_reasoning"):
-                response = _llm_client.chat(
-                    model=MODEL,
-                    messages=chat_messages,
-                    think=False,
-                    options=chat_options,
-                )
+                try:
+                    from core.cognition import permissioned_history as _history
+                except ImportError:
+                    # Optional module failure never sends a prebuilt history prompt.
+                    logger.info("permissioned_history_omitted reason=IMPORT_UNAVAILABLE")
+                    response = _llm_client.chat(model=MODEL,
+                        messages=ordinary_chat_messages, think=False, options=chat_options)
+                else:
+                    response = _history.chat(_llm_client.chat, lease=_history_lease,
+                        ordinary_messages=ordinary_chat_messages,
+                        history_context=self._permissioned_history_context(),
+                        history_context_check=self._permissioned_history_context,
+                        model=MODEL,
+                        messages=chat_messages,
+                        think=False,
+                        options=chat_options,
+                    )
         except BrainPreempted:
             raise
         except Exception as first_err:
@@ -7688,9 +7707,19 @@ class MaezDaemon:
                 time.sleep(2.0)
                 try:
                     with _brain_purpose("daemon_cycle_retry", producer="daemon.cycle_reasoning_retry"):
+                        # Existing single retry, always the independent ordinary
+                        # messages. A previous history send may be uncertain; never
+                        # retry that lease, even after revoke/expiry/module failure.
+                        if _history_lease is not None:
+                            try:
+                                from core.cognition import permissioned_history as _retry_history
+                            except ImportError:
+                                logger.info("permissioned_history_omitted reason=RETRY_IMPORT_UNAVAILABLE")
+                            else:
+                                _retry_history._emit('OMITTED', _history_lease.result)
                         response = _llm_client.chat(
                             model=MODEL,
-                            messages=chat_messages,
+                            messages=ordinary_chat_messages,
                             think=False,
                             options=chat_options,
                         )
@@ -7725,7 +7754,10 @@ class MaezDaemon:
                 legacy_prompt_chars=_cycle_legacy_prompt_chars,
                 prefill_ms=getattr(response, "server_prompt_ms", None),
                 chat_total_ms=_cycle_chat_total_ms,
-                cycle_outcome="completed",
+                # This logs the prepared packet, not a final delivery receipt.
+                # Final history omission/send evidence remains in its witness.
+                cycle_outcome=("completed_history_candidate_not_delivery"
+                    if _history_lease is not None else "completed"),
             )
 
         content = _extract_final((response.message.content or "").strip())
@@ -7751,6 +7783,59 @@ class MaezDaemon:
         return "(empty response)"
 
 
+    def _permissioned_history_context(self):
+        # Existing owner-interaction stamp plus immediate successor cycle, not
+        # an inference about Maez's topic or preferences. No history reads.
+        return (int(self.cycle_count), float(self._last_owner_interaction_ts))
+
+    def _prepare_permissioned_history(self, decision):
+        try:
+            from core.cognition import permissioned_history as history, cycle_packet
+        except ImportError:
+            self.actions._history_pending = None
+            self._history_status = "OPTIONAL_IMPORT_UNAVAILABLE"
+            return decision, None
+        try:
+            result = history.take(self.actions,self._permissioned_history_context())
+            if result is None:
+                return decision, None
+            if decision.working_set is None or not (history.available() and history.transport_supported()):
+                history._emit('OMITTED',result)
+                return decision, None
+            packet = cycle_packet.append_permissioned_history(decision.working_set, result)
+            if packet is None:
+                history._emit('OMITTED',result)
+                return decision, None
+            # Preserve exact surrounding prompt and every ordinary evidence item.
+            old = decision.working_set.ordered_evidence_text
+            if decision.prompt.count(old) != 1:
+                return decision, None
+            updated=decision.prompt.replace(old, packet.ordered_evidence_text, 1)
+            history._emit('PACKET_READY',result)
+            return CycleFocusedPromptDecision(updated, packet), history.Lease(result)
+        except Exception:
+            self._history_status = "OPTIONAL_UNAVAILABLE"
+            return decision, None
+
+    def _route_permissioned_history(self, content, response):
+        from core.cognition import capability_nomination as cn, capability_manifest as cm
+        from core.cognition import capability_router as cr, permissioned_history as history
+        if not any(name == history.CAPABILITY for name, _, _ in cn._candidates(content)):
+            return False
+        try:
+            names = tuple(e.capability for e in cm.build_manifest(producer_id="daemon.cycle_reasoning", probe=cm.engine_probe(self.actions)))
+            with history.nomination_scope(getattr(response, "history_binding", None), response.message.content or "", content, context=self._permissioned_history_context()) as pass_id:
+                nomination = cn.parse_nomination(content, manifest_capabilities=names, producer_pass_id=pass_id)
+                routed = cr.route_nomination(nomination=nomination,engine=self.actions,manifest_capabilities=names)
+                if not isinstance(routed,history.Routed):
+                    raise history.Refused("TYPED_ROUTE_REQUIRED")
+                self.actions._history_pending = routed.result
+                self._history_status = "TYPED_RESULT_PENDING" if routed.executed else "HISTORY_UNAVAILABLE"
+        except Exception:
+            history._emit('NOMINATION_REFUSED',grant=history.current())
+            self._history_status = "HISTORY_REFUSED"
+        return True
+
     def _route_capability_nomination(self, content: str, response) -> None:
         """Maez nomination -> parser -> existing authority path -> execution.
 
@@ -7764,6 +7849,8 @@ class MaezDaemon:
         from core.cognition import capability_router as _cr
 
         if not _cr.enabled_by_env():
+            return
+        if self._route_permissioned_history(content, response):
             return
         names = tuple(e.capability for e in _cm.build_manifest(
             producer_id="daemon.cycle_reasoning",
@@ -15251,6 +15338,17 @@ def main():
         raise SystemExit(str(exc)) from exc
 
     daemon = MaezDaemon()
+
+    # Optional technical-history organ: owner-supervised one-shot activation
+    # seam. Inert unless the owner has created a fresh authorization file in
+    # the owner-only authority directory (see permissioned_history_launcher).
+    # Never reads an environment flag or model text; never blocks startup.
+    try:
+        from core.cognition import permissioned_history_launcher as _ph_launcher
+        _ph_status = _ph_launcher.bind_if_owner_authorized(daemon)
+    except Exception as _ph_exc:
+        _ph_status = {"status": "LAUNCHER_ERROR", "error_type": type(_ph_exc).__name__}
+    logger.info("permissioned_history_launcher %s", json.dumps(_ph_status, sort_keys=True))
 
     # Handle signals for graceful shutdown
     signal.signal(signal.SIGTERM, daemon.stop)

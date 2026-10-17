@@ -337,6 +337,7 @@ ACTION_TIERS = {
     'web_search': 0, 'fetch_url': 0, 'convert_currency': 0, 'quote_stock': 0,
     'read_file': 0, 'search_files': 0, 'query_system': 0,
     'runtime_observe': 0,
+    'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
     'occurrence_interval_report': 0,
@@ -810,11 +811,12 @@ class ActionResult:
                  result_status: str = RESULT_UNKNOWN,
                  failure_phase: str = "",
                  failure_reason: str = "",
-                 returncode: int | None = None):
+                 returncode: int | None = None, typed_history=None):
         self.action = action
         self.tier = tier
         self.success = success
         self.output = output
+        self.typed_history = typed_history
         self.error = error
         self.duration = duration
         # Identity Spine V0: the one root this execution is known by, from
@@ -1381,6 +1383,7 @@ class ActionEngine:
                           output=str(output))
             return ActionResult(
                 action, tier, True, output=str(output), duration=duration,
+                typed_history=output if action == "technical_history" else None,
                 execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,
                 execution_started=True,
@@ -2148,6 +2151,13 @@ class ActionEngine:
     # skills.web_search.search() directly — this action binding is for
     # the reasoning-loop path, so the critique / dream-state / proactive
     # layers can queue a search when they hit a knowledge gap.
+    def technical_history(self, operation: str, reasoning: str) -> ActionResult:
+        return self._execute_action("technical_history", {"operation":operation}, reasoning, tier=0)
+
+    def _do_technical_history(self, operation: str):
+        from core.cognition import permissioned_history
+        return permissioned_history.read(operation)
+
     def web_search(self, query: str, reasoning: str, max_results: int = 5) -> ActionResult:
         """Tier 0: Real DuckDuckGo web search. Never fabricates."""
         return self._execute_action(

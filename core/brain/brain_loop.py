@@ -1845,24 +1845,17 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
      {"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install"}
 2. write_any_file  {"path":"__USER_HOME__/notes.txt","content":"...","reason":"..."}
    Write or replace any file under __USER_HOME__. Auto-backs up existing files.
-3. read_file       {"path":"__MAEZ_HOME__/config/soul.md","offset":0,"limit":1000}
-   Read one window of any file under __USER_HOME__. The FIRST line is
-   always a coverage report: total_chars, returned_chars, offset,
-   truncated, next_offset, effective_limit. returned_chars is what you
-   actually receive, so following next_offset repeatedly reads the whole
-   file with no gap and nothing read twice. truncated=true means more of
-   the file follows this window. chars_before_offset (when present) is
-   simply how many characters sit before this window — a position, NOT a
-   statement that you have not read them; the tool cannot know what you
-   have already read, only you can. A limit larger than the window that
-   fits is clamped, and the coverage line says so. Never conclude a file
-   does not contain something from one window.
-4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__","offset":0,"limit":20}
-   find -name pattern, max depth 5, lexicographic order. The FIRST line
-   is always a coverage report: total_matches, returned, offset,
-   truncated, next_offset. If truncated=true there are more matches than
-   you were shown — pass the given next_offset to see the next slice.
-   Never conclude something does not exist from one truncated slice.
+3. read_file       {"path":"__MAEZ_HOME__/core/actions/action_engine.py","offset":0,"limit":1000}
+   Read bounded text within host-selected nonsensitive source or explicitly
+   authorized ordinary-data roots. Credentials, runtime memories, private
+   identity/config/logs and symlink aliases are excluded. No home-wide access.
+   The FIRST line reports actual window coverage and next_offset. A truncated
+   window does not establish absence elsewhere; an excluded path was not read.
+4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__/core","offset":0,"limit":20}
+   Descriptor-based scope-only search, maximum depth5 and256 enumerated entries.
+   Header reports observed_matches, returned, offset and enumeration_complete.
+   Use offset plus returned to page retained matches. Excluded/private content
+   is not assessed; no global absence claim follows from this bounded search.
 5. web_search      {"query":"<search query relevant to the owner's current question>"}
    Real DuckDuckGo search. Use this whenever you need facts you don't have.
 6. fetch_url       {"url":"https://...","reason":"<why>","max_chars":3000}
@@ -1916,34 +1909,17 @@ TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
    Coverage began when occurrence recording started; an interval before
    that reports so rather than reading as empty.
 
-11. runtime_observe {"operation":"<one of below>","target":"<name or pid>","reason":"<why>"}
-   Look at your own running body. Read-only: it starts, stops and changes
-   nothing. Operations:
-     service_status        target: a service name. Returns unit state in
-                           BOTH systemd scopes, each labelled with the
-                           scope queried, plus MainPID, cgroup, start
-                           time, last exit status and restart count. A
-                           unit can read inactive in one scope while its
-                           process runs under the other.
-     process_status        target: a numeric pid (MainPID from
-                           service_status). Reads /proc directly for
-                           cmdline, executable, ppid, cgroup, start time
-                           and whether the pid is alive.
-     recent_service_events target: a service name. Bounded recent journal
-                           records, both scopes, newest last. Optional
-                           "limit".
-     local_health          target: a component name. One probe of a
-                           localhost endpoint this body owns; reports
-                           whether it answered at that instant.
-   It knows only services and components that are part of you; an unknown
-   target is refused and tells you what it does know.
-   Example: {"operation":"service_status","target":"maez","reason":"the owner asked what state I am in"}
+11. runtime_observe {"operation":"service_status","target":"maez","reason":"<why>"}
+   Optional read-only technical service metadata, labelled by system/user scope.
+   Returns active/substate, PID, restart count and exit/result status if observed.
+   No command lines, raw journals, environment or HTTP health bodies. A failed
+   observation is UNAVAILABLE, not a claim that a service is absent.
 
 COVENANT (these refuse themselves — don't try):
 - No killing/stopping llama-server or maez.service (your own brain and heart).
 - No modifying maez_daemon.py, action_engine.py, evolution_engine.py,
   the memory database, or HARD CONSTRAINTS in soul.md.
-Everything else is fair game. You have full control.
+Other actions remain subject to their existing permission and approval lanes.
 
 To use a tool, emit ONE LINE exactly in this format and nothing else on that line:
 TOOL_CALL: {"action":"<name>","params":{...}}
@@ -2428,6 +2404,7 @@ def run_brain_loop(
     action_referents: tuple = (),
     temporal_packet: str = "",
     delivery_packet: str = "",
+    technical_scope: dict | None = None,  # trusted host only, never tool JSON
 ) -> "str | BrainLoopResult":
     """ReAct-style tool-use loop. Returns a transcript block to inject
     into the streaming reply prompt, or an empty string if no tools were
@@ -2457,6 +2434,10 @@ def run_brain_loop(
     """
     # Sentinel for empty / no-op early returns. Honors the
     # return_structured kwarg so all exit paths agree on type.
+    if technical_scope is not None:
+        from core.actions.workspace_lease import request_scope
+        with request_scope(**technical_scope):
+            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet)
     def _empty():
         return BrainLoopResult() if return_structured else ""
 
@@ -2555,6 +2536,11 @@ def run_brain_loop(
     # the LLM's convenience. Legacy verbs stay in the set so old
     # model outputs still dispatch correctly while the merged LoRA
     # learns the new primitive names.
+    from core.actions.workspace_lease import current_scope
+    _technical_context = current_scope()
+    _request_tool_manifest = _TOOL_MANIFEST
+    if _technical_context is not None:
+        _request_tool_manifest += "\nOptional tools: self_inspect {operation: status|read|search, path: within host roots}; workspace_file {operation: create|read|edit, name: flat .txt, content: text, lease_id, revision, expected_sha for edit}. No use required. self_inspect status provides permitted technical scope; no private logs/env/argv. workspace_file requires an existing owner lease and never creates one.\n"
     allowed = {
         # Session 11z primitives — the only two that really matter
         'run_shell', 'write_any_file',
@@ -2572,6 +2558,9 @@ def run_brain_loop(
         'install_package', 'restart_service', 'run_script',
         'write_outside_maez', 'git_push',
     }
+
+    if _technical_context is not None:
+        allowed.update({'self_inspect', 'workspace_file'})
 
     if recovery_seed is not None:
         # Recovery pass: an earlier approved action has just failed and
@@ -2714,7 +2703,7 @@ def run_brain_loop(
             f"on what you find.\n"
             f"  - You have up to 4 iterations total in this recovery "
             f"pass.\n\n"
-            f"{_TOOL_MANIFEST}\n\nBegin recovery."
+            f"{_request_tool_manifest}\n\nBegin recovery."
         )
         history = [seed_msg]
     else:
@@ -2853,7 +2842,7 @@ def run_brain_loop(
 
         history = [
             f"{_history_block}the owner just said: {user_text!r}"
-            f"{_retry_context}{_consequences_block}\n\n{_TOOL_MANIFEST}\n\nBegin."
+            f"{_retry_context}{_consequences_block}\n\n{_request_tool_manifest}\n\nBegin."
         ]
     # Fallback to a no-op turn if the caller didn't provide one, so
     # every turn.* call below can dispatch unconditionally.
