@@ -35,7 +35,7 @@ class SuccessorOperatorTests(unittest.TestCase):
         self.assertNotEqual(self.m.CONTROL, old_control)
         self.assertTrue(str(self.m.CONTROL).endswith('-004'))
         self.assertTrue(str(self.m.FIXTURES).endswith('-004'))
-        self.assertEqual(self.m.PINS.parent.name, 'revision_006')
+        self.assertEqual(self.m.PINS.parent.name, 'revision_007')
         self.assertIn('core/cognition/cognitive_ancestry.py', self.m.SOURCE_PATHS)
         self.assertEqual(len(self.m.SOURCE_PATHS), 10)
 

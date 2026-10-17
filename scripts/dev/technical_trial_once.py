@@ -44,7 +44,7 @@ def select_successor():
     SUCCESSOR = True
     CONTROL = Path('/home/rohit/maez-technical-trial-20261017-004')
     FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-004')
-    PINS = PINS.parent.parent / 'revision_006' / 'CANDIDATE_PINS.json'
+    PINS = PINS.parent.parent / 'revision_007' / 'CANDIDATE_PINS.json'
     OPERATOR_ONCE, GO_RECORD = PINS.parent / 'OPERATOR_ONCE.json', PINS.parent / 'ORCHESTRATION_GO.json'
     SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py', 'core/infra/env_flags.py'}
 
