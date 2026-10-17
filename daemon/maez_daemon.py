@@ -15354,6 +15354,14 @@ def main():
     except Exception:
         logger.warning('optional technical trial binding unavailable; continuing ordinary startup')
 
+    # Separate prospective ordinary technical scope. No owner config means OFF;
+    # no trial nonce/prompt, historical import, permission or flag change.
+    try:
+        from core.learning.ordinary_technical_experience import bind_if_authorized as _bind_ordinary_technical
+        _bind_ordinary_technical(daemon)
+    except Exception:
+        pass  # optional evidence must not change ordinary startup behavior
+
     # Optional technical-history organ: owner-supervised one-shot activation
     # seam. Inert unless the owner has created a fresh authorization file in
     # the owner-only authority directory (see permissioned_history_launcher).

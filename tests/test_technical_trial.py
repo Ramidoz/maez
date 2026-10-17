@@ -58,6 +58,7 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fresh = Path(d) / 'new-control-absent'
             with patch.object(self.m, 'CONTROL', fresh), \
+                    patch.object(self.m, 'SUCCESSOR_CONTROL', fresh / 'successor'), \
                     patch.object(self.m, 'read_control', side_effect=AssertionError('must not read old authority')):
                 self.assertEqual(self.m.bind_if_authorized(object()), 'OFF')
             self.assertFalse(fresh.exists())
@@ -315,7 +316,8 @@ class TrialTests(unittest.TestCase):
     def test_bind_is_off_without_approval_and_never_creates_journal(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            with patch.object(self.m, 'CONTROL', root):
+            with patch.object(self.m, 'CONTROL', root), \
+                    patch.object(self.m, 'SUCCESSOR_CONTROL', root / 'successor'):
                 self.assertEqual(self.m.bind_if_authorized(object()), 'OFF')
                 self.m.create_record(root / 'APPROVAL.json', {'schema': 'WRONG'})
                 self.assertEqual(self.m.bind_if_authorized(object()), 'REFUSED')
