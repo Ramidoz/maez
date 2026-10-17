@@ -211,8 +211,59 @@ def wait_for_bound_route(before_pid, ready_by):
     raise RuntimeError('BINDING_NOT_READY')
 
 
-def post_once(nonce, deadline):
+def validate_successor_counts(data):
+    stages = {'OFFERED', 'MODEL_REFERENCED', 'NO_REFERENCE', 'INVALID_REFERENCE',
+              'UNVERIFIED_REFERENCE', 'ACTION_SUBMITTED', 'ACTION_COMPLETED'}
+    counts, wire = data.get('reference_counts'), data.get('wire_verified_replies')
+    if counts is None and wire is None and data['status'] not in {'RETURNED', 'REFUSED_OR_FAILED'}:
+        return None  # early refusal is unknown, never manufactured zero counts
+    if (not isinstance(counts, dict) or set(counts) != stages
+            or any(type(n) is not int or not 0 <= n <= 3 for n in counts.values())
+            or type(wire) is not int or not 0 <= wire <= 3
+            or wire != counts['MODEL_REFERENCED']
+            or sum(counts[k] for k in ('MODEL_REFERENCED', 'NO_REFERENCE', 'INVALID_REFERENCE',
+                                      'UNVERIFIED_REFERENCE')) > counts['OFFERED']
+            or counts['ACTION_SUBMITTED'] > counts['MODEL_REFERENCED']
+            or counts['ACTION_COMPLETED'] > counts['ACTION_SUBMITTED']
+            or counts['ACTION_SUBMITTED'] > (data.get('attempts') or 0)
+            or counts['ACTION_COMPLETED'] > (data.get('observations') or 0)):
+        raise RuntimeError('REFERENCE_COUNTER_SCOPE')
+    return {stage: counts[stage] for stage in sorted(stages)}
+
+
+def project_trial_response(data, http_status=None, *, successor=False):
+    """Closed v1 by default; v2 only when a future pinned caller opts in."""
+    if type(successor) is not bool:
+        raise RuntimeError('RESPONSE_SCHEMA_SCOPE')
     from core.learning.technical_trial import PRE_TOOL_EXIT_CODES
+    allowed = {'status', 'attempts', 'observations', 'packets_available',
+               'cancellation_unverified', 'model_server_termination', 'pre_tool_exit'}
+    if successor:
+        allowed |= {'reference_counts', 'wire_verified_replies'}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise RuntimeError('NONTECHNICAL_RESPONSE_REFUSED')
+    if data.get('status') not in {'RETURNED', 'REFUSED_OR_FAILED', 'PREPARATION_OR_RUNTIME_REFUSED',
+                                'REFUSED_CHANNEL', 'REFUSED_BUSY', 'REFUSED_SPENT', 'TRIAL_OFF', 'TRIAL_REFUSED'}:
+        raise RuntimeError('UNKNOWN_STATUS')
+    for key in ('attempts', 'observations'):
+        if key in data and (type(data[key]) is not int or not 0 <= data[key] <= 3):
+            raise RuntimeError('COUNTER_SCOPE')
+    exit_code = data.get('pre_tool_exit', 'UNKNOWN')
+    if type(exit_code) is not str or exit_code not in PRE_TOOL_EXIT_CODES:
+        raise RuntimeError('UNKNOWN_PRE_TOOL_EXIT')
+    references = validate_successor_counts(data) if successor else None
+    # Rebuild the projection rather than echoing strings or arbitrary values.
+    result = {'http_status': http_status, 'status': data['status'],
+            'attempts': data.get('attempts'), 'observations': data.get('observations'),
+            'packets_available': data.get('packets_available') if type(data.get('packets_available')) is int else None,
+            'cancellation_unverified': data.get('cancellation_unverified') is not False,
+            'model_server_termination': 'UNVERIFIED', 'pre_tool_exit': exit_code}
+    if successor:
+        result.update(reference_counts=references, wire_verified_replies=data.get('wire_verified_replies'))
+    return result
+
+
+def post_once(nonce, deadline, *, successor=False):
     remaining = deadline - time.monotonic() - 2
     if remaining <= 10:
         raise RuntimeError('INSUFFICIENT_WINDOW')
@@ -240,25 +291,7 @@ def post_once(nonce, deadline):
         if len(raw) > 4096:
             raise RuntimeError('RESPONSE_CAP')
         data = json.loads(raw)
-        allowed = {'status', 'attempts', 'observations', 'packets_available',
-                   'cancellation_unverified', 'model_server_termination', 'pre_tool_exit'}
-        if not isinstance(data, dict) or set(data) - allowed:
-            raise RuntimeError('NONTECHNICAL_RESPONSE_REFUSED')
-        if data.get('status') not in {'RETURNED', 'REFUSED_OR_FAILED', 'PREPARATION_OR_RUNTIME_REFUSED',
-                                    'REFUSED_CHANNEL', 'REFUSED_BUSY', 'REFUSED_SPENT', 'TRIAL_OFF', 'TRIAL_REFUSED'}:
-            raise RuntimeError('UNKNOWN_STATUS')
-        for key in ('attempts', 'observations'):
-            if key in data and (type(data[key]) is not int or not 0 <= data[key] <= 3):
-                raise RuntimeError('COUNTER_SCOPE')
-        exit_code = data.get('pre_tool_exit', 'UNKNOWN')
-        if type(exit_code) is not str or exit_code not in PRE_TOOL_EXIT_CODES:
-            raise RuntimeError('UNKNOWN_PRE_TOOL_EXIT')
-        # Rebuild the projection rather than echoing strings or arbitrary values.
-        return {'http_status': response.status, 'status': data['status'],
-                'attempts': data.get('attempts'), 'observations': data.get('observations'),
-                'packets_available': data.get('packets_available') if type(data.get('packets_available')) is int else None,
-                'cancellation_unverified': data.get('cancellation_unverified') is not False,
-                'model_server_termination': 'UNVERIFIED', 'pre_tool_exit': exit_code}
+        return project_trial_response(data, response.status, successor=successor)
     finally:
         timer.cancel()
         close()

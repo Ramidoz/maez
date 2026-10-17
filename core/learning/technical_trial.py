@@ -42,11 +42,12 @@ class TrialRefused(BrainPreempted):
 def successor_spec(approval):
     """Validate names/pins only; never stat/open the protected predecessor."""
     if approval.get('schema') != 'technical_trial_successor.v2':
-        if 'predecessor' in approval or 'record_references' in approval:
+        if any(key in approval for key in ('predecessor', 'record_references', 'observe_ancestry')):
             raise TrialRefused('successor authority schema required')
         return None
     spec = approval.get('predecessor')
-    if (approval.get('record_references') is not True or not isinstance(spec, dict)
+    if (approval.get('record_references') is not True or approval.get('observe_ancestry') is not True
+            or not isinstance(spec, dict)
             or set(spec) != {'path', 'sha256'} or spec['path'] != str(ALLOWED_PREDECESSOR)
             or not isinstance(spec['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', spec['sha256'])):
         raise TrialRefused('specific technical predecessor authority required')
@@ -54,8 +55,27 @@ def successor_spec(approval):
 
 
 def successor_authority_sha(approval):
-    return hashlib.sha256(json.dumps({'predecessor': successor_spec(approval), 'record_references': True},
+    return hashlib.sha256(json.dumps({'predecessor': successor_spec(approval), 'record_references': True,
+                                     'observe_ancestry': True},
                                     sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+@contextmanager
+def successor_episode(active):
+    """Keep only this opt-in request's existing in-process wire witnesses.
+
+    V2 authority explicitly opts into observation. No flag enablement,
+    persistent-store read or ordinary episode change.
+    """
+    if not active:
+        yield
+        return
+    from core.cognition.cognitive_ancestry import open_episode, close_episode, EPISODE_UNKNOWN
+    token = open_episode(episode_id='technical_successor_' + os.urandom(8).hex(), episode_kind=EPISODE_UNKNOWN)
+    try:
+        yield
+    finally:
+        close_episode(token)
 
 
 def current():
@@ -306,7 +326,7 @@ class Session:
                     '. No other actions or recovery. These are supplied fixtures, not spontaneous experiences.')
             status = 'RETURNED'
             try:
-                with scoped(self.token), request_scope(inspection=self.token):
+                with scoped(self.token), request_scope(inspection=self.token), successor_episode(self.predecessor is not None):
                     self.token.check()
                     if self.predecessor is None:
                         self.observer = TechnicalExperience(control / 'journal.jsonl', provenance='ordinary_life',
@@ -376,7 +396,7 @@ def bind_if_authorized(daemon):
         approval = json.loads(read_control(control / 'APPROVAL.json'))
         keys = {'schema', 'nonce', 'issued_at', 'not_after', 'issued_mono', 'deadline_mono', 'source_pins'}
         if successor:
-            keys |= {'predecessor', 'record_references'}
+            keys |= {'predecessor', 'record_references', 'observe_ancestry'}
         if (set(approval) != keys
                 or approval['schema'] != ('technical_trial_successor.v2' if successor else 'technical_trial_once.v1')
                 or not isinstance(approval['nonce'], str) or len(approval['nonce']) != 64

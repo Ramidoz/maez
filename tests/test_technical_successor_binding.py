@@ -7,6 +7,7 @@ from contextlib import nullcontext
 import ast
 import hashlib
 import importlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -53,7 +54,7 @@ class SuccessorBindingTests(unittest.TestCase):
         return {'schema': 'technical_trial_successor.v2', 'nonce': 'a' * 64,
                 'issued_at': time.time(), 'not_after': time.time() + 120,
                 'issued_mono': time.monotonic(), 'deadline_mono': time.monotonic() + 120,
-                'source_pins': {}, 'record_references': True,
+                'source_pins': {}, 'record_references': True, 'observe_ancestry': True,
                 'predecessor': {'path': str(self.old), 'sha256': hashlib.sha256(self.old_bytes).hexdigest()}}
 
     def session(self, approval=None):
@@ -97,12 +98,40 @@ class SuccessorBindingTests(unittest.TestCase):
     def test_invalid_authority_never_opens_predecessor_or_creates_journal(self):
         self.assertTrue(hasattr(self.m.Session, 'reference_offer'), 'native Session proxy missing')
         for changes in ({'record_references': False}, {'record_references': 'true'},
+                        {'observe_ancestry': False}, {'observe_ancestry': None},
                         {'predecessor': {'path': str(self.root / 'PRIVATE'), 'sha256': 'a' * 64}},
                         {'predecessor': {'path': str(self.old), 'sha256': ''}},
                         {'schema': 'technical_trial_once.v1'}):
             with self.subTest(changes=changes), patch.object(self.experience.os, 'open', side_effect=AssertionError('no IO')):
                 with self.assertRaises(self.m.TrialRefused):self.session(dict(self.approval(), **changes))
         self.assertFalse((self.control / 'journal.jsonl').exists())
+        missing = self.approval()
+        del missing['observe_ancestry']
+        with self.assertRaises(self.m.TrialRefused):self.session(missing)
+
+    def test_future_v2_closed_response_projection_and_legacy_refusal(self):
+        spec = importlib.util.spec_from_file_location('TEST_ONLY_v2_operator', fixtures.ROOT / 'scripts/dev/technical_trial_once.py')
+        operator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(operator)
+        validate = getattr(operator, 'project_trial_response', None)
+        self.assertIsNotNone(validate, 'v2 closed projection missing')
+        legacy = {'status': 'RETURNED', 'attempts': 0, 'observations': 0, 'pre_tool_exit': 'DONE_TOKEN_NO_TOOL'}
+        v2 = dict(legacy, reference_counts={stage: 0 for stage in ('OFFERED', 'MODEL_REFERENCED', 'NO_REFERENCE',
+            'INVALID_REFERENCE', 'UNVERIFIED_REFERENCE', 'ACTION_SUBMITTED', 'ACTION_COMPLETED')}, wire_verified_replies=0)
+        self.assertEqual(validate(v2, successor=True)['reference_counts'], v2['reference_counts'])
+        connection = types.SimpleNamespace(sock=None, close=lambda: None, request=lambda *a, **k: None,
+            getresponse=lambda: types.SimpleNamespace(status=200, read=lambda n: json.dumps(v2).encode()))
+        with patch.object(operator.http.client, 'HTTPConnection', return_value=connection):
+            self.assertEqual(operator.post_once('TEST_ONLY', time.monotonic()+20, successor=True)['wire_verified_replies'], 0)
+        self.assertRaises(RuntimeError, validate, v2)
+        for mode in (1, 'v2', None):self.assertRaises(RuntimeError, validate, v2, successor=mode)
+        self.assertRaises(RuntimeError, validate, legacy, successor=True)
+        self.assertRaises(RuntimeError, validate, dict(v2, private_text='DO_NOT_ECHO'), successor=True)
+        for bad in (True, -1, 4, '1'):
+            changed = dict(v2, wire_verified_replies=bad)
+            self.assertRaises(RuntimeError, validate, changed, successor=True)
+        changed = dict(v2, reference_counts=dict(v2['reference_counts'], MODEL_REFERENCED=1))
+        self.assertRaises(RuntimeError, validate, changed, successor=True)
 
     def test_bind_requires_new_pins_and_binds_authority_hash_without_predecessor_read(self):
         self.assertTrue(hasattr(self.m, 'SUCCESSOR_SOURCE_PATHS'), 'new source pin contract missing')
@@ -122,7 +151,8 @@ class SuccessorBindingTests(unittest.TestCase):
             self.assertEqual(self.m.bind_if_authorized(daemon), 'ARMED')
         bound = json.loads((self.control / 'BOUND.json').read_bytes())
         self.assertEqual(bound['successor_authority_sha256'],
-                         hashlib.sha256(json.dumps({'predecessor': approval['predecessor'], 'record_references': True},
+                         hashlib.sha256(json.dumps({'predecessor': approval['predecessor'], 'record_references': True,
+                                                  'observe_ancestry': True},
                                                   sort_keys=True, separators=(',', ':')).encode()).hexdigest())
         self.assertFalse((self.control / 'journal.jsonl').exists())
         self.assertEqual(self.old.read_bytes(), self.old_bytes)
@@ -139,38 +169,48 @@ class SuccessorBindingTests(unittest.TestCase):
                    and n.name in {'_technical_experience_packet', '_technical_reference_offer'}]
         env = {}
         exec(compile(ast.Module(body=helpers, type_ignores=[]), '<native-seams-TEST_ONLY>', 'exec'), env)
-        records = []
+        records, replies = [], []
+        enabled = [True]
         def chat(**kw):
-            text = kw['messages'][0]['content']
-            packet = text[text.index('[TECHNICAL EXPERIENCE:'):]
-            pid = 'ip_' + str(len(records) + 1).zfill(16)
-            component = types.SimpleNamespace(label='technical_experience', sha256=hashlib.sha256(packet.encode()).hexdigest(),
-                                              verified=True, occurrences=1)
-            records.append(types.SimpleNamespace(pass_id=pid, declared_coverage=ancestry.DECLARED_COVERAGE_WIRE_FRAME,
-                                                  declared_components=(component,)))
-            return types.SimpleNamespace(message=types.SimpleNamespace(content='DONE\nEVIDENCE_CITATION: [T1]'), pass_id=pid)
+            reply = 'DONE\nEVIDENCE_CITATION: [T1]'
+            replies.append(reply)
+            # Real record_pass + declared-artifact verification and real episode;
+            # transport, frames/output and append sink are strictly TEST_ONLY.
+            rec = ancestry.record_pass(
+                purpose='owner_reply', producer_id='brain_loop.tool_planner', priority=10,
+                backend='TEST_ONLY', model_requested='TEST_ONLY', model_served='TEST_ONLY',
+                messages=kw['messages'], sanitized_messages=kw['messages'], wire_input_sha256='a' * 64,
+                input_transformation='TEST_ONLY', body_packet_sha256='', sampling={},
+                started_at_wall='TEST_ONLY', ended_at_wall='TEST_ONLY', started_at_mono=1,
+                ended_at_mono=2, server_prompt_ms=1, raw_output=reply, postprocessed_output=reply)
+            return types.SimpleNamespace(message=types.SimpleNamespace(content=reply), pass_id=rec.pass_id if rec else '')
         overrides = dict(env, _llm_client=types.SimpleNamespace(chat=chat))
-        native = native_function(self.m, 'done', overrides=overrides)
+        native = native_function(self.m, 'done', overrides=overrides,
+                                 imports={'core.cognition.cognitive_ancestry': ancestry})
         failures = []
         def run(*a, **kw):
             try:
-                for _ in range(2):native(action_engine=daemon.actions, max_iters=1)
+                self.assertIsNotNone(ancestry.current_episode(), 'v2 Session must scope its wire witness')
+                for enabled[0] in (True, False):native(action_engine=daemon.actions, max_iters=1)
             except Exception as exc:
                 failures.append(type(exc).__name__ + ': ' + str(exc))  # TEST_ONLY fake source errors
                 raise
         modules = {'core.learning.technical_experience': self.experience,
                    'core.actions.workspace_lease': types.SimpleNamespace(request_scope=lambda **k: nullcontext()),
                    'core.brain.brain_loop': types.SimpleNamespace(run_brain_loop=run)}
-        token = ancestry._EPISODE_PASSES.set(records)
-        try:
-            with patch.dict(sys.modules, modules):
-                result, code = session.run(daemon, {'technical_trial_nonce': 'a' * 64}, '127.0.0.1', {})
-        finally:
-            ancestry._EPISODE_PASSES.reset(token)
+        before_episode, before_passes = ancestry.current_episode(), ancestry._EPISODE_PASSES.get()
+        with patch.dict(sys.modules, modules), patch.object(ancestry, 'enabled', side_effect=lambda: enabled[0]), \
+                patch.object(ancestry, '_append', side_effect=records.append), patch.object(ancestry, 'logger'):
+            result, code = session.run(daemon, {'technical_trial_nonce': 'a' * 64}, '127.0.0.1', {})
+        self.assertIs(ancestry.current_episode(), before_episode)
+        self.assertIs(ancestry._EPISODE_PASSES.get(), before_passes)
         self.assertEqual((code, result['status']), (200, 'RETURNED'), failures)
-        self.assertEqual(len(records), 2, result)
-        self.assertEqual(result['reference_counts']['MODEL_REFERENCED'], 2)
+        self.assertEqual(len(records), 1, result)
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(len(set(replies)), 1)
+        self.assertEqual(result['reference_counts']['MODEL_REFERENCED'], 1)
+        self.assertEqual(result['reference_counts']['UNVERIFIED_REFERENCE'], 1)
         self.assertEqual(result['reference_counts']['ACTION_SUBMITTED'], 0)
-        self.assertEqual(result['wire_verified_replies'], 2)
+        self.assertEqual(result['wire_verified_replies'], 1)
         self.assertEqual(result['attempts'], 0)
         self.assertEqual(self.old.read_bytes(), self.old_bytes)
