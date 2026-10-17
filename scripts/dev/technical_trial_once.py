@@ -174,6 +174,43 @@ def preflight(pins):
     return before
 
 
+def wait_for_bound_route(before_pid, ready_by):
+    """BOUND precedes daemon.start(): require owned LISTEN and a payload-free TCP connect.
+
+    This proves TCP readiness only, not HTTP/planner success. Never sends a request.
+    """
+    while (remaining := ready_by - time.monotonic()) > 0:
+        after = service(timeout=min(3, remaining))
+        if (after['MainPID'] != before_pid and int(after['MainPID']) > 0
+                and after['ActiveState'] == 'active' and after['SubState'] == 'running'
+                and (CONTROL / 'BOUND.json').exists()):
+            remaining = ready_by - time.monotonic()
+            if remaining <= 0:
+                break
+            listener = command(['ss', '-H', '-ltnp', 'sport = :11435'], timeout=min(1, remaining))
+            owned = any(len(fields := line.split()) >= 6 and fields[0] == 'LISTEN'
+                        and fields[3] == '127.0.0.1:11435'
+                        and re.search(r'\bpid=' + re.escape(after['MainPID']) + r',', ' '.join(fields[5:]))
+                        for line in listener.splitlines())
+            remaining = ready_by - time.monotonic()
+            if remaining <= 0:
+                break
+            if owned:
+                try:
+                    with socket.create_connection(('127.0.0.1', 11435), timeout=min(1, remaining)):
+                        pass  # no HTTP, nonce, payload or response read
+                except OSError:
+                    pass  # startup can bind/close transiently; only readiness metadata/probes repeat
+                else:
+                    if time.monotonic() < ready_by:
+                        return after
+        remaining = ready_by - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.5, remaining))
+    raise RuntimeError('BINDING_NOT_READY')
+
+
 def post_once(nonce, deadline):
     remaining = deadline - time.monotonic() - 2
     if remaining <= 10:
@@ -273,15 +310,7 @@ def main():
                        timeout=min(5, deadline - time.monotonic() - 10), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ready_by = deadline - 75  # leaves stop90s + startup90s room without a blocking CLI timeout
-        after = service()
-        while time.monotonic() < ready_by:
-            if (after['MainPID'] != before['maez.service']['MainPID'] and after['ActiveState'] == 'active'
-                    and after['SubState'] == 'running' and (CONTROL / 'BOUND.json').exists()):
-                break
-            time.sleep(0.5)
-            after = service()
-        else:
-            raise RuntimeError('BINDING_NOT_READY')
+        after = wait_for_bound_route(before['maez.service']['MainPID'], ready_by)
         if int(after['NRestarts']) != 0:
             raise RuntimeError('AUTOMATIC_RESTART_OBSERVED')
         verify_pins(pins)

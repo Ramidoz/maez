@@ -127,6 +127,81 @@ class TrialTests(unittest.TestCase):
         self.assertIn("'--no-block', 'restart', 'maez.service'", source)
         self.assertIn("result['services_final']", source)
 
+    def test_readiness_bound_waits_for_delayed_owned_listener(self):
+        runner = self.runner()
+        wait = getattr(runner, 'wait_for_bound_route', None)
+        self.assertIsNotNone(wait, 'binding marker is not TCP readiness')
+        clock = [100.0]
+        after = {'MainPID': '456', 'ActiveState': 'active', 'SubState': 'running'}
+        listener = 'LISTEN 0 128 127.0.0.1:11435 0.0.0.0:* users:(("python",pid=456,fd=9))\n'
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'BOUND.json').write_text('{}')
+            with patch.object(runner, 'CONTROL', Path(d)), \
+                    patch.object(runner, 'service', return_value=after), \
+                    patch.object(runner, 'command', side_effect=['', listener]) as metadata, \
+                    patch.object(runner.socket, 'create_connection') as connect, \
+                    patch.object(runner.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(runner.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                self.assertEqual(wait('123', 102), after)
+        self.assertGreater(clock[0], 100)
+        self.assertEqual(metadata.call_count, 2)
+        connect.assert_called_once_with(('127.0.0.1', 11435), timeout=1)
+        connect.return_value.__enter__.return_value.send.assert_not_called()
+        connect.return_value.__enter__.return_value.recv.assert_not_called()
+
+    def test_readiness_not_serving_or_wrong_pid_refuses_within_deadline(self):
+        runner = self.runner()
+        wait = getattr(runner, 'wait_for_bound_route', None)
+        self.assertIsNotNone(wait)
+        listener = 'LISTEN 0 128 127.0.0.1:11435 0.0.0.0:* users:(("python",pid=456,fd=9))\n'
+        for label, pid, raw in [('not_listening', '456', ''),
+                                ('foreign_listener', '456', listener.replace('pid=456,', 'pid=999,')),
+                                ('old_pid', '123', listener), ('connection_refused', '456', listener)]:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                clock = [100.0]
+                (Path(d) / 'BOUND.json').write_text('{}')
+                after = {'MainPID': pid, 'ActiveState': 'active', 'SubState': 'running'}
+                with patch.object(runner, 'CONTROL', Path(d)), \
+                        patch.object(runner, 'service', return_value=after), \
+                        patch.object(runner, 'command', return_value=raw), \
+                        patch.object(runner.socket, 'create_connection', side_effect=ConnectionRefusedError) as connect, \
+                        patch.object(runner.time, 'monotonic', side_effect=lambda clock=clock: clock[0]), \
+                        patch.object(runner.time, 'sleep', side_effect=lambda seconds, clock=clock: clock.__setitem__(0, clock[0] + seconds)):
+                    self.assertRaisesRegex(RuntimeError, 'BINDING_NOT_READY', wait, '123', 101)
+                self.assertLessEqual(clock[0], 101)
+                if label != 'connection_refused':
+                    connect.assert_not_called()
+
+    def test_readiness_expiry_prevents_metadata_and_connect(self):
+        runner = self.runner()
+        wait = getattr(runner, 'wait_for_bound_route', None)
+        self.assertIsNotNone(wait)
+        with patch.object(runner.time, 'monotonic', return_value=100), \
+                patch.object(runner, 'service') as service, \
+                patch.object(runner, 'command') as metadata, \
+                patch.object(runner.socket, 'create_connection') as connect:
+            self.assertRaisesRegex(RuntimeError, 'BINDING_NOT_READY', wait, '123', 100)
+        service.assert_not_called()
+        metadata.assert_not_called()
+        connect.assert_not_called()
+
+    def test_readiness_connection_finishing_after_deadline_is_refused(self):
+        runner = self.runner()
+        wait = getattr(runner, 'wait_for_bound_route', None)
+        self.assertIsNotNone(wait)
+        clock = [100.0]
+        after = {'MainPID': '456', 'ActiveState': 'active', 'SubState': 'running'}
+        listener = 'LISTEN 0 128 127.0.0.1:11435 0.0.0.0:* users:(("python",pid=456,fd=9))\n'
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'BOUND.json').write_text('{}')
+            with patch.object(runner, 'CONTROL', Path(d)), \
+                    patch.object(runner, 'service', return_value=after), \
+                    patch.object(runner, 'command', return_value=listener), \
+                    patch.object(runner.socket, 'create_connection') as connect, \
+                    patch.object(runner.time, 'monotonic', side_effect=lambda: clock[0]):
+                connect.return_value.__exit__.side_effect = lambda *args: clock.__setitem__(0, 102)
+                self.assertRaisesRegex(RuntimeError, 'BINDING_NOT_READY', wait, '123', 101)
+
     def test_review_daemon_optional_binding_has_exception_guard(self):
         tree = ast.parse((ROOT / 'daemon/maez_daemon.py').read_text())
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
