@@ -44,25 +44,26 @@ def select_successor():
     SUCCESSOR = True
     CONTROL = Path('/home/rohit/maez-technical-trial-20261017-004')
     FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-004')
-    PINS = PINS.parent.parent / 'revision_005' / 'CANDIDATE_PINS.json'
+    PINS = PINS.parent.parent / 'revision_006' / 'CANDIDATE_PINS.json'
     OPERATOR_ONCE, GO_RECORD = PINS.parent / 'OPERATOR_ONCE.json', PINS.parent / 'ORCHESTRATION_GO.json'
-    SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py'}
+    SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py', 'core/infra/env_flags.py'}
 
 
 def validate_successor_manifest(manifest):
-    """No environment/private probes. UNKNOWN/OFF eligibility blocks before effects.
+    """No environment/private probes; explicit permission to risk a restart only.
 
-    VERIFIED_ENABLED is a future review/orchestration qualification, not a
-    flag change or proof manufactured by this runner. Preparation stays UNKNOWN.
+    No manifest string establishes readiness. The receiving daemon's separately
+    source-bound true predicate is mandatory before POST; a restart may be spent.
     """
-    if (manifest.get('schema') != 'technical_trial_candidate_pins.v5'
+    if (manifest.get('schema') != 'technical_trial_candidate_pins.v6'
             or manifest.get('trial_schema') != 'technical_trial_successor.v2'
             or manifest.get('control_path') != str(CONTROL) or manifest.get('fixtures_path') != str(FIXTURES)
             or manifest.get('predecessor') != {'path': str(PREDECESSOR), 'sha256': PREDECESSOR_SHA256}
             or manifest.get('record_references') is not True or manifest.get('observe_ancestry') is not True):
         raise RuntimeError('SUCCESSOR_MANIFEST_SCOPE')
-    if manifest.get('ancestry_eligibility') != 'VERIFIED_ENABLED':
-        raise RuntimeError('ANCESTRY_ELIGIBILITY_UNQUALIFIED')
+    if (manifest.get('ancestry_readiness_policy') != 'DAEMON_BOUND_TRUE_REQUIRED'
+            or manifest.get('restart_risk_accepted') is not True):
+        raise RuntimeError('RUNTIME_READINESS_RESTART_RISK_NOT_AUTHORIZED')
 
 
 def trial_approval(pins, nonce, deadline):
@@ -83,6 +84,11 @@ def validate_bound(bound, pins, approval):
         from core.learning.technical_trial import successor_authority_sha
         if bound.get('successor_authority_sha256') != successor_authority_sha(approval):
             raise RuntimeError('BINDING_SUCCESSOR_AUTHORITY_UNVERIFIED')
+        names = ('core/cognition/cognitive_ancestry.py', 'core/infra/env_flags.py')
+        if (bound.get('ancestry_enabled') is not True
+                or any(not isinstance(pins.get(name), str) or not re.fullmatch('[0-9a-f]{64}', pins[name]) for name in names)
+                or bound.get('ancestry_source_pins') != {name: pins[name] for name in names}):
+            raise RuntimeError('RECEIVING_DAEMON_ANCESTRY_NOT_READY')
 
 
 def read_bootstrap(path):
@@ -293,7 +299,8 @@ def project_trial_response(data, http_status=None, *, successor=False):
     if not isinstance(data, dict) or set(data) - allowed:
         raise RuntimeError('NONTECHNICAL_RESPONSE_REFUSED')
     if data.get('status') not in {'RETURNED', 'REFUSED_OR_FAILED', 'PREPARATION_OR_RUNTIME_REFUSED',
-                                'REFUSED_CHANNEL', 'REFUSED_BUSY', 'REFUSED_SPENT', 'TRIAL_OFF', 'TRIAL_REFUSED'}:
+                                'REFUSED_CHANNEL', 'REFUSED_BUSY', 'REFUSED_SPENT', 'TRIAL_OFF', 'TRIAL_REFUSED'} | (
+                                    {'REFUSED_ANCESTRY'} if successor else set()):
         raise RuntimeError('UNKNOWN_STATUS')
     for key in ('attempts', 'observations'):
         if key in data and (type(data[key]) is not int or not 0 <= data[key] <= 3):

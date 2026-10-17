@@ -29,7 +29,8 @@ SOURCE_PATHS = frozenset({'core/learning/technical_trial.py', 'core/learning/tec
 SUCCESSOR_CONTROL = Path('/home/rohit/maez-technical-trial-20261017-004')
 SUCCESSOR_FIXTURES = Path('/home/rohit/maez-technical-trial-fixtures-20261017-004')
 ALLOWED_PREDECESSOR = Path('/home/rohit/maez-technical-trial-20261017-003/journal.jsonl')
-SUCCESSOR_SOURCE_PATHS = SOURCE_PATHS | {'core/cognition/cognitive_ancestry.py'}
+ANCESTRY_SOURCES = ('core/cognition/cognitive_ancestry.py', 'core/infra/env_flags.py')
+SUCCESSOR_SOURCE_PATHS = SOURCE_PATHS | set(ANCESTRY_SOURCES)
 PRE_TOOL_EXIT_CODES = frozenset({'UNKNOWN', 'NO_ENGINE', 'CONVERSATIONAL_GATE',
     'DISPATCHER_NO_ACTION', 'ACTION_IMPORT_FAILED', 'PLANNER_STAGE_EXCEPTION',
     'DONE_TOKEN_NO_TOOL', 'PARSE_EXHAUSTED', 'PROPOSAL_SEEN', 'UNCLASSIFIED'})
@@ -58,6 +59,27 @@ def successor_authority_sha(approval):
     return hashlib.sha256(json.dumps({'predecessor': successor_spec(approval), 'record_references': True,
                                      'observe_ancestry': True},
                                     sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def ancestry_readiness(pins):
+    """Daemon-only closed predicate; never a manifest assertion or flag setter.
+
+    Both enabled() and its strict flag parser must be canonical pinned source.
+    Unexpected identity/source/result/failure is unknown, never truthy coercion.
+    """
+    try:
+        from core.cognition import cognitive_ancestry
+        from core.infra import env_flags
+        for name, module in zip(ANCESTRY_SOURCES, (cognitive_ancestry, env_flags), strict=True):
+            source = CANONICAL / name
+            if (any(p.is_symlink() for p in (source, *source.parents))
+                    or Path(module.__file__).resolve() != source.resolve()
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != pins.get(name)):
+                return None
+        value = cognitive_ancestry.enabled()
+        return value if type(value) is bool else None
+    except Exception:
+        return None
 
 
 @contextmanager
@@ -263,6 +285,7 @@ class Session:
         self.used = False
         self.observer = None
         self.token = None
+        self.ancestry_enabled = None  # set only by verified v2 binding; legacy never consults
         self.lock = threading.Lock()
 
     def _scoped_token(self):
@@ -312,6 +335,9 @@ class Session:
             if self.used:
                 return {'status': 'REFUSED_SPENT'}, 409
             self.used = True
+            if self.predecessor is not None and (self.ancestry_enabled is not True
+                    or ancestry_readiness(self.approval['source_pins']) is not True):
+                return {'status': 'REFUSED_ANCESTRY'}, 409  # before imports or any predecessor/journal IO
             control, fixtures = self.control or CONTROL, self.fixtures or FIXTURES
             create_record(control / 'REQUEST_SPENT.json', {'schema': 'technical_trial_request_spent.v1'})
             from core.learning.technical_experience import TechnicalExperience
@@ -427,7 +453,14 @@ def bind_if_authorized(daemon):
         bound = {'status': 'ARMED_NO_JOURNAL', 'source_pins': approval['source_pins']}
         if successor:
             bound['successor_authority_sha256'] = successor_authority_sha(approval)
+            session.ancestry_enabled = ancestry_readiness(approval['source_pins'])
+            bound['ancestry_enabled'] = session.ancestry_enabled
+            bound['ancestry_source_pins'] = {name: approval['source_pins'][name] for name in ANCESTRY_SOURCES}
+            if session.ancestry_enabled is not True:
+                bound['status'] = 'REFUSED_ANCESTRY'
         create_record(control / 'BOUND.json', bound)
+        if successor and session.ancestry_enabled is not True:
+            return 'REFUSED'  # service startup stays ordinary; no observer/nonce route attached
         daemon._technical_trial_session = session
         daemon.actions.technical_experience = session
         return 'ARMED'

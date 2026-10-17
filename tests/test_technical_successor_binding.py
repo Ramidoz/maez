@@ -58,7 +58,9 @@ class SuccessorBindingTests(unittest.TestCase):
                 'predecessor': {'path': str(self.old), 'sha256': hashlib.sha256(self.old_bytes).hexdigest()}}
 
     def session(self, approval=None):
-        return self.m.Session(approval or self.approval(), control=self.control, fixtures=self.fx)
+        session = self.m.Session(approval or self.approval(), control=self.control, fixtures=self.fx)
+        session.ancestry_enabled = True  # TEST_ONLY verified binding; runtime is separately mocked
+        return session
 
     def test_session_constructs_successor_and_scopes_offer_across_calls(self):
         self.assertTrue(hasattr(self.m.Session, 'reference_offer'), 'native Session proxy missing')
@@ -80,7 +82,7 @@ class SuccessorBindingTests(unittest.TestCase):
                    'core.brain.brain_loop': types.SimpleNamespace(run_brain_loop=run)}
         daemon = types.SimpleNamespace(actions=types.SimpleNamespace(technical_experience=session),
                                        telegram=types.SimpleNamespace(_get_pipeline=lambda: None))
-        with patch.dict(sys.modules, modules):
+        with patch.dict(sys.modules, modules), patch.object(self.m, 'ancestry_readiness', return_value=True):
             result, code = session.run(daemon, {'technical_trial_nonce': 'a' * 64}, '127.0.0.1', {})
         self.assertEqual(code, 200)
         self.assertEqual(result['status'], 'RETURNED')
@@ -141,21 +143,59 @@ class SuccessorBindingTests(unittest.TestCase):
             p = canonical / name;p.parent.mkdir(parents=True, exist_ok=True);p.write_text('# TEST_ONLY')
         approval['source_pins'] = {name: hashlib.sha256((canonical/name).read_bytes()).hexdigest()
                                    for name in self.m.SUCCESSOR_SOURCE_PATHS}
-        self.m.create_record(self.control / 'APPROVAL.json', approval)
-        daemon = types.SimpleNamespace(actions=types.SimpleNamespace())
         real_open = self.m.os.open
         def guarded_open(path, *a, **kw):
             self.assertNotEqual(Path(path), self.old, 'startup must not open predecessor')
             return real_open(path, *a, **kw)
-        with patch.object(self.m, 'CANONICAL', canonical), patch.object(self.m.os, 'open', side_effect=guarded_open):
-            self.assertEqual(self.m.bind_if_authorized(daemon), 'ARMED')
-        bound = json.loads((self.control / 'BOUND.json').read_bytes())
-        self.assertEqual(bound['successor_authority_sha256'],
-                         hashlib.sha256(json.dumps({'predecessor': approval['predecessor'], 'record_references': True,
-                                                  'observe_ancestry': True},
-                                                  sort_keys=True, separators=(',', ':')).encode()).hexdigest())
-        self.assertFalse((self.control / 'journal.jsonl').exists())
+        for i, ready in enumerate((False, None, True)):
+            control = self.control / str(i)
+            control.mkdir(mode=0o700)
+            self.m.create_record(control / 'APPROVAL.json', approval)
+            daemon = types.SimpleNamespace(actions=types.SimpleNamespace())
+            with patch.object(self.m, 'CANONICAL', canonical), patch.object(self.m, 'SUCCESSOR_CONTROL', control), \
+                    patch.object(self.m.os, 'open', side_effect=guarded_open), \
+                    patch.object(self.m, 'ancestry_readiness', return_value=ready):
+                self.assertEqual(self.m.bind_if_authorized(daemon), 'ARMED' if ready is True else 'REFUSED')
+            bound = json.loads((control / 'BOUND.json').read_bytes())
+            self.assertIs(bound['ancestry_enabled'], ready)
+            self.assertEqual(bound['ancestry_source_pins'], {name: approval['source_pins'][name]
+                                                            for name in self.m.ANCESTRY_SOURCES})
+            self.assertEqual(bound['successor_authority_sha256'],
+                             hashlib.sha256(json.dumps({'predecessor': approval['predecessor'], 'record_references': True,
+                                                      'observe_ancestry': True},
+                                                      sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+            self.assertEqual(hasattr(daemon, '_technical_trial_session'), ready is True)
+            self.assertFalse((control / 'journal.jsonl').exists())
         self.assertEqual(self.old.read_bytes(), self.old_bytes)
+
+    def test_runtime_false_or_unknown_refuses_before_any_predecessor_access(self):
+        self.assertTrue(hasattr(self.m, 'ancestry_readiness'), 'trusted in-process predicate missing')
+        for ready in (False, None):
+            session = self.session()
+            session.ancestry_enabled = True  # TEST_ONLY prior successful bind
+            with patch.object(self.m, 'ancestry_readiness', return_value=ready), \
+                    patch.object(self.m.os, 'open', side_effect=AssertionError('no filesystem access')), \
+                    patch.object(self.experience.TechnicalExperience, 'successor', side_effect=AssertionError('must not open predecessor')) as reader:
+                result, code = session.run(types.SimpleNamespace(), {'technical_trial_nonce': 'a'*64}, '127.0.0.1', {})
+            self.assertEqual((code, result['status']), (409, 'REFUSED_ANCESTRY'))
+            reader.assert_not_called()
+            self.assertIsNone(session.observer)
+            self.assertIsNone(session.token)
+        self.assertFalse((self.control/'journal.jsonl').exists())
+        self.assertEqual(self.old.read_bytes(), self.old_bytes)
+
+    def test_runtime_predicate_verifies_both_implementation_source_pins(self):
+        self.assertTrue(hasattr(self.m, 'ancestry_readiness'), 'trusted in-process predicate missing')
+        from core.infra import env_flags
+        paths = {'core/cognition/cognitive_ancestry.py': self.ancestry,
+                 'core/infra/env_flags.py': env_flags}
+        pins = {name: hashlib.sha256((fixtures.ROOT/name).read_bytes()).hexdigest() for name in paths}
+        with patch.object(self.ancestry, 'enabled', return_value=True):
+            self.assertIs(self.m.ancestry_readiness(pins), True)
+            self.assertIsNone(self.m.ancestry_readiness(dict(pins, **{'core/infra/env_flags.py':'0'*64})))
+        for value in (False, None, 'true'):
+            with patch.object(self.ancestry, 'enabled', return_value=value):
+                self.assertIs(self.m.ancestry_readiness(pins), False if value is False else None)
 
     def test_session_into_whole_native_function_two_frames_without_forcing_action(self):
         from tests.test_technical_trial_exit import native_function
@@ -199,7 +239,8 @@ class SuccessorBindingTests(unittest.TestCase):
                    'core.actions.workspace_lease': types.SimpleNamespace(request_scope=lambda **k: nullcontext()),
                    'core.brain.brain_loop': types.SimpleNamespace(run_brain_loop=run)}
         before_episode, before_passes = ancestry.current_episode(), ancestry._EPISODE_PASSES.get()
-        with patch.dict(sys.modules, modules), patch.object(ancestry, 'enabled', side_effect=lambda: enabled[0]), \
+        with patch.dict(sys.modules, modules), patch.object(self.m, 'ancestry_readiness', return_value=True), \
+                patch.object(ancestry, 'enabled', side_effect=lambda: enabled[0]), \
                 patch.object(ancestry, '_append', side_effect=records.append), patch.object(ancestry, 'logger'):
             result, code = session.run(daemon, {'technical_trial_nonce': 'a' * 64}, '127.0.0.1', {})
         self.assertIs(ancestry.current_episode(), before_episode)
