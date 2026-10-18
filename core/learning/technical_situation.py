@@ -32,6 +32,12 @@ SCHEMA = 'main_cycle_technical_situation.v1'
 PRODUCER = 'core.memory.perception.main_cycle.cpu_ram.v1'
 TARGET = 'acquisition_to_acquisition_seconds'
 JOURNAL_CAP = 61440  # config <=4096; combined persistence <=64KiB
+ROW_CAP = 500
+# Conservative bounds for the closed generated schemas. Reserve before SAMPLE
+# rather than speculatively learning from an unpersisted observation for sizing.
+RESOLUTION_RESERVE = 4096
+FORECAST_RESERVE = 1024
+STOP_RESERVE = 768
 _ID = re.compile('[0-9a-f]{64}\\Z')
 _CONFIG_KEYS = {'schema', 'enabled', 'journal_path', 'issued_at', 'not_after',
                 'issued_mono', 'deadline_mono', 'ttl_seconds', 'max_observations'}
@@ -126,6 +132,7 @@ class TechnicalSituation:
         self.config = config
         self.fd = None
         self.closed = self.failed = False
+        self.capacity_stopped = False
         self.lock = threading.RLock()
         self.seq = self.size = self.count = self.attempts = 0
         self.previous = '0' * 64
@@ -167,6 +174,7 @@ class TechnicalSituation:
                         raise ValueError('journal chain')
                     self._apply(row['kind'], row['payload'], row['sha256'])
                     self.seq, self.previous = row['seq'], row['sha256']
+                    self.size += len(line) + 1
                     if row['kind'] == 'SAMPLE' and (row['payload']['received_mono'] > time.monotonic()
                                                     or row['payload']['received_at'] > time.time()):
                         raise ValueError('future source on reopen')
@@ -187,19 +195,27 @@ class TechnicalSituation:
 
     def _active(self):
         c = self.config
-        return (not self.closed and not self.failed and _ordinary_context()
+        return (not self.closed and not self.failed and not self.capacity_stopped and _ordinary_context()
                 and c['issued_at'] <= time.time() < c['not_after']
                 and c['issued_mono'] <= time.monotonic() < c['deadline_mono'])
 
     def _pending_id(self):
         return self.pending['id'] if self.pending else None
 
-    def _append(self, kind, payload):
-        if not self._active() or self.seq >= 500:
-            raise ValueError('row cap')
+    def _encoded_row(self, kind, payload):
         row = dict(seq=self.seq+1, previous=self.previous, kind=kind, payload=payload)
         digest = _sha(row)
         raw = _bytes(dict(row, sha256=digest)) + b'\n'
+        return digest, raw
+
+    def _append(self, kind, payload):
+        if not self._active() or self.seq >= ROW_CAP:
+            raise ValueError('row cap')
+        digest, raw = self._encoded_row(kind, payload)
+        limit = {'RESOLUTION': RESOLUTION_RESERVE, 'FORECAST': FORECAST_RESERVE,
+                 'CAPACITY_STOP': STOP_RESERVE}.get(kind, JOURNAL_CAP)
+        if len(raw) > limit:
+            raise ValueError('closed row bound')
         if self.size + len(raw) > JOURNAL_CAP:
             raise ValueError('byte cap')
         if os.write(self.fd, raw) != len(raw):
@@ -213,6 +229,30 @@ class TechnicalSituation:
         self.previous = digest
         return digest
 
+    def _reserve_frame(self, sample):
+        """Refuse before SAMPLE unless the entire bundle and stop headroom fit.
+
+        Only serialization is done here; no learned update is computed. The
+        existing single-writer lock excludes interleaving between these rows.
+        IO/expiry faults may still leave partial evidence; there is no rollback.
+        """
+        required_rows = 2 + int(self.pending is not None) + 1  # plus one stop slot
+        required_bytes = (len(self._encoded_row('SAMPLE', sample)[1]) + FORECAST_RESERVE
+                          + (RESOLUTION_RESERVE if self.pending is not None else 0) + STOP_RESERVE)
+        resource = ('ROWS' if self.seq + required_rows > ROW_CAP else
+                    'BYTES' if self.size + required_bytes > JOURNAL_CAP else None)
+        if resource is None:
+            return True
+        try:
+            self._append('CAPACITY_STOP', dict(resource=resource, unresolved=self._pending_id(),
+                         required_rows=required_rows, required_bytes=required_bytes, observations=self.count))
+        except Exception:
+            self.failed = True  # preserve an old near-full/torn/IO-failed journal unchanged
+        finally:
+            self.capacity_stopped = True
+            self.close()
+        return False
+
     def _features(self):
         s = self.awaiting
         return [1., s['cpu_percent']/100., s['ram_percent']/100.,
@@ -220,12 +260,27 @@ class TechnicalSituation:
 
     def _apply(self, kind, p, digest):
         """Closed content-free replay; only persisted model state is installed."""
+        if getattr(self, 'capacity_stopped', False):
+            raise ValueError('record after capacity stop')
         if self.seq == 0 and kind != 'GENESIS':
             raise ValueError('missing genesis')
         if kind == 'GENESIS':
             if self.seq or p != {'schema': SCHEMA, 'authority_sha256': _sha(self.config),
                                  'target': TARGET, 'producer': PRODUCER}:
                 raise ValueError('scope mismatch')
+        elif kind == 'CAPACITY_STOP':
+            if (set(p) != {'resource', 'unresolved', 'required_rows', 'required_bytes', 'observations'}
+                    or p['resource'] not in {'ROWS', 'BYTES'}
+                    or p['unresolved'] != self._pending_id() or p['observations'] != self.count
+                    or type(p['required_rows']) is not int
+                    or p['required_rows'] != 3 + int(self.pending is not None)
+                    or type(p['required_bytes']) is not int
+                    or not 1 <= p['required_bytes'] - FORECAST_RESERVE - STOP_RESERVE
+                           - (RESOLUTION_RESERVE if self.pending is not None else 0) <= 1024
+                    or (p['resource'] == 'ROWS' and self.seq + p['required_rows'] <= ROW_CAP)
+                    or (p['resource'] == 'BYTES' and self.size + p['required_bytes'] <= JOURNAL_CAP)):
+                raise ValueError('capacity stop binding')
+            self.capacity_stopped = True
         elif kind in {'SESSION', 'GAP'}:
             keys = {'epoch', 'unresolved'} if kind == 'SESSION' else {'statuses', 'unresolved'}
             if (set(p) != keys or p['unresolved'] != self._pending_id()
@@ -350,6 +405,8 @@ class TechnicalSituation:
                               statuses=['SUCCESS', 'SUCCESS'],
                               cpu_percent=cpu[1], ram_percent=ram[1], start_mono=cpu[2],
                               acquired_mono=ram[3], received_mono=now, received_at=wall)
+                if not self._reserve_frame(sample):
+                    return None
                 # This source receipt is durable before any learned update is computed.
                 self._append('SAMPLE', sample)
                 if self.pending is not None:

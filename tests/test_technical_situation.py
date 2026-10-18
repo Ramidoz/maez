@@ -208,6 +208,77 @@ class SituationTests(unittest.TestCase):
         self.assertIsNone(o.begin())
         self.assertLessEqual(self.path.stat().st_size, self.m.JOURNAL_CAP)
 
+    def test_capacity_reserves_complete_transaction_before_admitting_sample(self):
+        o = self.bind()
+        self.sample(o)
+        old_state = json.loads(json.dumps(o.state))
+        old_pending = o.pending['id']
+        prefix_size = self.path.stat().st_size
+        # The observed failure shape: room for SAMPLE, not its complete resolution.
+        with patch.object(self.m, 'JOURNAL_CAP', prefix_size + 1275):
+            self.assertIsNone(self.sample(o))
+            self.assertEqual(o.count, 1, 'capacity refusal must precede the new source receipt')
+            self.assertEqual(o.state, old_state)
+            self.assertEqual(o.pending['id'], old_pending)
+            self.assertTrue(o.capacity_stopped)
+            self.assertFalse(o.failed)
+            rows = self.rows()
+            self.assertEqual(rows[-1]['kind'], 'CAPACITY_STOP')
+            self.assertEqual(rows[-1]['payload']['resource'], 'BYTES')
+            self.assertEqual(rows[-1]['payload']['unresolved'], old_pending)
+            self.assertEqual(sum(r['kind'] == 'SAMPLE' for r in rows), 1)
+            stopped = self.path.read_bytes()
+            self.assertIsNone(o.begin())
+            # Replay accepts the stop itself, then refuses reopening collection.
+            with self.assertRaisesRegex(ValueError, 'expired scope'):
+                self.m.TechnicalSituation(o.config)
+            self.assertEqual(self.m.bind_if_authorized(types.SimpleNamespace()), 'REFUSED')
+            self.assertEqual(self.path.read_bytes(), stopped)
+
+    def test_row_capacity_also_stops_before_new_source_or_learning(self):
+        o = self.bind()
+        self.sample(o)
+        count, state = o.count, json.loads(json.dumps(o.state))
+        with patch.object(self.m, 'ROW_CAP', o.seq + 2, create=True):
+            self.assertIsNone(self.sample(o))
+            self.assertEqual(o.count, count)
+            self.assertEqual(o.state, state)
+            self.assertEqual(self.rows()[-1]['kind'], 'CAPACITY_STOP')
+            self.assertEqual(self.rows()[-1]['payload']['resource'], 'ROWS')
+
+    def test_replay_refuses_rehashed_prematurely_inflated_byte_stop(self):
+        o = self.bind()
+        self.sample(o)
+        rows = self.rows()
+        o.close()
+        # The prefix still has ample transaction room. A coherent hash chain
+        # cannot make this implausibly inflated reservation a genuine shortage.
+        fixed = self.m.FORECAST_RESERVE + self.m.STOP_RESERVE + self.m.RESOLUTION_RESERVE
+        self.assertLess(self.path.stat().st_size + fixed + 1024, self.m.JOURNAL_CAP)
+        body = dict(seq=rows[-1]['seq']+1, previous=rows[-1]['sha256'],
+                    kind='CAPACITY_STOP', payload=dict(resource='BYTES',
+                    unresolved=o.pending['id'], required_rows=4,
+                    required_bytes=self.m.JOURNAL_CAP, observations=o.count))
+        forged = dict(body, sha256=self.m._sha(body))
+        contents = self.path.read_bytes() + self.m._bytes(forged) + b'\n'
+        self.path.write_bytes(contents)
+        with self.assertRaisesRegex(ValueError, 'capacity stop binding'):
+            self.m.TechnicalSituation(o.config)
+        self.assertEqual(self.path.read_bytes(), contents)
+
+    def test_capacity_preflight_does_not_compute_learning_before_receipt_fsync(self):
+        o = self.bind()
+        self.sample(o)
+        update = self.m.updated_state
+        calls = []
+        def checked(*args):
+            self.assertIn(self.rows()[-1]['kind'], {'SAMPLE', 'RESOLUTION'})
+            calls.append(self.rows()[-1]['kind'])
+            return update(*args)
+        with patch.object(self.m, 'updated_state', side_effect=checked):
+            self.assertIsNotNone(self.sample(o))
+        self.assertEqual(calls, ['SAMPLE', 'RESOLUTION'])
+
     def test_invalid_attempt_censors_without_shortening_anchor(self):
         o = self.bind()
         self.sample(o)
@@ -372,7 +443,11 @@ print(json.dumps(h._technical_situation.state,sort_keys=True)); h._technical_sit
         self.assertLessEqual(o.count, 100)
         self.assertLessEqual(o.seq, 500)
         self.assertLessEqual(o.size, self.m.JOURNAL_CAP)
-        self.assertTrue(o.failed or o.count == 100)
+        self.assertTrue(o.failed or o.capacity_stopped or o.count == 100)
+        if o.capacity_stopped:
+            rows = [json.loads(line) for line in self.path.read_bytes().splitlines()]
+            self.assertEqual(rows[-1]['kind'], 'CAPACITY_STOP')
+            self.assertEqual(rows[-2]['kind'], 'FORECAST')
         self.assertIsNone(o.begin())
 
     def test_size_count_lock_and_foreign_torn_replay_refusal(self):
