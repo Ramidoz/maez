@@ -889,6 +889,14 @@ def chat_direct(
 
 
 # ── public API ───────────────────────────────────────────────────────
+def _buffered_gateway_submit(gateway, purpose, factory):
+    """Absent recorder is the exact original call, with no optional IO/import."""
+    recorder = getattr(gateway, 'technical_recorder', None)
+    if recorder is None:
+        return gateway.submit(purpose=purpose, run_streaming_fn=factory)
+    return recorder.submit(gateway, factory, purpose=purpose)
+
+
 def chat(
     model: str,
     messages: list[dict],
@@ -958,9 +966,8 @@ def chat(
         _producer_id = ""
     _t_wall0 = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _t_mono0 = _time.monotonic()
-    reply = brain_gateway.GATEWAY.submit(
-        purpose=_purpose,
-        run_streaming_fn=_start_gateway_call,
+    reply = _buffered_gateway_submit(
+        brain_gateway.GATEWAY, _purpose, _start_gateway_call,
     )
     _t_mono1 = _time.monotonic()
     _t_wall1 = _dt.datetime.now(_dt.timezone.utc).isoformat()

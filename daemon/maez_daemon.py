@@ -7596,7 +7596,7 @@ class MaezDaemon:
             legacy_prompt=legacy_prompt,
             candidates=_cycle_candidates,
             time_sense_line=self._cycle_feed_time_sense_line(),
-            technical_situation_packet=self._technical_situation_packet(snap),
+            technical_situation_packet=self._ordinary_technical_packets(snap),
         )
         _history_ordinary_prompt = _cycle_prompt_decision.prompt
         _cycle_prompt_decision, _history_lease = self._prepare_permissioned_history(_cycle_prompt_decision)
@@ -12904,6 +12904,35 @@ class MaezDaemon:
             pass
         return ''
 
+    def _gateway_recorder_service(self):
+        observer = getattr(self, '_gateway_recorder', None)
+        if observer is not None:
+            try:
+                observer.service()
+            except Exception:
+                pass  # optional evidence cannot change perception/reasoning
+
+    def _close_gateway_recorder(self):
+        observer = getattr(self, '_gateway_recorder', None)
+        if observer is not None:
+            try:
+                observer.close()
+            except Exception:
+                pass
+
+    def _ordinary_technical_packets(self, snap):
+        packet = self._technical_situation_packet(snap)
+        try:
+            observer = getattr(self, '_gateway_recorder', None)
+            extra = observer.packet('first') if observer is not None else ''
+            if extra:
+                combined = packet + ('\n' if packet else '') + extra
+                if len(combined.encode()) <= 4096:
+                    return combined
+        except Exception:
+            pass
+        return packet
+
     def _loop(self):
         """Main reasoning loop — runs every LOOP_INTERVAL seconds."""
         from core.routing.cancellable_brain_call import BrainPreempted
@@ -12912,6 +12941,7 @@ class MaezDaemon:
 
         while self.running:
             cycle_start = time.time()
+            self._gateway_recorder_service()
             try:
                 self._metacognitive_watchdog.observe_cycle_duration(
                     cycle_start - getattr(self, "_watchdog_last_cycle_start", cycle_start)
@@ -14225,6 +14255,7 @@ class MaezDaemon:
         self._shutdown_started.set()
         logger.info("=== Maez Daemon shutting down (signal: %s) ===", signum)
         self.running = False
+        self._close_gateway_recorder()
         # Write continuity capsule before anything else
         try:
             continuity_shutdown(memory_manager=self.memory)
@@ -15440,7 +15471,17 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--daemon":
         daemonize()
 
-    daemon.start()
+    # Bind only after optional daemonization: recorder ownership is the final PID.
+    # UNKNOWN generation refuses before actor import/launch/store.
+    try:
+        from core.learning.gateway_recorder_host import bind_if_authorized as _bind_gateway_recorder
+        _bind_gateway_recorder(daemon)
+    except Exception:
+        pass
+    try:
+        daemon.start()
+    finally:
+        daemon._close_gateway_recorder()
 
 
 if __name__ == "__main__":
