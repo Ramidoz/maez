@@ -1405,11 +1405,35 @@ class ActionEngine:
             if _trial is not None:
                 _trial.check()  # gates may have consumed the remaining trial window
             execution_started = True
+            _plastic_before = None
+            try:
+                from core.plastic.bridge import live_plastic_active
+                from core.plastic.senses import sense_body
+
+                if live_plastic_active():
+                    _plastic_before = sense_body(include_gpu=False)
+            except Exception:
+                pass
             output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'executed')
             _trust_tracker.record_outcome(action, 'executed')
+            if _plastic_before is not None:
+                try:
+                    from core.plastic.bridge import get_live_plastic_organ
+                    from core.plastic.senses import sense_body
+
+                    get_live_plastic_organ().enqueue_action(
+                        action_kind=action,
+                        duration_ms=duration * 1000.0,
+                        size_hint=len(str(output)),
+                        ok=True,
+                        body_before=_plastic_before,
+                        body_after=sense_body(include_gpu=False),
+                    )
+                except Exception:
+                    pass  # Plastic body-brain observation never blocks action execution.
             # This execution's own channel answer, carried by the value its
             # primitive returned (R2b) — never read from shared engine state.
             channel = getattr(output, "channel", None)

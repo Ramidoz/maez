@@ -7929,6 +7929,28 @@ class MaezDaemon:
                 provenance_source="own_program_measurement",
             )
 
+        # Live Plastic Body-Brain physiological feel (non-prescriptive: surprise,
+        # curiosity, consolidation pressure, and felt body shifts from real weights).
+        _plastic_before = None
+        try:
+            from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+            from core.plastic.senses import sense_body
+
+            if live_plastic_active():
+                _plastic_before = sense_body(include_gpu=False)
+                _plastic_feel = get_live_plastic_organ().format_body_feel()
+                if _plastic_feel:
+                    prompt += f"\n{_plastic_feel}\n"
+                    _extend_cycle_candidates(
+                        "fresh_evidence",
+                        _plastic_feel,
+                        durable_prefix="plastic_body_feel",
+                        salience=58,
+                        provenance_source="own_program_measurement",
+                    )
+        except Exception:
+            pass
+
         legacy_prompt = prompt
         _cycle_prompt_decision = _build_cycle_focused_prompt(
             legacy_prompt=legacy_prompt,
@@ -8188,6 +8210,21 @@ class MaezDaemon:
                 cycle_outcome=("completed_history_candidate_not_delivery"
                     if _history_lease is not None else "completed"),
             )
+        if _plastic_before is not None and isinstance(_cycle_chat_total_ms, (int, float)) and _cycle_chat_total_ms > 0:
+            try:
+                from core.plastic.bridge import get_live_plastic_organ
+                from core.plastic.senses import sense_body
+
+                get_live_plastic_organ().enqueue_action(
+                    action_kind="daemon_cycle_reason",
+                    duration_ms=float(_cycle_chat_total_ms),
+                    size_hint=len(prompt),
+                    ok=True,
+                    body_before=_plastic_before,
+                    body_after=sense_body(include_gpu=False),
+                )
+            except Exception:
+                pass
 
         content = _extract_final((response.message.content or "").strip())
         thinking = getattr(response.message, "thinking", None)
