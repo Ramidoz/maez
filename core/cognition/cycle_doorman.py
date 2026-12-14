@@ -13,6 +13,7 @@ class ReasonCode(str, Enum):
     WAKE_SIGNAL_AVAILABILITY_CHANGED = "wake_signal_availability_changed"
     WAKE_SCHEDULED = "wake_scheduled"
     WAKE_MIN_FLOOR = "wake_min_floor"
+    WAKE_PLASTIC_SHIFT = "wake_plastic_shift"
     WAKE_FAIL_OPEN = "wake_fail_open"
     SKIP_NOTHING_SALIENT = "skip_nothing_salient"
     SKIP_UNCHANGED = "skip_unchanged"
@@ -30,6 +31,8 @@ class DoormanSignals:
     min_floor: int
     # Carried for telemetry only. The deterministic wake path must not read it.
     presence: str = "unknown"
+    # Internal edge-triggered plastic body shift or sustained surprise wake signal.
+    plastic_shift: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,7 @@ def decide(signals: object) -> DoormanVerdict:
         memory_delta = _bool(signals.memory_delta)
         signal_availability_changed = _bool(signals.signal_availability_changed)
         scheduled_due = _bool(signals.scheduled_due)
+        plastic_shift = _bool(signals.plastic_shift)
 
         present: list[str] = []
         if new_failures > 0:
@@ -128,6 +132,8 @@ def decide(signals: object) -> DoormanVerdict:
             present.append("signal_availability_changed")
         if perception_changed:
             present.append("perception_changed")
+        if plastic_shift:
+            present.append("plastic_shift")
         if scheduled_due:
             present.append("scheduled_due")
         if quiet_skips >= min_floor:
@@ -150,6 +156,12 @@ def decide(signals: object) -> DoormanVerdict:
             return DoormanVerdict(
                 True,
                 ReasonCode.WAKE_PERCEPTION_CHANGED,
+                signals_present,
+            )
+        if plastic_shift:
+            return DoormanVerdict(
+                True,
+                ReasonCode.WAKE_PLASTIC_SHIFT,
                 signals_present,
             )
         if scheduled_due:

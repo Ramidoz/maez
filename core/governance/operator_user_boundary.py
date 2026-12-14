@@ -155,6 +155,8 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     # same kind of thing — a bounded observation with no mutation
     # reachable from it.
     "runtime_observe",
+    "body_probe",
+    "body_consolidate",
     "search_files",
     "web_search",
     "fetch_url",

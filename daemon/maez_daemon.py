@@ -2812,6 +2812,7 @@ def _cycle_doorman_signals(
     signal_availability_changed: bool,
     scheduled_due: bool,
     presence: str,
+    plastic_shift: bool = False,
 ) -> DoormanSignals:
     if current_salient_perception is None and last_salient_perception is None:
         current_salient_perception = current_axes
@@ -2830,6 +2831,7 @@ def _cycle_doorman_signals(
         quiet_skips=int(quiet_skips),
         min_floor=int(min_floor),
         presence=str(presence or "unknown"),
+        plastic_shift=bool(plastic_shift),
     )
 
 
@@ -3697,7 +3699,8 @@ _QUIET_CYCLE_INSTRUCTIONS = (
     "Omit absent signals. With normal metrics and nothing to report,\n"
     "<final>HEARTBEAT_OK</final> is complete. For quiet with an optional\n"
     "local action, use just two lines inside the block: HEARTBEAT_OK then\n"
-    "one offered TOOL_CALL: for read_file, search_files or capability_discover.\n"
+    "one offered TOOL_CALL: for read_file, search_files, capability_discover,\n"
+    "body_probe or body_consolidate.\n"
     "Quiet affects reporting only. Action logging still applies.\n\n"
     + _STATIC_CYCLE_INSTRUCTIONS_TAIL
 )
@@ -3712,7 +3715,10 @@ def _explicit_quiet_read(response, receipt):
     if (not getattr(response, "_complete_cycle_output", False) or receipt is None
             or not receipt.execution_root_id or not receipt.nominating_pass_id
             or receipt.nominating_pass_id != response.pass_id
-            or receipt.capability not in {"read_file", "search_files", "capability_discover"}
+            or receipt.capability not in {
+                "read_file", "search_files", "capability_discover",
+                "body_probe", "body_consolidate",
+            }
             or receipt.provenance_source not in {"native_action_result", "local_capability_contract"}):
         return False
     raw = response.message.content.strip()
@@ -8075,7 +8081,7 @@ class MaezDaemon:
         from core.infra.env_flags import strict_env_flag
         quiet_reads = False
         if (_history_lease is None and strict_env_flag("MAEZ_AMBIENT_QUIET_READ_ENABLED")
-                and {"read_file", "search_files", "capability_discover"}.intersection(cycle_offers)):
+                and {"read_file", "search_files", "capability_discover", "body_probe", "body_consolidate"}.intersection(cycle_offers)):
             from core.cognition import cognitive_ancestry
 
             quiet_reads = (cognitive_ancestry.enabled()
@@ -8219,6 +8225,7 @@ class MaezDaemon:
                     action_kind="daemon_cycle_reason",
                     duration_ms=float(_cycle_chat_total_ms),
                     size_hint=len(prompt),
+                    server_prompt_ms=getattr(response, "server_prompt_ms", None),
                     ok=True,
                     body_before=_plastic_before,
                     body_after=sense_body(include_gpu=False),
@@ -13455,7 +13462,18 @@ class MaezDaemon:
         """Main reasoning loop — runs every LOOP_INTERVAL seconds."""
         from core.routing.cancellable_brain_call import BrainPreempted
 
-        logger.info("Reasoning loop started (interval: %ds)", LOOP_INTERVAL)
+        logger.info("Reasoning loop started (base interval: %ds, adaptive physiology enabled)", LOOP_INTERVAL)
+        self._last_target_sleep_s = LOOP_INTERVAL
+        self._plastic_life = None
+        try:
+            from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+            from core.plastic.physiology_loop import QuietLifeController
+
+            if live_plastic_active():
+                _init_snap = get_live_plastic_organ().physiology_snapshot()
+                self._plastic_life = QuietLifeController(initial_body_epoch=_init_snap["body_epoch"])
+        except Exception:
+            self._plastic_life = None
 
         while self.running:
             cycle_start = time.time()
@@ -13823,6 +13841,33 @@ class MaezDaemon:
                     and snap["disk"].get("/", {}).get("percent", 0) > 75
                 )
             )
+            _plastic_shift_wake = False
+            _plastic_snap = None
+            _plastic_organ = None
+            if getattr(self, "_plastic_life", None) is not None:
+                try:
+                    from core.plastic.bridge import get_live_plastic_organ
+                    from core.routing import brain_gateway as _bgw
+
+                    _plastic_organ = get_live_plastic_organ()
+                    _plastic_snap = _plastic_organ.physiology_snapshot()
+                    _fg_busy = getattr(_bgw.GATEWAY, "_in_flight", None) is not None
+                    _plastic_shift_wake = self._plastic_life.should_wake_cortex(
+                        now_mono=time.monotonic(),
+                        body_epoch=_plastic_snap["body_epoch"],
+                        total_updates=_plastic_snap["total_updates"],
+                        surprise=_plastic_snap["surprise"],
+                        strain=_plastic_snap["strain"],
+                        gpu_temp_c=_plastic_snap["gpu_temp_c"],
+                        foreground_busy=_fg_busy,
+                    )
+                except Exception:
+                    _plastic_shift_wake = False
+
+            _effective_min_floor = max(
+                DEFAULT_MIN_THOUGHT_FLOOR,
+                int(round(300.0 / max(10, int(getattr(self, "_last_target_sleep_s", LOOP_INTERVAL))))),
+            )
             _cycle_doorman_signals_bundle = _cycle_doorman_signals(
                 current_axes=current_axes,
                 last_thought_axes=(self._recent_thought_axes[-1] if self._recent_thought_axes else None),
@@ -13833,20 +13878,21 @@ class MaezDaemon:
                     None,
                 ),
                 quiet_skips=self._cycles_since_last_thought,
-                min_floor=DEFAULT_MIN_THOUGHT_FLOOR,
+                min_floor=_effective_min_floor,
                 new_failures=_cycle_action_failure_count(tier1_results + tier2_results),
                 open_wants=_cycle_open_wants_delta,
                 memory_delta=_cycle_memory_delta,
                 signal_availability_changed=_cycle_signal_availability_delta,
                 scheduled_due=_cycle_scheduled_due,
                 presence=str(current_axes.get("presence", "unknown")),
+                plastic_shift=_plastic_shift_wake,
             )
             _cycle_doorman_gate = _cycle_doorman_gate_decision(
                 doorman_enabled=_cycle_doorman_enabled(),
                 current_signature=current_sig,
                 last_thought_signature=last_sig,
                 quiet_skips=self._cycles_since_last_thought,
-                min_floor=DEFAULT_MIN_THOUGHT_FLOOR,
+                min_floor=_effective_min_floor,
                 signals=_cycle_doorman_signals_bundle,
             )
             if _cycle_doorman_gate.doorman_enabled:
@@ -13872,6 +13918,30 @@ class MaezDaemon:
                         "Cycle %d: HEARTBEAT_OK — perception unchanged (gated)",
                         self.cycle_count,
                     )
+                # Keep Maez's non-LLM plastic body-brain alive during quiet stretches
+                # (enqueue lightweight reversible silicon probe when cool, idle, & curious).
+                if _plastic_organ is not None and _plastic_snap is not None and self._plastic_life is not None:
+                    try:
+                        from core.routing import brain_gateway as _bgw
+
+                        _fg_busy = getattr(_bgw.GATEWAY, "_in_flight", None) is not None
+                        _probe_job = self._plastic_life.next_quiet_probe(
+                            now_mono=time.monotonic(),
+                            strain=_plastic_snap["strain"],
+                            gpu_temp_c=_plastic_snap["gpu_temp_c"],
+                            consolidation_pressure=_plastic_snap["consolidation_pressure"],
+                            curiosity_pressure=_plastic_snap["curiosity_pressure"],
+                            worker_idle=_plastic_snap["worker_idle"],
+                            foreground_busy=_fg_busy,
+                            telemetry_fresh=_plastic_snap["telemetry_fresh"],
+                        )
+                        if _probe_job is not None:
+                            _plastic_organ.enqueue_quiet_probe(
+                                workload=_probe_job[0],
+                                size_scale=_probe_job[1],
+                            )
+                    except Exception:
+                        pass
                 result = None
             else:
                 # Patch A: which axes have been stable across the
@@ -14333,10 +14403,38 @@ class MaezDaemon:
                 now=datetime.now(timezone.utc).isoformat(),
             )
 
-            # Sleep in small increments so shutdown is responsive
+            # Sleep in small increments governed by adaptive body physiology
+            # (strictly bounded inside metacognitive watchdog's 5-120s start-to-start envelope).
             self._reset_cycle_failure_counter()
             self._mark_cycle_stage("cycle_sleep")
-            for _ in range(LOOP_INTERVAL):
+            _target_cycle_s = LOOP_INTERVAL
+            if getattr(self, "_plastic_life", None) is not None:
+                try:
+                    from core.plastic.bridge import get_live_plastic_organ
+                    from core.plastic.physiology_loop import compute_interval
+
+                    _ps = get_live_plastic_organ().physiology_snapshot()
+                    _target_cycle_s = compute_interval(
+                        gpu_temp_c=_ps["gpu_temp_c"],
+                        strain=_ps["strain"],
+                        surprise=_ps["surprise"],
+                        curiosity_pressure=_ps["curiosity_pressure"],
+                        consolidation_pressure=_ps["consolidation_pressure"],
+                        body_shift_felt=_ps["body_shift_felt"],
+                        telemetry_fresh=_ps["telemetry_fresh"],
+                        min_s=12,
+                        max_s=60,
+                        fallback_s=LOOP_INTERVAL,
+                    )
+                except Exception:
+                    _target_cycle_s = LOOP_INTERVAL
+            self._last_target_sleep_s = _target_cycle_s
+            _elapsed_s = max(0.0, time.time() - cycle_start)
+            # Keep total start-to-start in [max(8, target), 110] seconds
+            _sleep_s = max(1, int(round(min(_target_cycle_s, 110) - _elapsed_s)))
+            if _elapsed_s + _sleep_s < 8.0:
+                _sleep_s = max(1, int(round(8.0 - _elapsed_s)))
+            for _ in range(_sleep_s):
                 if not self.running:
                     break
                 time.sleep(1)

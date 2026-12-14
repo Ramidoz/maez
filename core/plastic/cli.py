@@ -33,17 +33,21 @@ def main(argv: list[str] | None = None) -> int:
     organ = LivePlasticOrgan(state_dir=Path(args.state_dir))
 
     if args.cmd == "status":
-        ph = organ.brain.physiology
+        s = organ.physiology_snapshot()
         out = {
             "body_feel": organ.format_body_feel(),
-            "total_updates": ph.total_updates,
-            "total_consolidations": ph.total_consolidations,
-            "body_epoch": ph.body_epoch,
-            "surprise": round(ph.surprise, 4),
-            "curiosity_pressure": round(ph.curiosity_pressure, 4),
-            "consolidation_pressure": round(ph.consolidation_pressure, 4),
-            "body_shift_felt": ph.body_shift_felt,
-            "checkpoint_exists": organ.ckpt_path.exists(),
+            "motor_updates": s["motor_updates"],
+            "cortex_updates": s["cortex_updates"],
+            "total_updates": s["total_updates"],
+            "total_consolidations": organ.brain.total_consolidations + organ.cortex_brain.total_consolidations,
+            "body_epoch": s["body_epoch"],
+            "surprise": round(s["surprise"], 4),
+            "curiosity_pressure": round(s["curiosity_pressure"], 4),
+            "consolidation_pressure": round(s["consolidation_pressure"], 4),
+            "body_shift_felt": s["body_shift_felt"],
+            "gpu_temp_c": round(s["gpu_temp_c"], 1),
+            "body_checkpoint_exists": organ.ckpt_path.exists(),
+            "cortex_checkpoint_exists": organ.cortex_ckpt_path.exists(),
         }
     elif args.cmd == "consolidate":
         rep = organ.consolidate(steps=args.steps)

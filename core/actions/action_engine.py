@@ -337,6 +337,8 @@ ACTION_TIERS = {
     'web_search': 0, 'fetch_url': 0, 'convert_currency': 0, 'quote_stock': 0,
     'read_file': 0, 'search_files': 0, 'query_system': 0,
     'runtime_observe': 0,
+    'body_probe': 0,
+    'body_consolidate': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
@@ -1406,14 +1408,15 @@ class ActionEngine:
                 _trial.check()  # gates may have consumed the remaining trial window
             execution_started = True
             _plastic_before = None
-            try:
-                from core.plastic.bridge import live_plastic_active
-                from core.plastic.senses import sense_body
+            if not action.startswith("body_"):
+                try:
+                    from core.plastic.bridge import live_plastic_active
+                    from core.plastic.senses import sense_body
 
-                if live_plastic_active():
-                    _plastic_before = sense_body(include_gpu=False)
-            except Exception:
-                pass
+                    if live_plastic_active():
+                        _plastic_before = sense_body(include_gpu=False)
+                except Exception:
+                    pass
             output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
@@ -2201,6 +2204,61 @@ class ActionEngine:
             raise ForbiddenActionError('Only service_status metadata; no argv, journals, env or HTTP health bodies')
         from core.actions.workspace_lease import safe_service_status
         return safe_service_status(target)
+
+    def body_probe(self, workload: str = "hash_scan", size_scale: float = 0.25,
+                   reasoning: str = "") -> ActionResult:
+        """Tier 0: run one reversible physical silicon probe on Maez's plastic body-brain."""
+        return self._execute_action(
+            "body_probe",
+            {"workload": workload, "size_scale": size_scale},
+            reasoning or "self-directed silicon body probe",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='body-proprioception')
+    def _do_body_probe(self, workload: str = "hash_scan", size_scale: float = 0.25) -> str:
+        """Run one reversible physical silicon workload on Maez's plastic body-brain and update weights."""
+        from core.plastic.bridge import get_live_plastic_organ
+
+        try:
+            scale = float(size_scale)
+        except (TypeError, ValueError):
+            scale = 0.25
+        scale = min(0.5, max(0.05, scale))
+        result = get_live_plastic_organ().probe_body(workload=str(workload or "hash_scan"), size_scale=scale)
+        return json.dumps(result, sort_keys=True)
+
+    def body_consolidate(self, steps: int = 24, reasoning: str = "") -> ActionResult:
+        """Tier 0: Maez-initiated sleep/consolidation pass for its plastic neural organs."""
+        return self._execute_action(
+            "body_consolidate",
+            {"steps": steps},
+            reasoning or "self-initiated plastic consolidation",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='body-proprioception')
+    def _do_body_consolidate(self, steps: int = 24) -> str:
+        """Replay surprising and long-term memories into Maez's plastic neural weights."""
+        from core.plastic.bridge import get_live_plastic_organ
+
+        try:
+            n_steps = int(steps)
+        except (TypeError, ValueError):
+            n_steps = 24
+        n_steps = min(48, max(4, n_steps))
+        rep = get_live_plastic_organ().consolidate(steps=n_steps)
+        return json.dumps(
+            {
+                "steps": rep.steps,
+                "samples_replayed": rep.samples_replayed,
+                "loss_before": rep.loss_before,
+                "loss_after": rep.loss_after,
+                "pressure_before": round(rep.pressure_before, 4),
+                "pressure_after": round(rep.pressure_after, 4),
+            },
+            sort_keys=True,
+        )
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:

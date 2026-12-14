@@ -225,9 +225,11 @@ class PlasticBodyBrainTest(unittest.TestCase):
             self.assertIn("Plastic body-brain", text)
             self.assertIn("consolidation pressure", text)
 
-            # Maez-initiated sleep consolidation works cleanly
+            # Maez-initiated sleep consolidation works cleanly across cortex & motor brains
+            organ.probe_body(workload="hash_scan", size_scale=0.06)
             report = organ.consolidate(steps=8)
             self.assertEqual(report.steps, 8)
+            self.assertGreaterEqual(organ.cortex_brain.total_consolidations, 1)
             self.assertGreaterEqual(organ.brain.total_consolidations, 1)
 
             # Corrupt checkpoint is quarantined, NEVER silently overwritten
@@ -239,15 +241,39 @@ class PlasticBodyBrainTest(unittest.TestCase):
             quarantined = list(bad_dir.glob("body_brain.pt.corrupt.*"))
             self.assertEqual(len(quarantined), 1)
 
-            # Non-blocking async queue processes live forward-model updates cleanly
+            # Non-blocking async queue processes live forward-model updates AND quiet probes cleanly
             async_dir = Path(td) / "async_case"
             async_organ = LivePlasticOrgan(state_dir=async_dir, save_every=1, start_worker=True)
             self.assertTrue(
-                async_organ.enqueue_action(action_kind="read_file", duration_ms=12.0, size_hint=512)
+                async_organ.enqueue_action(
+                    action_kind="daemon_cycle_reason",
+                    duration_ms=1200.0,
+                    size_hint=4096,
+                    server_prompt_ms=850.0,
+                )
             )
+            async_organ._queue.join()
+            # Phase 3a Latent Bus: cortex_brain took 12-D vitals + 16-D z_body = 28-D input!
+            self.assertEqual(async_organ.cortex_brain.body_dim, 28)
+            self.assertEqual(async_organ.cortex_brain.total_updates, 1)
+            self.assertTrue((async_dir / "cortex_brain.pt").exists())
+
+            self.assertTrue(async_organ.enqueue_quiet_probe(workload="hash_scan", size_scale=0.06))
             async_organ._queue.join()
             self.assertEqual(async_organ.brain.total_updates, 1)
             async_organ._stop.set()
+
+    def test_body_probe_and_consolidate_exposed_as_direct_owner_and_ambient_capabilities(self):
+        from core.actions.action_engine import ActionEngine
+        from core.cognition import capability_discovery as discovery
+
+        engine = ActionEngine()
+        reg = discovery.registry(engine)
+        for name in ("body_probe", "body_consolidate"):
+            self.assertIn(name, reg)
+            self.assertEqual(reg[name]["owner_route"], "direct")
+            self.assertEqual(reg[name]["ambient_route"], "direct")
+            self.assertEqual(reg[name]["family"], "body-proprioception")
 
 
 if __name__ == "__main__":

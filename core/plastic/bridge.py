@@ -1,15 +1,19 @@
-"""Live runtime bridge connecting Maez's Plastic Body-Brain to the daemon & Qwen.
+"""Live runtime bridge connecting Maez's Plastic Organs to the daemon & Qwen.
 
-Key engineering properties:
-- Stores persistent neural weights under <repo_root>/memory/plastic/ (never in core/,
-  and worktree-safe: never writes into another checkout's live memory).
-- Non-blocking hot path: live action/daemon observations enqueue to a dedicated
-  background worker thread (bounded PyTorch CPU threads) so inference/actions never stall.
-- Multi-process safe: advisory flock around load/save + corrupt-checkpoint quarantine
-  so a failed load or CLI call can never silently wipe Maez's learned weights.
-- True forward model: pairs pre-action body snapshot -> post-action deltas (not identity copy).
-- Autonomic homeostatic sleep reflex: if consolidation pressure saturates (>= 0.85)
-  when the worker queue is idle, it digests memories automatically (no wall-clock cron!).
+Implements TWO specialized non-LLM neural organs coupled through a raw 16-D
+continuous latent bus (Phase 3a proto-neuralese — zero English words between them):
+1. `brain` (`body_brain.pt`): Silicon Motor Brain (12-D body -> 16-D `z_body` ->
+   4-D physical silicon motor outcome). Learns physical CPU/RAM/workload dynamics.
+2. `cortex_brain` (`cortex_brain.pt`): Cortex & RTX 4090 GPU Brain (28-D input:
+   12-D live host+GPU vitals CONCATENATED directly with `z_body` 16-D from the
+   Motor Brain -> predicts real Qwen/action latency & GPU/host deltas).
+
+Engineering properties:
+- Stored under <repo_root>/memory/plastic/ (worktree-safe, never inside core/).
+- Non-blocking hot paths: daemon/actions enqueue to a quiet background PyTorch
+  worker thread (capped at 2 CPU threads, async NVML/nvidia-smi polling).
+- Advisory flock + corrupt-checkpoint quarantine: multi-process safe (daemon + CLI).
+- Autonomic homeostatic sleep consolidation when pressure saturates (>= 0.85).
 """
 
 from __future__ import annotations
@@ -30,22 +34,23 @@ import time
 import numpy as np
 import torch
 
-from core.plastic.motor import STRATEGIES, WORKLOADS, run_autonomous_step
-from core.plastic.senses import BodySnapshot, sense_body
-from core.plastic.world_model import ConsolidationReport, LearnStep, PlasticBodyBrain
+from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, run_autonomous_step
+from core.plastic.senses import BODY_DIM, BodySnapshot, sense_body
+from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
 
 logger = logging.getLogger("maez.plastic")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATE_DIR = Path(os.environ.get("MAEZ_HOME") or REPO_ROOT) / "memory" / "plastic"
 AUTONOMIC_CONSOLIDATE_PRESSURE = 0.85
+CORTEX_BODY_DIM = BODY_DIM + LATENT_DIM  # 12-D live host/GPU vitals + 16-D z_body latent bus
 
 _LIVE_LOCK = threading.Lock()
 _LIVE_ORGAN: LivePlasticOrgan | None = None
 
 
 def live_plastic_active() -> bool:
-    """Active in the live Maez daemon/runtime; off in tests & scratch scripts unless opted in."""
+    """Active in live Maez daemon/runtime; off in tests & scratch scripts unless opted in."""
     flag = os.environ.get("MAEZ_PLASTIC_BODY_ENABLED")
     if flag is not None:
         return flag.strip().lower() in ("1", "true", "yes", "on")
@@ -57,25 +62,28 @@ def live_plastic_active() -> bool:
         "unittest" in arg or "pytest" in arg for arg in sys.argv[:2]
     ):
         return False
-    # Only auto-engage live persistence when running the real daemon/web/CLI processes
-    # (prevents random worktree or audit scripts from mutating live weights unintentionally).
     return any(
         tag in main_file
         for tag in ("maez_daemon.py", "web_interface.py", "telegram", "core/plastic/cli.py")
     )
 
 
-def _encode_live_action(action_kind: str, size_hint: float) -> np.ndarray:
-    """Stable 8-D numerical encoding for arbitrary live Maez actions."""
-    digest = hashlib.blake2b(action_kind.encode("utf-8"), digest_size=6).digest()
+def _encode_cortex_action(
+    action_kind: str,
+    size_hint: float,
+    server_prompt_ms: float | None = None,
+) -> np.ndarray:
+    """Stable 8-D numerical encoding for live Qwen/daemon/action calls."""
+    digest = hashlib.blake2b(action_kind.encode("utf-8"), digest_size=5).digest()
     hashed = [(b / 255.0) for b in digest]
     size_feat = min(1.5, math.log1p(max(0.0, float(size_hint))) / 14.0)
-    is_llm = 1.0 if "reason" in action_kind or "llm" in action_kind or "chat" in action_kind else 0.0
-    return np.array([size_feat, is_llm, *hashed], dtype=np.float32)
+    is_llm = 1.0 if ("reason" in action_kind or "llm" in action_kind or "chat" in action_kind) else 0.0
+    has_prompt_ms = 1.0 if (server_prompt_ms is not None and server_prompt_ms > 0) else 0.0
+    return np.array([size_feat, is_llm, has_prompt_ms, *hashed], dtype=np.float32)
 
 
 class LivePlasticOrgan:
-    """Thread-safe, multi-process-locked, non-blocking wrapper for Maez's live PlasticBodyBrain."""
+    """Thread-safe, flock-locked, non-blocking live manager for Maez's coupled plastic organs."""
 
     def __init__(
         self,
@@ -87,18 +95,32 @@ class LivePlasticOrgan:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.ckpt_path = self.state_dir / "body_brain.pt"
+        self.cortex_ckpt_path = self.state_dir / "cortex_brain.pt"
         self.meta_path = self.state_dir / "live_state.json"
         self.lock_path = self.state_dir / ".plastic.lock"
         self.save_every = max(1, int(save_every))
         self._lock = threading.RLock()
         self._unsaved = 0
         self._loaded_mtime_ns = 0
+        self._cortex_loaded_mtime_ns = 0
         self._queue: queue.Queue[dict] = queue.Queue(maxsize=256)
         self._worker: threading.Thread | None = None
+        self._worker_busy = False
         self._stop = threading.Event()
 
+        # Non-blocking cached hardware/GPU snapshot refreshed by the background worker
+        self._latest_snap: BodySnapshot = sense_body(include_gpu=False)
+        self._latest_snap_mono: float = time.monotonic()
+
         with self._file_lock():
-            self.brain = self._load_or_quarantine_locked()
+            self.brain, self._loaded_mtime_ns = self._load_or_quarantine_locked(
+                self.ckpt_path,
+                factory=lambda: PlasticBodyBrain(),
+            )
+            self.cortex_brain, self._cortex_loaded_mtime_ns = self._load_or_quarantine_locked(
+                self.cortex_ckpt_path,
+                factory=lambda: PlasticBodyBrain(body_dim=CORTEX_BODY_DIM),
+            )
 
         if start_worker:
             self._ensure_worker()
@@ -115,19 +137,17 @@ class LivePlasticOrgan:
             finally:
                 os.close(fd)
 
-    def _load_or_quarantine_locked(self) -> PlasticBodyBrain:
-        if not self.ckpt_path.exists():
-            self._loaded_mtime_ns = 0
-            return PlasticBodyBrain()
+    def _load_or_quarantine_locked(self, path: Path, *, factory) -> tuple[PlasticBodyBrain, int]:
+        if not path.exists():
+            return factory(), 0
         try:
-            st = self.ckpt_path.stat()
-            brain = PlasticBodyBrain.load(self.ckpt_path)
-            self._loaded_mtime_ns = st.st_mtime_ns
-            return brain
+            st = path.stat()
+            brain = PlasticBodyBrain.load(path)
+            return brain, st.st_mtime_ns
         except Exception as exc:
-            quarantine = self.ckpt_path.with_name(f"body_brain.pt.corrupt.{int(time.time())}")
+            quarantine = path.with_name(f"{path.name}.corrupt.{int(time.time())}")
             try:
-                self.ckpt_path.replace(quarantine)
+                path.replace(quarantine)
                 logger.warning(
                     "Quarantined unreadable plastic checkpoint to %s (%s); starting fresh",
                     quarantine,
@@ -135,32 +155,59 @@ class LivePlasticOrgan:
                 )
             except OSError:
                 logger.warning("Failed to quarantine unreadable plastic checkpoint (%s)", exc)
-            self._loaded_mtime_ns = 0
-            return PlasticBodyBrain()
+            return factory(), 0
 
     def _sync_from_disk_locked(self) -> None:
-        """If another process (e.g. CLI) updated the checkpoint, reload before mutating."""
         if self.ckpt_path.exists():
             mtime = self.ckpt_path.stat().st_mtime_ns
             if mtime > self._loaded_mtime_ns:
-                self.brain = self._load_or_quarantine_locked()
+                self.brain, self._loaded_mtime_ns = self._load_or_quarantine_locked(
+                    self.ckpt_path, factory=lambda: PlasticBodyBrain()
+                )
+        if self.cortex_ckpt_path.exists():
+            cmtime = self.cortex_ckpt_path.stat().st_mtime_ns
+            if cmtime > self._cortex_loaded_mtime_ns:
+                self.cortex_brain, self._cortex_loaded_mtime_ns = self._load_or_quarantine_locked(
+                    self.cortex_ckpt_path,
+                    factory=lambda: PlasticBodyBrain(body_dim=CORTEX_BODY_DIM),
+                )
+
+    def _body_latent_locked(self, snap: BodySnapshot) -> np.ndarray:
+        """Compute current 16-D non-English body latent vector `z_body` (Phase 3a Latent Bus)."""
+        bvec = snap.to_vector()
+        neutral_action = encode_action(WORKLOADS[0], 0.25, STRATEGIES[0])
+        return self.brain.predict(bvec, neutral_action).latent
+
+    def _should_flush_locked(self) -> bool:
+        total = self.brain.total_updates + self.cortex_brain.total_updates
+        # Flush every step for the first 10 updates so early life is immediately durable
+        threshold = 1 if total <= 10 else self.save_every
+        return self._unsaved >= threshold
 
     def _flush_locked(self, *, include_gpu: bool = False) -> None:
         self.brain.save(self.ckpt_path)
         self._loaded_mtime_ns = self.ckpt_path.stat().st_mtime_ns
-        ph = self.brain.physiology
+        self.cortex_brain.save(self.cortex_ckpt_path)
+        self._cortex_loaded_mtime_ns = self.cortex_ckpt_path.stat().st_mtime_ns
+
         snap = sense_body(include_gpu=include_gpu)
+        self._latest_snap = snap
+        self._latest_snap_mono = time.monotonic()
+
+        ph = self.brain.physiology
+        cph = self.cortex_brain.physiology
         meta = {
             "updated_at": time.time(),
-            "total_updates": ph.total_updates,
-            "total_consolidations": ph.total_consolidations,
-            "body_epoch": ph.body_epoch,
-            "surprise": round(ph.surprise, 4),
-            "short_error_ema": round(ph.short_error_ema, 4),
-            "long_error_ema": round(ph.long_error_ema, 4),
-            "curiosity_pressure": round(ph.curiosity_pressure, 4),
-            "consolidation_pressure": round(ph.consolidation_pressure, 4),
-            "body_shift_felt": ph.body_shift_felt,
+            "motor_updates": ph.total_updates,
+            "cortex_updates": cph.total_updates,
+            "total_updates": ph.total_updates + cph.total_updates,
+            "total_consolidations": ph.total_consolidations + cph.total_consolidations,
+            "body_epoch": max(ph.body_epoch, cph.body_epoch),
+            "surprise": round(max(ph.surprise, cph.surprise), 4),
+            "curiosity_pressure": round(max(ph.curiosity_pressure, cph.curiosity_pressure), 4),
+            "consolidation_pressure": round(max(ph.consolidation_pressure, cph.consolidation_pressure), 4),
+            "body_shift_felt": bool(ph.body_shift_felt or cph.body_shift_felt),
+            "latent_bus_dim": LATENT_DIM,
             "body": {
                 "allowed_cpus": snap.allowed_cpus,
                 "cpu_pct": round(snap.cpu_pct, 1),
@@ -169,6 +216,7 @@ class LivePlasticOrgan:
                 "gpu_vram_used_mb": round(snap.gpu_vram_used_mb, 1),
                 "gpu_vram_total_mb": round(snap.gpu_vram_total_mb, 1),
                 "gpu_temp_c": round(snap.gpu_temp_c, 1),
+                "gpu_power_w": round(snap.gpu_power_w, 1),
             },
         }
         tmp = self.meta_path.with_suffix(".json.tmp")
@@ -192,36 +240,99 @@ class LivePlasticOrgan:
             torch.set_num_threads(2)
         except Exception:
             pass
+        # Prime live GPU vitals immediately in the background (never blocking daemon startup!)
+        try:
+            snap = sense_body(include_gpu=True)
+            with self._lock:
+                self._latest_snap = snap
+                self._latest_snap_mono = time.monotonic()
+        except Exception:
+            pass
+
         while not self._stop.is_set():
             try:
                 item = self._queue.get(timeout=2.0)
             except queue.Empty:
-                # Autonomic homeostatic consolidation when idle and sleep pressure saturates
+                # Refresh GPU vitals periodically (~every 5s) + autonomic sleep if saturated
                 try:
+                    now_m = time.monotonic()
+                    if now_m - self._latest_snap_mono >= 5.0:
+                        snap = sense_body(include_gpu=True)
+                        with self._lock:
+                            self._latest_snap = snap
+                            self._latest_snap_mono = now_m
                     with self._lock:
-                        if self.brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE:
-                            with self._file_lock():
-                                self._sync_from_disk_locked()
-                                self.brain.consolidate(steps=24)
-                                self._flush_locked(include_gpu=True)
+                        need_motor_sleep = self.brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
+                        need_cortex_sleep = self.cortex_brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
+                    if need_motor_sleep or need_cortex_sleep:
+                        self.consolidate(steps=24)
                 except Exception:
-                    logger.debug("autonomic plastic consolidation skipped", exc_info=True)
+                    logger.debug("plastic worker idle tick skipped", exc_info=True)
                 continue
 
+            self._worker_busy = True
             try:
-                self.observe_action(
-                    action_kind=item["action_kind"],
-                    duration_ms=item["duration_ms"],
-                    size_hint=item["size_hint"],
-                    ok=item["ok"],
-                    body_before=item["body_before"],
-                    body_after=item["body_after"],
-                    include_gpu=True,
-                )
+                kind = item.get("kind", "action")
+                if kind == "quiet_probe":
+                    self.probe_body(
+                        workload=item["workload"],
+                        size_scale=item["size_scale"],
+                    )
+                else:
+                    self.observe_action(
+                        action_kind=item["action_kind"],
+                        duration_ms=item["duration_ms"],
+                        size_hint=item["size_hint"],
+                        server_prompt_ms=item.get("server_prompt_ms"),
+                        ok=item["ok"],
+                        body_before=item["body_before"],
+                        body_after=item["body_after"],
+                        include_gpu=True,
+                    )
             except Exception:
-                logger.debug("async plastic observation skipped", exc_info=True)
+                logger.debug("async plastic job skipped", exc_info=True)
             finally:
+                self._worker_busy = False
                 self._queue.task_done()
+
+    @property
+    def worker_idle(self) -> bool:
+        return (not self._worker_busy) and self._queue.empty()
+
+    def physiology_snapshot(self) -> dict:
+        """Zero-block live snapshot of combined physiology + latest GPU vitals for pacing & doorman."""
+        with self._lock:
+            ph = self.brain.physiology
+            cph = self.cortex_brain.physiology
+            snap = self._latest_snap
+            age_s = time.monotonic() - self._latest_snap_mono
+            return {
+                "gpu_temp_c": float(snap.gpu_temp_c),
+                "strain": float(snap.strain),
+                "surprise": float(max(ph.surprise, cph.surprise)),
+                "curiosity_pressure": float(max(ph.curiosity_pressure, cph.curiosity_pressure)),
+                "consolidation_pressure": float(max(ph.consolidation_pressure, cph.consolidation_pressure)),
+                "body_shift_felt": bool(ph.body_shift_felt or cph.body_shift_felt),
+                "body_epoch": int(ph.body_epoch + cph.body_epoch),
+                "total_updates": int(ph.total_updates + cph.total_updates),
+                "motor_updates": int(ph.total_updates),
+                "cortex_updates": int(cph.total_updates),
+                "worker_idle": self.worker_idle,
+                "telemetry_fresh": age_s < 30.0,
+            }
+
+    def enqueue_quiet_probe(self, *, workload: str = "hash_scan", size_scale: float = 0.08) -> bool:
+        """Non-blocking submission of a lightweight non-LLM silicon body probe during quiet skips."""
+        self._ensure_worker()
+        if not self.worker_idle:
+            return False
+        try:
+            self._queue.put_nowait(
+                {"kind": "quiet_probe", "workload": workload, "size_scale": float(size_scale)}
+            )
+            return True
+        except queue.Full:
+            return False
 
     def enqueue_action(
         self,
@@ -229,6 +340,7 @@ class LivePlasticOrgan:
         action_kind: str,
         duration_ms: float,
         size_hint: float = 0.0,
+        server_prompt_ms: float | None = None,
         ok: bool = True,
         body_before: BodySnapshot | None = None,
         body_after: BodySnapshot | None = None,
@@ -240,9 +352,11 @@ class LivePlasticOrgan:
         try:
             self._queue.put_nowait(
                 {
+                    "kind": "action",
                     "action_kind": action_kind,
                     "duration_ms": float(duration_ms),
                     "size_hint": float(size_hint),
+                    "server_prompt_ms": server_prompt_ms,
                     "ok": bool(ok),
                     "body_before": before,
                     "body_after": after,
@@ -258,59 +372,99 @@ class LivePlasticOrgan:
         action_kind: str,
         duration_ms: float,
         size_hint: float = 0.0,
+        server_prompt_ms: float | None = None,
         ok: bool = True,
         body_before: BodySnapshot | None = None,
         body_after: BodySnapshot | None = None,
         include_gpu: bool = False,
         save_now: bool = False,
     ) -> LearnStep:
-        """True forward-model update: (body_before, action) -> (log_ms, cpu_delta, ram_delta, strain_delta)."""
+        """Feed real live Qwen/action execution into `cortex_brain` via the 16-D `z_body` latent bus."""
         after = body_after or sense_body(include_gpu=include_gpu)
         before = body_before or after
-        body_vec = before.to_vector()
-        action_vec = _encode_live_action(action_kind, size_hint)
+        if include_gpu and before.gpu_vram_total_mb == 0.0:
+            # Enrich fast pre-action CPU snapshot with latest cached GPU vitals
+            with self._lock:
+                g = self._latest_snap
+            before = BodySnapshot(
+                timestamp=before.timestamp,
+                allowed_cpus=before.allowed_cpus,
+                total_cpus=before.total_cpus,
+                cpu_pct=before.cpu_pct,
+                load_1m=before.load_1m,
+                ram_pct=before.ram_pct,
+                ram_total_gb=before.ram_total_gb,
+                gpu_util_pct=g.gpu_util_pct,
+                gpu_vram_used_mb=g.gpu_vram_used_mb,
+                gpu_vram_total_mb=g.gpu_vram_total_mb,
+                gpu_temp_c=g.gpu_temp_c,
+                gpu_power_w=g.gpu_power_w,
+                gpu_sm_mhz=g.gpu_sm_mhz,
+            )
+
+        action_vec = _encode_cortex_action(action_kind, size_hint, server_prompt_ms)
+        gpu_temp_delta = (after.gpu_temp_c - before.gpu_temp_c) / 20.0 if (after.gpu_temp_c > 0 and before.gpu_temp_c > 0) else 0.0
+        prompt_target = (
+            float(math.log1p(max(0.0, server_prompt_ms)))
+            if (server_prompt_ms is not None and server_prompt_ms > 0)
+            else float(max(-1.0, min(1.0, (after.cpu_pct - before.cpu_pct) / 100.0)))
+        )
         outcome_vec = np.array(
             [
                 float(math.log1p(max(0.0, duration_ms))),
-                float(max(-1.0, min(1.0, (after.cpu_pct - before.cpu_pct) / 100.0))),
+                prompt_target,
                 float(max(-1.0, min(1.0, (after.ram_pct - before.ram_pct) / 100.0))),
-                float(max(-1.0, min(1.0, (after.strain - before.strain) + (0.0 if ok else 0.5)))),
+                float(max(-1.0, min(1.0, (after.strain - before.strain) + gpu_temp_delta + (0.0 if ok else 0.5)))),
             ],
             dtype=np.float32,
         )
 
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
-            step = self.brain.observe_and_learn(body_vec, action_vec, outcome_vec)
+            # Direct non-English latent coupling: feed motor brain's 16-D z_body straight into cortex_brain!
+            z_body = self._body_latent_locked(before)
+            coupled_input = np.concatenate([before.to_vector(), z_body], axis=0)
+            step = self.cortex_brain.observe_and_learn(coupled_input, action_vec, outcome_vec)
             self._unsaved += 1
-            if save_now or self._unsaved >= self.save_every:
+            if save_now or self._should_flush_locked():
                 self._flush_locked(include_gpu=include_gpu)
             return step
 
     def consolidate(self, *, steps: int = 24) -> ConsolidationReport:
-        """Maez-initiated consolidation ("sleep") pass — digests surprising experiences."""
+        """Maez-initiated consolidation ("sleep") across both motor and cortex plastic brains."""
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
-            report = self.brain.consolidate(steps=steps)
+            r_motor = self.brain.consolidate(steps=steps)
+            r_cortex = self.cortex_brain.consolidate(steps=steps)
             self._flush_locked(include_gpu=True)
-            return report
+            return ConsolidationReport(
+                steps=steps,
+                samples_replayed=r_motor.samples_replayed + r_cortex.samples_replayed,
+                loss_before=round(r_motor.loss_before + r_cortex.loss_before, 6),
+                loss_after=round(r_motor.loss_after + r_cortex.loss_after, 6),
+                pressure_before=max(r_motor.pressure_before, r_cortex.pressure_before),
+                pressure_after=max(r_motor.pressure_after, r_cortex.pressure_after),
+            )
 
     def probe_body(self, *, workload: str = "hash_scan", size_scale: float = 0.25) -> dict:
-        """Let Maez run one reversible sensorimotor body probe and learn from it."""
+        """Run one reversible physical silicon probe on the Motor Brain and update its weights."""
         if workload not in WORKLOADS:
             workload = WORKLOADS[0]
+        size_clamped = float(min(0.5, max(0.05, size_scale)))
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             step = run_autonomous_step(
                 self.brain,
                 workload=workload,
-                size_scale=size_scale,
+                size_scale=size_clamped,
                 include_gpu=True,
                 learn=True,
             )
+            self._unsaved += 1
             self._flush_locked(include_gpu=True)
             return {
                 "workload": step.workload,
+                "size_scale": size_clamped,
                 "strategy_chosen": step.strategy,
                 "strategies_considered": list(STRATEGIES),
                 "duration_ms": round(step.execution.duration_ms, 2),
@@ -318,18 +472,21 @@ class LivePlasticOrgan:
                 "surprise": round(step.learn_step.surprise, 3),
                 "consolidation_pressure": round(step.learn_step.physiology.consolidation_pressure, 3),
                 "body_shift_felt": step.learn_step.physiology.body_shift_felt,
+                "motor_updates": step.learn_step.physiology.total_updates,
             }
 
     def format_body_feel(self) -> str:
         """Concise non-prescriptive physiological feel for Qwen's context."""
-        with self._lock:
-            ph = self.brain.physiology
-            shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if ph.body_shift_felt else ""
-            return (
-                f"Plastic body-brain ({ph.total_updates} weight updates, {ph.total_consolidations} consolidations): "
-                f"surprise={ph.surprise:.2f}, curiosity={ph.curiosity_pressure:.2f}, "
-                f"consolidation pressure={ph.consolidation_pressure:.2f}{shift_note}."
-            )
+        s = self.physiology_snapshot()
+        shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
+        return (
+            f"Plastic body-brain ({s['motor_updates']} motor + {s['cortex_updates']} cortex weight updates, "
+            f"{self.brain.total_consolidations + self.cortex_brain.total_consolidations} consolidations, "
+            f"16-D latent bus active): "
+            f"surprise={s['surprise']:.2f}, curiosity={s['curiosity_pressure']:.2f}, "
+            f"consolidation pressure={s['consolidation_pressure']:.2f}, "
+            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}."
+        )
 
 
 def get_live_plastic_organ(state_dir: Path | str = DEFAULT_STATE_DIR) -> LivePlasticOrgan:
