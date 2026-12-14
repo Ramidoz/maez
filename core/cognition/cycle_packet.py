@@ -266,3 +266,25 @@ def build_cycle_packet(items: Iterable[EvidenceItem]) -> WorkingSet:
         working_set_tokens_est=total_chars // 4,
         citation_render_version=render_version,
     )
+
+
+def append_permissioned_history(ordinary_packet, result, budget_tokens=3000):
+    """Complete optional second pass. Never enters ordinary grouped selection."""
+    from core.cognition import permissioned_history as history
+    try:
+        if not isinstance(result,history.Result):return None
+        history._valid(result.grant)
+        items=list(ordinary_packet.items)
+        item=EvidenceItem(local_label=f'E{len(items)+1}',source_type='technical_history_recorded',
+            text=result.text,durable_id='history:'+result.projection_sha256,
+            origin_trust='unknown',origin_provenance='recorded_technical_snapshot',
+            authorship='unknown',ancestry_resolution='exposure_unknown')
+        if item.durable_id in {i.durable_id for i in items}:return None
+        optional=build_cycle_packet([item])
+        if len(optional.ordered_evidence_text.encode())>4096:return None
+        if sum(_item_token_est(i) for i in items+[item])>budget_tokens:return None
+        joined=build_cycle_packet(items+[item])
+        if joined.working_set_tokens_est>budget_tokens or len(joined.ordered_evidence_text.encode())>16384:return None
+        if joined.items[:len(items)]!=items:return None
+        return joined
+    except Exception:return None

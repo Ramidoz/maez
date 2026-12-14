@@ -784,6 +784,9 @@ class MessageEvent:
 
     # Timestamps
     timestamp: datetime = field(default_factory=datetime.now)
+    # Set by the Telegram text-update ingress only. Any assembly loses it.
+    attention_single_message: bool = False
+    native_inspection_single: bool = False
     
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""
@@ -821,6 +824,11 @@ class SendResult:
     retryable: bool = False  # True for transient connection errors — base will retry automatically
 
 
+def revoke_single_message_proofs(event: MessageEvent) -> None:
+    event.attention_single_message = False
+    event.native_inspection_single = False
+
+
 def merge_pending_message_event(
     pending_messages: Dict[str, MessageEvent],
     session_key: str,
@@ -847,6 +855,7 @@ def merge_pending_message_event(
         incoming_has_media = bool(event.media_urls)
 
         if existing_is_photo and incoming_is_photo:
+            revoke_single_message_proofs(existing)
             existing.media_urls.extend(event.media_urls)
             existing.media_types.extend(event.media_types)
             if event.text:
@@ -854,6 +863,7 @@ def merge_pending_message_event(
             return
 
         if existing_has_media or incoming_has_media:
+            revoke_single_message_proofs(existing)
             if incoming_has_media:
                 existing.media_urls.extend(event.media_urls)
                 existing.media_types.extend(event.media_types)
@@ -871,6 +881,7 @@ def merge_pending_message_event(
             and getattr(existing, "message_type", None) == MessageType.TEXT
             and event.message_type == MessageType.TEXT
         ):
+            revoke_single_message_proofs(existing)
             if event.text:
                 existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
             return
@@ -978,6 +989,9 @@ class BasePlatformAdapter(ABC):
         self._post_delivery_callbacks: Dict[str, Any] = {}
         self._expected_cancelled_tasks: set[asyncio.Task] = set()
         self._busy_session_handler: Optional[Callable[[MessageEvent, str], Awaitable[bool]]] = None
+        # Optional synchronous record of arrivals, pending-slot changes and turn
+        # boundaries. It is told what this adapter did; it decides nothing here.
+        self._arrival_observer: Optional[Callable[..., None]] = None
         # Chats where auto-TTS on voice input is disabled (set by /voice off)
         self._auto_tts_disabled_chats: set = set()
         # Chats where typing indicator is paused (e.g. during approval waits).
@@ -1099,7 +1113,22 @@ class BasePlatformAdapter(ABC):
     def set_busy_session_handler(self, handler: Optional[Callable[[MessageEvent, str], Awaitable[bool]]]) -> None:
         """Set an optional handler for messages arriving during active sessions."""
         self._busy_session_handler = handler
-    
+
+    def set_arrival_observer(self, observer: Optional[Callable[..., None]]) -> None:
+        """Set an optional observer of arrivals and pending-slot changes."""
+        self._arrival_observer = observer
+
+    def _note_arrival(self, kind: str, session_key: str, event: Any, **facts: Any) -> None:
+        """Tell the observer what just happened. Never awaits, never alters the flow."""
+        observer = self._arrival_observer
+        if observer is None:
+            return
+        try:
+            observer(kind, session_key, event, **facts)
+        except Exception:
+            # An observation gap must not log event or exception content.
+            pass
+
     def set_session_store(self, session_store: Any) -> None:
         """
         Set the session store for checking active sessions.
@@ -1811,14 +1840,23 @@ class BasePlatformAdapter(ABC):
             # Special case: photo bursts/albums frequently arrive as multiple near-
             # simultaneous messages. Queue them without interrupting the active run,
             # then process them immediately after the current task finishes.
+            # Custody first: the arrival is recorded before the pending slot can
+            # merge or replace anything. No await separates this from the change.
+            _occupant = self._pending_messages.get(session_key)
+            self._note_arrival("arrived", session_key, event, occupant=_occupant)
+
             if event.message_type == MessageType.PHOTO:
                 logger.debug("[%s] Queuing photo follow-up for session %s without interrupt", self.name, session_key)
                 merge_pending_message_event(self._pending_messages, session_key, event)
+                self._note_arrival("pending_changed", session_key, event, occupant=_occupant,
+                                   holder=self._pending_messages.get(session_key))
                 return  # Don't interrupt now - will run after current task completes
 
             # Default behavior for non-photo follow-ups: interrupt the running agent
             logger.debug("[%s] New message while session %s is active — triggering interrupt", self.name, session_key)
             self._pending_messages[session_key] = event
+            self._note_arrival("pending_changed", session_key, event, occupant=_occupant,
+                               holder=self._pending_messages.get(session_key))
             # Signal the interrupt (the processing task checks this)
             self._active_sessions[session_key].set()
             return  # Don't process now - will be handled after current task finishes
@@ -1895,7 +1933,9 @@ class BasePlatformAdapter(ABC):
         self._active_sessions[session_key] = interrupt_event
         self._active_session_touched_at[session_key] = time.time()
         callback_generation = getattr(interrupt_event, "_hermes_run_generation", None)
-        
+        _handler_standing = "not_returned"
+        self._note_arrival("turn_started", session_key, event)
+
         # Start continuous typing indicator (refreshes every 2 seconds)
         _thread_metadata = {"thread_id": event.source.thread_id} if event.source.thread_id else None
         _keep_typing_kwargs = {"metadata": _thread_metadata}
@@ -1917,7 +1957,8 @@ class BasePlatformAdapter(ABC):
 
             # Call the handler (this can take a while with tool calls)
             response = await self._message_handler(event)
-            
+            _handler_standing = "returned"
+
             # Send response if any.  A None/empty response is normal when
             # streaming already delivered the text (already_sent=True) or
             # when the message was queued behind an active agent.  Log at
@@ -1936,6 +1977,7 @@ class BasePlatformAdapter(ABC):
                     self.name,
                     session_key,
                 )
+                self._note_arrival("reply_suppressed", session_key, event)
                 response = None
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
@@ -2115,6 +2157,13 @@ class BasePlatformAdapter(ABC):
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE,
             )
 
+            # This turn's handler has returned and its delivery outcome is known:
+            # record the boundary before any queued arrival starts its own turn.
+            _handler_standing = "closed_" + _handler_standing
+            self._note_arrival("turn_closed", session_key, event, handler="returned",
+                               delivery_attempted=delivery_attempted,
+                               delivery_succeeded=delivery_succeeded)
+
             # Check if there's a pending message that was queued during our processing
             if session_key in self._pending_messages:
                 pending_event = self._pending_messages.pop(session_key)
@@ -2141,6 +2190,8 @@ class BasePlatformAdapter(ABC):
                 return  # Already cleaned up
                 
         except asyncio.CancelledError:
+            if _handler_standing == "not_returned":
+                _handler_standing = "cancelled"
             current_task = asyncio.current_task()
             outcome = ProcessingOutcome.CANCELLED
             if current_task is None or current_task not in self._expected_cancelled_tasks:
@@ -2148,6 +2199,8 @@ class BasePlatformAdapter(ABC):
             await self._run_processing_hook("on_processing_complete", event, outcome)
             raise
         except Exception as e:
+            if _handler_standing == "not_returned":
+                _handler_standing = "raised"
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
             # Send the error to the user so they aren't left with radio silence
@@ -2167,6 +2220,10 @@ class BasePlatformAdapter(ABC):
             except Exception:
                 pass  # Last resort — don't let error reporting crash the handler
         finally:
+            if not _handler_standing.startswith("closed_"):
+                self._note_arrival("turn_closed", session_key, event, handler=_handler_standing,
+                                   delivery_attempted=delivery_attempted,
+                                   delivery_succeeded=delivery_succeeded)
             # Fire any one-shot post-delivery callback registered for this
             # session (e.g. deferred background-review notifications).
             _callback_generation = callback_generation
@@ -2260,6 +2317,9 @@ class BasePlatformAdapter(ABC):
             # will be in self._background_tasks now.  Re-check.
         self._background_tasks.clear()
         self._expected_cancelled_tasks.clear()
+        if self._arrival_observer is not None:
+            for _key, _held in list(self._pending_messages.items()):
+                self._note_arrival("pending_cleared", _key, _held)
         self._pending_messages.clear()
         self._active_sessions.clear()
         self._active_session_touched_at.clear()
@@ -2368,7 +2428,10 @@ class BasePlatformAdapter(ABC):
     
     def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
         """Get and clear any pending message for a session."""
-        return self._pending_messages.pop(session_key, None)
+        _held = self._pending_messages.pop(session_key, None)
+        if _held is not None:
+            self._note_arrival("pending_taken", session_key, _held)
+        return _held
     
     def build_source(
         self,

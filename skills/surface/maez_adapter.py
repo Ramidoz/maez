@@ -43,7 +43,7 @@ from core.cognition.parity_flag import (
 )
 from core.infra.env_flags import strict_env_flag
 from core.ledger.recorder import OrganProvenance, ProducedReply
-from daemon.inbound_core import inbound_core_v2_enabled, run_inbound_turn
+from daemon.inbound_core import _checkpoint_work_boundary, inbound_core_v2_enabled, run_inbound_turn
 from core.search.sense_flag import sense_enabled
 from core.search.search_commitment import is_clear_yes, is_search_offer_worthy
 from core.safety.clinical_boundary import PrivateThoughtsCrisisSignalWriter, guard_owner_text
@@ -786,6 +786,12 @@ class MaezMessageHandler:
             daemon=self.daemon,
             text=event.text or "",
             raw_platform_metadata=getattr(event, "raw_message", None),
+            native_inspection_single=(
+                event.native_inspection_single is True and event.message_type == MessageType.TEXT
+                and not event.internal and not event.media_urls and not event.media_types
+                and event.reply_to_message_id is None and event.reply_to_text is None
+                and event.channel_prompt is None and event.photo_analysis_text is None
+            ),
             event_identity=_event_identity,
             proposal_entry=self._last_shown_proposal.get(chat_id),
             chat_id=chat_id,
@@ -823,7 +829,12 @@ class MaezMessageHandler:
         # with every surface-coupled literal injected via the descriptor. When
         # OFF (default), the EXISTING inline body below runs UNTOUCHED.
         if inbound_core_v2_enabled():
-            return await run_inbound_turn(**self._build_inbound_descriptor(event))
+            descriptor = self._build_inbound_descriptor(event)
+            attention = getattr(self, "_attention_observer", None)
+            if attention is not None:
+                with attention.bind(event) as frontier:
+                    return await run_inbound_turn(**descriptor, attention_frontier=frontier)
+            return await run_inbound_turn(**descriptor)
 
         # Phase 2 (inline): advance the conversation turn ordinal at
         # ADMISSION, before every interceptor (gate blocker 4).
@@ -1243,6 +1254,7 @@ class MaezMessageHandler:
         ) as turn:
             # Brain-loop stage — runs the tool iteration synchronously
             # with the pipeline for card-or-inline decisions.
+            checkpoint_outcome = None
             jarvis_transcript = ""
             jarvis_tool_calls: list[dict] = []
             jarvis_recall_items = ()
@@ -1263,6 +1275,10 @@ class MaezMessageHandler:
                     # actual tool trajectory, not just the synthesis
                     # text. Falls back to a string + empty tool_calls
                     # if a future change reverts the structured API.
+                    from core.actions.workspace_host import owner_inbound_scope as _workspace_owner_scope
+                    from core.learning.ordinary_experience import direct_owner as _experience_owner
+                    _experience_direct = _experience_owner(self.daemon, getattr(event, "raw_message", None))
+
                     with with_purpose(BrainPurpose.OWNER_REPLY, producer="maez_adapter.brain_loop_dispatch"):
                         _result = await loop.run_in_executor(
                             get_shared_executor(),
@@ -1279,9 +1295,15 @@ class MaezMessageHandler:
                                     turn=turn,
                                     return_structured=True,
                                     action_referents=action_referents,
+                                    experience_owner=_experience_direct,
+                                    technical_scope=_workspace_owner_scope(
+                                        SURFACE_NAME,getattr(event,"raw_message",None)),
                                 )
                             ),
                         )
+                    if _experience_direct and event.message_type == MessageType.TEXT:
+                        checkpoint_outcome = _checkpoint_work_boundary(
+                            _result, text, getattr(event, "raw_message", None), logger)
                     if hasattr(_result, "transcript"):
                         jarvis_transcript = _result.transcript or ""
                         jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
@@ -1328,6 +1350,8 @@ class MaezMessageHandler:
                         exc_info=True,
                     )
             try:
+                from core.learning.ordinary_experience import direct_owner as _experience_owner
+                _experience_direct = _experience_owner(self.daemon, getattr(event, "raw_message", None))
                 with with_purpose(BrainPurpose.OWNER_REPLY, producer="maez_adapter.handle_message_dispatch"):
                     reply = await loop.run_in_executor(
                         get_shared_executor(),
@@ -1345,6 +1369,8 @@ class MaezMessageHandler:
                                 tool_calls=jarvis_tool_calls or None,
                                 recall_items=jarvis_recall_items,
                                 subjective_duration_owner_auth=subjective_duration_owner_auth,
+                                experience_owner=_experience_direct,
+                                checkpoint_outcome=checkpoint_outcome,
                                 send_intermediate=_send_progress_receipt,
                                 brain_failed=brain_failed,
                                 held_now_history=held_now_history,
@@ -1358,6 +1384,11 @@ class MaezMessageHandler:
                 turn.update(output=f"(internal error: {e})")
                 return f"(internal error: {e})"
 
+            from core.learning.ordinary_experience import QUIET_EXPERIENCE_REPLY
+
+            if reply is QUIET_EXPERIENCE_REPLY:
+                turn.update(output="(quiet)")
+                return None
             if not isinstance(reply, str) or not reply.strip():
                 from skills.web_search import strip_quality_lines
 
@@ -1389,6 +1420,9 @@ def build_telegram_adapter(
     *,
     reply_to_mode: str = "first",
     extra: Optional[dict] = None,
+    attention_custody: bool = False,
+    attention_frontier: bool = False,
+    attention_feedback: bool = False,
 ) -> TelegramAdapter:
     """Instantiate the vendored TelegramAdapter wired to Maez's brain.
 
@@ -1418,4 +1452,41 @@ def build_telegram_adapter(
     adapter._maez_daemon = daemon
     handler = MaezMessageHandler(daemon)
     adapter.set_message_handler(handler)
+    # Trusted construction only. No existing caller opts in and no setting is read
+    # from the event, prompt, normalized sender, extra config or an environment flag.
+    if attention_custody is True or attention_frontier is True:
+        try:
+            from telegram import Message as TelegramMessage
+            from core.actions.execution_identity import provenance_class
+            from core.learning.arrival_custody import ArrivalCustody
+            from core.learning.ordinary_experience import direct_owner
+
+            transport = getattr(daemon, "telegram", None)
+            owner = getattr(transport, "authorized_user", None)
+            if type(owner) is int and owner > 0 and owner in authorized_users:
+                def still_bound():
+                    current_owner = getattr(transport, "authorized_user", None)
+                    return (getattr(daemon, "telegram", None) is transport
+                            and type(current_owner) is int and current_owner == owner
+                            and provenance_class() == "ordinary_life")
+
+                def authenticate(raw):
+                    return isinstance(raw, TelegramMessage) and direct_owner(daemon, raw)
+
+                observation = ArrivalCustody(authenticate, still_bound, arrivals=attention_custody,
+                                             frontier=attention_frontier, feedback=attention_feedback)
+                adapter.set_arrival_observer(observation)
+                handler._attention_observer = observation
+        except Exception:
+            # Proof or observer unavailable. Ordinary Telegram startup is unchanged.
+            pass
+    # Same-process trusted PTB identity -> the actual daemon coordinator.
+    # Uses configured numeric owner, never a body/header/username token.
+    try:
+        from skills.surface.attended_workbench_telegram import TelegramAttendedTrial
+        adapter._attended_trial = TelegramAttendedTrial(adapter, daemon, authorized_users)
+    except Exception:
+        # Optional trial failure must not prevent ordinary Telegram startup.
+        # Raw ingress still consumes reserved trial commands, never an LLM.
+        adapter._attended_trial = None
     return adapter

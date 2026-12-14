@@ -380,7 +380,7 @@ function TerminalDirection() {
           />
         )}
         {surface === 'chat' && <div style={{ padding: 20, height: '100%', display: 'flex' }}><div style={{ flex: 1, display: 'flex' }}><ChatPane tall selectedTurn={selectedTurn} onSelectTurn={setSelectedTurn} /></div></div>}
-        {surface === 'approvals' && <ApprovalsQueueSurface />}
+        {surface === 'approvals' && <><p><a href="/cockpit/frontier-review">Review a frontier request</a></p><ApprovalsQueueSurface /></>}
         {surface === 'memory' && <MemorySurface />}
         {surface === 'soul' && <SoulSurface />}
         {surface === 'signals' && <div style={{ padding: 20, height: '100%' }}><SignalsPane /></div>}

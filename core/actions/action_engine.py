@@ -327,6 +327,7 @@ FORBIDDEN_ACTION_TYPES = {
 # decomposition, because the same primitive can mean a harmless read
 # or a system reboot depending on the actual command string.
 ACTION_TIERS = {
+    'capability_discover': 0,  # bounded construction metadata; no provider probes
     # Primitives — default to Lane 2 (audit + card).
     # The classifier will promote reads down to Lane 0 or destructive
     # commands up to Lane 3 at dispatch time.
@@ -348,6 +349,7 @@ ACTION_TIERS = {
     # never in an action lane. Deliberately NOT in _READ_ONLY_ACTIONS: that
     # S7 invocation-gate list means something narrower than "non-mutating".
     'self_dev.propose_tests': 0,
+    'frontier_investigate': 0,  # no quota without the independent atomic source grant
     # Soul + memory tools — Lane 0; soul_editor has its own per-section guard.
     'promote_to_core_memory': 0, 'write_soul_note': 0,
     'update_baseline': 0, 'edit_soul_section': 0,
@@ -369,6 +371,20 @@ ACTION_TIERS = {
     'system_reboot': 3, 'delete_file': 3,
     'sudo_command': 3, 'execute_script': 3,
 }
+
+# One dispatch registration for dotted and scoped names; discovery reads it.
+SPECIAL_ACTION_HANDLERS = {
+    'capability.acquire':'_do_capability_acquire',
+    'integration.review_plan':'_do_integration_review_plan',
+    'self_dev.propose_tests':'_do_self_dev_propose_tests',
+}
+SCOPED_ACTIONS = {
+    'self_inspect':{'scope':'inspection_scope','params':('operation','path','pattern','offset','limit')},
+    'workspace_file':{'scope':'workspace_lease','params':('operation','name','content','lease_id','revision','expected_sha')},
+    'workspace_lease_create':{'scope':'host_operator_enrollment','params':('host_selected_card_material',)},
+    'workspace_lease_revoke':{'scope':'host_operator_revocation','params':('host_selected_card_material',)},
+}
+from core.cognition import capability_discovery as discovery
 
 # Backward-compat aliases — old names still used by callers
 FORBIDDEN_PATTERNS = COVENANT_PATTERNS
@@ -611,6 +627,7 @@ class ExecutionOutput(str):
 
     channel: "dict | None"
     state_transition: "dict | None"
+    public_status: "tuple | None" = None
 
     def __new__(cls, text: str, *, channel: "dict | None" = None,
                 state_transition: "dict | None" = None):
@@ -930,6 +947,7 @@ class ActionEngine:
     # them to touch covenant paths — Maez's right to self-knowledge.
     # Writes and destructive actions still go through the full gate.
     _READ_ONLY_ACTIONS = frozenset({
+        "capability_discover",
         "read_file", "search_files", "web_search", "quote_stock",
         "runtime_observe",
         "occurrence_interval_report",
@@ -1225,6 +1243,10 @@ class ActionEngine:
                         s7_execution_grant: object = None,
                         s7_authorization_params: dict | None = None) -> ActionResult:
         """Execute a single action with full safety and logging."""
+        from core.learning.attended_workbench_trial import current as _workbench_current
+        _workbench = _workbench_current()
+        if _workbench is not None:
+            return _workbench.execute(self, action, params, tier, action_id)
         from core.learning.technical_trial import current as _technical_trial
         if (_trial := _technical_trial()) is not None:
             _trial.before_dispatch(action, params)
@@ -1240,12 +1262,15 @@ class ActionEngine:
                 observer.prepare(action_id, action)
             except Exception:
                 pass  # optional journal must not block or retry an action
+        # Content-free causal witness only; ordinary action/sinks unchanged.
+        from core.learning.attended_workbench_trial import note_native_invocation
+        note_native_invocation(action, params, action_id)
         _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
         # closed actions use the lease authority check; S7 enrollment is consumed
         # in Store.enroll at the effect boundary, never twice and never fabricated.
-        if action in {"self_inspect", "workspace_file", "workspace_lease_create", "workspace_lease_revoke"}:
+        if action in SCOPED_ACTIONS:
             from core.actions.workspace_lease import dispatch
             refused = None
             try:
@@ -1264,10 +1289,16 @@ class ActionEngine:
         # Session 11z: deterministic covenant gate runs BEFORE the
         # audit LLM (item 3 of Project A). Survival instincts first.
         try:
+            gate_action = action
+            gate_params = s7_authorization_params if s7_authorization_params is not None else params
+            if action=="frontier_investigate" and params=={}:
+                # Independently derive the actual source class. The action
+                # receives no raw question, identifiers or authority material.
+                from core.dispatcher.frontier_investigation import OPERATION, SOURCE
+                gate_action = "source.consume_metered"
+                gate_params = {"operation":OPERATION,"source":SOURCE.value}
             self._s7_invocation_gate(
-                action,
-                s7_authorization_params if s7_authorization_params is not None else params,
-                s7_execution_grant=s7_execution_grant,
+                gate_action,gate_params,s7_execution_grant=s7_execution_grant,
             )
             self._covenant_gate(action, params)
         except ForbiddenActionError as e:
@@ -1350,17 +1381,8 @@ class ActionEngine:
 
         execution_started = False
         try:
-            # Special-case dotted action names (e.g. "capability.acquire")
-            # that don't map to valid Python identifiers via the
-            # default _do_<action> dispatch convention.
-            if action == "capability.acquire":
-                method = self._do_capability_acquire
-            elif action == "integration.review_plan":
-                method = self._do_integration_review_plan
-            elif action == "self_dev.propose_tests":
-                method = self._do_self_dev_propose_tests
-            else:
-                method = getattr(self, f"_do_{action}", None)
+            # Same authoritative dotted map is read by discovery, no second name list.
+            method = self._resolve_action_handler(action)
             if not method:
                 raise ValueError(f"Unknown action: {action}")
             # Past the gates and past dispatch resolution: from the next
@@ -1391,13 +1413,12 @@ class ActionEngine:
             # This execution's own channel answer, carried by the value its
             # primitive returned (R2b) — never read from shared engine state.
             channel = getattr(output, "channel", None)
-            self._receipt(action_id, action, params, tier, start,
-                          channel=channel,
-                          state_transition=getattr(output, "state_transition", None),
-                          authority_decision=AUTHORITY_PERMITTED, execution_started=True,
-                          execution_completed=True, result_status=RESULT_SUCCESS,
-                          output=str(output))
-            return ActionResult(
+            recorded = self._receipt(
+                action_id, action, params, tier, start, channel=channel,
+                state_transition=getattr(output, "state_transition", None),
+                authority_decision=AUTHORITY_PERMITTED, execution_started=True,
+                execution_completed=True, result_status=RESULT_SUCCESS, output=str(output))
+            result = ActionResult(
                 action, tier, True, output=str(output), duration=duration,
                 typed_history=output if action == "technical_history" else None,
                 execution_root_id=action_id,
@@ -1407,6 +1428,9 @@ class ActionEngine:
                 result_status=RESULT_SUCCESS,
                 returncode=(channel or {}).get("returncode"),
             )
+            if action in ("web_search", "fetch_url"):
+                result._public_return = (recorded, getattr(output, "public_status", None))
+            return result
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
             # diagnostic (exit code + stderr + stdout) through both
@@ -1503,9 +1527,25 @@ class ActionEngine:
     #  Session 11z primitives — run_shell and write_any_file                #
     # ------------------------------------------------------------------ #
 
+    def _capability_registry(self):
+        return {'tiers':ACTION_TIERS,'special':SPECIAL_ACTION_HANDLERS,
+                'scoped':SCOPED_ACTIONS,'forbidden':FORBIDDEN_ACTION_TYPES}
+
+    def _resolve_action_handler(self, action):
+        return getattr(self, SPECIAL_ACTION_HANDLERS.get(action, '_do_' + action), None)
+
+    def capability_discover(self, operation='list', name='', offset=0, reasoning=''):
+        return self._execute_action('capability_discover',
+            {'operation':operation,'name':name,'offset':offset},reasoning,tier=0)
+
+    @discovery.expose(owner='direct',ambient=True,family='construction-metadata')
+    def _do_capability_discover(self, operation='list', name='', offset=0):
+        """Page declared contracts only. No executor/provider/config/authority probe."""
+        return discovery.describe(self,operation=operation,name=name,offset=offset)
+
     def _receipt(self, action_id, action, params, tier, start, *,
                  channel: "dict | None" = None, state_transition: "dict | None" = None,
-                 **fields) -> None:
+                 **fields) -> "tuple | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
         The shell result and any state transition are THIS execution's own,
@@ -1523,7 +1563,14 @@ class ActionEngine:
                 state_transition=state_transition,
                 **fields,
             )
+            from core.learning.attended_workbench_trial import current as _workbench_current
+            _workbench = _workbench_current()
+            if _workbench is not None:
+                _workbench.record_native_receipt(row)
+                return  # this scoped receipt must not enter unrelated ordinary sinks
             _persisted = _record_execution_receipt(row)
+            from core.learning.attended_workbench_trial import note_native_outcome
+            note_native_outcome(row, _persisted)
             _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
             observer = getattr(self, "technical_experience", None)
             if observer is not None:
@@ -1531,6 +1578,12 @@ class ActionEngine:
                     observer.observe(row, persisted=_persisted)
                 except Exception:
                     pass  # the native receipt was written; only optional observation failed
+            # Acknowledged local append only. Do not export the row or infer network success.
+            if (action in ("web_search", "fetch_url") and row["action"] == action and _persisted is True
+                    and row["authority_decision"] == AUTHORITY_PERMITTED
+                    and row["execution_started"] is True and row["execution_completed"] is True
+                    and row["result_status"] == RESULT_SUCCESS):
+                return row["execution_root_id"], row["execution_fingerprint"], row["output_sha256"]
         except Exception:
             logger.debug("execution receipt not written", exc_info=True)
 
@@ -1572,6 +1625,7 @@ class ActionEngine:
             return ActionEngine._APT_SHELL_TIMEOUT_S
         return ActionEngine._DEFAULT_SHELL_TIMEOUT_S
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='protected-primitive',prerequisites=('existing validation/audit/card/S7 and native snapshot/backup path; no direct fallback',))
     def _do_run_shell(self, cmd: str, reason: str = "") -> str:
         """Execute an arbitrary shell command via bash.
         No allowlist check — the covenant gate in _check_forbidden
@@ -1683,6 +1737,7 @@ class ActionEngine:
             reason, tier=0,
         )
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='existing-operator-proposal',prerequisites=('existing audit/card and exact S7 consumable grant; inner queue/store validation still applies; no direct execution or install',))
     def _do_capability_acquire(self, **params) -> str:
         """Action handler for ``capability.acquire`` (Step 4b).
 
@@ -1711,6 +1766,7 @@ class ActionEngine:
             return "capability.acquire refused: external HTTP capability requires fetch_mapping"
         return handle_capability_acquire(params, queue_path=queue_path)
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='existing-operator-proposal',prerequisites=('existing audit/card and exact S7 consumable grant; inner queue/store validation still applies; no direct execution or install',))
     def _do_integration_review_plan(self, **params) -> str:
         """Action handler for ``integration.review_plan`` (D20 Stage-5).
 
@@ -1761,6 +1817,7 @@ class ActionEngine:
             f"executed."
         )
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='protected-primitive',prerequisites=('existing validation/audit/card/S7 and native snapshot/backup path; no direct fallback',))
     def _do_write_any_file(self, path: str, content: str, reason: str = "") -> str:
         p = Path(path).resolve()
         # Path must be under /home/rohit
@@ -2033,20 +2090,21 @@ class ActionEngine:
             )
         return f"Baseline stored as core memory: {core_id}"
 
+    def _do_frontier_investigate(self) -> str:
+        from core.dispatcher.frontier_investigation import run_planned
+
+        return run_planned()
+
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='owner-authority-required',prerequisites=('S7 non-mutating does not mean non-guarded; actual downstream card/grant remains required',))
     def _do_self_dev_propose_tests(self, module: str = "", reason: str = "",
                                    **_ignored) -> str:
         """Inspect real repository material for thin test coverage.
 
-        Reads only. Writes nothing, applies nothing, proposes no patch.
-        When outside expertise would help, this asks the SOURCE boundary
-        for FRONTIER_CONSULT, which reports authorization-required and
-        opens an owner card. It never spends quota itself.
+        Coverage inspection opens no external consultation card.
         """
         from core.self_dev.propose_tests import gather
-        from core.self_dev.consultation import request_frontier_help
 
         ev = gather(module or None)
-        outcome = request_frontier_help(evidence=ev, reason=reason)
         lines = [
             f"INSPECTED {ev.module}",
             f"  public functions : {', '.join(ev.public_functions)}",
@@ -2055,8 +2113,6 @@ class ActionEngine:
             f"  evidence refs    : {len(ev.refs)} (path+lines+sha256)",
             "  other candidates : "
             + ", ".join(c["module"] for c in ev.candidates_considered[1:4]),
-            "",
-            outcome,
         ]
         return "\n".join(lines)
 
@@ -2069,6 +2125,7 @@ class ActionEngine:
             reasoning, tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='scoped-source-read',prerequisites=('existing descriptor aperture; fixed nonprivate source roots without an owner scope',))
     def _do_read_file(self, path: str, offset: int = 0,
                       limit: int = READ_FILE_WINDOW, **_ignored) -> str:
         """Bounded nonprivate source or explicitly host-authorized ordinary data.
@@ -2089,8 +2146,33 @@ class ActionEngine:
         params.update(options or {})
         return self._execute_action("runtime_observe", params, reasoning, tier=0)
 
+    @discovery.expose(owner='direct',ambient=True,family='service-metadata',prerequisites=('ambient service_status only; Linux aggregate/flow reads still require scoped owner planner',))
     def _do_runtime_observe(self, operation: str = "", target: str = "", **options) -> str:
         """Model-facing privacy default; raw operator sensor module is unchanged."""
+        if operation in {"linux_system_sample", "linux_information_flow"}:
+            from core.actions import linux_observation
+            from core.learning import information_flow
+            book = information_flow.current_book()
+            if book is None or not linux_observation.in_owner_planner_request():
+                raise ForbiddenActionError("Linux observation requires the scoped owner planner")
+            if operation == information_flow.INSPECT:
+                if target not in ("current_turn", information_flow.PREVIOUS) or set(options) - {"reason", "reasoning"}:
+                    raise ForbiddenActionError("Choose current_turn or previous_sampled_turn and reason only")
+                if target == information_flow.PREVIOUS:
+                    try:
+                        return book.read_prior()
+                    except information_flow.FlowBoundary as exc:
+                        raise ForbiddenActionError(str(exc)) from exc
+                return book.render()
+            if not book.has_room:
+                raise ForbiddenActionError("Linux observation receipt budget exhausted")
+        if operation == "linux_system_sample":
+            if set(options) - {"reason", "reasoning"}:
+                raise ForbiddenActionError("Linux sample accepts a fixed target and reason only")
+            try:
+                return linux_observation.sample(target)
+            except (PermissionError, ValueError) as exc:
+                raise ForbiddenActionError(str(exc)) from exc
         if operation != 'service_status' or set(options)-{'reason','reasoning'}:
             raise ForbiddenActionError('Only service_status metadata; no argv, journals, env or HTTP health bodies')
         from core.actions.workspace_lease import safe_service_status
@@ -2106,6 +2188,7 @@ class ActionEngine:
             tier=0,
         )
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='owner-authority-required',prerequisites=('private occurrence metadata/history source; downstream S7 class/owner authority still required',))
     def _do_occurrence_interval_report(self, since: str = "", until: str = "",
                                        **options) -> str:
         """Delegate to the typed organ.
@@ -2129,6 +2212,7 @@ class ActionEngine:
             reasoning, tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='scoped-source-read',prerequisites=('existing descriptor aperture; fixed nonprivate source roots without an owner scope',))
     def _do_search_files(self, pattern: str, directory: str = "",
                          offset: int = 0, limit: int = 20, **_ignored) -> str:
         """Scoped descriptor traversal; no subprocess or global absence claim."""
@@ -2143,6 +2227,7 @@ class ActionEngine:
         """Tier 0: Run readonly system queries. Delegates to run_shell."""
         return self.run_shell(cmd=cmd, reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_query_system(self, cmd: str) -> str:
         # Legacy alias — delegates to run_shell
         return self._do_run_shell(cmd=cmd)
@@ -2157,6 +2242,7 @@ class ActionEngine:
             tier=0,
         )
 
+    @discovery.expose(owner='approval_pipeline',ambient=False,family='owner-authority-required',prerequisites=('private proposal summaries; downstream S7 class/owner authority still required',))
     def _do_lookup_proposal(self, proposal_id=None, **_ignored) -> str:
         """Dispatched by _execute_action at L674 via
         getattr(self, f'_do_{action}'). Returns the human-readable
@@ -2188,6 +2274,7 @@ class ActionEngine:
             reasoning, tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='public-web',prerequisites=('existing authority/scope/handler checks apply; not authorization',))
     def _do_web_search(self, query: str = "", max_results: int = 5, **_ignored) -> str:
         # Bug A fix (2026-04-15 intelligence audit): defaulted `query` to
         # "" so a malformed tool call from the LoRA (TOOL_CALL emitted
@@ -2207,7 +2294,21 @@ class ActionEngine:
         result = _web_search(str(query).strip(), max_results=int(max_results))
         # format_for_context returns a compact string suitable for prompt
         # injection — same format the daemon uses when pre-fetching.
-        return format_for_context(result)
+        # The diagnostic tail may fall outside the planner window. Carry only
+        # this return's typed facts beside the unchanged text, never a shared last result.
+        output = ExecutionOutput(format_for_context(result))
+        organ = result.get("organ")
+        if (type(organ) is dict and organ.get("schema") == "search-organ-outcome-v1"
+                and result.get("source") == organ.get("backend") == "searxng"
+                and organ.get("query") == result.get("query")
+                and type(organ.get("query")) is str
+                and organ["query"].strip().lower() == str(query).strip().lower()):
+            cache = organ.get("cache")
+            cache = cache if type(cache) is dict else {}
+            output.public_status = (organ.get("outcome"), cache.get("hit"), cache.get("age_s"))
+        elif result.get("refused") == "subject_boundary":
+            output.public_status = ("refused", None, None)
+        return output
 
     def fetch_url(self, url: str, reasoning: str, max_chars: int = 3000) -> ActionResult:
         """Tier 0: Fetch a URL and return its text content (HTML stripped).
@@ -2219,6 +2320,7 @@ class ActionEngine:
             reasoning, tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='public-web',prerequisites=('existing authority/scope/handler checks apply; not authorization',))
     def _do_fetch_url(self, url: str = "", max_chars: int = 3000, **_ignored) -> str:
         if not url or not str(url).strip():
             return "empty url"
@@ -2236,16 +2338,21 @@ class ActionEngine:
                 timeout_s=15,
             )
             if not fetched.ok:
-                return f"fetch_url error: {', '.join(fetched.reason_codes)}"
+                output = ExecutionOutput(f"fetch_url error: {', '.join(fetched.reason_codes)}")
+                output.public_status = ("unavailable", None, None)
+                return output
             raw = fetched.text
             # Strip script/style blocks, then all tags, then collapse whitespace.
             raw = _re2.sub(r'(?s)<(script|style)[^>]*>.*?</\1>', ' ', raw)
             raw = _re2.sub(r'<[^>]+>', ' ', raw)
             raw = _re2.sub(r'[ \t]+', ' ', raw)
             raw = _re2.sub(r'\n{3,}', '\n\n', raw).strip()
+            visible = raw[:int(max_chars)]
             if len(raw) > int(max_chars):
-                raw = raw[:int(max_chars)] + f"\n[truncated at {max_chars} chars]"
-            return raw or "(no text content)"
+                raw = visible + f"\n[truncated at {max_chars} chars]"
+            output = ExecutionOutput(raw or "(no text content)")
+            output.public_status = ("text_returned" if visible else "no_text", None, None)
+            return output
         except Exception as e:
             return f"fetch_url error: {e}"
 
@@ -2268,6 +2375,7 @@ class ActionEngine:
             tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='public-provider',prerequisites=('configured public FX endpoint; network/provider availability unknown',))
     def _do_convert_currency(
         self,
         amount=1,
@@ -2354,6 +2462,7 @@ class ActionEngine:
             tier=0,
         )
 
+    @discovery.expose(owner='direct',ambient=True,family='public-provider',prerequisites=('configured stock provider; network/provider availability unknown',))
     def _do_quote_stock(self, symbol: str = "", **_ignored) -> str:
         """Fetch a structured stock quote and format the current price.
 
@@ -2437,6 +2546,7 @@ class ActionEngine:
         """Queue: delete /tmp contents older than 24 hours."""
         return self.queue_action("clean_temp_files", {}, reasoning, tier=1)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_clean_temp_files(self) -> str:
         subprocess.run(
             ["find", "/tmp", "-maxdepth", "1", "-mtime", "+0",
@@ -2454,6 +2564,7 @@ class ActionEngine:
         """Session 11z: legacy alias for write_any_file."""
         return self.write_any_file(path=path, content=content, reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='write_any_file',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_write_file(self, path: str, content: str) -> str:
         # Session 11z: legacy alias — delegates to write_any_file
         return self._do_write_any_file(path=path, content=content)
@@ -2465,6 +2576,7 @@ class ActionEngine:
             reason=f"Append to {path}: {reasoning[:100]}",
         )
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_append_to_file(self, path: str, content: str) -> str:
         p = Path(path).resolve()
         if not str(p).startswith("/home/rohit/"):
@@ -2484,6 +2596,7 @@ class ActionEngine:
             "run_readonly_command", {"cmd": cmd}, reasoning, tier=1
         )
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_run_readonly_command(self, cmd: str) -> str:
         # Session 11z: legacy alias — delegates to run_shell (no more allowlists)
         return self._do_run_shell(cmd=cmd)
@@ -2492,6 +2605,7 @@ class ActionEngine:
         """Session 11z: legacy alias for run_shell."""
         return self.run_shell(cmd=cmd, reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_run_safe_command(self, cmd: str) -> str:
         # Session 11z: legacy alias — delegates to run_shell
         return self._do_run_shell(cmd=cmd)
@@ -2500,6 +2614,7 @@ class ActionEngine:
         """Queue: delete files in /tmp or explicitly temp directories."""
         return self.queue_action("delete_temp_file", {"path": path}, reasoning, tier=1)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_delete_temp_file(self, path: str) -> str:
         p = Path(path).resolve()
         if not (str(p).startswith("/tmp") or "/temp/" in str(p) or "/tmp/" in str(p)):
@@ -2513,6 +2628,7 @@ class ActionEngine:
         """Queue: git add + commit in the Maez install root ($MAEZ_HOME)."""
         return self.queue_action("git_commit", {"message": message, "files": files}, reasoning, tier=1)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_git_commit(self, message: str, files: str = ".") -> str:
         cwd = str(BASE_DIR)
         add_result = subprocess.run(
@@ -2544,6 +2660,7 @@ class ActionEngine:
         """Session 11z: delegates to write_any_file. Legacy entry point."""
         return self.write_any_file(path=path, content=content, reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='write_any_file',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_write_outside_maez(self, path: str, content: str) -> str:
         return self._do_write_any_file(path=path, content=content)
 
@@ -2561,6 +2678,7 @@ class ActionEngine:
             cmd = str(p)
         return self.run_shell(cmd=cmd, reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_run_script(self, path: str) -> str:
         # Legacy — delegates to run_shell
         p = Path(path)
@@ -2574,6 +2692,7 @@ class ActionEngine:
         """Session 11z: delegates to run_shell. Legacy entry point."""
         return self.run_shell(cmd=f"git push {shlex.quote(remote)}", reason=reasoning)
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_git_push(self, remote: str = "origin") -> str:
         result = subprocess.run(
             ["git", "push", remote], capture_output=True, text=True,
@@ -2599,6 +2718,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_kill_process(self, pid: int, name: str, reason: str) -> str:
         # Verify the process still exists and matches the name
         try:
@@ -2636,6 +2756,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_restart_service(self, service_name: str, reason: str) -> str:
         self._check_forbidden("restart_service", {"service_name": service_name})
         result = subprocess.run(
@@ -2662,6 +2783,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_free_disk_space(self, reason: str = "") -> str:
         # Get before state
         df_before = subprocess.run(
@@ -2710,6 +2832,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_install_package(self, package: str, reason: str = "") -> str:
         result = subprocess.run(
             ["sudo", "apt-get", "install", "-y", package],
@@ -2737,6 +2860,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_execute_script(self, path: str, reason: str = "") -> str:
         p = self._check_path_allowed(path)
         if not p.exists():
@@ -2768,6 +2892,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='write_any_file',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_modify_config(self, file: str, changes: str, reason: str = "") -> str:
         p = self._check_path_allowed(file)
         if not p.exists():
@@ -2795,6 +2920,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='write_any_file',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_register_new_skill(self, skill_name: str, skill_code: str,
                                reason: str = "") -> str:
         path = BASE_DIR / "skills" / f"{skill_name}.py"
@@ -2817,6 +2943,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_restart_critical_service(self, service_name: str, reason: str = "") -> str:
         self._check_forbidden("restart_critical_service", {"service_name": service_name})
         result = subprocess.run(
@@ -2841,6 +2968,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_modify_firewall(self, rule: str, reason: str = "") -> str:
         parts = shlex.split(rule)
         result = subprocess.run(
@@ -2864,6 +2992,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_system_reboot(self, reason: str = "") -> str:
         subprocess.run(
             ["sudo", "reboot"], capture_output=True, text=True, timeout=10,
@@ -2884,6 +3013,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_delete_file(self, path: str, reason: str = "") -> str:
         p = self._check_path_allowed(path)
         if not p.exists():
@@ -2905,6 +3035,7 @@ class ActionEngine:
         )
         return action_id
 
+    @discovery.expose(owner='unavailable',ambient=False,family='duplicate-execution-adapter',alternative='run_shell',unavailable_reason='duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
     def _do_sudo_command(self, cmd: str, reason: str = "") -> str:
         parts = shlex.split(cmd)
         result = subprocess.run(

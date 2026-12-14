@@ -137,7 +137,7 @@ function Chip({ children, color = A.blue, tone = 'soft', style, onClick }) {
   );
 }
 
-function Button({ children, onClick, variant = 'secondary', size = 'md', color = A.blue, style, icon }) {
+function Button({ children, onClick, variant = 'secondary', size = 'md', color = A.blue, style, icon, disabled = false }) {
   const sizes = {
     sm: { padding: '5px 11px', fontSize: 11, height: 26, borderRadius: 7 },
     md: { padding: '7px 14px', fontSize: 12.5, height: 30, borderRadius: 8 },
@@ -151,7 +151,7 @@ function Button({ children, onClick, variant = 'secondary', size = 'md', color =
     danger:    { background: A.red + '22', color: A.red, border: `0.5px solid ${A.red}44` },
   }[variant];
   return (
-    <button className="ap-btn" onClick={onClick} style={{
+    <button className="ap-btn" onClick={onClick} disabled={disabled} style={{
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
       fontWeight: 500, letterSpacing: -0.05, whiteSpace: 'nowrap',
       ...sizes, ...variants, ...style,
@@ -1717,6 +1717,31 @@ const CEREMONY_STEPS = [
   { id: "signed/applied", label: "signed/applied" },
 ];
 
+// Compare the exact Python canonical rendered_text hash (ASCII JSON escaping).
+// This is an integrity/UX check, never a WebAuthn verifier or proof of human reading.
+async function validateExactS7Statement(begin, requestId, now = Date.now()) {
+  const statement = begin?.signed_statement;
+  if (begin?.ok !== true || !statement || typeof statement.text !== "string" || !statement.text ||
+      statement.request_id !== requestId || begin.request_id !== requestId ||
+      statement.request_envelope_hash !== begin.request_envelope_hash ||
+      !/^[a-f0-9]{64}$/.test(begin.request_envelope_hash || "") ||
+      statement.rendered_text_hash !== begin.rendered_text_hash ||
+      typeof statement.renderer_version !== "string" || !statement.renderer_version ||
+      typeof begin.challenge_id !== "string" || !begin.challenge_id ||
+      typeof begin.challenge_b64 !== "string" || !begin.challenge_b64 ||
+      begin.public_key_options?.challenge !== begin.challenge_b64 ||
+      !Number.isFinite(Date.parse(begin.expires_at)) || Date.parse(begin.expires_at) <= now ||
+      !Number.isFinite(Date.parse(statement.expires_at)) || Date.parse(statement.expires_at) <= now) {
+    throw new Error("signed_statement_missing_mismatched_or_expired");
+  }
+  const canonical = JSON.stringify({rendered_text: statement.text}).replace(/[\u007f-\uffff]/g,
+    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))))
+    .map(x => x.toString(16).padStart(2, "0")).join("");
+  if (hash !== begin.rendered_text_hash) throw new Error("signed_statement_hash_mismatch");
+  return statement;
+}
+
 function CeremonySurface() {
   const sim = useSim();
   const room = sim.state.cockpitV2?.state || null;
@@ -1733,6 +1758,49 @@ function CeremonySurface() {
   const [credentialRef, setCredentialRef] = React.useState("");
   const [requestId, setRequestId] = React.useState("");
   const [artifactId, setArtifactId] = React.useState("");
+  const [consentReview, setConsentReview] = React.useState(null);
+  const [consentBusy, setConsentBusy] = React.useState(false);
+  const [workspaceResult, setWorkspaceResult] = React.useState(null);
+  const reviewRef = React.useRef(null);
+  const operationRef = React.useRef(false);
+  const generationRef = React.useRef(0);
+  const authorizationRef = React.useRef(null);
+
+  const cancelConsent = () => {
+    generationRef.current += 1;
+    const pending = reviewRef.current; reviewRef.current = null;
+    setConsentReview(null);
+    if (pending) pending.reject(new Error("consent_cancelled_or_context_changed"));
+  };
+  const changeConsentContext = (setter, value) => {
+    cancelConsent(); authorizationRef.current = null; setArtifactId(""); setter(value);
+  };
+  React.useEffect(() => () => {
+    generationRef.current += 1;
+    const pending = reviewRef.current; reviewRef.current = null;
+    if (pending) pending.reject(new Error("consent_view_closed"));
+  }, []);
+  const reviewExactStatement = async (begin, targetRequestId, generation) => {
+    await validateExactS7Statement(begin, targetRequestId);
+    if (generation !== generationRef.current || reviewRef.current) throw new Error("consent_context_changed");
+    return new Promise((resolve, reject) => {
+      reviewRef.current = {resolve, reject, begin, targetRequestId, generation};
+      setConsentReview({begin, targetRequestId});
+    });
+  };
+  const confirmStatement = async () => {
+    const pending = reviewRef.current;
+    if (!pending) return;
+    try {
+      await validateExactS7Statement(pending.begin, pending.targetRequestId);
+      if (reviewRef.current !== pending || pending.generation !== generationRef.current) throw new Error("consent_context_changed");
+      reviewRef.current = null; setConsentReview(null); pending.resolve();
+    } catch (err) {
+      if (reviewRef.current === pending) { reviewRef.current = null; setConsentReview(null); }
+      pending.reject(err);
+    }
+  };
+
   const [steps, setSteps] = React.useState(() => CEREMONY_STEPS.map((step) => ({...step, status: "pending"})));
 
   const append = React.useCallback((label, payload) => {
@@ -1835,16 +1903,24 @@ function CeremonySurface() {
     requestedCredentialRef = "",
     touchLabel = "touch-key",
   }) => {
+    if (operationRef.current) throw new Error("ceremony_busy");
+    operationRef.current = true; setConsentBusy(true);
+    const generation = generationRef.current;
+    try {
     if (!targetRequestId.trim()) throw new Error("request_id_required");
     const encodedRequestId = encodeURIComponent(targetRequestId.trim());
     const begin = await ceremonyJsonFetch(`/api/v1/s7/cards/${encodedRequestId}/webauthn/begin`, {
       session_binding: authSessionBinding,
       credential_ref: requestedCredentialRef,
     });
-    append("authorize begin", begin);
+    // Do not regenerate begin after review: this is the SAME challenge through finish.
+    await reviewExactStatement(begin, targetRequestId.trim(), generation);
+    if (generation !== generationRef.current) throw new Error("consent_context_changed");
+    append("reviewed statement", {request_id: begin.request_id, rendered_text_hash: begin.rendered_text_hash});
     markStep("touch-key", {status: "running", error: "", label: touchLabel});
     const selectedCredentialRef = requestedCredentialRef || (begin.allow_credentials || [])[0] || "";
     const credential = await navigator.credentials.get(ceremonyNormalizeRequestOptions(begin.public_key_options));
+    if (generation !== generationRef.current) throw new Error("consent_context_changed");
     const finish = await ceremonyJsonFetch(`/api/v1/s7/cards/${encodedRequestId}/webauthn/finish`, {
       session_binding: authSessionBinding,
       challenge_id: begin.challenge_id,
@@ -1852,12 +1928,32 @@ function CeremonySurface() {
       maez_voice_raw_response_hash: begin.maez_voice_raw_response_hash,
       authentication_response: ceremonyEncodeCredentialResponse(credential),
     });
+    if (generation !== generationRef.current) throw new Error("consent_context_changed");
+    authorizationRef.current = {requestId: targetRequestId.trim(), sessionBinding: authSessionBinding,
+      artifactId: finish.artifact_id, renderedTextHash: begin.rendered_text_hash};
     append("authorize finish", finish);
     return {
       begin,
       finish,
       credential_ref: selectedCredentialRef || credential.id || "",
     };
+    } finally { operationRef.current = false; setConsentBusy(false); }
+  };
+
+  const requestWorkspace = async () => {
+    if (operationRef.current) return;
+    cancelConsent(); authorizationRef.current = null; setArtifactId(""); setRequestId("");
+    operationRef.current = true; setConsentBusy(true);
+    try {
+      const card = await ceremonyJsonFetch("/api/v1/workspace-owner/request", {});
+      setWorkspaceResult({status: card.status, request_id: card.request_id, approval: card.approval});
+      if (card.approval !== false) throw new Error("request_is_not_approval");
+      if (card.status === "pending_approval" && card.request_id) setRequestId(card.request_id);
+      // pending_dialog is deliberately not promoted to approval or auto-authentication.
+      append("workspace request only", {status: card.status, request_id: card.request_id, approval: false});
+    } catch (err) {
+      setWorkspaceResult({status: "unavailable_or_refused", error: describeCeremonyError(err), approval: false});
+    } finally { operationRef.current = false; setConsentBusy(false); }
   };
 
   const authorizeCard = async () => {
@@ -1927,6 +2023,11 @@ function CeremonySurface() {
     try {
       if (!requestId.trim()) throw new Error("request_id_required");
       if (!artifactId.trim()) throw new Error("artifact_id_required");
+      const selected = authorizationRef.current;
+      if (operationRef.current || !selected || selected.requestId !== requestId.trim() ||
+          selected.sessionBinding !== sessionBinding || selected.artifactId !== artifactId) {
+        throw new Error("reviewed_card_authorization_required");
+      }
       const encodedRequestId = encodeURIComponent(requestId.trim());
       const result = await ceremonyJsonFetch(`/api/v1/s7/cards/${encodedRequestId}/execute`, {
         session_binding: sessionBinding,
@@ -1978,10 +2079,22 @@ function CeremonySurface() {
             })}
           </div>
 
+          {workspaceResult && <div role="status" style={{whiteSpace: 'pre-wrap', marginBottom: 12}}>
+            Workspace request (not approval): {JSON.stringify(workspaceResult)}
+            {workspaceResult.status === "pending_dialog" && " — existing will-I/dialog is unresolved; no key touch or grant requested automatically."}
+          </div>}
+          {consentReview && <section role="dialog" aria-label="Exact S7 statement review" style={{border: `1px solid ${A.orange}`, padding: 14, marginBottom: 14}}>
+            <h3>Review the exact server-validated statement</h3>
+            <p>This is the text bound to the current WebAuthn challenge. A request is not approval. Cancel is valid.</p>
+            <pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 420, overflow: 'auto'}}>{consentReview.begin.signed_statement.text}</pre>
+            <p>Card: {consentReview.begin.request_id} · statement hash: {consentReview.begin.rendered_text_hash}</p>
+            <Button onClick={confirmStatement} color={A.orange}>I reviewed this statement — touch key for this card</Button>
+            <Button onClick={cancelConsent}>Cancel without signing</Button>
+          </section>}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
             <label style={{ display: 'grid', gap: 5, fontSize: 11, color: A.textDim }}>
               session binding
-              <input value={sessionBinding} onChange={(e) => setSessionBinding(e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
+              <input value={sessionBinding} onChange={(e) => changeConsentContext(setSessionBinding, e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 11, color: A.textDim }}>
               bootstrap intent · advanced manual fallback
@@ -1993,11 +2106,11 @@ function CeremonySurface() {
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 11, color: A.textDim }}>
               credential ref
-              <input value={credentialRef} onChange={(e) => setCredentialRef(e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
+              <input value={credentialRef} onChange={(e) => changeConsentContext(setCredentialRef, e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 11, color: A.textDim }}>
               card request id
-              <input value={requestId} onChange={(e) => setRequestId(e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
+              <input value={requestId} onChange={(e) => changeConsentContext(setRequestId, e.target.value)} style={{ background: A.surfaceLo, border: `0.5px solid ${A.stroke}`, borderRadius: 8, color: A.text, fontFamily: A.mono, fontSize: 11, padding: '7px 9px' }} />
             </label>
             <label style={{ display: 'grid', gap: 5, fontSize: 11, color: A.textDim }}>
               authorization artifact
@@ -2009,8 +2122,9 @@ function CeremonySurface() {
             <Button onClick={registerPrimaryWithCockpitMint} color={A.purple}>Register founder key</Button>
             <Button onClick={registerBackupWithPrimaryAuthorization} variant="outline" color={A.teal}>Register backup key</Button>
             <Button onClick={registerPrimaryWithManualBootstrap} variant="outline" color={A.purple}>register primary key manually</Button>
-            <Button onClick={authorizeCard} variant="outline" color={A.purple}>touch key for card</Button>
-            <Button onClick={executeCard} variant="outline" color={A.orange}>apply guarded card</Button>
+            <Button onClick={requestWorkspace} disabled={consentBusy} variant="outline" color={A.teal}>Request workspace</Button>
+            <Button onClick={authorizeCard} disabled={consentBusy} variant="outline" color={A.purple}>Review card before key touch</Button>
+            <Button onClick={executeCard} disabled={consentBusy || !artifactId} variant="outline" color={A.orange}>apply guarded card</Button>
           </div>
         </Glass>
 

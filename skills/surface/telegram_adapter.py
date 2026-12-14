@@ -149,6 +149,7 @@ from skills.surface.platform_base import (
     BasePlatformAdapter,
     MessageEvent,
     MessageType,
+    revoke_single_message_proofs,
     ProcessingOutcome,
     SendResult,
     cache_image_from_bytes,
@@ -320,6 +321,7 @@ class TelegramAdapter(BasePlatformAdapter):
         self._app: Optional[Application] = None
         self._bot: Optional[Bot] = None
         self._maez_daemon = None
+        self._attended_trial = None  # default OFF; bound only by daemon builder
         self._webhook_mode: bool = False
         self._mention_patterns = self._compile_mention_patterns()
         self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
@@ -1181,6 +1183,9 @@ class TelegramAdapter(BasePlatformAdapter):
         """Stop polling/webhook, cancel pending album flushes, and disconnect."""
         # Slice 1.5: stop the periodic sweep BEFORE the existing batch
         # cleanup below, so the sweep doesn't race teardown.
+        trial = getattr(self, "_attended_trial", None)
+        if trial is not None:
+            await trial.shutdown()
         await self.stop()
         pending_media_group_tasks = list(self._media_group_tasks.values())
         for task in pending_media_group_tasks:
@@ -1989,6 +1994,8 @@ class TelegramAdapter(BasePlatformAdapter):
         self, update: "Update", context: "ContextTypes.DEFAULT_TYPE"
     ) -> None:
         """Handle inline keyboard button clicks."""
+        if await self._attended_ingress(update):
+            return
         query = update.callback_query
         if not query or not query.data:
             return
@@ -2745,6 +2752,49 @@ class TelegramAdapter(BasePlatformAdapter):
             return True
         return self._message_matches_mention_patterns(message)
 
+    async def _attended_ingress(self, update):
+        trial = getattr(self, "_attended_trial", None)
+        fields = ("message", "edited_message", "channel_post", "edited_channel_post",
+                  "business_message", "edited_business_message")
+        messages = [getattr(update, field, None) for field in fields]
+        texts = [getattr(msg, field, None) for msg in messages for field in ("text", "caption")]
+        texts.append(getattr(getattr(update, "callback_query", None), "data", None))
+        if any(type(text) is str and text.lstrip()[:11].lower() == "/maez_learn" for text in texts):
+            try:
+                if trial is not None:
+                    bridge = getattr(self, "_public_publisher_telegram", None)
+                    if bridge is None:
+                        from core.learning.public_publisher.telegram_owner import bind
+                        self._public_publisher_telegram = bridge = bind(self, trial)
+                    await bridge.handle(update)
+            except Exception:
+                # Never route reserved publisher commands into ordinary cognition.
+                pass
+            return True
+        if trial is None:
+            text = getattr(getattr(update, "message", None), "text", None)
+            # Unavailable optional bridge: leave ordinary chat/buttons alone,
+            # but never send reserved trial commands into normal cognition.
+            return bool(type(text) is str and text.split()
+                        and text.split()[0].lower().startswith("/maez_trial"))
+        try:
+            return await trial.handle(update)
+        except Exception:
+            # Never leak input/exception text or fall through into an ordinary
+            # model/tool call after ambiguous trial ingress.
+            await trial._halt()
+            return True
+
+    async def _attended_send_once(self, chat_id, text, *, model_reply=False, publisher=False):
+        source = ("telegram_adapter:public_publisher_owner_control" if publisher
+                  else "telegram_adapter:attended_owner_trial")
+        content = (ProvenancedText.maez_authored_owner_third_party_transport(text, source_ref=source)
+                   if model_reply else ProvenancedText.system_bounded_query(text, source_ref=source))
+        return await self._egress_call("send_message", message_kind="text",
+            source_ref=source, egress_content=content, chat_id=int(chat_id), text=text,
+            parse_mode=None, disable_web_page_preview=True,
+            connect_timeout=3, read_timeout=3, write_timeout=3, pool_timeout=3)
+
     async def _handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming text messages.
 
@@ -2752,6 +2802,8 @@ class TelegramAdapter(BasePlatformAdapter):
         rapid successive text messages from the same user/chat and aggregate
         them into a single MessageEvent before dispatching.
         """
+        if await self._attended_ingress(update):
+            return
         if not update.message or not update.message.text:
             return
         if not self._should_process_message(update.message):
@@ -2759,10 +2811,18 @@ class TelegramAdapter(BasePlatformAdapter):
 
         event = self._build_message_event(update.message, MessageType.TEXT, update_id=update.update_id)
         event.text = self._clean_bot_trigger_text(event.text)
+        # Only this one-update ingress can supply affirmative attention provenance.
+        event.attention_single_message = event.text == update.message.text
+        event.native_inspection_single = (
+            type(update.update_id) is int and update.update_id > 0
+            and event.raw_message is update.message and event.text == update.message.text
+        )
         self._enqueue_text_event(event)
 
     async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming command messages."""
+        if await self._attended_ingress(update):
+            return
         if not update.message or not update.message.text:
             return
         if not self._should_process_message(update.message, is_command=True):
@@ -2942,6 +3002,8 @@ class TelegramAdapter(BasePlatformAdapter):
 
     async def _handle_location_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming location/venue pin messages."""
+        if await self._attended_ingress(update):
+            return
         if not update.message:
             return
         if not self._should_process_message(update.message):
@@ -3005,6 +3067,7 @@ class TelegramAdapter(BasePlatformAdapter):
             event._last_chunk_len = chunk_len  # type: ignore[attr-defined]
             self._pending_text_batches[key] = event
         else:
+            revoke_single_message_proofs(existing)
             # Append text from the follow-up chunk
             if event.text:
                 existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
@@ -3179,6 +3242,7 @@ class TelegramAdapter(BasePlatformAdapter):
         if existing is None:
             self._pending_photo_batches[batch_key] = event
         else:
+            revoke_single_message_proofs(existing)
             existing.media_urls.extend(event.media_urls)
             existing.media_types.extend(event.media_types)
             if event.text:
@@ -3193,6 +3257,8 @@ class TelegramAdapter(BasePlatformAdapter):
 
     async def _handle_media_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming media messages, downloading images to local cache."""
+        if await self._attended_ingress(update):
+            return
         if not update.message:
             return
         if not self._should_process_message(update.message):
@@ -3402,6 +3468,7 @@ class TelegramAdapter(BasePlatformAdapter):
         if existing is None:
             self._media_group_events[media_group_id] = event
         else:
+            revoke_single_message_proofs(existing)
             existing.media_urls.extend(event.media_urls)
             existing.media_types.extend(event.media_types)
             if event.text:

@@ -122,10 +122,36 @@ def current_producer() -> str:
     return _CURRENT_PRODUCER.get()
 
 
+def _bound_turn_root() -> str:
+    """The caller's turn root, or "" when none is bound. Never mints one."""
+    try:
+        from core.actions.execution_identity import current_turn_root
+        root = current_turn_root()
+        return root if type(root) is str else ""
+    except Exception:
+        return ""
+
+
+_TURN_OBSERVER = contextvars.ContextVar("authenticated_gateway_turn_observer", default=None)
+
+
+@contextlib.contextmanager
+def with_turn_observer(turn_root, observer):
+    """An authenticated caller supplies its exact turn witness for this extent."""
+    token = _TURN_OBSERVER.set((turn_root, observer) if turn_root and
+                               turn_root == _bound_turn_root() else None)
+    try:
+        yield
+    finally:
+        _TURN_OBSERVER.reset(token)
+
+
 class _InFlight:
-    def __init__(self, *, purpose: BrainPurpose, priority: int):
+    def __init__(self, *, purpose: BrainPurpose, priority: int, witness=None):
         self.purpose = purpose
         self.priority = priority
+        # Identity only: which turn holds the slot. It affects no priority or order.
+        self.witness = witness
         self.call: CancellableBrainCall | None = None
         self.cancel_requested = False
         self.preempt_timeout = False
@@ -145,16 +171,28 @@ class BrainGateway:
         self._telemetry_sink = telemetry_sink
         self._condition = threading.Condition(threading.RLock())
         self._in_flight: _InFlight | None = None
+        self._admission_stamp = object()
+        self._ordinary_waiters = 0
         self.events = deque(maxlen=max(1, int(max_events)))
+    @staticmethod
+    def _note_turn(kind: str, witness, facts: dict) -> None:
+        if witness is None:
+            return
+        try:
+            turn_root, observer = witness
+            observer(kind, turn_root, dict(facts))
+        except Exception:
+            pass
 
     def reset_for_tests(self) -> None:
         """Clear retained singleton state between hermetic tests."""
         with self._condition:
             self.events.clear()
             self._in_flight = None
+            self._admission_stamp = object()
             self._condition.notify_all()
 
-    def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable]) -> str:
+    def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable], investigation=None) -> str:
         from core.learning.technical_trial import current as _trial_current
         trial = _trial_current()
         if trial is not None:
@@ -162,21 +200,57 @@ class BrainGateway:
         purpose = _coerce_purpose(purpose)
         priority = priority_of(purpose)
         wait_started = time.monotonic()
+        witness = _TURN_OBSERVER.get()
+        if witness is not None and witness[0] != _bound_turn_root():
+            witness = None
         slot_busy_before = False
         preempted_count = 0
         preempt_timeout = False
         record: _InFlight | None = None
 
+        followup = investigation is not None and investigation.step is not None
+        with self._condition:
+            stamp = object()
+            if not followup:
+                # Even a waiter invalidates an optional follow-up. Regular
+                # callers keep their existing priority and queue behavior.
+                self._admission_stamp = stamp
+                self._ordinary_waiters += 1
+
         try:
-            record, slot_busy_before, preempted_count, preempt_timeout = (
-                self._reserve_slot(
-                    purpose=purpose,
-                    priority=priority,
-                    slot_busy_before=slot_busy_before,
-                    preempted_count=preempted_count,
-                    preempt_timeout=preempt_timeout,
-                )
-            )
+            if followup:
+                investigation.check()
+                with self._condition:
+                    if (purpose is not BrainPurpose.OWNER_RECALL or trial is not None
+                            or self._in_flight is not None or self._ordinary_waiters
+                            or self._admission_stamp is not investigation.gateway_stamp):
+                        raise BrainPreempted()
+                    self._admission_stamp = investigation.gateway_stamp = stamp
+                    record = _InFlight(purpose=purpose, priority=priority, witness=witness)
+                    self._in_flight = record
+
+                def check_admission():
+                    with self._condition:
+                        if (self._in_flight is not record or record.cancel_requested
+                                or self._admission_stamp is not stamp or self._ordinary_waiters):
+                            raise BrainPreempted()
+
+                investigation.check_admission = check_admission
+            else:
+                try:
+                    record, slot_busy_before, preempted_count, preempt_timeout = self._reserve_slot(
+                        purpose=purpose,
+                        priority=priority,
+                        slot_busy_before=slot_busy_before,
+                        preempted_count=preempted_count,
+                        preempt_timeout=preempt_timeout,
+                        witness=witness,
+                    )
+                finally:
+                    with self._condition:
+                        self._ordinary_waiters -= 1
+                if investigation is not None:
+                    investigation.start(stamp)
             wait_ms = (time.monotonic() - wait_started) * 1000.0
             if trial is not None:
                 trial.check()
@@ -205,6 +279,7 @@ class BrainGateway:
                 preempted_count=preempted_count,
                 slot_busy_before=slot_busy_before,
                 preempt_timeout=preempt_timeout or record.preempt_timeout,
+                witness=witness,
             )
             return reply
         except BrainPreempted:
@@ -217,9 +292,15 @@ class BrainGateway:
                 slot_busy_before=slot_busy_before,
                 preempt_timeout=preempt_timeout
                 or (record.preempt_timeout if record is not None else False),
+                witness=witness,
             )
             raise
+        except Exception:
+            self._note_turn("submit_raised", witness, {})
+            raise
         finally:
+            if followup:
+                investigation.check_admission = None
             if record is not None:
                 self._release_slot(record)
 
@@ -231,6 +312,7 @@ class BrainGateway:
         slot_busy_before: bool,
         preempted_count: int,
         preempt_timeout: bool,
+        witness=None,
     ) -> tuple[_InFlight, bool, int, bool]:
         probe_started = time.monotonic()
         from core.learning.technical_trial import current as _trial_current
@@ -242,7 +324,7 @@ class BrainGateway:
             with self._condition:
                 current = self._in_flight
                 if current is None:
-                    record = _InFlight(purpose=purpose, priority=priority)
+                    record = _InFlight(purpose=purpose, priority=priority, witness=witness)
                     self._in_flight = record
                     return record, slot_busy_before, preempted_count, preempt_timeout
                 slot_busy_before = True
@@ -256,6 +338,8 @@ class BrainGateway:
                         handle_state="missing" if current.call is None else "present",
                         wait_ms=(time.monotonic() - probe_started) * 1000.0,
                         preempt_attempts=preempted_count,
+                        witness=witness,
+                        current_witness=current.witness,
                     )
                 else:
                     self._condition.wait(timeout=0.05)
@@ -263,7 +347,10 @@ class BrainGateway:
             if call_to_cancel is not None and call_to_cancel.cancel():
                 preempt_timeout = True
             with self._condition:
-                self._condition.wait(timeout=0.05)
+                # Cancellation ran outside the lock. The holder may already
+                # have released and notified. Recheck priority for a replacement.
+                if self._in_flight is current:
+                    self._condition.wait(timeout=0.05)
 
     def _release_slot(self, record: _InFlight) -> None:
         with self._condition:
@@ -281,7 +368,11 @@ class BrainGateway:
         preempted_count: int,
         slot_busy_before: bool,
         preempt_timeout: bool,
+        witness=None,
     ) -> None:
+        self._note_turn("call_ended", witness, {
+            "purpose": purpose.value, "preempted": bool(preempted),
+            "preempt_timeout": bool(preempt_timeout), "slot_busy_before": bool(slot_busy_before)})
         event = {
             "event": "brain_gateway_event",
             "schema_version": 1,
@@ -318,7 +409,13 @@ class BrainGateway:
         handle_state: str,
         wait_ms: float,
         preempt_attempts: int,
+        witness=None,
+        current_witness=None,
     ) -> None:
+        self._note_turn("requested_preemption", witness,
+                        {"purpose": purpose.value, "handle_state": handle_state})
+        self._note_turn("preemption_requested_against", current_witness,
+                        {"handle_state": handle_state})
         event = {
             "event": "brain_gateway_preempt_probe",
             "schema_version": 1,

@@ -133,6 +133,62 @@ class ForcedCollisionTest(unittest.TestCase):
         ]
         self.assertTrue(any(probe["handle_state"] == "present" for probe in probes))
 
+    def test_foreground_does_not_sleep_50ms_when_holder_releases_during_cancel(self):
+        gateway = BrainGateway(preempt_timeout_s=0.5)
+        bg_started = threading.Event()
+        bg_released = threading.Event()
+        orig_release = gateway._release_slot
+
+        def tracking_release(record):
+            orig_release(record)
+            if record.purpose == BrainPurpose.DAEMON_CYCLE_GENERATION:
+                bg_released.set()
+
+        gateway._release_slot = tracking_release
+
+        def bg_stream():
+            gate = threading.Event()
+
+            class _Stream:
+                def __iter__(self):
+                    bg_started.set()
+                    gate.wait(timeout=2.0)
+                    yield {"content": "bg"}
+
+                def close(self):
+                    gate.set()
+                    # Wait until background thread has already released the slot
+                    # before cancel() returns, forcing the lost-wakeup interleaving.
+                    bg_released.wait(timeout=1.0)
+
+            return _Stream()
+
+        worker = threading.Thread(
+            target=lambda: _swallow_preempt(
+                gateway, BrainPurpose.DAEMON_CYCLE_GENERATION, bg_stream
+            )
+        )
+        worker.start()
+        self.assertTrue(bg_started.wait(timeout=2.0))
+
+        t0 = time.monotonic()
+        reply = gateway.submit(
+            purpose=BrainPurpose.OWNER_RECALL,
+            run_streaming_fn=lambda: iter([{"content": "instant"}]),
+        )
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        worker.join(timeout=2.0)
+
+        self.assertEqual(reply, "instant")
+        self.assertLess(elapsed_ms, 30.0)
+
+
+def _swallow_preempt(gateway, purpose, factory):
+    try:
+        gateway.submit(purpose=purpose, run_streaming_fn=factory)
+    except BrainPreempted:
+        pass
+
 
 if __name__ == "__main__":
     unittest.main()

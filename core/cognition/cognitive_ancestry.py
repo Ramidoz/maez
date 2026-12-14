@@ -431,6 +431,7 @@ def record_pass(
     server_prompt_ms,
     raw_output: str,
     postprocessed_output: str,
+    output_transform: str = "",
 ) -> InferencePass | None:
     """Mint one immutable pass. Gated off by default. Never raises."""
     if not enabled():
@@ -496,7 +497,7 @@ def record_pass(
             server_prompt_ms=server_prompt_ms,
             raw_output_sha256=raw_hash,
             postprocessed_output_sha256=post_hash,
-            output_transformation=("" if raw_hash == post_hash else "strip_special_tokens"),
+            output_transformation=("" if raw_hash == post_hash else output_transform or "strip_special_tokens"),
             output_chars=len(postprocessed_output or ""),
         )
         edges = _resolve_parents(components, prior or [])

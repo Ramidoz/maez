@@ -19,6 +19,8 @@ import socket
 import sqlite3
 import subprocess
 import sys
+from core.learning import information_flow as _owner_information_flow
+import core.cognition.observability  # pure guard module; no SDK/client initialization
 import threading
 import time
 import uuid
@@ -2043,6 +2045,94 @@ def _log_daemon_system_part_shape(
     )
 
 
+def _owner_reply_experience(working_set, surface, body, between, temporal, screen, photo, frontier_feedback,
+                            *, body_events=(), checkpoint_outcome=None, external_measurement=""):
+    from core.learning.ordinary_experience import runtime_scope
+
+    # external_measurement: an already-rendered core.learning.external_measurement block, or "".
+    # The caller must also place the same block in the reply frame (as with body evidence);
+    # it is a typed source, never owner words. No live caller supplies one in this candidate.
+    return runtime_scope("owner",surface,{
+        "interaction":working_set.owner_question,
+        "body_action_result":body,
+        "between_turn_action":between,
+        "body_time":temporal,
+        "screen":screen,
+        "photo":photo,
+        "external_measurement":external_measurement,
+    },frontier_feedback=frontier_feedback,body_events=body_events,checkpoint_outcome=checkpoint_outcome)
+
+
+def _measurement_reply_inputs(body_evidence, attempt=None):
+    """One validated measurement projection for BOTH the reply frame and the notebook inventory.
+
+    attempt: a reserved external_measurement.Attempt, or None (the default; nothing is attached).
+    Absent or unprojectable input leaves the ordinary path exactly unchanged."""
+    if attempt is None:
+        return body_evidence, ""
+    try:
+        from core.learning.external_measurement import project
+
+        projection = project(attempt.raw)
+    except Exception as exc:  # optional evidence must never break an encounter
+        logger.info("external_measurement_not_presented reason=%s", type(exc).__name__)
+        attempt.release()                        # nothing was presented
+        return body_evidence, ""
+    return (f"{body_evidence}\n\n{projection}" if body_evidence else projection), projection
+
+
+def _owner_measurement_attempt(experience_owner, source):
+    """A reserved packaged-measurement attempt for an eligible owner Telegram reply, or None (off by default)."""
+    if experience_owner is not True or source != "telegram_surface":
+        return None
+    try:
+        from core.learning import ordinary_experience
+        from core.learning.external_measurement import acquire
+
+        return acquire(ordinary_experience.ROOT)
+    except Exception:
+        return None
+
+
+def _owner_focused_reply(synthesize, working_set, source, *, experience_owner, body_block, between_block,
+                         temporal, screen, photo, frontier_feedback, body_events, checkpoint_outcome,
+                         measurement_attempt=None, **synthesis_kwargs):
+    """The ordinary owner focused-reply composition (moved verbatim from the call site)."""
+    body_evidence = f"{between_block}\n\n{body_block}".strip() if between_block else body_block
+    measurement = ""
+    if experience_owner is True and source == "telegram_surface":   # never on non-owner or other routes
+        body_evidence, measurement = _measurement_reply_inputs(body_evidence, measurement_attempt)
+    outcome, presented = "raised", False
+    try:
+        experience = None
+        if experience_owner is True:
+            experience = _owner_reply_experience(
+                working_set, source, body_block, between_block, temporal, screen, photo, frontier_feedback,
+                body_events=body_events, checkpoint_outcome=checkpoint_outcome, external_measurement=measurement,
+            )
+        if measurement and experience is not None:
+            experience.measurement_attempt = measurement_attempt   # settled by the notebook finish()
+        presented = bool(measurement)                              # the frame is handed on from here
+        result = synthesize(
+            working_set, surface=source, screen_perception_block=screen, body_evidence=body_evidence,
+            temporal_packet=temporal, **synthesis_kwargs,
+            **({"experience":experience} if experience is not None else {}),
+        )
+        outcome = "returned"
+        return result
+    finally:
+        if measurement and not presented:
+            measurement_attempt.release()                 # failed before any request: nothing presented
+        elif measurement:
+            measurement_attempt.close(outcome=outcome)    # no-op if finish() already settled it
+            try:
+                from core.learning.external_measurement import exposure_status
+
+                logger.info("external_measurement_exposure %s", json.dumps(exposure_status(), sort_keys=True))
+            except Exception:
+                pass
+
+
 def _log_focused_cognition_prompt_shape(
     *,
     surface: str,
@@ -2066,6 +2156,18 @@ def _log_focused_cognition_prompt_shape(
         surface,
         json.dumps(summary, sort_keys=True),
     )
+
+
+def _own_operation_report_text():
+    """This process's own measurement of its latest measured ambient request, or "".
+
+    Reads no host state and starts no call; the notebook measures the requests it takes part in."""
+    try:
+        from core.learning.ordinary_experience import own_operation_report
+
+        return own_operation_report("ambient")
+    except Exception:
+        return ""
 
 
 def _history_message_pair(system_content, ordinary_prompt, history_prompt):
@@ -2513,7 +2615,7 @@ def _run_reflection_synthesis_nightly(
     started_mono = time.monotonic()
     report = ReflectionReport(dry_run=dry_run, started_at=datetime.now(timezone.utc).isoformat())
     if llm_call is None:
-        llm_call = _default_llm_call("qwen36-27b", 240)
+        llm_call = _default_llm_call("qwen38-27b", 240)
     try:
         run_synthesis_pass(
             episode_store=getattr(daemon, "lived_episodes"),
@@ -3444,6 +3546,7 @@ def _build_cockpit_inbound_descriptor(
         photo_analysis=None,
         is_photo_turn=False,
         owner_surface_label="cockpit",
+        experience_trusted_owner=owner_authenticated is True,
         user_id="rohit",
         channel="web_chat_owner",
         owner_auth_factory=(
@@ -3546,7 +3649,7 @@ NIGHTLY_EVOLUTION_FLAG = "MAEZ_NIGHTLY_EVOLUTION_ENABLED"
 # are unaffected.
 PROACTIVE_OPINION_FLAG = "MAEZ_PROACTIVE_OPINION_ENABLED"
 
-_STATIC_CYCLE_INSTRUCTIONS = (
+_STATIC_CYCLE_INSTRUCTIONS_HEAD = (
     "You are Maez, running as a background daemon on the owner's machine.\n\n"
     "Note: VRAM usage of 17-22GB is the baseline for this system. "
     "Do not mention it unless it exceeds 23GB.\n\n"
@@ -3571,16 +3674,61 @@ _STATIC_CYCLE_INSTRUCTIONS = (
     "3. Anything outside the baseline in the sources that ARE present —\n"
     "   unusual processes, disk pressure, network anomalies — can be\n"
     "   reported here.\n\n"
-    "RESPONSE FORMAT:\n"
+)
+_STATIC_CYCLE_INSTRUCTIONS_TAIL = (
+    "Remember: NEVER suggest touching ollama, its models, or any\n"
+    "process that powers your reasoning."
+)
+_STATIC_CYCLE_INSTRUCTIONS = (
+    _STATIC_CYCLE_INSTRUCTIONS_HEAD
+    + "RESPONSE FORMAT:\n"
     "Keep your response to 2-4 sentences. Be direct and grounded in the data.\n"
     "When a signal is absent, silence about that domain is correct behavior.\n\n"
     "If every metric is within its normal range and there is genuinely nothing\n"
     "noteworthy to report, respond with ONLY: <final>HEARTBEAT_OK</final>\n\n"
     "Otherwise wrap your entire response in <final>...</final> tags.\n"
     "Anything outside the tags is discarded — put your full observation inside.\n\n"
-    "Remember: NEVER suggest touching ollama, its models, or any\n"
-    "process that powers your reasoning."
+    + _STATIC_CYCLE_INSTRUCTIONS_TAIL
 )
+_QUIET_CYCLE_INSTRUCTIONS = (
+    _STATIC_CYCLE_INSTRUCTIONS_HEAD
+    + "RESPONSE FORMAT:\n"
+    "One <final>...</final> block only. Report grounded facts in 2-4 sentences.\n"
+    "Omit absent signals. With normal metrics and nothing to report,\n"
+    "<final>HEARTBEAT_OK</final> is complete. For quiet with an optional\n"
+    "local action, use just two lines inside the block: HEARTBEAT_OK then\n"
+    "one offered TOOL_CALL: for read_file, search_files or capability_discover.\n"
+    "Quiet affects reporting only. Action logging still applies.\n\n"
+    + _STATIC_CYCLE_INSTRUCTIONS_TAIL
+)
+
+
+class _QuietLocalRead(str):
+    """A routed, explicitly quiet pair. Keep the original for audit and health."""
+
+
+def _explicit_quiet_read(response, receipt):
+    """Reporting only. This check cannot dispatch, repair or authorize a call."""
+    if (not getattr(response, "_complete_cycle_output", False) or receipt is None
+            or not receipt.execution_root_id or not receipt.nominating_pass_id
+            or receipt.nominating_pass_id != response.pass_id
+            or receipt.capability not in {"read_file", "search_files", "capability_discover"}
+            or receipt.provenance_source not in {"native_action_result", "local_capability_contract"}):
+        return False
+    raw = response.message.content.strip()
+    if raw.count("<final>") != 1 or raw.count("</final>") != 1:
+        return False
+    match = re.fullmatch(r"<final>\s*HEARTBEAT_OK[ \t]*\r?\n[ \t]*TOOL_CALL:[ \t]*(\{[^\r\n]*\})\s*</final>", raw)
+    if not match:
+        return False
+    from core.learning.ordinary_experience import unique
+
+    try:
+        control = json.loads(match[1], object_pairs_hook=unique)
+        json.dumps(control, allow_nan=False)  # json.loads also accepts infinities and NaN.
+        return control == {"action": receipt.capability, "params": receipt.params}
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 # --- Logging ---
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -3702,6 +3850,166 @@ stream_handler.setFormatter(
     logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 )
 logger.addHandler(stream_handler)
+
+
+# BEGIN PRIVATE OPERATOR STARTUP WITNESS — exact embedded excerpt, no deploy leaf
+_OPERATOR_RELEASE_ID = "capability_discovery_bridge_dev_001.substantive_fix001.release001"
+_OPERATOR_SOURCE_SET_SHA256 = "f0a4f1ee6731807d118184ee7ea3a6b9dc553c41c5bd6adb1c06e778418e1e85"
+_OPERATOR_STATUS_ROOT = "/home/rohit/maez-experience-continuity-001"
+_OPERATOR_STATUS_LEAF = "operator_startup_readiness.json"
+_OPERATOR_STATUS_ATTEMPTED = False
+
+def _operator_code_digest(function):
+    """Normalized loaded code only, not globals, closure contents or source bytes."""
+    import hashlib, json, types
+    remaining = [1048576]
+    def normalize(value):
+        if isinstance(value, types.CodeType):
+            return {"code": value.co_code.hex(), "exceptions": value.co_exceptiontable.hex(),
+                    "args": [value.co_argcount, value.co_posonlyargcount, value.co_kwonlyargcount,
+                             value.co_nlocals, value.co_stacksize, value.co_flags],
+                    "names": value.co_names, "vars": value.co_varnames,
+                    "free": value.co_freevars, "cells": value.co_cellvars,
+                    "consts": [normalize(x) for x in value.co_consts]}
+        if value is None or type(value) in (bool, int, str):
+            if isinstance(value, str):
+                remaining[0] -= len(value)
+                if remaining[0] < 0: raise ValueError("code budget")
+            return [type(value).__name__, value]
+        if type(value) is slice: return ["slice", [normalize(value.start), normalize(value.stop), normalize(value.step)]]
+        if type(value) is bytes: return ["bytes", value.hex()]
+        if type(value) in (float, complex): return [type(value).__name__, repr(value)]
+        if value is Ellipsis: return ["ellipsis"]
+        if type(value) in (tuple, frozenset):
+            items = [normalize(x) for x in value]
+            if type(value) is frozenset: items.sort(key=lambda x: json.dumps(x, sort_keys=True))
+            return [type(value).__name__, items]
+        raise ValueError("unsupported code constant")
+    try:
+        return hashlib.sha256(json.dumps(normalize(function if isinstance(function, types.CodeType) else function.__code__), sort_keys=True,
+                                        separators=(",", ":")).encode()).hexdigest()
+    except Exception:
+        return None
+
+def _operator_process_binding():
+    import os, hashlib
+    # Fixed SELF metadata only. Other stat fields/comm and raw boot UUID never leave.
+    with open("/proc/self/stat", "rb") as f: raw = f.read(4097)
+    if len(raw) > 4096: raise ValueError("self identity unavailable")
+    tail = raw[raw.rfind(b")") + 2:].split()
+    ticks = int(tail[19])
+    with open("/proc/sys/kernel/random/boot_id", "rb") as f: boot = f.read(38)
+    if len(boot) != 37: raise ValueError("boot identity unavailable")
+    return {"pid": os.getpid(), "start_ticks": ticks,
+            "boot_sha256": hashlib.sha256(boot).hexdigest()}
+
+def _operator_loaded_codes(daemon):
+    import sys
+    roster = {
+        "unified_selector": ("daemon.inbound_core", "inbound_core_v2_enabled"),
+        "backend_selector": ("core.model_config", "active_backend"),
+        "url_selector": ("core.model_config", "llamacpp_base_url_from_env"),
+        "trace_cache": ("core.cognition.observability", "cached_trace_readiness"),
+        "trace_guard": ("core.cognition.observability", "_TraceEvidence.allow_payload"),
+        "flow_projection": ("core.learning.information_flow", "readiness_projection"),
+        "wire_guard": ("core.learning.information_flow", "prepare_wire"),
+    }
+    result = {}
+    for key, (module, path) in roster.items():
+        obj = sys.modules.get(module)
+        for name in path.split("."): obj = getattr(obj, name, None)
+        result[key] = _operator_code_digest(obj) if obj is not None else None
+    result["daemon_writer"] = _operator_code_digest(_write_operator_startup_status)
+    result["health_entry"] = _operator_code_digest(type(daemon)._run_health_server)
+    return result
+
+def _operator_closed_projection(value):
+    """Allow only existing fixed bool/enum readiness, never arbitrary output."""
+    keys = ("unified_ingress_selected", "unified_owner_admission", "owner_technical_binding",
+            "planner_loopback_selected", "planner_loopback_prepared")
+    if type(value) is not dict or set(value) != {"schema", "trace", *keys}:
+        raise ValueError("projection shape")
+    if value["schema"] != "maez.information_flow_readiness.v1": raise ValueError("projection schema")
+    for key in keys:
+        fact = value[key]
+        if (type(fact) is not dict or set(fact) != {"value", "standing"}
+                or not (type(fact["value"]) is bool or fact["value"] is None)
+                or fact["standing"] not in ("loaded_selector", "historical", "unknown")):
+            raise ValueError("projection fact")
+    trace = value["trace"]
+    allowed = {"destination": {"disabled", "loopback_configured", "nonlocal_configured", "unknown"},
+               "setup": {"unknown", "disabled", "sdk_unavailable", "init_error", "ready"},
+               "standing": {"unknown", "cached_initialization"}, "remote_receipt": {"unknown"}}
+    if type(trace) is not dict or set(trace) != {*allowed, "scoped_guard_available"}:
+        raise ValueError("trace shape")
+    if any(trace[k] not in choices for k, choices in allowed.items()): raise ValueError("trace enum")
+    if not (type(trace["scoped_guard_available"]) is bool or trace["scoped_guard_available"] is None):
+        raise ValueError("trace guard")
+    return value
+
+def _operator_atomic_status(raw):
+    import os, stat, uuid, json
+    from pathlib import Path
+    # One startup-only, content-free predicate from this same process. No new
+    # SDK/model/turn/telemetry work. The nine measured target bodies are unchanged.
+    record = json.loads(raw)
+    record["schema"] = "maez.operator_startup_readiness.relationships.v1"
+    record["relationships_enabled"] = (os.environ.get("MAEZ_EXPERIENCE_RELATIONSHIPS", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+    raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    root = Path(_OPERATOR_STATUS_ROOT)
+    if root.resolve() != root: raise ValueError("status root alias")
+    d = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    temporary = None
+    try:
+        s = os.fstat(d)
+        if s.st_uid != os.getuid() or stat.S_IMODE(s.st_mode) != 0o700: raise ValueError("status root metadata")
+        if len(raw) > 4096: raise ValueError("status budget")
+        try:
+            s = os.stat(_OPERATOR_STATUS_LEAF, dir_fd=d, follow_symlinks=False)
+            if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_nlink != 1
+                    or stat.S_IMODE(s.st_mode) != 0o600 or s.st_size > 4096):
+                raise ValueError("status leaf metadata")
+        except FileNotFoundError:
+            pass
+        temporary = ".operator-startup-" + uuid.uuid4().hex + ".tmp"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=d)
+        try:
+            with os.fdopen(fd, "wb") as f: f.write(raw);f.flush();os.fsync(f.fileno())
+            os.replace(temporary, _OPERATOR_STATUS_LEAF, src_dir_fd=d, dst_dir_fd=d)
+            temporary = None
+            os.fsync(d)
+        finally:
+            if temporary is not None:
+                try: os.unlink(temporary, dir_fd=d)
+                except FileNotFoundError: pass
+    finally:
+        os.close(d)
+
+def _write_operator_startup_status(daemon):
+    """One snapshot, immediately before existing READY; failure never fabricates success."""
+    global _OPERATOR_STATUS_ATTEMPTED
+    import sys, json, time, importlib.util
+    from datetime import datetime, timezone
+    if _OPERATOR_STATUS_ATTEMPTED: return False
+    _OPERATOR_STATUS_ATTEMPTED = True
+    try:
+        projection = _operator_closed_projection(_owner_information_flow.readiness_projection(daemon))
+        record = {"schema": "maez.operator_startup_readiness.v1", "release_id": _OPERATOR_RELEASE_ID,
+                  "source_set_sha256": _OPERATOR_SOURCE_SET_SHA256,
+                  "point": "health_bound_before_ready", "process": _operator_process_binding(),
+                  "created_utc": datetime.now(timezone.utc).isoformat(),
+                  "created_monotonic_ns": time.monotonic_ns(),
+                  "python_cache_tag": sys.implementation.cache_tag, "optimization": sys.flags.optimize,
+                  "python_version": sys.version, "python_hexversion": sys.hexversion,
+                  "python_magic": importlib.util.MAGIC_NUMBER.hex(),
+                  "loaded_code_sha256": _operator_loaded_codes(daemon), "readiness": projection}
+        raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        _operator_atomic_status(raw)
+        return True
+    except Exception:
+        return False
+# END PRIVATE OPERATOR STARTUP WITNESS
 
 
 class MaezDaemon:
@@ -4300,6 +4608,11 @@ class MaezDaemon:
         # A SEPARATE channel from the reflex above: that one is the
         # substrate guessing, this one is what Maez actually asked for.
         self._capability_result_context = ""
+        self._capability_discovery_result = ""
+        self._capability_native_result = ""
+        self._pending_local_feedback = None
+        self._defer_local_feedback = False
+        self._feedback_status = None
         self._last_briefing_date = ""
         self._voice_active = False
         self._voice_lock = threading.Lock()
@@ -7281,6 +7594,15 @@ class MaezDaemon:
             )
         ]
 
+        _experience_sources = {"perception":system_state,
+                               "body_time":f"Current time: {day_of_week} {time_of_day}"}
+        _experience_live_sources = {
+            "cycle_circadian_context", "cycle_screen_context", "cycle_git_context",
+            "cycle_github_context", "cycle_reddit_context", "cycle_recent_action_outcomes",
+            "cycle_public_context", "cycle_proactive_search", "cycle_capability_result",
+            "cycle_builder_event", "cycle_evidence_envelope", "own_program_operation",
+        }
+
         def _extend_cycle_candidates(
             source_type: str,
             text: str,
@@ -7290,6 +7612,8 @@ class MaezDaemon:
             provenance_source: str = "",
             trust_tier: str = "",
         ) -> None:
+            if durable_prefix in _experience_live_sources:
+                _experience_sources[durable_prefix] = text
             _cycle_candidates.extend(
                 _cycle_packet.candidates_from_text(
                     source_type,
@@ -7591,6 +7915,20 @@ class MaezDaemon:
                 salience=70,
             )
 
+        # Own program measurement of this process's latest measured ambient request ("" when none).
+        # Ordinary cycle evidence: appended last, then selected and fitted like any other candidate.
+        _own_operation_text = _own_operation_report_text()
+        if _own_operation_text:
+            prompt += f"\n{_own_operation_text}\n"
+            _extend_cycle_candidates(
+                "fresh_evidence",
+                _own_operation_text,
+                durable_prefix="own_program_operation",
+                salience=55,
+                # Declared provenance narrows only the evidence label (focused_cognition display).
+                provenance_source="own_program_measurement",
+            )
+
         legacy_prompt = prompt
         _cycle_prompt_decision = _build_cycle_focused_prompt(
             legacy_prompt=legacy_prompt,
@@ -7615,27 +7953,74 @@ class MaezDaemon:
         # own body is not evidence, must not compete with it, and must not be
         # droppable. So it is appended unconditionally, after the swap and
         # before the sent prompt is recorded for retry.
+        feedback_args = {}
+
+        def feedback_missed(item, reason):
+            if item is not None and self._pending_local_feedback is item:
+                if reason == "rejected" and item.plain:
+                    # Positive refusal of the request carrying just the result.
+                    # Leave it unconfirmed in this slot, with no re-offer loop.
+                    # A new local result may take its place.
+                    self._feedback_status = "unfit"
+                    self._defer_local_feedback = False
+                    return
+                self._feedback_status = reason
+                self._pending_local_feedback = item.missed()
+                if reason == "rejected" or (item.plain and reason == "unconfirmed"):
+                    self._defer_local_feedback = True
+
+        def feedback_failed(error):
+            item = feedback_args.get("ambient_feedback")
+            if item is not None:
+                rejected = (getattr(error, "_rejected_feedback", None) is item
+                            and _llm_client.local_rejection_observation(error))
+                feedback_missed(item, "rejected" if rejected else "failed")
+
+        # Capture the original offer separately from the later routing check.
+        cycle_offers = ()
         try:
             from core.cognition import capability_manifest as _cm
             from core.cognition import capability_router as _cr
 
-            if _cr.enabled_by_env():
-                _cap_entries = _cm.build_manifest(
-                    producer_id="daemon.cycle_reasoning",
-                    probe=_cm.engine_probe(self.actions),
-                )
-                _cap_block = _cm.render_manifest(_cap_entries)
-                prompt += "\n" + _cap_block
-                _history_ordinary_prompt += "\n" + _cap_block
-                # Receipt for a prompt-boundary feature: a merged wrap is not
-                # a fired wrap, so record what was probed and how much text
-                # actually joined the prompt that was sent.
-                logger.info(
-                    "capability_manifest_on_prompt producer=daemon.cycle_reasoning "
-                    "limbs=%s chars=%d prompt_chars=%d",
-                    ",".join(e.capability for e in _cap_entries) or "(none)",
-                    len(_cap_block), len(prompt),
-                )
+            from core.cognition import capability_discovery as discovery
+            _cap_entries = _cm.build_manifest(
+                producer_id='daemon.cycle_reasoning',probe=_cm.engine_probe(self.actions),
+                include_effects=_cr.enabled_by_env())
+            _contracts=discovery.bootstrap(self.actions,mode='ambient')
+            _cap_block=_cm.render_manifest(_cap_entries)+'\n'+_contracts
+            # Unconditional after focused prompt replacement, including quiet cycles.
+            prompt+='\n'+_cap_block
+            _history_ordinary_prompt+='\n'+_cap_block
+            cycle_offers = tuple(entry.capability for entry in _cap_entries)
+            _experience_sources['capability_contracts']=_contracts
+            if self._capability_discovery_result:
+                prompt+='\n'+self._capability_discovery_result
+                _history_ordinary_prompt+='\n'+self._capability_discovery_result
+                _experience_sources['capability_discovery_result']=self._capability_discovery_result
+                self._capability_discovery_result=''
+            pending = getattr(self, "_pending_local_feedback", None)
+            if getattr(self, "_feedback_status", None) == "unfit":
+                pending = None
+            if pending is not None and not _cr.action_feedback_enabled():
+                pending = self._pending_local_feedback = pending.result_only()
+            if self._capability_native_result:
+                prompt+='\n'+self._capability_native_result
+                _history_ordinary_prompt+='\n'+self._capability_native_result
+                _experience_sources['cycle_native_capability_result']=self._capability_native_result
+                self._capability_native_result=''
+                if pending is not None:
+                    self._feedback_status = "other_result"
+            elif pending is not None:
+                if _history_lease is not None:
+                    feedback_missed(pending, "history")
+                elif getattr(self, "_defer_local_feedback", False):
+                    # Give the next ordinary request the whole frame after
+                    # a capacity rejection. The pending item remains unconfirmed.
+                    self._defer_local_feedback = False
+                    self._feedback_status = "deferred"
+                else:
+                    # The client binds the source only on the local transport.
+                    feedback_args["ambient_feedback"] = pending
         except Exception as _cap_e:
             logger.debug("capability manifest unavailable: %s", _cap_e)
         # Store the actual prompt sent to the model for corrective retry use.
@@ -7664,13 +8049,25 @@ class MaezDaemon:
 
         # Byte-stable system message (SOUL + static cycle instructions) enables
         # llama.cpp KV cache reuse across cycles. self.system_prompt is loaded
-        # once at startup; _STATIC_CYCLE_INSTRUCTIONS is a module constant.
-        # Their concatenation is identical every cycle.
-        system_content = self.system_prompt + "\n\n" + _STATIC_CYCLE_INSTRUCTIONS
+        # once at startup. Choose a constant format for this request.
+        from core.infra.env_flags import strict_env_flag
+        quiet_reads = False
+        if (_history_lease is None and strict_env_flag("MAEZ_AMBIENT_QUIET_READ_ENABLED")
+                and {"read_file", "search_files", "capability_discover"}.intersection(cycle_offers)):
+            from core.cognition import cognitive_ancestry
+
+            quiet_reads = (cognitive_ancestry.enabled()
+                           and _llm_client.active_backend() == _llm_client.BACKEND_LLAMACPP
+                           and _llm_client._llamacpp_base_url().rstrip("/") == "http://127.0.0.1:8080/v1")
+        instructions = _QUIET_CYCLE_INSTRUCTIONS if quiet_reads else _STATIC_CYCLE_INSTRUCTIONS
+        system_content = self.system_prompt + "\n\n" + instructions
         chat_messages, ordinary_chat_messages = _history_message_pair(
             system_content, _history_ordinary_prompt, prompt)
         chat_options = {"temperature": 0.7, "num_predict": 300}
         _cycle_chat_started = time.monotonic()
+        from core.learning.ordinary_experience import relationships_enabled, runtime_scope
+        _experience = runtime_scope("ambient","daemon_cycle",_experience_sources,
+                                    relationships=relationships_enabled()) if _history_lease is None else None
 
         # error_classifier-driven retry: on a TRANSIENT backend error (timeout,
         # connection refused), wait 2s and try once more. BrainPreempted is not
@@ -7683,7 +8080,9 @@ class MaezDaemon:
                     # Optional module failure never sends a prebuilt history prompt.
                     logger.info("permissioned_history_omitted reason=IMPORT_UNAVAILABLE")
                     response = _llm_client.chat(model=MODEL,
-                        messages=ordinary_chat_messages, think=False, options=chat_options)
+                        messages=ordinary_chat_messages, think=False, options=chat_options,
+                        **feedback_args,
+                        **({"experience":_experience} if _experience is not None else {}))
                 else:
                     response = _history.chat(_llm_client.chat, lease=_history_lease,
                         ordinary_messages=ordinary_chat_messages,
@@ -7693,8 +8092,11 @@ class MaezDaemon:
                         messages=chat_messages,
                         think=False,
                         options=chat_options,
+                        **feedback_args,
+                        **({"experience":_experience} if _experience is not None else {}),
                     )
         except BrainPreempted:
+            feedback_missed(feedback_args.get("ambient_feedback"), "interrupted")
             raise
         except Exception as first_err:
             try:
@@ -7735,10 +8137,13 @@ class MaezDaemon:
                             messages=ordinary_chat_messages,
                             think=False,
                             options=chat_options,
+                            **feedback_args,
                         )
                 except BrainPreempted:
+                    feedback_missed(feedback_args.get("ambient_feedback"), "interrupted")
                     raise
                 except Exception as retry_err:
+                    feedback_failed(retry_err)
                     try:
                         _emit_err(_classify(retry_err), surface="daemon_cycle_retry")
                     except Exception:
@@ -7752,6 +8157,7 @@ class MaezDaemon:
                     return None
             else:
                 # Structural / unknown / non-retryable → skip cleanly.
+                feedback_failed(first_err)
                 logger.error(
                     "Cycle %d: reasoning failed (%s): %s",
                     self.cycle_count,
@@ -7760,6 +8166,16 @@ class MaezDaemon:
                 )
                 return None
 
+        # Commit before routing a new nomination. A completed quiet answer
+        # counts as a delivery opportunity, never as evidence of attention.
+        offered = feedback_args.get("ambient_feedback")
+        if (offered is not None and getattr(response, "_delivered_feedback", None) is offered
+                and self._pending_local_feedback is offered):
+            self._pending_local_feedback = None
+            self._defer_local_feedback = False
+            self._feedback_status = "confirmed_plain" if offered.plain else "confirmed"
+        elif offered is not None:
+            feedback_missed(offered, getattr(response, "_feedback_status", "ineligible"))
         _cycle_chat_total_ms = int((time.monotonic() - _cycle_chat_started) * 1000)
         if _cycle_working_set is not None:
             _log_cycle_packet_shape(
@@ -7781,7 +8197,10 @@ class MaezDaemon:
         # it appears to want. Nothing here inspects meaning, confidence or
         # phrasing — an action runs only because Maez named one.
         try:
-            self._route_capability_nomination(content, response)
+            receipt = self._route_capability_nomination(content, response)
+            if (quiet_reads and _explicit_quiet_read(response, receipt)
+                    and receipt.capability in cycle_offers):
+                content = _QuietLocalRead(content)
         except Exception as _cap_e:
             logger.debug("capability nomination handling failed: %s", _cap_e)
         # Authorship Continuity Pass (2026-09-05). "(empty response)" is a
@@ -7838,7 +8257,8 @@ class MaezDaemon:
         try:
             names = tuple(e.capability for e in cm.build_manifest(producer_id="daemon.cycle_reasoning", probe=cm.engine_probe(self.actions)))
             with history.nomination_scope(getattr(response, "history_binding", None), response.message.content or "", content, context=self._permissioned_history_context()) as pass_id:
-                nomination = cn.parse_nomination(content, manifest_capabilities=names, producer_pass_id=pass_id)
+                nomination = cn.parse_nomination(content, manifest_capabilities=names, producer_pass_id=pass_id,
+                additional_read_capabilities=names)
                 routed = cr.route_nomination(nomination=nomination,engine=self.actions,manifest_capabilities=names)
                 if not isinstance(routed,history.Routed):
                     raise history.Refused("TYPED_ROUTE_REQUIRED")
@@ -7849,7 +8269,7 @@ class MaezDaemon:
             self._history_status = "HISTORY_REFUSED"
         return True
 
-    def _route_capability_nomination(self, content: str, response) -> None:
+    def _route_capability_nomination(self, content: str, response):
         """Maez nomination -> parser -> existing authority path -> execution.
 
         Doing nothing is the ordinary outcome and is not an error: most cycles
@@ -7861,20 +8281,21 @@ class MaezDaemon:
         from core.cognition import capability_nomination as _cn
         from core.cognition import capability_router as _cr
 
-        if not _cr.enabled_by_env():
-            return
-        if self._route_permissioned_history(content, response):
+        # route_discovery uses the same parser and actual dispatch/result path;
+        # only metadata is available when prior ambient web effects are disabled.
+        if _cr.enabled_by_env() and self._route_permissioned_history(content, response):
             return
         names = tuple(e.capability for e in _cm.build_manifest(
             producer_id="daemon.cycle_reasoning",
-            probe=_cm.engine_probe(self.actions),
+            probe=_cm.engine_probe(self.actions),include_effects=_cr.enabled_by_env(),
         ))
         if not names:
             return
         pass_id = str(getattr(response, "pass_id", "") or "")
         try:
             nomination = _cn.parse_nomination(
-                content, manifest_capabilities=names, producer_pass_id=pass_id)
+                content, manifest_capabilities=names, producer_pass_id=pass_id,
+                additional_read_capabilities=names)
         except _cn.NominationRefused as refused:
             _cr.record_refusal(producer_pass_id=pass_id, reason=str(refused))
             logger.info("Cycle %d: capability nomination refused: %s",
@@ -7883,7 +8304,7 @@ class MaezDaemon:
         if nomination is None:
             return
         try:
-            receipt = _cr.route_nomination(
+            receipt, feedback = _cr.route_ambient(
                 nomination=nomination, engine=self.actions,
                 manifest_capabilities=names)
         except _cr.RoutingRefused as refused:
@@ -7894,12 +8315,26 @@ class MaezDaemon:
             logger.info("Cycle %d: capability routing refused: %s",
                         self.cycle_count, refused)
             return
-        _cr.record_receipt(receipt)
-        self._capability_result_context = _cr.render_result_for_cognition(receipt)
+        # A missing witness must not drop the read or its ordinary report.
+        require_append = getattr(response, "_complete_cycle_output", False)
+        recorded = _cr.record_receipt(receipt, **({"require_append": True} if require_append else {}))
+        if receipt.provenance_source=='local_capability_contract':
+            self._capability_discovery_result=_cr.render_result_for_cognition(receipt)
+        elif feedback is not None and (getattr(self, "_pending_local_feedback", None) is None
+                                       or getattr(self, "_feedback_status", None) == "unfit"):
+            self._pending_local_feedback = feedback
+            self._feedback_status = "pending"
+        elif receipt.provenance_source in ('native_action_result','external_provider'):
+            # A second result during an uncertain delivery retains its ordinary
+            # channel. Never overwrite an unconfirmed pair or borrow its clock.
+            self._capability_native_result=_cr.render_result_for_cognition(receipt)
+        else:
+            self._capability_result_context = _cr.render_result_for_cognition(receipt)
         logger.info(
             "Cycle %d: Maez nominated %s in pass %s -> executed=%s",
             self.cycle_count, nomination.capability, pass_id, receipt.executed,
         )
+        return receipt if recorded is not None else None
 
     def _ensure_recall_shadow_worker(self):
         worker = getattr(self, "_recall_shadow_worker", None)
@@ -8126,6 +8561,9 @@ class MaezDaemon:
         temporal_packet: "str | None" = None,
         temporal_receipt: "dict | None" = None,
         _hn_holder: "dict | None" = None,
+        experience_owner: bool = False,
+        frontier_feedback: tuple = (),
+        checkpoint_outcome=None,
     ) -> str:
         """Process an incoming message through full reasoning context. Returns reply string.
 
@@ -9624,7 +10062,9 @@ class MaezDaemon:
         _focused_support_evidence_map = {}
         _reply_path = reply_path_from_mode(_reply_decision.mode.value.lower())
         _focused_used = False
+        _focused_capacity_rejection = None
         _focused_answer_used = False
+        _focused_quiet = False
         _recall_outcome_rec = None
         _recall_shadow_attempt = False
         _recall_status_reply = None
@@ -10113,21 +10553,19 @@ class MaezDaemon:
                             legacy_prompt_chars=_legacy_prompt_chars,
                         )
                         try:
-                            _focused_result = _focused_synthesize(
-                                _focused_working_set,
-                                surface=source,
+                            _focused_result = _owner_focused_reply(
+                                _focused_synthesize, _focused_working_set, source,
+                                experience_owner=experience_owner, body_block=_body_evidence_block,
+                                between_block=_between_turn_block, temporal=_temporal_packet,
+                                screen=screen_perception_block, photo=photo_analysis,
+                                frontier_feedback=frontier_feedback, body_events=_body_evidence_events,
+                                checkpoint_outcome=checkpoint_outcome,
                                 date_addressed=_date_addressed_turn,
                                 legacy_prompt_chars=_legacy_prompt_chars,
                                 turn_kind=_rk_turn_kind,
                                 inner_continuity_block=inner_continuity_block,
-                                screen_perception_block=screen_perception_block,
-                                body_evidence=(
-                                    f"{_between_turn_block}\n\n{_body_evidence_block}".strip()
-                                    if _between_turn_block
-                                    else _body_evidence_block
-                                ),
-                                temporal_packet=_temporal_packet,
-                            )
+                                measurement_attempt=_owner_measurement_attempt(experience_owner, source),
+                            )   # off unless MEASUREMENT_ENABLE.json binds the packaged digest
                             logger.info(
                                 "focused_synthesis_timing prompt_build_ms=%s "
                                 "chat_total_ms=%s reply_token_est=%s "
@@ -10176,6 +10614,11 @@ class MaezDaemon:
                         _rk_coverage = getattr(_focused_verdict, "citation_coverage", None)
                         _rk_reply_grounding = getattr(_focused_verdict, "reply_grounding", None)
                         _focused_reply = (_focused_result.reply or "").strip()
+                        _quiet_choice = bool(getattr(_focused_result, "explicit_quiet", False)) and not _focused_reply
+                        _empty_reason = (
+                            "interrupted_investigation_without_reply"
+                            if getattr(_focused_result, "investigation_interrupted", False) else "empty_focused_reply"
+                        )
                         _hn_holder["focused_row_id"] = _record_focused_cognition_run(
                             surface=source,
                             chat_id=chat_id,
@@ -10183,16 +10626,26 @@ class MaezDaemon:
                             result=_focused_result,
                             verdict=_focused_verdict,
                             legacy_prompt_chars=_legacy_prompt_chars,
-                            fallback_reason=None if _focused_reply else "empty_focused_reply",
+                            fallback_reason=None if _focused_reply or _quiet_choice else _empty_reason,
                             routing_observation_id=_legacy_routing_observation_id,
                         )
-                        if _focused_reply:
+                        if _focused_reply or _quiet_choice:
                             reply = _focused_reply
                             _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                             _focused_used = True
-                            _focused_answer_used = True
+                            _focused_quiet = _quiet_choice
+                            _focused_answer_used = bool(_focused_reply)
                             _hn_holder["final_reply_path"] = "focused"
                 except Exception as _focused_exc:
+                    from core.routing.llm_client import LlamaCppContextRejected
+
+                    if isinstance(_focused_exc, LlamaCppContextRejected):
+                        from core.learning.ordinary_experience import record_reasoning_failure
+
+                        record_reasoning_failure(
+                            _focused_exc, owner=experience_owner, surface=source,
+                            producer="focused_cognition.synthesis",
+                        )
                     if (
                         _date_addressed_turn
                         and _recall_carrier_receipt != RECALL_CARRIER_CONSULTED
@@ -10203,6 +10656,11 @@ class MaezDaemon:
                             "focused cognition failed on dated recall, using "
                             "deterministic dated honesty: %s",
                             _focused_exc,
+                        )
+                    elif isinstance(_focused_exc, LlamaCppContextRejected):
+                        _focused_capacity_rejection = _focused_exc
+                        logger.warning(
+                            "focused cognition received a context rejection; skipping legacy submission"
                         )
                     else:
                         logger.warning(
@@ -10260,16 +10718,28 @@ class MaezDaemon:
 
             if not _focused_used:
                 try:
+                    # Classify the first rejection without resubmitting a larger prompt.
+                    if _focused_capacity_rejection is not None:
+                        raise _focused_capacity_rejection
                     # Session 11r: via llm_client (was missed in 11p batch)
                     from core import llm_client as _llm_client
                     from core.routing.brain_gateway import with_purpose as _brain_purpose
 
+                    _checkpoint_experience = None
+                    if experience_owner is True and source == "telegram_surface":
+                        from core.learning.ordinary_experience import runtime_scope
+
+                        _checkpoint_experience = runtime_scope(
+                            "owner", source, {}, stage="reply", checkpoint_outcome=checkpoint_outcome,
+                            checkpoint_feedback_only=True,
+                        )
                     with _brain_purpose("owner_reply", producer="daemon.legacy_synthesis"):
                         response = _llm_client.chat(
                             model=MODEL,
                             messages=_plain_llm_messages(messages),
                             think=False,
                             options={"temperature": 0.7, "num_predict": 4096},
+                            **({"experience": _checkpoint_experience} if _checkpoint_experience is not None else {}),
                         )
                     reply = (response.message.content or "").strip() or "(no response)"
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
@@ -10289,6 +10759,13 @@ class MaezDaemon:
                         )
                 except Exception as e:
                     try:
+                        if _focused_capacity_rejection is None and experience_owner is True:
+                            from core.learning.ordinary_experience import record_reasoning_failure
+
+                            record_reasoning_failure(
+                                e, owner=experience_owner, surface=source,
+                                producer="daemon.legacy_synthesis",
+                            )
                         from core.error_classifier import (
                             classify as _classify_backend_error,
                             emit_telemetry as _emit_backend_error,
@@ -10397,7 +10874,7 @@ class MaezDaemon:
         _pursuit_delivery_ledger = None
         _pursuit_delivery_dispatch_id = None
         _pursuit_delivery_text = None
-        if _pursuit_enabled:
+        if _pursuit_enabled and not _focused_quiet:
             try:
                 from core.memory import identity as _identity_mod
 
@@ -11632,6 +12109,10 @@ class MaezDaemon:
             )
         except Exception:
             pass
+        if _focused_quiet and isinstance(reply, str) and not reply.strip():
+            from core.learning.ordinary_experience import QUIET_EXPERIENCE_REPLY
+
+            return QUIET_EXPERIENCE_REPLY
         return reply
 
     def _get_public_context(self) -> str:
@@ -13390,6 +13871,7 @@ class MaezDaemon:
                         )
                         self._s1b_flush_residue_events()
                         result = None
+            quiet_read = type(result) is _QuietLocalRead
             if result is None:
                 # Either gate skipped, or _reason couldn't run. No-op.
                 _cycle_apply_quiet_counter_result(
@@ -13411,6 +13893,8 @@ class MaezDaemon:
                 self._s1b_flush_residue_events()
                 result = None
             else:
+                if quiet_read:
+                    result = str(result)
                 # Self-claim audit on the cycle response BEFORE anything
                 # else sees it. The cycle-prompt grounding fix (commit
                 # 19cde77) dropped activity fabrication from ~100% to
@@ -13513,73 +13997,79 @@ class MaezDaemon:
                         break
                     raise
 
-                logger.info("Cycle %d response:\n%s", self.cycle_count, result)
-                # Retain the daemon's actual last utterance in memory (bound
-                # length) so the cockpit reads a real thought, not a log scrape.
-                self._last_cycle_text = (result or "")[:2000]
-                # Store response with full perception snapshot. Screen context
-                # is v1a ephemeral-only: it may shape the in-cycle prompt, but
-                # it is not appended to durable memory or metadata here.
-                screen_activity = "unknown"
-                focus_level = "unknown"
+                # Audit and watchdog saw the original response. Only a
+                # report can become a thought, display or search input.
+                if quiet_read:
+                    self._s1b_flush_residue_events()
+                else:
+                    logger.info("Cycle %d response:\n%s", self.cycle_count, result)
+                    # Retain the daemon's actual last utterance in memory (bound
+                    # length) so the cockpit reads a real thought, not a log scrape.
+                    self._last_cycle_text = (result or "")[:2000]
+                    # Store response with full perception snapshot. Screen context
+                    # is v1a ephemeral-only: it may shape the in-cycle prompt, but
+                    # it is not appended to durable memory or metadata here.
+                    screen_activity = "unknown"
+                    focus_level = "unknown"
 
-                next_event = "calendar_unavailable"
+                    next_event = "calendar_unavailable"
 
-                full_thought = result
+                    full_thought = result
 
-                _cycle_residue_pending = bool(
-                    getattr(self, "_s1b_residue_events", []) or []
-                )
-                self._s1b_flush_residue_events()
+                    _cycle_residue_pending = bool(
+                        getattr(self, "_s1b_residue_events", []) or []
+                    )
+                    self._s1b_flush_residue_events()
 
-                mem_metadata = {
-                    "cpu_pct": snap["cpu"]["percent"],
-                    "ram_pct": snap["ram"]["percent"],
-                    "gpu_pct": snap["gpu"]["utilization_pct"] if snap.get("gpu") else -1,
-                    "gpu_temp": snap["gpu"]["temperature_c"] if snap.get("gpu") else -1,
-                    "time_of_day": snap["time_of_day"],
-                    "day_of_week": snap["day_of_week"],
-                    "screen_activity": screen_activity,
-                    "focus_level": focus_level,
-                    "next_event": next_event,
-                }
-                self._mark_cycle_stage("memory_store")
-                _cycle_metabolic_events = self._metabolic_cycle_events(
-                    cycle_start=cycle_start,
-                    tier_results=tier1_results + tier2_results,
-                    signal_availability_delta=bool(_cycle_signal_availability_delta),
-                    residue_pending=_cycle_residue_pending,
-                    alert_sent=bool(_cycle_alert_sent),
-                )
-                self._metabolic_store_cycle_thought(
-                    full_thought,
-                    snap,
-                    mem_metadata,
-                    _cycle_metabolic_events,
-                    text_origin=_cycle_text_origin,
-                )
-
-                # Broadcast cycle end with thought to UI
-                self._ws_broadcast(
-                    {
-                        "type": "cycle_end",
-                        "cycle": self.cycle_count,
-                        "thought": result,
+                    mem_metadata = {
+                        "cpu_pct": snap["cpu"]["percent"],
+                        "ram_pct": snap["ram"]["percent"],
+                        "gpu_pct": snap["gpu"]["utilization_pct"] if snap.get("gpu") else -1,
+                        "gpu_temp": snap["gpu"]["temperature_c"] if snap.get("gpu") else -1,
+                        "time_of_day": snap["time_of_day"],
+                        "day_of_week": snap["day_of_week"],
+                        "screen_activity": screen_activity,
+                        "focus_level": focus_level,
+                        "next_event": next_event,
                     }
-                )
-                _s1b_optional_payload = self._s1b_optional_presentation_payload(result)
-                if _s1b_optional_payload is not None:
-                    self._ws_broadcast(_s1b_optional_payload)
+                    self._mark_cycle_stage("memory_store")
+                    _cycle_metabolic_events = self._metabolic_cycle_events(
+                        cycle_start=cycle_start,
+                        tier_results=tier1_results + tier2_results,
+                        signal_availability_delta=bool(_cycle_signal_availability_delta),
+                        residue_pending=_cycle_residue_pending,
+                        alert_sent=bool(_cycle_alert_sent),
+                    )
+                    self._metabolic_store_cycle_thought(
+                        full_thought,
+                        snap,
+                        mem_metadata,
+                        _cycle_metabolic_events,
+                        text_origin=_cycle_text_origin,
+                    )
 
-                # 2026-04-25 fixation patches: thought stored — push
-                # axes into history (Patch A's stale-field detector)
-                # and reset the floor counter (Patch B's gate).
+                    # Broadcast cycle end with thought to UI
+                    self._ws_broadcast(
+                        {
+                            "type": "cycle_end",
+                            "cycle": self.cycle_count,
+                            "thought": result,
+                        }
+                    )
+                    _s1b_optional_payload = self._s1b_optional_presentation_payload(result)
+                    if _s1b_optional_payload is not None:
+                        self._ws_broadcast(_s1b_optional_payload)
+
+                # Preserve the original wake and stale-field accounting,
+                # including the cycle in which a quiet action was taken.
                 self._recent_thought_axes.append(current_axes)
                 _cycle_apply_quiet_counter_result(
                     self,
                     gate_decision=_cycle_doorman_gate,
                     result=result,
                 )
+                if quiet_read:
+                    result = None
 
             # Exploratory mind — advance one wondering with remaining budget.
             # _reason() ran first. If there's no room left in the cycle, the
@@ -13645,7 +14135,9 @@ class MaezDaemon:
                     except Exception as e:
                         logger.debug("Continuity checkpoint failed: %s", e)
 
-                # Expire continuity orientation
+            # The orientation countdown depends on a completed cycle even
+            # when its local action is omitted from thought checkpoints.
+            if result or quiet_read:
                 if self._continuity_active:
                     self._continuity_cycles_remaining -= 1
                     if self._continuity_cycles_remaining <= 0:
@@ -14848,6 +15340,30 @@ class MaezDaemon:
                 )
             ), 503
 
+        @app.route("/internal/attended-workbench/<operation>", methods=["POST"])
+        def attended_workbench_owner_operation(operation):
+            # Reuse the ACTUAL existing managed-channel owner authentication.
+            # Neither loopback alone, body flags, model JSON nor a hash grants it.
+            if (not _s7_internal_channel_trusted(request)
+                    or request.headers.get(_OWNER_AUTHENTICATED_HEADER) != "1"):
+                return jsonify({"status": "OWNER_CHANNEL_REQUIRED"}), 403
+            from core.learning import attended_workbench_trial as _workbench
+            def run_native(*, text, owner_id, chat_id):
+                from core.brain.brain_loop import run_brain_loop
+                if getattr(self, "actions", None) is None:
+                    raise _workbench.Hold('NATIVE_BODY_UNAVAILABLE')
+                return run_brain_loop(text, action_engine=self.actions,
+                    get_pipeline=None, user_id=owner_id,
+                    chat_id=chat_id, surface="attended_workbench", max_iters=16,
+                    return_structured=True)
+            def run_public():
+                from core.brain.brain_loop import run_brain_loop
+                return run_brain_loop("", action_engine=self.actions, get_pipeline=None,
+                    surface=_workbench.PUBLIC_PUBLISHER_SURFACE)
+            body, code = _workbench.owner_http(self, operation,
+                request.get_json(silent=True), run_native, run_public=run_public)
+            return jsonify(body), code
+
         @app.route("/internal/workspace-owner/<operation>", methods=["POST"])
         def workspace_owner_operation(operation):
             # Only strict-cookie/loopback cockpit adapter may set this marker;
@@ -15067,6 +15583,7 @@ class MaezDaemon:
                 text,
                 source="UI",
                 chat_history=chat_history,
+                experience_owner=request.headers.get(_OWNER_AUTHENTICATED_HEADER) == "1",
             )
             return jsonify({"reply": reply})
 
@@ -15095,6 +15612,10 @@ class MaezDaemon:
             fallback path (non-tool LLM synthesis) still works.
             """
             data = request.get_json(silent=True) or {}
+            from core.learning import attended_workbench_trial as _workbench
+            if isinstance(data, dict) and 'workbench_session' in data:
+                # An untrusted body marker cannot activate/use the owner route.
+                return jsonify({"status": "USE_AUTHENTICATED_ATTENDED_ROUTE"}), 403
             if isinstance(data, dict) and 'technical_trial_nonce' in data:
                 session = getattr(self, '_technical_trial_session', None)
                 if session is None:
@@ -15279,6 +15800,9 @@ class MaezDaemon:
             srv = make_server("127.0.0.1", HEALTH_PORT, app)
             srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self._health_server = srv
+            # One-shot private technical witness; no HTTP/auth/model/SDK operation.
+            if not _write_operator_startup_status(self):
+                logger.warning("operator startup readiness unavailable")
             # The backend probe (_check_ollama) already passed in start() and
             # the health socket is now bound — only now is "active" honest. Tell
             # systemd (Type=notify) we are really serving. No-op outside systemd

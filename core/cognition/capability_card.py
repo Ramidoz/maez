@@ -23,6 +23,8 @@ _ENTRY_SOURCE = {
     "recall": "flag",
     "search commitment": "flag",
     "felt time": "probe",
+    "ordinary experience": "runtime_module",
+    "frontier consultation": "runtime_module",
 }
 _VOICE_BOUNDARY_INSTRUCTION = (
     "Use CAPABILITY_STATE as private grounding for current self-capability "
@@ -97,6 +99,22 @@ def _felt_time_probe() -> str:
         return "unknown (probe error)"
 
 
+def _ordinary_experience_probe() -> str:
+    # The shared card is cached and cannot attest availability in a particular
+    # call. The private ordinary-experience packet carries the fresh state.
+    from core.learning.ordinary_experience import runtime_scope
+
+    if callable(runtime_scope):
+        return "installed; current enablement and availability are reported per eligible ordinary call"
+    return "unknown"
+
+
+def _frontier_probe() -> str:
+    from core.dispatcher.frontier_investigation import capability
+
+    return capability()["route"]
+
+
 def _default_registry() -> Sequence[tuple[str, Callable[[], str]]]:
     return (
         ("web sense", _web_sense_probe),
@@ -107,6 +125,8 @@ def _default_registry() -> Sequence[tuple[str, Callable[[], str]]]:
             _flag_probe("MAEZ_SEARCH_COMMITMENT_ENABLED", "gatekeeper mode", "off"),
         ),
         ("felt time", _felt_time_probe),
+        ("ordinary experience", _ordinary_experience_probe),
+        ("frontier consultation", _frontier_probe),
     )
 
 
@@ -126,6 +146,8 @@ def _canonical_status(name: str, raw: str) -> str:
         if "degraded" in low or "down" in low or "unhealthy" in low:
             return "degraded"
         return "unknown"
+    if name == "ordinary experience":
+        return "installed" if low.startswith("installed;") else "unknown"
     if name == "search commitment":
         return "off" if low in ("off", "", "false", "no") else "on"
     if name == "felt time":
@@ -169,6 +191,13 @@ def _build_capability_envelope(
                 "status": status,
                 "source": source,
             }
+            if name == "frontier consultation":
+                entry["code"] = "present" if status in {"selected","not_selected"} else "unknown"
+                entry["authorization"] = "per_exact_owner_card"
+                entry["provider_availability"] = "unknown"
+            if name == "ordinary experience":
+                entry["enablement"] = "not_assessed_in_card"
+                entry["availability"] = "per_ordinary_call"
             if body_legibility_enabled():
                 aff = _affordance(name, status)
                 if aff is not None:

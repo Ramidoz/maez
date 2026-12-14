@@ -39,6 +39,12 @@ from core.dispatcher import frontier_grant
 from core.dispatcher.spec import ExternalSource
 
 
+class FrontierBoundaryOutcome(RuntimeError):
+    def __init__(self,outcome):
+        self.outcome = outcome
+        super().__init__(outcome)
+
+
 @dataclass(frozen=True)
 class FrontierReply:
     """A frontier answer that still knows where it came from, and who
@@ -57,6 +63,7 @@ class FrontierReply:
     owner_user_id: str
     input_tokens: int = 0
     output_tokens: int = 0
+    proxy_receipt: dict | None = None
 
 
 def consult(
@@ -76,7 +83,38 @@ def consult(
     card is missing, unapproved, expired, already spent, or bound to a
     different source/operation/purpose/model.
     """
-    # Consume FIRST, atomically. Nothing below may run unauthorized.
+    from core.routing import claude_tier
+
+    proof = None
+    session = None
+    if operation=="frontier_investigate":
+        from core.dispatcher import frontier_investigation as exact
+
+        expected = exact.local_egress_checked_prompt(purpose)
+        if (type(prompt) is not type(expected) or prompt!=expected or system_prompt is not None
+                or model!=purpose["model"] or timeout_s!=purpose["timeout_s"]
+                or claude_tier.PROXY_URL!=purpose["route"]):
+            raise frontier_grant.GrantRefused("exact local frontier payload changed")
+        proof = exact.proxy_proof(card_id,purpose)
+        try:
+            session = claude_tier.connect_frontier(purpose["route"],exact.SELECTED_POLICY.readiness(),
+                                                   timeout=timeout_s)
+        except claude_tier.FrontierProxyNotReady:
+            raise FrontierBoundaryOutcome("proxy_not_ready_no_send") from None
+
+    try:
+        return _consume_and_call(prompt,card_id,operation,purpose,model,system_prompt,timeout_s,store,proof,session)
+    finally:
+        if session is not None:
+            session.close()
+
+
+def _consume_and_call(prompt,card_id,operation,purpose,model,system_prompt,timeout_s,store,proof,session):
+    from core.dispatcher import frontier_investigation as exact
+    from core.routing import claude_tier
+
+
+    # Consume atomically before any text can be submitted.
     grant = frontier_grant.consume(
         card_id=card_id,
         source=ExternalSource.FRONTIER_CONSULT,
@@ -86,8 +124,6 @@ def consult(
         store=store,
     )
 
-    from core.routing import claude_tier
-
     try:
         reply = claude_tier.call(
             prompt=prompt,
@@ -95,11 +131,26 @@ def consult(
             model=grant.model or model or "sonnet",
             caller=operation,
             timeout_s=timeout_s,
+            **({"frontier_approval":proof,"frontier_session":session} if proof is not None else {}),
         )
+        receipt = (
+            exact.confirm_proxy_receipt(reply.raw.get(exact.PROXY_RECEIPT),proof,purpose["adapter"],{"forwarded_equal"},purpose["approved_body_sha256"])
+            if proof is not None else None
+        )
+        if proof is not None and receipt is None:
+            raise FrontierBoundaryOutcome("forwarding_unconfirmed")
+    except claude_tier.FrontierProxyError as e:
+        verified = (exact.confirm_proxy_receipt(e.receipt,proof,purpose["adapter"],exact.BLOCKED_OUTCOMES,purpose["approved_body_sha256"])
+                    if proof is not None else None)
+        outcome = verified["outcome"] if verified is not None else "forwarding_unconfirmed"
+        frontier_grant.settle(card_id=card_id,ok=False,detail=outcome,store=store)
+        raise FrontierBoundaryOutcome(outcome) from None
     except Exception as e:
         # Settle as failed. NOT a refund: the grant stays spent.
         frontier_grant.settle(
-            card_id=card_id, ok=False, detail=str(e)[:200], store=store
+            card_id=card_id, ok=False,
+            detail="frontier outcome uncertain" if operation=="frontier_investigate" else str(e)[:200],
+            store=store
         )
         raise
 
@@ -118,4 +169,5 @@ def consult(
         owner_user_id=grant.owner_user_id,
         input_tokens=reply.input_tokens,
         output_tokens=reply.output_tokens,
+        proxy_receipt=receipt,
     )

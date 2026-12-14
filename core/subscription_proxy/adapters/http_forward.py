@@ -26,7 +26,9 @@ and optionally a model alias map.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import urllib.error
 import logging
 import os
 import urllib.request
@@ -35,6 +37,15 @@ from typing import Optional
 from core.subscription_proxy.adapters.base import Adapter, CallResult
 
 logger = logging.getLogger("maez.subscription_proxy.http")
+
+
+EXACT_RESPONSE_BYTES = 65536
+EXACT_HTTP_ADAPTERS = frozenset({"openai", "xai", "openrouter", "ollama_cloud"})
+
+
+class _NoExactRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class HttpForwardAdapter(Adapter):
@@ -66,6 +77,64 @@ class HttpForwardAdapter(Adapter):
     def resolve_model(self, requested: str) -> str:
         # Subclasses can override to map aliases. Default: pass through.
         return requested or self.default_model()
+
+    @staticmethod
+    def exact_body(prompt: str, model: str) -> bytes:
+        if not prompt or not model:
+            raise ValueError("exact provider prompt and model required")
+        return json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
+                           "stream": False}, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+    def exact_destination(self, model: str) -> str:
+        if not model or self.resolve_model(model) != model:
+            raise ValueError("frontier model changed at adapter")
+        return self.BASE_URL.rstrip("/") + "/chat/completions"
+
+    async def call_exact(self, *, prompt: str, model: str, destination: str,
+                         approved_body_sha256: str, timeout_s: int) -> CallResult:
+        body = self.exact_body(prompt, model)
+        if (self.exact_destination(model) != destination
+                or hashlib.sha256(body).hexdigest() != approved_body_sha256):
+            raise ValueError("frontier adapter request changed")
+        key = self._api_key()
+        if not key:
+            raise RuntimeError("frontier HTTP adapter unavailable")
+        request = urllib.request.Request(destination, data=body, method="POST", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {key}",
+        })
+
+        def send_once():
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoExactRedirect())
+            try:
+                with opener.open(request, timeout=timeout_s) as response:
+                    raw = response.read(EXACT_RESPONSE_BYTES + 1)
+            except urllib.error.HTTPError as error:
+                with error:
+                    raise RuntimeError("frontier HTTP status refused") from None
+            if len(raw) > EXACT_RESPONSE_BYTES:
+                raise ValueError("frontier response exceeded byte limit")
+            return json.loads(raw)
+
+        data = await asyncio.to_thread(send_once)
+        choice = data["choices"][0]
+        reply = choice["message"]["content"]
+        if type(reply) is not str:
+            raise ValueError("frontier response is not text")
+        usage = data.get("usage")
+        usage = usage if type(usage) is dict else {}
+
+        def reported(value):
+            return value if type(value) is str and len(value) <= 128 and value.isascii() and value.isprintable() else None
+
+        def count(key):
+            value = usage.get(key)
+            return value if type(value) is int and 0 <= value <= 10_000_000 else None
+
+        return CallResult(reply=reply.strip(), meta={
+            "forwarded_body_sha256": approved_body_sha256,
+            "provider_reported_model": reported(data.get("model")),
+            "provider_reported_finish": reported(choice.get("finish_reason")),
+        }, input_toks=count("prompt_tokens"), output_toks=count("completion_tokens"), model_used=model)
 
     async def call(self, *, prompt: str, system_prompt: Optional[str],
                     model: str) -> CallResult:

@@ -121,25 +121,27 @@ def _require_full_pass_id(value: str) -> str:
     return v
 
 
-def _append(row: dict, sink_path) -> None:
+def _append(row: dict, sink_path) -> bool:
     """Write only where the caller explicitly said. None means nowhere.
 
     No row claims its own persistence: a record cannot attest to the write
     that creates it.
     """
     if sink_path is None:
-        return
+        return False
     try:
         p = Path(sink_path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as h:
             h.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+        return True
     except Exception:  # pragma: no cover - preservation must never break a call
         logger.debug("occurrence archive write skipped", exc_info=True)
+        return False
 
 
 def archive_occurrence(*, content: str, pass_id: str, producer_id: str,
-                       seen_at: str, sink_path) -> dict:
+                       seen_at: str, sink_path, require_append=False) -> dict | None:
     """Preserve the exact bytes a cognition pass produced.
 
     Content-addressed, so identical outputs share one identity while each
@@ -157,7 +159,8 @@ def archive_occurrence(*, content: str, pass_id: str, producer_id: str,
         seen_producer_id=str(producer_id or ""),
         seen_pass_id=pid,
     ).to_dict()
-    _append(row, sink_path)
+    if not _append(row, sink_path) and require_append:
+        return None
     return row
 
 

@@ -32,9 +32,13 @@ etc.) belongs to the feature modules that import from here.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
+import re
+import secrets
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -202,12 +206,121 @@ def _join_provenanced(parts: Sequence[ProvenancedText]) -> ProvenancedText:
     return joined
 
 
+class FrontierProxyError(ClaudeTierError):
+    def __init__(self, receipt=None):
+        self.receipt = receipt
+        super().__init__("frontier proxy outcome unconfirmed or refused")
+
+
+class FrontierProxyNotReady(FrontierProxyError):
+    """No consultation bytes were submitted."""
+
+
+class _NoReconnect(http.client.HTTPConnection):
+    connected_once = False
+
+    def connect(self):
+        if self.connected_once:
+            raise OSError("frontier connection cannot be reopened")
+        self.connected_once = True
+        super().connect()
+
+
+class FrontierSession:
+    def __init__(self, connection, peer, deadline):
+        self.connection = connection
+        self.peer = peer
+        self.deadline = deadline
+        self.socket = connection.sock
+        self.used = False
+
+    def close(self):
+        self.connection.close()
+
+    def send(self, body):
+        from core.dispatcher.frontier_investigation import PROXY_EXACT_PATH
+
+        try:
+            if self.used or self.socket is None or self.connection.sock is not self.socket:
+                raise OSError("frontier connection unavailable")
+            self.used = True
+            self.socket.settimeout(_remaining(self.deadline))
+            self.connection.request("POST", PROXY_EXACT_PATH, body, headers={
+                "Content-Type": "application/json", "X-Maez-Caller": "frontier_investigate",
+                "X-Maez-Frontier-Instance": self.peer["instance"],
+                "X-Maez-Frontier-Scope": self.peer["scope"],
+            })
+            with self.connection.getresponse() as response:
+                status, data = _frontier_json(response, self.deadline, self.socket, 65536)
+            if status != 200:
+                detail = data.get("detail")
+                receipt = detail.get("maez_frontier_receipt") if isinstance(detail, dict) else None
+                raise FrontierProxyError(receipt if status in {403, 429} else None)
+            return data
+        except (ValueError, OSError, http.client.HTTPException):
+            raise FrontierProxyError() from None
+
+
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("frontier transport deadline")
+    return left
+
+
+def _frontier_json(response, deadline, stream, cap):
+    body = bytearray()
+    while len(body) <= cap:
+        stream.settimeout(_remaining(deadline))
+        part = response.read1(min(8192, cap + 1 - len(body)))
+        if not part:
+            break
+        body.extend(part)
+    if len(body) > cap or (response.length is not None and response.length != 0):
+        raise ValueError("frontier response truncated or oversized")
+    data = json.loads(body)
+    if type(data) is not dict:
+        raise ValueError("frontier response is not an object")
+    return response.status, data
+
+
+def connect_frontier(route, expected, *, timeout):
+    """Qualify the loaded proxy on the sole connection allowed to carry text."""
+    from core.dispatcher.frontier_investigation import PROXY_READY_PATH
+
+    if route != PROXY_URL or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", route):
+        raise FrontierProxyNotReady()
+    deadline = time.monotonic() + timeout
+    connection = _NoReconnect("127.0.0.1", int(route.rsplit(":", 1)[1]), timeout=timeout)
+    established = False
+    try:
+        challenge = secrets.token_hex(32)
+        connection.request("GET", PROXY_READY_PATH, headers={"X-Maez-Frontier-Challenge": challenge})
+        stream = connection.sock
+        with connection.getresponse() as response:
+            if response.will_close or connection.sock is not stream:
+                raise ValueError("frontier readiness requires an open connection")
+            status, peer = _frontier_json(response, deadline, stream, 4096)
+        instance = peer.get("instance")
+        if (status != 200 or type(instance) is not str or not re.fullmatch(r"[0-9a-f]{64}", instance)
+                or peer != {**expected, "challenge": challenge, "instance": instance}):
+            raise ValueError("frontier readiness identity mismatch")
+        established = True
+        return FrontierSession(connection, peer, deadline)
+    except (AttributeError, ValueError, OSError, http.client.HTTPException):
+        raise FrontierProxyNotReady() from None
+    finally:
+        if not established:
+            connection.close()
+
+
 def _post_chat_payload(
     *,
     body_payload: dict,
     model: str,
     caller: str,
     timeout_s: Optional[float],
+    frontier_session: FrontierSession | None = None,
 ) -> TierReply:
     body = json.dumps(body_payload).encode("utf-8")
 
@@ -227,11 +340,17 @@ def _post_chat_payload(
     # near-instant probe. Use identity check against None since
     # that's the documented sentinel.
     effective_timeout = timeout_s if timeout_s is not None else CALL_TIMEOUT_S
+    exact_frontier = "maez_frontier_approval" in body_payload
     try:
-        with urllib.request.urlopen(
-            req, timeout=effective_timeout,
-        ) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        if exact_frontier:
+            if frontier_session is None or caller != "frontier_investigate":
+                raise FrontierProxyNotReady()
+            data = frontier_session.send(body)
+        else:
+            if frontier_session is not None or caller == "frontier_investigate":
+                raise FrontierProxyNotReady()
+            with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         err_body = ""
         try:
@@ -293,6 +412,8 @@ def call(
     model: str = "sonnet",
     caller: str = DEFAULT_CALLER,
     timeout_s: Optional[float] = None,
+    frontier_approval: dict | None = None,
+    frontier_session: FrontierSession | None = None,
 ) -> TierReply:
     """Send one completion request to the proxy.
 
@@ -348,12 +469,15 @@ def call(
             "schema_version": "maez-egress-provenance-v1",
             "parts": provenance_parts,
         }
+    if frontier_approval is not None:
+        body_payload["maez_frontier_approval"] = frontier_approval
 
     return _post_chat_payload(
         body_payload=body_payload,
         model=model,
         caller=caller,
         timeout_s=timeout_s,
+        frontier_session=frontier_session,
     )
 
 

@@ -219,6 +219,16 @@ def classify(error: Exception) -> ClassifiedError:
             emit_telemetry(classified, surface="daemon_cycle")
             # ...existing error handling unchanged for now...
     """
+    from core.routing.llm_client import LlamaCppContextRejected
+
+    if isinstance(error, LlamaCppContextRejected):
+        return ClassifiedError(
+            error_class=ErrorClass.context_overflow,
+            message=_short_message(error),
+            retryable=False,
+            should_compress_prompt=True,
+        )
+
     msg = (str(error) or "").lower()
     error_type = type(error).__name__
 

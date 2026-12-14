@@ -696,6 +696,7 @@ class PendingCardStore:
         *,
         allow_from: set[str],
         extras: Optional[dict] = None,
+        frontier_preview: tuple[str, str] | None = None,
     ) -> CardRecord:
         extras = extras or {}
         now = time.time()
@@ -709,11 +710,16 @@ class PendingCardStore:
             allowed_statuses = tuple(sorted(allow_from))
             placeholders = ", ".join("?" for _ in allowed_statuses)
             args.extend(allowed_statuses)
+            custody = ""
+            if frontier_preview is not None:
+                custody = (" AND state_hash = ? AND channel_message_id = ?"
+                           " AND json_extract(params_json, '$.expires_at') > ?")
+                args.extend((*frontier_preview,now))
             cursor = conn.execute(
                 f"""
                 UPDATE pending_cards
                 SET {', '.join(set_clauses)}
-                WHERE request_id = ? AND status IN ({placeholders})
+                WHERE request_id = ? AND status IN ({placeholders}){custody}
                 """,
                 args,
             )
@@ -731,6 +737,65 @@ class PendingCardStore:
         if card is None:
             raise CardStoreError(f"card disappeared mid-transition: {request_id}")
         return card
+
+    def recent_frontier_cards(self, scope, *, now, pending_only=False):
+        """Bounded lookup of exact-scope live cards. The caller is owner-gated."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """SELECT * FROM pending_cards
+                   WHERE action = 'source.consume_metered'
+                     AND json_extract(params_json, '$.operation') = 'frontier_investigate'
+                     AND json_extract(state_fields_json, '$.exact_request.scope') = ?
+                     AND json_extract(params_json, '$.expires_at') > ?
+                     AND (? = 0 OR status IN ('open', 'deferred'))
+                   ORDER BY created_at DESC, request_id DESC LIMIT 6""",
+                (scope,now,int(pending_only)),
+            ).fetchall()
+        return [_row_to_record(row) for row in rows]
+
+    def set_frontier_preview(self, request_id, state_hash, receipt, *, now):
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE pending_cards SET channel_message_id = ?, updated_at = ?
+                   WHERE request_id = ? AND state_hash = ? AND status IN ('open', 'deferred')
+                     AND action = 'source.consume_metered'
+                     AND json_extract(params_json, '$.operation') = 'frontier_investigate'
+                     AND json_extract(params_json, '$.expires_at') > ?""",
+                (receipt,now,request_id,state_hash,now),
+            )
+            if row.rowcount!=1:
+                raise CardStoreError("frontier preview no longer current")
+
+    def claim_frontier_forward(self, request_id, state_hash, preview, *, now):
+        """Consume the adapter slot once on the already-spent RUNNING card."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE pending_cards SET execution_output = 'frontier_forward_claimed'
+                   WHERE request_id = ? AND state_hash = ? AND channel_message_id = ?
+                     AND status = 'running' AND execution_output IS NULL
+                     AND action = 'source.consume_metered'
+                     AND json_extract(params_json, '$.operation') = 'frontier_investigate'
+                     AND json_extract(params_json, '$.expires_at') > ?""",
+                (request_id,state_hash,preview,now),
+            )
+            return row.rowcount==1
+
+    def revoke_frontier_scope(self, scope, *, now):
+        """Block pending or unclaimed work in one exact frontier generation."""
+        if type(scope) is not str or not re.fullmatch(r"[0-9a-f]{64}", scope):
+            raise ValueError("exact frontier scope required")
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE pending_cards
+                   SET status = 'blocked', updated_at = ?, execution_error = 'frontier_scope_revoked'
+                   WHERE action = 'source.consume_metered'
+                     AND json_extract(params_json, '$.operation') = 'frontier_investigate'
+                     AND json_extract(state_fields_json, '$.exact_request.scope') = ?
+                     AND status IN ('open', 'deferred', 'approved', 'running')
+                     AND execution_output IS NULL""",
+                (now, scope),
+            )
+            return row.rowcount
 
     def attach_channel_message(self, request_id: str, channel_message_id: str) -> CardRecord:
         """Called by the renderer after the card has been posted to its
@@ -786,6 +851,7 @@ class PendingCardStore:
         current_state_fields: Optional[dict] = None,
         s7_authorized: bool = False,
         s7_artifact_id: Optional[str] = None,
+        frontier_preview_id: str | None = None,
     ) -> CardRecord:
         """Approve a card. If current_state_fields is provided and its
         hash differs from the card's original state_hash, the card is
@@ -805,6 +871,17 @@ class PendingCardStore:
         if card is None:
             raise CardStoreError(f"no such card: {request_id}")
 
+        frontier_preview = None
+        if card.action=="source.consume_metered" and card.params.get("operation")=="frontier_investigate":
+            if (via!="frontier_cockpit_review" or type(frontier_preview_id) is not str
+                    or not re.fullmatch(r"frontier-preview:[0-9a-f]{64}",frontier_preview_id)
+                    or frontier_preview_id!=card.channel_message_id
+                    or current_state_fields is None):
+                raise CardStoreError("frontier approval requires exact preview receipt")
+            frontier_preview = (card.state_hash,frontier_preview_id)
+        elif frontier_preview_id is not None:
+            raise CardStoreError("frontier preview cannot approve another operation")
+
         if _s7_guarded_work_class(card.action, card.params):
             del s7_authorized, s7_artifact_id
             raise CardStoreError(
@@ -818,6 +895,7 @@ class PendingCardStore:
                     request_id,
                     CardStatus.EXPIRED.value,
                     allow_from={CardStatus.OPEN.value, CardStatus.DEFERRED.value},
+                    frontier_preview=frontier_preview,
                     extras={
                         "resolved_at": time.time(),
                         "resolved_by_user_id": user_id,
@@ -830,6 +908,7 @@ class PendingCardStore:
             request_id,
             CardStatus.APPROVED.value,
             allow_from={CardStatus.OPEN.value, CardStatus.DEFERRED.value},
+            frontier_preview=frontier_preview,
             extras={
                 "resolved_at": time.time(),
                 "resolved_by_user_id": user_id,
@@ -909,11 +988,13 @@ class PendingCardStore:
         user_id: Optional[str],
         via: str,
         notes: Optional[str] = None,
+        frontier_preview: tuple[str, str] | None = None,
     ) -> CardRecord:
         return self._transition(
             request_id,
             CardStatus.DENIED.value,
             allow_from={CardStatus.OPEN.value, CardStatus.DEFERRED.value},
+            frontier_preview=frontier_preview,
             extras={
                 "resolved_at": time.time(),
                 "resolved_by_user_id": user_id,

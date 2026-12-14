@@ -142,7 +142,8 @@ def _strip_s7_execution_metadata(params: dict) -> dict:
 
 # Card-row links that tie a card to its origin. They belong to the card, to
 # provenance and to what S7 binds, never to the primitive's argument set (R5b).
-_CARD_LINK_KEYS_BY_ACTION = {"run_shell": ("wondering_id",)}
+_CARD_LINK_KEYS_BY_ACTION = {"run_shell": ("wondering_id",),
+    "workspace_lease_create": ("wondering_id",), "workspace_lease_revoke": ("wondering_id",)}
 # Prefix of a blocked card's resolution note when it was refused for lacking a
 # lineage root (R5b) rather than by S7; skills/approval_card renders it as such.
 LINEAGE_REFUSAL_PREFIX = "lineage:"
@@ -1219,7 +1220,7 @@ class DecisionPipeline:
             proposed_change_class = "config_change"
         elif "protection" in lowered:
             proposed_change_class = "protection_change"
-        elif card.action == "capability.acquire":
+        elif card.action in {"capability.acquire", "workspace_lease_create", "workspace_lease_revoke"}:
             proposed_change_class = "capability_install_intent"
         elif card.action in {"write_any_file", "write_file", "append_to_file"}:
             proposed_change_class = "code_change"
@@ -1275,7 +1276,7 @@ class DecisionPipeline:
             predicted_effect_class=predicted_effect_class,
             rollback_path_class=(
                 "manual_review"
-                if proposed_change_class == "protection_change"
+                if proposed_change_class == "protection_change" or card.action in {"workspace_lease_create", "workspace_lease_revoke"}
                 else "revert_patch"
                 if derived in s7.GUARDED_WORK_CLASSES
                 else "no_rollback_needed"
@@ -1732,6 +1733,44 @@ class DecisionPipeline:
             dialog_reply_text=turn.reply_text,
         )
 
+    def execute_workspace_owner_authorization(self,card,authorization):
+        """Narrow existing S7 consume/approve seat, not a new approval source."""
+        from core.governance import operator_user_boundary as s7
+        if card.action!='workspace_lease_create' or not isinstance(authorization,s7.S7ExecutionAuthorization):
+            return self._block_s7_card(card,reason='workspace S7 authorization required')
+        params=self._execution_params_for_card(card)
+        rendered=authorization.rendered
+        envelope=self._s7_request_envelope_for_card(card)
+        if (not authorization.artifact_id
+                or rendered.request_envelope_hash!=s7.work_request_envelope_hash(envelope)
+                or authorization.precondition_hash!=envelope.precondition_hash
+                or authorization.derived_work_class!=envelope.derived_work_class
+                or authorization.derived_aggregation_group!=envelope.derived_aggregation_group):
+            return self._block_s7_card(card,reason='workspace current card envelope mismatch')
+        if (rendered.action!=card.action or rendered.request_id!=card.request_id
+                or authorization.action_params_hash!=s7.canonical_hash(params)):
+            return self._block_s7_card(card,reason='workspace S7 binding mismatch')
+        # Preserve native will-I, freshness, card transition, action/audit receipts.
+        # consume_for_execution verifies the stored human artifact and exact
+        # rendered envelope; no grant or human presence is minted here.
+        def consume(transition):
+            return authorization.store.consume_for_execution(
+                authorization.artifact_id,rendered=rendered,
+                action_params_hash=s7.canonical_hash(params),
+                authority_context=authorization.authority_context,
+                precondition_hash=authorization.precondition_hash,
+                derived_work_class=authorization.derived_work_class,
+                derived_aggregation_group=authorization.derived_aggregation_group,
+                now=authorization.now,
+                covenant_ceremony_evidence=authorization.covenant_ceremony_evidence,
+                after_consume_before_commit=transition)
+        class Classification:
+            source='founder_webauthn_workspace_card'
+            reasoning='existing founder-bound S7 authorization, exact workspace-create card'
+        return self._on_approve(card,Classification(),getattr(card,'user_id',None) or 'owner',
+            pre_execute_hook=consume,s7_artifact_id=authorization.artifact_id,
+            pre_execute_block_reason='workspace S7 consume refused')
+
     def _consume_s7_execution_authorization(
         self,
         authorization: Any,
@@ -2052,6 +2091,9 @@ class DecisionPipeline:
         s7_artifact_id: Optional[str] = None,
         pre_execute_block_reason: str = "pre-execution gate blocked",
     ) -> PipelineResult:
+        if card.action=="source.consume_metered" and card.params.get("operation")=="frontier_investigate":
+            return PipelineResult(status=PipelineStatus.REFUSED_INVALID,card=card,
+                message="Use the private cockpit frontier review. No consultation was sent.")
         # A wondering PROBE card's identity is minted where its probe/card
         # lineage begins (R5). One without it is refused here rather than given
         # a root minted at approval (R5b): the execution would join no probe.
@@ -2239,16 +2281,18 @@ class DecisionPipeline:
         # below); only the primitive's argument set drops card links (R5b).
         engine_execute_params = _primitive_params_for_card(card.action, execute_params)
         try:
-            result = self.action_engine._execute_action(
-                card.action, engine_execute_params,
-                f"card:{card.request_id}", tier=0,
-                **_root_kwargs(
-                    self.action_engine,
-                    getattr(card, "execution_root_id", None) or _new_root_id(),
-                ),
-                s7_execution_grant=execution_grant if s7_required else None,
-                s7_authorization_params=execute_params if s7_required else None,
-            )
+            from core.actions.workspace_host import owner_execution_scope
+            with owner_execution_scope(card.action, execute_params):
+                result = self.action_engine._execute_action(
+                    card.action, engine_execute_params,
+                    f"card:{card.request_id}", tier=0,
+                    **_root_kwargs(
+                        self.action_engine,
+                        getattr(card, "execution_root_id", None) or _new_root_id(),
+                    ),
+                    s7_execution_grant=execution_grant if s7_required else None,
+                    s7_authorization_params=execute_params if s7_required else None,
+                )
             ok = bool(getattr(result, "success", False))
             out = str(getattr(result, "output", "") or "")
             err = str(getattr(result, "error", "") or "")

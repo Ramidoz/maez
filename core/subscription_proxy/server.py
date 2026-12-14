@@ -26,6 +26,7 @@ import asyncio
 import ipaddress
 import logging
 import os
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -674,17 +675,94 @@ def _redact_enforced() -> bool:
     )
 
 
+def _frontier_boundary_reply(proof, adapter, outcome, *, status=403):
+    from core.dispatcher.frontier_investigation import CARD_ID,DIGEST,PROXY_RECEIPT,proxy_receipt
+
+    if (type(proof) is dict and isinstance(proof.get("card"),str) and CARD_ID.fullmatch(proof["card"])
+            and isinstance(proof.get("approved_text_sha256"),str) and DIGEST.fullmatch(proof["approved_text_sha256"])):
+        detail = {PROXY_RECEIPT:proxy_receipt({k:proof[k] for k in ("card","approved_text_sha256")},
+                                              adapter,outcome)}
+    else:
+        detail = {"outcome":outcome}
+    raise HTTPException(status,detail)
+
+
+_FRONTIER_INSTANCE = secrets.token_hex(32)
+
+
+def _frontier_peer(request):
+    from core.dispatcher import frontier_investigation as frontier
+
+    policy = frontier.SELECTED_POLICY
+    if request.client is None or request.client.host != "127.0.0.1" or policy is None:
+        raise HTTPException(404, "frontier route unavailable")
+    adapter = _route(policy.model)
+    if (type(adapter) not in {OpenAiApiAdapter, XaiApiAdapter, OpenRouterAdapter, OllamaCloudAdapter}
+            or adapter.name != policy.adapter or adapter.exact_destination(policy.model) != policy.destination):
+        raise HTTPException(404, "frontier adapter binding unavailable")
+    return policy, adapter
+
+
+@app.get("/internal/frontier-ready")
+async def frontier_ready(request: Request):
+    from core.dispatcher.frontier_investigation import DIGEST
+
+    policy, _ = _frontier_peer(request)
+    challenge = request.headers.get("x-maez-frontier-challenge", "")
+    if not DIGEST.fullmatch(challenge):
+        raise HTTPException(400, "invalid readiness challenge")
+    return JSONResponse({**policy.readiness(), "instance": _FRONTIER_INSTANCE, "challenge": challenge},
+                        headers={"Cache-Control":"no-store"})
+
+
+@app.post("/internal/frontier-exact")
+async def frontier_exact(request: Request):
+    policy, adapter = _frontier_peer(request)
+    if (request.headers.get("x-maez-frontier-instance") != _FRONTIER_INSTANCE
+            or request.headers.get("x-maez-frontier-scope") != policy.fingerprint()):
+        raise HTTPException(403, "frontier transport binding mismatch")
+    return await _chat_completions(request, exact=(policy, adapter))
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    return await _chat_completions(request)
+
+
+async def _chat_completions(request, *, exact=None):
     # Identity Spine V0 closure: one root per proxied call, minted at entry.
     from core.actions.execution_identity import new_root_id as _new_root_id
 
     _exec_root = _new_root_id()
     try:
-        body = await request.json()
+        if exact:
+            import json
+
+            raw = bytearray()
+            async for part in request.stream():
+                if len(raw) + len(part) > 65536:
+                    raise ValueError("frontier request exceeds byte limit")
+                raw.extend(part)
+            body = json.loads(raw)
+        else:
+            body = await request.json()
     except Exception:
         raise HTTPException(400, "invalid JSON body")
 
+    if type(body) is not dict:
+        raise HTTPException(400, "invalid body")
+    caller = request.headers.get("x-maez-caller", "unknown")
+    exact_frontier = exact is not None
+    proof = body.get("maez_frontier_approval")
+    if not exact_frontier and (caller=="frontier_investigate" or "maez_frontier_approval" in body):
+        raise HTTPException(403, "frontier requires its negotiated private route")
+    if exact_frontier:
+        messages = body.get("messages")
+        if (type(messages) is not list or len(messages)!=1 or type(messages[0]) is not dict
+                or set(messages[0])!={"role","content"} or messages[0]["role"]!="user"
+                or type(messages[0]["content"]) is not str or not messages[0]["content"].strip()
+                or not isinstance(body.get("model"),str) or body.get("stream") is not False):
+            _frontier_boundary_reply(proof,None,"blocked_shape")
     if body.get("stream"):
         raise HTTPException(
             400,
@@ -727,8 +805,15 @@ async def chat_completions(request: Request):
         raise HTTPException(400, "no user/assistant content in messages")
 
     model_in = body.get("model") or ""
-    adapter = _route(model_in)
-    caller = request.headers.get("x-maez-caller", "unknown")
+    adapter = exact[1] if exact_frontier else _route(model_in)
+    if exact_frontier:
+        from core.dispatcher import frontier_investigation as frontier
+
+        try:
+            frontier_store,frontier_card = frontier.proxy_admission(body,caller,adapter.name)
+        except frontier.ProxyBoundaryRefused as error:
+            _frontier_boundary_reply(proof,adapter.name,error.outcome)
+    frontier_receipt = None
     request_id = f"proxy-{int(time.time() * 1000)}"
     rendered_parts = {
         "system": system_prompt or "",
@@ -748,11 +833,17 @@ async def chat_completions(request: Request):
         request_id=request_id,
     )
     egress_decision = decide_egress(egress_request)
-    egress_telemetry = decision_to_telemetry(
-        egress_decision,
-        key=load_or_create_telemetry_key(),
-    )
-    prompt_preview = _safe_prompt_preview(egress_decision)
+    if exact_frontier and egress_decision.decision=="block":
+        _frontier_boundary_reply(proof,adapter.name,"blocked_egress")
+    if exact_frontier:
+        egress_telemetry = {"content_digest":None}
+        prompt_preview = ""
+    else:
+        egress_telemetry = decision_to_telemetry(
+            egress_decision,
+            key=load_or_create_telemetry_key(),
+        )
+        prompt_preview = _safe_prompt_preview(egress_decision)
     reply_preview = ""
 
     # Personal Data Limb Runtime ENFORCEMENT at the cloud chokepoint. Two gate
@@ -810,12 +901,16 @@ async def chat_completions(request: Request):
                      DEFAULT_CAPS.get(adapter.name, {}).get("daily", 10000))
         hour_used = _count_calls(adapter=adapter.name, seconds=3600)
         if hour_used >= h_cap:
+            if exact_frontier:
+                _frontier_boundary_reply(proof,adapter.name,"blocked_budget",status=429)
             raise HTTPException(
                 429,
                 f"{adapter.name}: hourly cap reached ({hour_used}/{h_cap})",
             )
         day_used = _count_calls(adapter=adapter.name, seconds=86400)
         if day_used >= d_cap:
+            if exact_frontier:
+                _frontier_boundary_reply(proof,adapter.name,"blocked_budget",status=429)
             raise HTTPException(
                 429,
                 f"{adapter.name}: daily cap reached ({day_used}/{d_cap})",
@@ -823,7 +918,7 @@ async def chat_completions(request: Request):
 
         forward_system, forward_prompt = system_prompt, prompt
         enforced_redact = False
-        if egress_decision.decision == "redact" and _redact_enforced():
+        if egress_decision.decision == "redact" and (exact_frontier or _redact_enforced()):
             reconstructed = _sanitized_forward_payload(
                 egress_decision,
                 part_counts,
@@ -831,6 +926,8 @@ async def chat_completions(request: Request):
                 prompt=prompt,
             )
             if reconstructed is None:
+                if exact_frontier:
+                    _frontier_boundary_reply(proof,adapter.name,"blocked_egress")
                 _record(
                     execution_root_id=_exec_root,
                     adapter=adapter.name, caller=caller, model=model_in,
@@ -854,15 +951,35 @@ async def chat_completions(request: Request):
             forward_system, forward_prompt = reconstructed
             enforced_redact = True
 
+        if exact_frontier:
+            forwarded = frontier.digest_text(forward_prompt)
+            if forward_system is not None or forwarded!=proof["approved_text_sha256"]:
+                outcome = "blocked_redaction_change" if enforced_redact else "blocked_forward_mismatch"
+                _frontier_boundary_reply(proof,adapter.name,outcome)
+            if not frontier_store.claim_frontier_forward(
+                    frontier_card.request_id,frontier_card.state_hash,
+                    frontier_card.channel_message_id,now=time.time()):
+                _frontier_boundary_reply(proof,adapter.name,"blocked_spent")
+            purpose = frontier.exact_request(frontier_card)
+            policy = exact[0]
+
         t0 = time.time()
         try:
-            result = await adapter.call(
-                prompt=forward_prompt, system_prompt=forward_system, model=model_in,
-            )
+            if exact_frontier:
+                result = await adapter.call_exact(
+                    prompt=forward_prompt, model=model_in, destination=policy.destination,
+                    approved_body_sha256=purpose["approved_body_sha256"], timeout_s=policy.timeout_s,
+                )
+                frontier_receipt = frontier.proxy_receipt(
+                    proof,adapter.name,"forwarded_equal",forwarded,metadata=result.meta)
+            else:
+                result = await adapter.call(
+                    prompt=forward_prompt, system_prompt=forward_system, model=model_in,
+                )
         except Exception as e:
-            error_msg = str(e)
+            error_msg = "frontier adapter outcome uncertain" if exact_frontier else str(e)
             logger.warning(
-                "%s call failed (caller=%s): %s", adapter.name, caller, e,
+                "%s call failed (caller=%s): %s", adapter.name, caller, error_msg,
             )
             _record(
                 execution_root_id=_exec_root,
@@ -884,7 +1001,7 @@ async def chat_completions(request: Request):
             raise HTTPException(502, f"{adapter.name} failed: {error_msg}")
 
         duration_s = time.time() - t0
-        reply_preview = _safe_reply_preview(result.reply)
+        reply_preview = "" if exact_frontier else _safe_reply_preview(result.reply)
         _record(
             execution_root_id=_exec_root,
             adapter=adapter.name, caller=caller, model=model_in,
@@ -908,12 +1025,13 @@ async def chat_completions(request: Request):
     return JSONResponse({
         "id": f"chatcmpl-{int(time.time() * 1000)}",
         "object": "chat.completion",
+        **({"maez_frontier_receipt":frontier_receipt} if frontier_receipt is not None else {}),
         "created": int(time.time()),
         "model": result.model_used or model_in,
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": result.reply},
-            "finish_reason": "stop",
+            "finish_reason": result.meta["provider_reported_finish"] if exact_frontier else "stop",
         }],
         "usage": {
             "prompt_tokens": ptoks,

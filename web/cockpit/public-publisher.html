@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Public publishing workspace · Maez</title>
+<style>
+  body { color: #e7e8e4; background: #171916; font: 16px system-ui, sans-serif; margin: 0; }
+  main { width: min(42rem, 92vw); margin: 3rem auto; }
+  button { margin: .25rem; padding: .6rem .8rem; font: inherit; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  a { color: #b9d9ae; }
+</style>
+</head>
+<body><main>
+<a href="/cockpit">Cockpit</a>
+<h1>Public publishing workspace</h1>
+<p>Visits use public-synthetic editions and the workspace’s retained records. Stopping preserves the records. A later visit needs a fresh start.</p>
+<p id="status" role="status">Refresh to see whether an attended visit is ready.</p>
+<div>
+<button id="refresh">Refresh status</button>
+<button id="prepare-visit" disabled>Prepare visit</button>
+<button id="start" disabled>Start visit</button>
+<button id="next" disabled>Open next edition</button>
+<button id="prepare" disabled>Prepare turn</button>
+<button id="send" disabled>Release prepared turn</button>
+<button id="effect" disabled>Seal working copy</button>
+<button id="stop" disabled>Stop visit</button>
+</div>
+<div id="revisits"></div>
+<details><summary>Provenance and turn receipt</summary><pre id="details"></pre></details>
+</main>
+<script>
+const scope = 'ATTENDED_PUBLIC_PUBLISHER_CONTINUITY_001';
+const el = id => document.getElementById(id);
+let current = null;
+let prepared = null;
+let busy = false;
+async function call(operation, fields) {
+  const response = await fetch('/api/v1/attended-workbench/' + operation, {
+    method: 'POST', credentials: 'same-origin', redirect: 'error',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({scope, ...fields})
+  });
+  if (response.status === 403) throw new Error('This control requires your signed-in local cockpit.');
+  const result = await response.json();
+  if (!response.ok) throw new Error('The visit gate refused this operation. Refresh status.');
+  return result;
+}
+function show() {
+  const active = current?.status === 'ATTENDED_BOUND';
+  const running = current?.last?.status === 'IN_FLIGHT';
+  el('prepare-visit').disabled = busy || !current || active ||
+    ['CHECKING_STOCK', 'CLOSING'].includes(current.status);
+  el('start').textContent = current?.reopen ? 'Reopen workspace for a new visit' : 'Start visit';
+  el('start').disabled = busy || !current?.can_start;
+  el('next').disabled = busy || !active || running || !current.has_next || current.open_encounter;
+  el('prepare').disabled = busy || !active || running || !current.open_encounter ||
+                           current.waiting_send || current.has_copy_request;
+  el('send').disabled = busy || !active || running || !prepared;
+  el('effect').disabled = busy || !active || running || !current.has_copy_request;
+  el('stop').disabled = busy || !active;
+  el('revisits').replaceChildren();
+  for (const id of current?.pending_revisits || []) {
+    const button = document.createElement('button');
+    button.textContent = 'Revisit ' + id;
+    button.disabled = busy || running || current.open_encounter;
+    button.onclick = () => eventWork(async () => { await call('turn', {session: current.session, next: id}); await refresh(); });
+    el('revisits').append(button);
+  }
+  el('details').textContent = JSON.stringify(prepared || current, null, 2);
+}
+async function refresh() {
+  current = await call('result', {status: true});
+  prepared = current.waiting_send && current.prepared?.lease_remaining_seconds > 0 ? current.prepared : null;
+  el('status').textContent = current.status === 'ATTENDED_BOUND'
+      ? (current.last?.status === 'IN_FLIGHT' ? 'Turn in flight. Refresh to check its result.'
+         : current.last?.disposition ? 'Last turn: ' + current.last.disposition : 'Visit open.')
+      : current.status === 'CHECKING_STOCK' ? 'Checking the local model. Refresh to check readiness.'
+      : current.status === 'CLOSING' ? 'Closing the previous visit. Refresh to check progress.'
+      : current.status === 'PREPARE_HELD' ? 'A readiness check held this visit. See provenance.'
+      : current.can_start ? (current.prior_charge_preserved
+          ? 'Ready for a new visit. The previous request remains charged and will not be repeated.'
+          : 'Ready for an attended visit.')
+      : 'Visit closed. Prepare a visit to check readiness.';
+}
+async function eventWork(work) {
+  if (busy) return;
+  busy = true;
+  show();
+  try { await work(); }
+  catch (error) { el('status').textContent = error.message; }
+  finally { busy = false; show(); }
+}
+el('refresh').onclick = () => eventWork(refresh);
+el('prepare-visit').onclick = () => eventWork(async () => { await call('start', {prepare_visit: true}); await refresh(); });
+el('start').onclick = () => eventWork(async () => {
+  await call('start', {start_visit: current.provenance.release_sha256});
+  await refresh();
+});
+el('next').onclick = () => eventWork(async () => { await call('turn', {session: current.session, next: 'independent'}); await refresh(); });
+el('prepare').onclick = () => eventWork(async () => {
+  prepared = await call('turn', {session: current.session, prepare: true});
+  await refresh();
+  if (prepared) el('status').textContent = 'Turn prepared. Review provenance before release.';
+});
+el('send').onclick = () => eventWork(async () => {
+  await call('turn', {session: current.session, send: prepared.plan_sha256});
+  prepared = null;
+  await refresh();
+});
+el('effect').onclick = () => eventWork(async () => {
+  await call('owner-edit', {session: current.session, public_copy_head: current.head_sha256});
+  await refresh();
+});
+el('stop').onclick = () => eventWork(async () => {
+  await call('stop', {session: current.session});
+  prepared = null;
+  await refresh();
+});
+</script></body>
+</html>

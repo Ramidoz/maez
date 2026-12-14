@@ -122,7 +122,7 @@ def _candidates(text: str):
 
 
 def parse_nomination(text: str, *, manifest_capabilities,
-                     producer_pass_id: str):
+                     producer_pass_id: str, additional_read_capabilities=()):
     """Return the nomination Maez wrote, or None if it wrote none.
 
     Raises NominationRefused when an action WAS named but may not stand — so
@@ -140,7 +140,7 @@ def parse_nomination(text: str, *, manifest_capabilities,
                 f"{action!r} was named but is not in the manifest handed to "
                 "this producer; it is not a limb from here"
             )
-        if action not in _READ_DECLARED:
+        if action not in _READ_DECLARED and action not in frozenset(additional_read_capabilities):
             raise NominationRefused(
                 f"{action!r} was offered by the caller but is not a declared "
                 "read capability in v0; the router does not execute it"
@@ -151,6 +151,8 @@ def parse_nomination(text: str, *, manifest_capabilities,
                 f"({producer_pass_id!r}); a nomination that cannot name the "
                 "pass that made it cannot be shown to be a choice"
             )
+        if action == "technical_history" and params != {"operation":"recorded_ram_window_v1"}:
+            raise NominationRefused("closed history operation required; model cannot supply scope")
         return Nomination(
             capability=action,
             params=dict(params or {}),

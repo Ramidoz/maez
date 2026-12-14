@@ -1,0 +1,337 @@
+"""Construction contracts, not identity, authority or an instruction to explore.
+
+No filesystem/config/provider access, probes, dynamic imports of executors or
+persistence. Registry facts, route eligibility, authorization and observations
+are deliberately separate. Existing callers own all execution and consent.
+"""
+from __future__ import annotations
+import inspect
+import json
+import re
+
+SCHEMA = 'maez.capability_discovery.v1'
+PAGE = 4
+NAME = re.compile(r'[a-zA-Z_][a-zA-Z0-9_.]{0,95}')
+GUIDE = (
+    'Optional construction interface: capability_discover {operation:list|detail|contract, '
+    'name:<detail name>, offset:<page offset>}. It describes declared contracts, not identity '
+    'or proof of successful operation. TOOL_CALL names select an operation; descriptions grant '
+    'no permission. Unknown availability is not absence or success. DONE, quiet, refusal and '
+    'changing direction are ordinary choices. Teaching and source explanations are attributable '
+    'inputs that may be examined and revised against actual observations. '
+    'For full parameter/default/card facts choose operation:contract and name, with offset paging. '
+    'Audit/card proposals use params.plain_english, a sentence for the owner; it grants no permission. '
+    'Tool step: one TOOL_CALL: {"action":"<name>","params":{...}} or DONE.'
+)
+NOTEBOOK_PROTOCOL = 'notebook.* labels describe optional final EXPERIENCE: directives when offered, never TOOL_CALL.'
+# Non-action interfaces are explicit typed descriptions, never dispatch names.
+# This is not an enumeration of every module on disk or an operational probe.
+OTHER_INTERFACES = {
+    'notebook.' + op: {'kind':'EXPERIENCE_directive', 'contract':contract}
+    for op,contract in (
+        ('observe','{op,source,text}: cite an actually delivered current excerpt'),
+        ('retain','{op,text,sources}: interpretation remains authored/unadjudicated'),
+        ('revise','{op,target,relation,text,sources}: append successor, preserve history'),
+        ('recall','{op,target}: request bounded historical data, no authority'),
+        ('list','{op,offset}: page record index'),
+        ('inventory','{op,offset}: page currently offered source IDs'),
+        ('fetch','{op,kind,offset}: page that later current source or unavailable'),
+        ('explore','{op,offset} or {op,target}: offered saved-observation navigation only; current epoch/IDs and optional investigation budget required'),
+    )
+}
+OTHER_INTERFACES.update({
+    'module.vision':{'kind':'optional_module','contract':'Separate retired/disabled vision route; presence/provider/current enablement not probed'},
+    'module.technical_history':{'kind':'host_grant','contract':'Explicit current immutable-snapshot grant and typed consumer required; no live database access'},
+    'operator.self_lifecycle':{'kind':'operator_only','contract':'Service/model/config/permission changes are not granted by discovery'},
+    'operator.workspace_enrollment':{'kind':'operator_only','contract':'Existing explicit enrollment/revocation authority; discovery never creates a lease'},
+})
+
+# Factual supplements from the former menu/native handlers, never a registration
+# or authority allowlist. New entries still inherit signature/docstring lookup.
+COMMON_CONTRACT_FACTS = ('Call shape: one separate line TOOL_CALL: {"action":"<registered name>","params":{...}}. '
+ 'DONE/quiet/refusal/no action are valid. A printed description is not a call.',
+ 'For an audit/card proposal, params.plain_english is a plain-language sentence explaining what is proposed '
+ 'and why for the owner. Existing handle_action consumes it as card metadata, not a command parameter; '
+ 'params.reason is distinct. An actual pending card is not permission or execution. Do not add card-only '
+ 'fields to a strict direct primitive.',
+ 'Arguments marked required in detail have no native default. Optional arguments have a native default; the '
+ 'source facts below describe current meanings. **_ignored means extra arguments are ignored, not grants. '
+ 'Missing/empty required material can be refused; signatures alone do not express every validator.',
+ 'Current/volatile factual claims need appropriately fresh returned evidence; a dated source claim may still '
+ 'be wrong or delayed. Training knowledge or remembered output does not establish a current price/state. A '
+ 'failed or missing result permits unknown/refusal; no particular tool use is required.',
+ 'Exact action name and params go to the existing route. For a legacy shell/file alias, run_shell '
+ '{cmd,reason} or write_any_file {path,content,reason} are primitive alternatives, not automatic rewrites. '
+ 'S7/audit may refuse an alias or have no approvable grant; no direct/queued fallback is provided.',
+ 'Result: the existing caller returns RESULT or an explicit pending/refused/error/unavailable state. Native '
+ 'dispatch success can contain textual provider errors; neither a completion bit nor a construction '
+ 'description verifies task success or grants authority.')
+PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages names using offset (default0). detail requires '
+                         'name and pages actual parameter signatures. contract requires name and pages these '
+                         'complete interface facts/docstrings. offset is a nonnegative integer, not boolean. '
+                         'No invoke operation, provider probe or grant is available.'],
+ 'convert_currency': ['amount defaults 1 and must parse as a number; from_currency/to_currency default empty '
+                      'and require explicit 3-letter ISO currency codes such as EUR/USD/INR. Configured '
+                      'provider supplies a daily FX rate; it is not instantaneous guaranteed truth. '
+                      'Same-code conversion can be local. Missing codes/provider errors are returned, not '
+                      'verified conversions.'],
+ 'fetch_url': ['url: nonempty http:// or https:// URL; empty native default is an error. max_chars defaults '
+               '3000, subject to native/egress/output bounds. It fetches stripped text of one named source; '
+               'a snippet or returned HTML does not verify its claims. Extra reason may be ignored by the '
+               'primitive; authority is decided outside it.'],
+ 'lookup_proposal': ['proposal_id identifies a record across evolution/dream stores; native default None is '
+                     'passed to that organ, not proof a record exists. Returned summaries can contain '
+                     'patch/insight data. No ambient private-store grant; owner pipeline/S7 may refuse '
+                     'rather than produce an approvable card.'],
+ 'occurrence_interval_report': ['since/until: ISO-8601 interval boundaries; native defaults empty do not '
+                                'supply a meaningful intended interval. Reports pass '
+                                'identity/time/length/recoverability/promotion metadata, not generated '
+                                'cognition text. Missing promotion is unknown; intervals before coverage '
+                                'cannot establish absence. Private journal inputs and S7 remain authority '
+                                'constraints.'],
+ 'quote_stock': ['symbol defaults empty and must be supplied as a nonempty ticker matching native '
+                 'validation, e.g. AAPL. Native normalization adds .US when no market suffix is given. '
+                 'Configured provider returns live/delayed data; error text or an absent quote is not a '
+                 'current price.'],
+ 'read_file': ['path: required absolute path in the host-selected aperture. Default without owner scope is '
+               '/home/rohit/maez/core, /home/rohit/maez/daemon, /home/rohit/maez/scripts and '
+               '/home/rohit/maez/skills. No home-wide access; private names, runtime memory, excluded '
+               'subtrees, symlinks and non-single-link files remain refused.',
+               'offset defaults 0, measured in characters; limit defaults native READ_FILE_WINDOW and is '
+               'bounded to the shared planner evidence budget. Use the returned coverage header next_offset '
+               'to continue. Excluded/unread content or a truncated page does not establish absence; do not '
+               'skip from a requested size instead of actual coverage.'],
+ 'run_shell': ['cmd: required nonempty shell command string; reason: optional explanation, default empty. '
+               'The audit/card pipeline classifies actual command material; it can require a card/S7 '
+               'consumable grant or refuse. This is not a closed read-only sensor. params.plain_english is '
+               'card metadata.'],
+ 'runtime_observe': ['operation/target are needed for a useful call. service_status target is a known '
+                     'unit/service identifier (e.g. maez); native defaults empty fail. Returns filtered '
+                     'active/substate/PID/restarts/exit/result by scope. No argv/env/journal/HTTP body. '
+                     'Unavailable observation is not absence.',
+                     'linux_system_sample accepts target '
+                     'cpu|memory|cpu_pressure|memory_pressure|io_pressure, and optional reason only. '
+                     'linux_information_flow accepts target current_turn|previous_sampled_turn and optional '
+                     'reason only. Both additionally require the actual scoped owner planner and current '
+                     'flow book; ambient cannot create either.'],
+ 'search_files': ['pattern: required basename pattern, e.g. *.py; no slash or backslash in pattern. '
+                  'directory defaults empty, selecting the first current scope root. offset defaults 0; '
+                  'limit defaults 20, clamped to 1..50. Absolute directory must be within the existing '
+                  'aperture.',
+                  'Enumeration is scoped, at most depth5/256 entries; private/excluded content is not '
+                  'assessed. Coverage reports observed_matches/returned/offset/enumeration_complete; page '
+                  'retained matches by offset plus returned, never infer global absence.'],
+ 'self_dev.propose_tests': ['module defaults empty: native coverage scan chooses a bounded candidate; a '
+                            'supplied module selects inspection within the organ search roots. reason '
+                            'defaults empty. Returns code/test evidence refs and uncovered functions; does '
+                            'not apply code or open external consultation. S7 non-mutating classification '
+                            'does not itself confer invocation authority.'],
+ 'self_inspect': ['operation status|read|search is interpreted by the existing scoped dispatcher, with host '
+                  'roots/exclusions. Optional path/pattern/offset/limit follow that dispatcher, not '
+                  'arbitrary file access. Requires current authenticated owner technical-turn scope; status '
+                  'does not create a workspace lease.'],
+ 'web_search': ['query: nonempty text; native empty default produces an error, not a search. max_results '
+                'defaults 5. Returned snippets are external claims; provider/network/current admission can '
+                'fail.'],
+ 'workspace_file': ['operation create|read|edit uses a flat enrolled .txt name. Existing committed lease and '
+                    'current owner scope are mandatory. create uses name/content; read uses name; edit '
+                    'additionally binds lease_id/revision/expected_sha to current version and content. '
+                    'Native dispatcher is authoritative; no enrollment here.'],
+ 'write_any_file': ['path and content: required strings; content is the complete proposed replacement. '
+                    'reason defaults empty. Existing path/covenant/S7 checks and backup apply. Card proposal '
+                    'uses params.plain_english; a proposal does not mean the file was written.']}
+
+class SelectionRefused(ValueError):
+    pass
+
+
+def expose(*, owner='direct', ambient=False, family='operation', alias_of='', prerequisites=(), alternative='', unavailable_reason=''):
+    """Local handler routing declaration, not a grant. Unknown tier0 stays closed."""
+    if owner not in ('direct','approval_pipeline','unavailable') or type(ambient) is not bool:
+        raise ValueError('invalid route annotation')
+    def decorate(fn):
+        fn.__capability_contract__ = dict(owner=owner,ambient=ambient,family=family,
+                                         alias_of=alias_of,prerequisites=tuple(prerequisites),
+                                         alternative=alternative,unavailable_reason=unavailable_reason)
+        return fn
+    return decorate
+
+
+def _interface(method):
+    if not callable(method):return []
+    try:
+        signature=inspect.signature(method)
+    except (TypeError,ValueError):return []
+    # Never repr evaluated defaults, arbitrary objects or runtime settings.
+    return [dict(name=p.name,kind=p.kind.name,required=p.default is inspect.Parameter.empty
+                 and p.kind not in (p.VAR_POSITIONAL,p.VAR_KEYWORD))
+            for p in signature.parameters.values() if p.name not in ('self','cls')]
+
+
+def registry(engine):
+    spec=engine._capability_registry()
+    tiers=dict(spec.get('tiers',{}));special=dict(spec.get('special',{}));scoped=dict(spec.get('scoped',{}))
+    forbidden=set(spec.get('forbidden',()))
+    # Find declared handlers not yet tier-registered too: discoverable, not a
+    # silent default grant or a second hardcoded allowlist.
+    handlers=set()
+    for cls in type(engine).__mro__:
+        handlers.update(n[4:] for n,v in vars(cls).items() if n.startswith('_do_') and callable(v))
+    reverse={v[4:]:k for k,v in special.items()}
+    names=set(tiers)|set(special)|set(scoped)|{reverse.get(n,n) for n in handlers}|forbidden
+    rows={}
+    for name in sorted(names):
+        if type(name) is not str or NAME.fullmatch(name) is None:continue
+        method=engine._resolve_action_handler(name)
+        annotation=dict(getattr(method,'__capability_contract__',{})) if callable(method) else {}
+        bound=callable(method) or name in scoped
+        tier=tiers.get(name,2 if name in special else None)
+        if name in forbidden:owner='unavailable';reason='permanent_engine_refusal'
+        elif not bound:owner='unavailable';reason='no_bound_dispatch_handler'
+        elif name in scoped:
+            scope_info=scoped[name]
+            reason=scope_info['scope'] if type(scope_info) is dict else scope_info
+            owner='scoped' if reason in ('inspection_scope','workspace_lease') else 'unavailable'
+        elif name=='technical_history':owner='unavailable';reason='separate_existing_typed_ambient_snapshot_route_requires_current_manifest_grant_not_generic_invocation'
+        elif name=='frontier_investigate':owner='unavailable';reason='separate_existing_owner_frontier_offer_and_atomic_source_grant_not_generic_invocation'
+        elif tier is None:owner='unavailable';reason='handler_not_registered_no_authority'
+        elif annotation.get('owner'):owner=annotation['owner'];reason=annotation.get('unavailable_reason') or 'handler_route_declaration'
+        elif tier in (2,3):owner='unavailable';reason='handler_needs_reviewed_route_contract; tier_registration_is_not_execution_authority'
+        else:owner='unavailable';reason='no_verified_caller_for_unreviewed_tier0_or_unregistered_handler'
+        rows[name]={'name':name,'kind':'action','tier':tier,'handler_bound':bound,
+                    'registered':name in tiers or name in special or name in scoped,
+                    'owner_route':owner,'ambient_route':'direct' if annotation.get('ambient') is True and owner!='unavailable' and tier is not None else 'unavailable',
+                    'route_reason':reason,'family':annotation.get('family','operation'),
+                    'alias_of':annotation.get('alias_of',''),'primitive_alternative':annotation.get('alternative',''),'interface':(_interface(method) if callable(method) else
+                        [dict(name=p,kind='SCOPED_CONTRACT',required=False) for p in scoped.get(name,{}).get('params',())] if type(scoped.get(name)) is dict else []),
+                    'contract':(inspect.getdoc(method) or '')[:160] if callable(method) else 'Existing scoped dispatcher owns validation and authority',
+                    'prerequisites':list(annotation.get('prerequisites',())),
+                    'authorization':'not_evaluated','operational_availability':'unknown_until_attempt'}
+    for name,info in OTHER_INTERFACES.items():
+        rows[name]={'name':name,'kind':info['kind'],'contract':info['contract'],
+                    'handler_bound':False,'registered':False,'owner_route':'unavailable',
+                    'ambient_route':'unavailable','route_reason':'separate_interface_not_TOOL_CALL',
+                    'interface':[],'authorization':'not_evaluated','operational_availability':'unknown_until_attempt'}
+    return rows
+
+
+_WRITE_ALIAS_REASON = (
+    'Legacy file alias unavailable by design to preserve write safeguards. '
+    'No notebook outcome implied.'
+)
+
+
+def _unavailable_write_alias(entry):
+    # Presentation only. The internal family describes an adapter, never a repeated request.
+    return (entry.get('name') == 'write_file'
+            and entry.get('owner_route') == entry.get('ambient_route') == 'unavailable'
+            and entry.get('family') == 'duplicate-execution-adapter'
+            and entry.get('primitive_alternative') == 'write_any_file'
+            and entry.get('route_reason') == 'duplicate_adapter_skips_primitive_specific_protection; separate_request_required')
+
+
+def route(engine,name,*,mode='owner',technical_scope=False,frontier_offered=False):
+    entry=registry(engine).get(name)
+    if entry is None:return dict(selectable=False,route='unavailable',reason='unknown_capability')
+    if name=='frontier_investigate':
+        return dict(selectable=mode=='owner' and frontier_offered is True,
+                    route='special_frontier' if mode=='owner' and frontier_offered is True else 'unavailable',
+                    reason='existing_exact_frontier_offer_and_grant_required')
+    selected=entry['ambient_route'] if mode=='ambient' else entry['owner_route'] if mode=='owner' else 'unavailable'
+    if selected=='scoped':
+        selected='direct' if technical_scope is True else 'unavailable'
+    return dict(selectable=selected in ('direct','approval_pipeline'),route=selected,
+                reason=_WRITE_ALIAS_REASON if _unavailable_write_alias(entry) else entry['route_reason'])
+
+
+def selectable_names(engine,*,mode='owner',technical_scope=False,frontier_offered=False):
+    return {name for name in registry(engine) if route(engine,name,mode=mode,technical_scope=technical_scope,
+                                                     frontier_offered=frontier_offered)['selectable']}
+
+
+def describe(engine,*,operation='list',name='',offset=0):
+    if type(offset) is not int or isinstance(offset,bool) or not 0<=offset<=4096 or operation not in ('list','detail','contract'):
+        raise ValueError('closed discovery operation/offset; no invocation')
+    rows=registry(engine)
+    result={'schema':SCHEMA,'standing':'construction_contract_not_identity_or_authority',
+            'no_provider_or_authority_probe':True,'operation':operation}
+    if operation=='contract':
+        if type(name) is not str or NAME.fullmatch(name) is None:raise ValueError('bounded capability name required')
+        entry=rows.get(name)
+        if entry is None:
+            result.update(name=name,status='unknown_capability',facts=[],next_offset=None)
+        else:
+            facts=list(PARAMETER_FACTS.get(name,()))
+            if _unavailable_write_alias(entry):
+                facts=[_WRITE_ALIAS_REASON + ' The separate write_any_file primitive retains '
+                       'validation, audit/card, S7 and backup checks. No automatic translation or '
+                       'queue fallback. Declared alias parameters for reference only: '
+                       + json.dumps(entry['interface'],sort_keys=True,separators=(',',':'))]
+            elif entry['kind']=='EXPERIENCE_directive':
+                # A directive has no tool handler, action params or approval card.
+                facts=[NOTEBOOK_PROTOCOL+' op='+name.split('.',1)[1]+' '+entry['contract']]
+            else:
+                if entry.get('primitive_alternative'):
+                    facts.insert(0,'This duplicate adapter is discoverable but NOT generic-dispatchable: it can skip protection applied to its primitive. A separate Maez-selected '+entry['primitive_alternative']+' request may propose the intended operation through that primitive full validation/audit/card/S7/snapshot path. No automatic translation or queue wrapper.')
+                facts+=list(COMMON_CONTRACT_FACTS)
+                method=engine._resolve_action_handler(name)
+                # Complete doc text is paged as source claims, not truncated silently.
+                doc=inspect.getdoc(method) or entry.get('contract','')
+                facts.extend('Native docstring excerpt: '+doc[i:i+512] for i in range(0,len(doc),512))
+                facts.append('Exact native interface: '+json.dumps(entry['interface'],sort_keys=True,separators=(',',':')))
+            # One fact per page keeps full vocabularies inside the 1400 cap.
+            # Large signatures are divided into complete character-labelled chunks.
+            pieces=[fact[i:i+900] for fact in facts for i in range(0,len(fact),900)]
+            selected=pieces[offset:offset+1]
+            result.update(name=name,total_parts=len(pieces),offset=offset,parts=selected,
+                          next_offset=offset+len(selected) if offset+len(selected)<len(pieces) else None,
+                          part_semantics='ordered source fact text; continued parts concatenate within the fact')
+    elif operation=='list':
+        names=sorted(rows);selected=names[offset:offset+PAGE]
+        result.update(total=len(names),offset=offset,next_offset=offset+len(selected) if offset+len(selected)<len(names) else None,
+                      entries=[{k:rows[n].get(k) for k in ('name','kind','handler_bound','owner_route','ambient_route')} for n in selected])
+    else:
+        if type(name) is not str or NAME.fullmatch(name) is None:raise ValueError('bounded capability name required')
+        entry=dict(rows.get(name,{'name':name,'handler_bound':False,'interface':[],'route_reason':'unknown_capability'}))
+        if _unavailable_write_alias(entry):
+            entry.update(family='legacy-file-alias',route_reason=_WRITE_ALIAS_REASON)
+        entry.pop('contract',None)  # full text is available through operation:contract
+        entry['contract_lookup']={'operation':'contract','name':name,'offset':0}
+        parameters=entry['interface'];entry['interface']=parameters[offset:offset+PAGE]
+        entry['interface_total']=len(parameters);entry['interface_offset']=offset
+        entry['next_interface_offset']=offset+len(entry['interface']) if offset+len(entry['interface'])<len(parameters) else None
+        result['entry']=entry
+    text=json.dumps(result,sort_keys=True,separators=(',',':'))
+    if len(text)>1400:
+        # Never return invalid silently truncated JSON. This rare large contract
+        # remains pageable and its source is described as not delivered.
+        return json.dumps({'schema':SCHEMA,'operation':operation,'status':'contract_page_exceeds_bound',
+                           'name':name,'offset':offset,'not_delivered':True},sort_keys=True)
+    return text
+
+
+def bootstrap(engine,*,mode='owner'):
+    rows=registry(engine)
+    names='; '.join(n+'='+('EXPERIENCE' if r['kind']=='EXPERIENCE_directive'
+                         else 'unavailable_alias' if _unavailable_write_alias(r)
+                         else 'owner_proposal' if r['owner_route']=='approval_pipeline' and mode=='owner'
+                         else ('selectable' if route(engine,n,mode=mode)['selectable'] else 'conditional_or_separate'))
+                    for n,r in rows.items())
+    return GUIDE+'\n'+NOTEBOOK_PROTOCOL+'\nConstruction catalogue (not identity; these are names, not independent abilities): '+names
+
+
+def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,frontier_offered=False,
+                      pipeline=None,reasoning='',action_id='',request_context=None):
+    if action in (None,'DONE','QUIET','REFUSE','ASK'):return None
+    if type(params) is not dict:raise SelectionRefused('params_must_be_object')
+    decision=route(engine,action,mode=mode,technical_scope=technical_scope,frontier_offered=frontier_offered)
+    if not decision['selectable']:raise SelectionRefused(decision['reason'])
+    if decision['route']=='approval_pipeline':
+        if pipeline is None:raise SelectionRefused('approval_pipeline_unavailable; nothing executed')
+        return pipeline.handle_action(action=action,params=dict(params),reason=reasoning,
+                                      **dict(request_context or {}))
+    if decision['route']!='direct':raise SelectionRefused('existing_specialized_source_route_required')
+    tier=engine._capability_registry()['tiers'].get(action)
+    if type(tier) is not int:raise SelectionRefused('unregistered_tier; nothing executed')
+    # Exact name/material preserved; NEVER call public delayed queue wrappers.
+    return engine._execute_action(action,dict(params),reasoning,tier=tier,action_id=action_id)

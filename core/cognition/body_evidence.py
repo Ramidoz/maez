@@ -75,6 +75,8 @@ STATUS_ERROR = "error"
 STATUS_RUNTIME_ERROR = "runtime_error"
 STATUS_INPUT_ERROR = "input_error"
 STATUS_SUPPRESSED = "suppressed_duplicate"
+STATUS_UNAVAILABLE = "route_unavailable"
+STATUS_UNCONFIRMED = "unconfirmed"
 
 _VALID_STATUSES = (
     STATUS_EXECUTED,
@@ -126,8 +128,8 @@ class BodyEvent:
     # Typed state from the producing organ. `authority_permitted` is
     # None when the producer did not say (legacy 4-tuple results).
     authority_permitted: bool | None = None
-    execution_started: bool = False
-    execution_completed: bool = False
+    execution_started: bool | None = False
+    execution_completed: bool | None = False
     failure_phase: str = ""
     failure_reason: str = ""
 
@@ -167,20 +169,24 @@ def _classify(raw_status: str, detail: str) -> tuple[str, str]:
     status = (raw_status or "").strip().lower()
     text = detail or ""
 
-    if _S7_AUTHORITY_MARKER in text:
+    # Older planner versions used a four-tuple for a route selection miss.
+    # Its "denied" trace status was assigned before any authority decision.
+    if status in ("denied", "error") and text.startswith("REFUSED_BEFORE_EXECUTION:"):
+        return STATUS_UNAVAILABLE, _truncate(text, _MAX_REASON_CHARS)
+    if status in ("ok", STATUS_EXECUTED):
+        return STATUS_EXECUTED, ""  # observations are not control markers
+    if text.startswith((_S7_AUTHORITY_MARKER, "ERROR: " + _S7_AUTHORITY_MARKER)):
         return STATUS_REFUSED, _truncate(text, _MAX_REASON_CHARS)
-    if status == "pending" or _CARD_MARKER in text:
+    if status == "pending" or text.startswith(_CARD_MARKER):
         return (
             STATUS_PENDING,
             "approval card created; awaiting the owner's decision",
         )
-    if status == "ok":
-        return STATUS_EXECUTED, ""
     if status == "denied":
         return STATUS_DENIED, _truncate(text, _MAX_REASON_CHARS)
-    if status in _VALID_STATUSES:
+    if status in _VALID_STATUSES and status != STATUS_ERROR:
         return status, _truncate(text, _MAX_REASON_CHARS)
-    return STATUS_ERROR, _truncate(text, _MAX_REASON_CHARS)
+    return STATUS_UNCONFIRMED, _truncate(text, _MAX_REASON_CHARS)
 
 
 def events_from_tool_calls(tool_calls: Iterable[Any] | None) -> list[BodyEvent]:
@@ -210,13 +216,17 @@ def events_from_tool_calls(tool_calls: Iterable[Any] | None) -> list[BodyEvent]:
                 # this codebase writes. Retained deliberately for older
                 # producers; new results carry `exec_state`.
                 status, reason = _classify(raw_status, detail)
+                gate = status in (STATUS_DENIED, STATUS_REFUSED, STATUS_PENDING)
+                unknown = status == STATUS_UNCONFIRMED
                 event = BodyEvent(
                     capability=name,
                     status=status,
                     args_summary=_truncate(
                         str(call.get("args_summary") or ""), _MAX_ARGS_CHARS
                     ),
-                    authority_reason=reason,
+                    authority_reason=reason if gate else "",
+                    failure_phase="selection" if status == STATUS_UNAVAILABLE else "",
+                    failure_reason="" if gate else reason,
                     observation=(
                         _truncate(output_summary, _MAX_OBSERVATION_CHARS)
                         if status == STATUS_EXECUTED
@@ -227,8 +237,8 @@ def events_from_tool_calls(tool_calls: Iterable[Any] | None) -> list[BodyEvent]:
                         else True if status == STATUS_EXECUTED
                         else None
                     ),
-                    execution_started=(status == STATUS_EXECUTED),
-                    execution_completed=(status == STATUS_EXECUTED),
+                    execution_started=None if unknown else status in (STATUS_EXECUTED, STATUS_RUNTIME_ERROR),
+                    execution_completed=None if unknown else status == STATUS_EXECUTED,
                 )
             events.append(event)
         except Exception:
@@ -241,6 +251,11 @@ _TYPED_STATUS = {
     "runtime_error": STATUS_RUNTIME_ERROR,
     "input_error": STATUS_INPUT_ERROR,
     "authority_refused": STATUS_REFUSED,
+    "route_unavailable": STATUS_UNAVAILABLE,
+    "blocked": "blocked",
+    "declined": "declined",
+    "dispatch_error": STATUS_UNCONFIRMED,
+    "unconfirmed": STATUS_UNCONFIRMED,
     "pending": STATUS_PENDING,
     # A request the substrate suppressed before dispatch. It never
     # executed, so it is not evidence of anything having happened — but
@@ -261,12 +276,20 @@ def _event_from_typed_state(
     """
     decision = str(typed.get("authority_decision") or "")
     result_status = str(typed.get("result_status") or "")
-    started = bool(typed.get("execution_started"))
-    completed = bool(typed.get("execution_completed"))
+    started = typed.get("execution_started")
+    completed = typed.get("execution_completed")
+    if type(started) is not bool or result_status == "dispatch_error":
+        started = None
+    if type(completed) is not bool or result_status == "dispatch_error":
+        completed = None
     failure_reason = _truncate(
         str(typed.get("failure_reason") or detail or ""), _MAX_REASON_CHARS
     )
-    status = _TYPED_STATUS.get(result_status, STATUS_ERROR)
+    status = _TYPED_STATUS.get(result_status, STATUS_UNCONFIRMED)
+    if status == STATUS_EXECUTED and not (started and completed and decision == "permitted"):
+        status = STATUS_UNCONFIRMED
+    if status == STATUS_UNCONFIRMED:
+        completed = None
     permitted: bool | None
     if decision == "permitted":
         permitted = True
@@ -274,6 +297,10 @@ def _event_from_typed_state(
         permitted = False
     else:
         permitted = None
+    observation = _truncate(output_summary, _MAX_OBSERVATION_CHARS) if status == STATUS_EXECUTED and output_summary else ""
+    if name == "runtime_observe" and observation:
+        from core.learning import information_flow
+        observation = information_flow.reply_evidence_label(name, typed, observation) + observation
     return BodyEvent(
         capability=name,
         status=status,
@@ -289,11 +316,7 @@ def _event_from_typed_state(
                 else ""
             )
         ),
-        observation=(
-            _truncate(output_summary, _MAX_OBSERVATION_CHARS)
-            if completed and output_summary
-            else ""
-        ),
+        observation=observation,
         authority_permitted=permitted,
         execution_started=started,
         execution_completed=completed,
@@ -306,7 +329,8 @@ def _render_event(index: int, event: BodyEvent) -> list[str]:
     lines = [f"{index}. capability: {event.capability}"]
     if event.args_summary:
         lines.append(f"   arguments: {event.args_summary}")
-    lines.append("   capability_exists_in_this_body: yes")
+    exists = "unknown" if event.status in (STATUS_UNAVAILABLE, STATUS_UNCONFIRMED) else "yes"
+    lines.append(f"   capability_exists_in_this_body: {exists}")
     if event.authority_permitted is True:
         lines.append("   authority_permitted_execution: yes")
     elif event.authority_permitted is False:
@@ -315,13 +339,9 @@ def _render_event(index: int, event: BodyEvent) -> list[str]:
         lines.append("   authority_permitted_execution: not yet decided")
     else:
         lines.append("   authority_permitted_execution: unknown")
-    lines.append(
-        f"   execution_started: {'yes' if event.execution_started else 'no'}"
-    )
-    lines.append(
-        "   execution_completed_successfully: "
-        f"{'yes' if event.execution_completed else 'no'}"
-    )
+    truth = {True: "yes", False: "no", None: "unknown"}
+    lines.append(f"   execution_started: {truth[event.execution_started]}")
+    lines.append(f"   execution_completed_successfully: {truth[event.execution_completed]}")
     lines.append(f"   status: {event.status}")
     if event.authority_reason:
         lines.append(f"   authority_reason: {event.authority_reason}")
@@ -405,18 +425,16 @@ def build_body_evidence_block(
             "stopped is on its `failure:` line, and you may report that "
             "as something you observed. Do not say nothing happened."
         )
+    elif all(event.execution_started is False for event in resolved):
+        lines.append("No action executed among the listed tool requests.")
     else:
-        lines.append(
-            "No action executed and no observation was returned this turn. "
-            "Say that plainly."
-        )
+        lines.append("No usable tool observation. Unconfirmed effects remain unknown.")
     lines.append(
-        "Do not say you ran, checked, found, or fixed anything unless its "
-        "status is `executed`. Do not describe yourself as lacking local "
-        "capability or as unable to act on this machine: the capabilities "
-        "above exist in this body and were attempted this turn. If "
-        "authority stopped one, the honest report is that authority "
-        "stopped it — name the reason given."
+        "Only `executed` confirms tool success. A route_unavailable result "
+        "precedes dispatch and has no authority verdict. The listed tools "
+        "marked present exist in this body and were attempted this turn. "
+        "These results cannot establish whether a separate EXPERIENCE "
+        "directive ran or whether anything was saved."
     )
     lines.append(_FOOTER)
     return "\n".join(lines)

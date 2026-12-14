@@ -183,6 +183,152 @@ class BackendError(Exception):
     the same way they already handle ollama exceptions."""
 
 
+class LlamaCppContextRejected(BackendError):
+    """Capacity reported by the local server before a completion began."""
+
+    status = 400
+
+    def __init__(self, prompt_tokens: int, context_tokens: int):
+        self.prompt_tokens = prompt_tokens
+        self.context_tokens = context_tokens
+        super().__init__(
+            f"llamacpp non-200: 400 (exceed_context_size_error; "
+            f"n_prompt_tokens={prompt_tokens} n_ctx={context_tokens})"
+        )
+
+
+_REJECTION_LIMIT_BYTES = 8192
+_REJECTION_READ_SECONDS = 0.25
+_LOCAL_REJECTION_WITNESS = object()
+
+
+def local_rejection_observation(error):
+    """Export only facts attested by the admitted raw-socket path."""
+    if (type(error) is LlamaCppContextRejected
+            and getattr(error, "_local_rejection_witness", None) is _LOCAL_REJECTION_WITNESS):
+        return error._local_rejection_facts.copy()
+    return None
+
+
+class _RejectionBody:
+    """Bounded HTTP error framing. Never interprets completion/SSE bytes."""
+
+    def __init__(self, buffered: bytearray, receive):
+        if len(buffered) > _REJECTION_LIMIT_BYTES:
+            raise ValueError
+        self._buf = buffered
+        self._left = _REJECTION_LIMIT_BYTES - len(buffered)
+        self._receive = receive
+
+    def _read(self) -> bool:
+        if not self._left:
+            raise ValueError
+        data = self._receive(self._left)
+        self._left -= len(data)
+        self._buf.extend(data)
+        return bool(data)
+
+    def _line(self) -> bytes:
+        while (end := self._buf.find(b"\r\n")) < 0:
+            if not self._read():
+                raise ValueError
+        line = bytes(self._buf[:end])
+        del self._buf[:end + 2]
+        return line
+
+    def _exact(self, size: int) -> bytes:
+        if size > len(self._buf) + self._left:
+            raise ValueError
+        while len(self._buf) < size:
+            if not self._read():
+                raise ValueError
+        result = bytes(self._buf[:size])
+        del self._buf[:size]
+        return result
+
+    def json_bytes(self) -> bytes:
+        headers = {}
+        while line := self._line():
+            field = re.fullmatch(rb"([A-Za-z0-9_-]+):([\t -~]*)", line)
+            if field is None:
+                raise ValueError
+            name, value = field.groups()
+            name = name.lower()
+            if name in (b"content-type", b"content-encoding",
+                        b"content-length", b"transfer-encoding"):
+                if name in headers:
+                    raise ValueError
+                headers[name] = value.strip().lower()
+        if not re.fullmatch(rb"application/json(?:[ \t]*;[ \t]*charset=utf-8)?",
+                            headers.get(b"content-type", b"")):
+            raise ValueError
+        if headers.get(b"content-encoding", b"identity") != b"identity":
+            raise ValueError
+        length = headers.get(b"content-length")
+        transfer = headers.get(b"transfer-encoding")
+        if transfer is not None:
+            if transfer != b"chunked" or length is not None:
+                raise ValueError
+            body = self._chunks()
+        elif length is not None:
+            if not re.fullmatch(rb"[0-9]{1,5}", length):
+                raise ValueError
+            body = self._exact(int(length))
+        else:
+            # The request asks for Connection: close. EOF is required here.
+            while self._read():
+                pass
+            return bytes(self._buf)
+        if self._buf:
+            raise ValueError
+        return body
+
+    def _chunks(self) -> bytes:
+        body = bytearray()
+        while True:
+            line = self._line()
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,4}", line):
+                raise ValueError
+            size = int(line, 16)
+            if not size:
+                # No extension or trailer fields are needed for this route.
+                if self._line():
+                    raise ValueError
+                return bytes(body)
+            body.extend(self._exact(size))
+            if self._exact(2) != b"\r\n":
+                raise ValueError
+
+
+def _unique_json_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _reject_json_constant(_constant):
+    raise ValueError
+
+
+def _capacity_rejection(buffered: bytearray, receive) -> LlamaCppContextRejected | None:
+    try:
+        body = _RejectionBody(buffered, receive).json_bytes()
+        obj = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_json_fields,
+                         parse_constant=_reject_json_constant)
+        error = obj.get("error") if isinstance(obj, dict) else None
+        if not isinstance(error, dict) or error.get("type") != "exceed_context_size_error":
+            return None
+        code = error.get("code")
+        prompt, capacity = error.get("n_prompt_tokens"), error.get("n_ctx")
+        if (type(code) is int and code == 400 and type(prompt) is int
+                and type(capacity) is int and 0 < capacity <= prompt <= 2**31 - 1):
+            return LlamaCppContextRejected(prompt, capacity)
+    except (OSError, ValueError, RecursionError):
+        pass  # The status is still the first failure. Never propagate body/parse errors.
+    return None
+
+
 @dataclass
 class _LlmMessage:
     content: str
@@ -211,13 +357,21 @@ class _LlmResponse:
     # PARSES this output into actions attach descendants by artifact
     # flow rather than by timing.
     pass_id: str = ""
+    experience_control_removed: bool = False
+    experience_step: Any = None
+    experience_quiet: bool = False
 
 
 class _LlamaCppStreamParser:
     """Incremental HTTP/1.1 chunked SSE parser for llama-server streaming."""
 
-    def __init__(self):
+    def __init__(self, *, project_rejection: bool = False):
         self._buf = bytearray()
+        self._project_rejection = project_rejection
+        self.context_rejection_pending = False
+        self.sse_done = False
+        self.terminal_reasons = []
+        self.content_after_finish = False
         self._phase = "status"
         self._chunk_left = 0
         self._sse = bytearray()
@@ -231,6 +385,8 @@ class _LlamaCppStreamParser:
         # unchanged.
         self.served_model: str = ""
         self.raw_chunks: list[str] = []
+        # Token counts exactly as the server reported them. A count it did not report is absent.
+        self.reported_counts: dict[str, int | None] = {}
 
     @property
     def done(self) -> bool:
@@ -254,7 +410,8 @@ class _LlamaCppStreamParser:
             elif self._phase == "trailer":
                 advanced = self._parse_chunk_trailer()
             tokens.extend(self._drain_sse())
-        if self.done and not self._yielded and not self.cancelled:
+        if (self.done and not self._yielded and not self.cancelled
+                and not self.context_rejection_pending):
             raise BackendError("llamacpp empty stream")
         return tokens
 
@@ -268,6 +425,11 @@ class _LlamaCppStreamParser:
         code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
         if code != 200:
             if self.cancelled:
+                self._phase = "done"
+                return True
+            if (code == 400 and self._project_rejection
+                    and re.fullmatch(rb"HTTP/1\.[01] 400(?: [\t -~]*)?", line)):
+                self.context_rejection_pending = True
                 self._phase = "done"
                 return True
             raise BackendError(f"llamacpp non-200: {code}")
@@ -343,6 +505,7 @@ class _LlamaCppStreamParser:
                     continue
                 payload = line[len(b"data:") :].strip()
                 if payload == b"[DONE]":
+                    self.sse_done = True
                     self._phase = "done"
                     continue
                 try:
@@ -357,12 +520,37 @@ class _LlamaCppStreamParser:
                             self.server_prompt_ms = int(float(timings["prompt_ms"]))
                         except (TypeError, ValueError):
                             pass
+                    if not self.sse_done:
+                        for group, names in (("timings", ("prompt_n", "predicted_n")),
+                                             ("usage", ("prompt_tokens", "completion_tokens"))):
+                            block = data.get(group)
+                            if isinstance(block, dict):
+                                for name in names:
+                                    if type(block.get(name)) is int and block[name] >= 0:
+                                        key = group + "." + name
+                                        previous = self.reported_counts.setdefault(key, block[name])
+                                        if previous != block[name]:
+                                            self.reported_counts[key] = None
+                    already_finished = bool(self.terminal_reasons)
+                    for choice in data.get("choices") or ():
+                        marker = choice.get("finish_reason") if type(choice) is dict else None
+                        if marker is not None:
+                            valid = (not self.sse_done and type(choice.get("index")) is int
+                                     and choice["index"]==0 and type(marker) is str)
+                            if self.terminal_reasons:
+                                self.terminal_reasons[:] = ["unknown"]
+                            else:
+                                self.terminal_reasons.append(marker if valid else "unknown")
                     content = _openai_stream_content(data)
                 except Exception as exc:
                     if self.cancelled:
                         return tokens
                     raise BackendError("llamacpp malformed SSE json") from exc
                 if content:
+                    if already_finished:
+                        self.content_after_finish = True
+                    if self.sse_done:
+                        self.terminal_reasons[:] = ["unknown"]
                     self.raw_chunks.append(content)
                 content = _strip_special_tokens(content or "")
                 if content:
@@ -386,8 +574,25 @@ def _connect_llamacpp_socket(
     body: bytes,
     *,
     timeout_s: float = 90,
+    investigation=None,
+    information_wire=None,
 ):
     parsed = urlparse(base_url)
+    from core.routing.cancellable_brain_call import BrainPreempted
+    from core.learning import attended_workbench_trial as _aw
+    _workbench = _aw.current()
+    if _workbench is not None:
+        _workbench.check()
+        if _workbench.fixture:
+            raise _aw.Hold('TEST_ONLY_NO_REAL_SOCKET')
+        if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1'
+                or parsed.port != 8080 or parsed.path.rstrip('/') != '/v1'
+                or parsed.username or parsed.password or parsed.query or parsed.fragment
+                or _workbench.inflight is None):
+            raise _aw.Hold('ATTENDED_EXACT_LOOPBACK_TRANSPORT')
+        timeout_s = min(timeout_s, _workbench.inflight['deadline'] - _workbench.clock())
+        if timeout_s <= 0:
+            raise _aw.Hold('ATTENDED_CONNECT_DEADLINE')
     from core.learning.technical_trial import current as _trial_current, TrialRefused
     _trial = _trial_current()
     if _trial is not None:
@@ -401,7 +606,14 @@ def _connect_llamacpp_socket(
     port = parsed.port or 80
     base_path = parsed.path.rstrip("/")
     path = f"{base_path}/chat/completions" if base_path else "/chat/completions"
+    if investigation is not None:
+        investigation.check_send()
+        timeout_s = min(timeout_s, investigation.deadline-_time.monotonic())
+        if timeout_s<=0:
+            raise BackendError("investigation connect deadline")
     try:
+        if information_wire is not None:
+            information_wire.connect_entered()
         sock = _socket.create_connection((host, port), timeout=timeout_s)
     except OSError as exc:
         raise BackendError(f"llamacpp socket connect failed: {exc!r}") from exc
@@ -414,16 +626,32 @@ def _connect_llamacpp_socket(
         "Connection: close\r\n\r\n"
     ).encode("utf-8")
     try:
+        if _workbench is not None:
+            remaining = _workbench.inflight['deadline'] - _workbench.clock()
+            _workbench.check()
+            if remaining <= 0:
+                raise _aw.Hold('ATTENDED_SEND_DEADLINE')
+            sock.settimeout(remaining)
         if _trial is not None:
             _trial.check()
             sock.settimeout(min(20, _trial.remaining()))
+        if investigation is not None:
+            investigation.check_send()
+            remaining = investigation.deadline-_time.monotonic()
+            if remaining<=0:
+                raise BackendError("investigation send deadline")
+            sock.settimeout(remaining)
+        if information_wire is not None:
+            information_wire.write_entered()
         sock.sendall(request_head + body)
-    except (OSError, TrialRefused) as exc:
+        if information_wire is not None:
+            information_wire.submitted()
+    except (OSError, TrialRefused, _aw.Hold, ValueError, BackendError, BrainPreempted) as exc:
         try:
             sock.close()
         except OSError:
             pass
-        if isinstance(exc, TrialRefused):
+        if not isinstance(exc, OSError):
             raise
         raise BackendError(f"llamacpp socket send failed: {exc!r}") from exc
     return sock
@@ -446,9 +674,10 @@ def _strip_framing_tokens(text: str) -> str:
 class _LlamaCppSocketStream:
     """Ollama-shaped iterator backed by a raw socket cancellation handle."""
 
-    def __init__(self, *, sock):
+    def __init__(self, *, sock, deadline=None, project_rejection=False):
         self._sock = sock
-        self._parser = _LlamaCppStreamParser()
+        self._deadline = deadline
+        self._parser = _LlamaCppStreamParser(project_rejection=project_rejection)
         self._closed = False
         self._close_lock = threading.Lock()
 
@@ -484,9 +713,15 @@ class _LlamaCppSocketStream:
                 pass
 
     def __iter__(self):
+        return_observed = False
         try:
             while not self._parser.done:
                 try:
+                    if self._deadline is not None:
+                        remaining = self._deadline-_time.monotonic()
+                        if remaining<=0:
+                            raise BackendError("investigation read deadline")
+                        self._sock.settimeout(remaining)
                     data = self._sock.recv(65536)
                 except OSError as exc:
                     if self._closed:
@@ -496,12 +731,59 @@ class _LlamaCppSocketStream:
                     if self._closed or self._parser.cancelled:
                         return
                     raise BackendError("llamacpp stream ended before DONE")
+                return_observed = True
                 for token in self._parser.feed(data):
                     yield _LlmResponse(
                         message=_LlmMessage(content=token, thinking=None)
                     )
+                if self._parser.context_rejection_pending:
+                    self._raise_rejection()
         finally:
+            wire = getattr(self, "information_wire", None)
+            if wire is not None:
+                wire.finish(return_observed=return_observed, terminal=_ordinary_terminal(self))
             self._close(mark_cancelled=False)
+
+    def _raise_rejection(self):
+        try:
+            now = _time.monotonic()
+            read_timeout = self._sock.gettimeout()
+            if read_timeout is None:
+                read_timeout = _REJECTION_READ_SECONDS
+            stop = now + min(read_timeout, _REJECTION_READ_SECONDS)
+            if self._deadline is not None:
+                stop = min(stop, self._deadline)
+
+            def receive(size):
+                remaining = stop - _time.monotonic()
+                if remaining <= 0 or self._parser.cancelled:
+                    raise TimeoutError
+                self._sock.settimeout(remaining)
+                return self._sock.recv(size)
+
+            rejection = _capacity_rejection(self._parser._buf, receive)
+            if rejection is not None and _time.monotonic() < stop and not self._parser.cancelled:
+                from core.actions.execution_identity import current_turn_root
+                from core.routing.brain_gateway import current_producer
+
+                rejection._local_rejection_facts = {
+                    "status": 400,
+                    "type": "exceed_context_size_error",
+                    "prompt_tokens": rejection.prompt_tokens,
+                    "context_tokens": rejection.context_tokens,
+                    "observed_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                    "producer": current_producer(),
+                    "turn_root": current_turn_root() or None,
+                }
+                rejection._local_rejection_witness = _LOCAL_REJECTION_WITNESS
+                if hasattr(self, "ambient_feedback"):
+                    rejection._rejected_feedback = self.ambient_feedback
+                raise rejection
+        except OSError:
+            pass  # Socket closing or timing out cannot replace a received HTTP status.
+        finally:
+            self._parser._buf.clear()
+        raise BackendError("llamacpp non-200: 400")
 
 
 def sanitize_prompt_text(text: str) -> str:
@@ -747,7 +1029,68 @@ def _start_llamacpp_stream(
     extra_body: dict,
     timeout_s: Optional[float] = None,
     history_ticket=None,
+    experience=None,
+    ambient_feedback=None,
 ):
+    target_url = _llamacpp_base_url()
+    offer = None
+    investigation = getattr(experience, "investigation", None)
+    followup = investigation is not None and investigation.step is not None
+    if followup and model != investigation.model_requested:
+        raise BackendError("investigation requested model changed")
+    ordinary_ticket = history_ticket is None or getattr(history_ticket, "lease", None) is None
+    feedback_prefix = None
+    feedback_status = "ineligible"
+    if (ambient_feedback is not None and ordinary_ticket and investigation is None
+            and target_url.rstrip("/") == "http://127.0.0.1:8080/v1"
+            and messages and messages[-1].get("role") == "user"):
+        # Insert before the ordinary notebook's fit and source checks. Use
+        # the same sanitizer as other local content. Never change a lease.
+        from core.learning.ordinary_experience import PROMPT_BYTES_CAP, RuntimeScope, _fits_frame
+
+        addition = "\n" + ambient_feedback.measurement + ambient_feedback.result
+        safe = _strip_special_tokens(addition)
+        prefix = messages[-1]["content"] + safe
+        proposed = [*messages[:-1], dict(messages[-1], content=prefix)]
+        # Use the ordinary notebook's existing additive budget. Leave the
+        # complete allowance available, even for an optional notebook.
+        reserve = " " * PROMPT_BYTES_CAP if experience is not None else ""
+        # The plain fallback has the same priority as an ordinary action
+        # result. The notebook can use whatever remains. It cannot add the
+        # extra reference or the clock on this path.
+        feedback_status = "capacity"
+        if ambient_feedback.plain or _fits_frame(proposed, max_tokens, reserve):
+            messages = proposed
+            feedback_prefix = prefix
+            feedback_status = "substituted"
+            if (safe == addition and type(experience) is RuntimeScope
+                    and experience.lane == "ambient" and experience.surface == "daemon_cycle"):
+                # Each RuntimeScope is for one request. Never enter the
+                # measurement, partial results or unsubmitted text as a source.
+                experience.sources = experience.sources | {
+                    "cycle_native_capability_result": ambient_feedback.result
+                }
+                from core.infra.env_flags import strict_env_flag
+
+                if not ambient_feedback.plain and strict_env_flag("MAEZ_AMBIENT_RESULT_SOURCE_ENABLED"):
+                    experience.ambient_feedback = ambient_feedback
+    if experience is not None and ordinary_ticket and target_url.rstrip("/")=="http://127.0.0.1:8080/v1":
+        try:
+            planned = experience.prepare(messages, max_tokens)
+            if planned is not None and sanitize_prompt_text(planned.packet)==planned.packet:
+                messages = planned.messages(messages)
+                if planned.settles:
+                    offer = planned
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, StopIteration):
+            pass  # Optional history cannot change the normal call on failure.
+    if followup:
+        wanted = getattr(investigation.step, "output_tokens", None)
+        if wanted is not None:
+            if type(wanted) is not int or not 0 < wanted <= max_tokens or "max_tokens" in extra_body:
+                raise BackendError("investigation output choice no longer within the requested limit")
+            # Preserve the original notebook fit check above. The choice can
+            # only lower the cap for this already-admitted following send.
+            max_tokens = wanted
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -757,22 +1100,78 @@ def _start_llamacpp_stream(
     }
     if extra_body:
         payload.update(extra_body)
-    body = json.dumps(payload).encode("utf-8")
-    target_url = _llamacpp_base_url()
+    from core.learning.attended_workbench_trial import current as _workbench_current
+    from core.learning.technical_trial import current as _trial_current
+    from core.learning import information_flow
+    book = information_flow.current_book()
+    expansion = None
+    if (book is not None and book.inspection_offer is not None and history_ticket is None
+            and offer is None and not followup
+            and payload["messages"] is messages
+            and _workbench_current() is None and _trial_current() is None):
+        from core.routing import brain_gateway
+        if (brain_gateway.current_producer() == "brain_loop.tool_planner"
+                and getattr(brain_gateway.GATEWAY, "technical_recorder", None) is None):
+            from core.cognition import cognitive_ancestry
+            # The optional occurrence archive is outside comparison custody.
+            if not cognitive_ancestry.enabled():
+                expansion = information_flow.planner_inspection_body(target_url, payload)
+    body, inspection_token = expansion if expansion is not None else (json.dumps(payload).encode("utf-8"), None)
     if history_ticket is not None:
         body = history_ticket.before_wire(body, target_url)
+    feedback_included = (
+        feedback_prefix is not None and json.loads(body).get("messages") == messages
+        and messages[-1].get("role") == "user" and messages[-1]["content"].startswith(feedback_prefix)
+    )
+    if offer is not None and json.loads(body).get("messages") != messages:
+        offer = None
+    if followup and (offer is None or not getattr(offer,"exploration_feedback",False)
+                     or history_ticket is not None):
+        raise BackendError("investigation feedback not admitted to wire")
+    project_rejection = (target_url.rstrip("/") == "http://127.0.0.1:8080/v1"
+                         and history_ticket is None
+                         and _workbench_current() is None and _trial_current() is None)
+    outcome_binding = None
+    if project_rejection and experience is not None:
+        from core.actions.execution_identity import current_turn_root
+        from core.routing.brain_gateway import current_producer
+
+        outcome_binding = (experience, current_turn_root(), current_producer())
+    information_wire = information_flow.prepare_wire(target_url, body, inspection_token=inspection_token)
     sock = _connect_llamacpp_socket(
         target_url,
         body,
         timeout_s=timeout_s if timeout_s is not None else 90,
+        **({"investigation":investigation} if followup else {}),
+        **({"information_wire": information_wire} if information_wire is not None else {}),
     )
     if history_ticket is not None:
         history_ticket.after_wire()
-    stream = _LlamaCppSocketStream(sock=sock)
+    stream = _LlamaCppSocketStream(
+        sock=sock, deadline=investigation.deadline if followup else None,
+        # A lease-free observer can accompany an ordinary result.
+        # Recognize capacity without opening outcome custody to it.
+        project_rejection=project_rejection or feedback_included,
+    )
+    if information_wire is not None:
+        stream.information_wire = information_wire
     # Ancestry: the exact bytes the server was handed, and the sampling
     # that was actually sent. Hash only — the body is not retained.
     stream.wire_input_sha256 = hashlib.sha256(body).hexdigest()
     stream.actual_messages = json.loads(body).get('messages')
+    if ambient_feedback is not None:
+        stream.feedback_status = feedback_status
+    if feedback_included:
+        stream.ambient_feedback = ambient_feedback
+        stream.feedback_status = "unconfirmed"
+        stream.feedback_transformation = (
+            "ambient_action(strip_special_tokens)" if safe != addition else "ambient_action"
+        )
+    if offer is not None:
+        stream.ordinary_experience_offer = offer
+    if outcome_binding is not None:
+        stream.operation_outcome_binding = outcome_binding
+        stream.operation_output_choice = getattr(investigation.step, "output_tokens", None) if followup else None
     stream.resolved_sampling = {
         "temperature": temperature, "max_tokens": max_tokens,
         **({"chat_template_kwargs": extra_body.get("chat_template_kwargs")}
@@ -781,18 +1180,77 @@ def _start_llamacpp_stream(
     return stream
 
 
+def _ordinary_terminal(stream):
+    parser = stream._parser
+    return parser.sse_done and parser.terminal_reasons==["stop"] and not parser.cancelled
+
+
+def _settle_ordinary_experience(call, reply):
+    stream = getattr(call, "_raw_stream", None)
+    offer = getattr(stream, "ordinary_experience_offer", None)
+    if offer is None:
+        return reply, False
+    terminal = "stop" if _ordinary_terminal(stream) else "unconfirmed"
+    return offer.finish(reply, terminal, stream.wire_input_sha256), True
+
+
+def _settlement_observation(call, *, started_wall, ended_wall, collected, reply):
+    """Literal client receipt of one finished local call. Nothing is derived or judged here."""
+    stream = getattr(call, "_raw_stream", None)
+    parser = getattr(stream, "_parser", None)
+    if type(parser) is not _LlamaCppStreamParser or not _ordinary_terminal(stream):
+        return None
+    counts, reasons = parser.reported_counts, parser.terminal_reasons
+    sampling = getattr(stream, "resolved_sampling", None) or {}
+    return {
+        "request_sha256": getattr(stream, "wire_input_sha256", None),
+        "observed_window_start": started_wall,
+        "observed_window_end": ended_wall,
+        "submitted_output_tokens": sampling.get("max_tokens"),
+        "wanted_output_tokens": getattr(stream, "operation_output_choice", None),
+        "reported_prompt_tokens": counts.get("timings.prompt_n"),
+        "reported_generated_tokens": counts.get("timings.predicted_n"),
+        "reported_usage_prompt_tokens": counts.get("usage.prompt_tokens"),
+        "reported_usage_completion_tokens": counts.get("usage.completion_tokens"),
+        "collected_reply_bytes": len(collected.encode("utf-8")),
+        "visible_reply_bytes": len(reply.encode("utf-8")),
+        "finish": reasons[0] if len(reasons) == 1 else None,
+        "stream_done": parser.sse_done,
+        "client_cancelled": parser.cancelled,
+        "model_requested": getattr(stream, "model_requested", None) or None,
+        "model_reported": parser.served_model or None,
+    }
+
+
 def start_cancellable_chat(
     model: str,
     messages: list[dict],
     think: Optional[bool] = None,
     options: Optional[dict] = None,
     history_ticket=None,
+    experience=None,
+    ambient_feedback=None,
 ):
     """Start a cancellable streaming call for gateway-owned buffered chat."""
     from core.routing.cancellable_brain_call import CancellableBrainCall
 
     backend = active_backend()
+    from core.learning import information_flow
+    if backend != BACKEND_LLAMACPP:
+        information_flow.unproved_route("ordinary_other_backend")
+    from core.learning import attended_workbench_trial as _aw
     from core.learning.technical_trial import current as _trial_current, TrialRefused
+    _workbench = _aw.current()
+    investigation = getattr(experience,"investigation",None)
+    followup = investigation is not None and investigation.step is not None
+    if followup and (backend != BACKEND_LLAMACPP or _workbench is not None
+                     or _trial_current() is not None or history_ticket is not None):
+        raise BackendError("investigation lost local transport")
+    _workbench_ticket = None
+    if _workbench is not None:
+        if backend != BACKEND_LLAMACPP or LLAMACPP_MODEL != _aw.MODEL:
+            raise _aw.Hold('ATTENDED_NATIVE_BACKEND_REQUIRED')
+        _workbench_ticket = _workbench.begin_model(model, think, options)
     if _trial_current() is not None:
         if backend != BACKEND_LLAMACPP or history_ticket is not None:
             raise TrialRefused('trial requires cancellable loopback transport without history ticket')
@@ -827,11 +1285,20 @@ def start_cancellable_chat(
             max_tokens=max_tokens,
             extra_body=extra_body,
             history_ticket=history_ticket,
+            **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
+               and _workbench is None and _trial_current() is None else {}),
+            **({"experience":experience} if experience is not None and _workbench is None
+               and _trial_current() is None else {}),
+            timeout_s=max(0.001, _workbench_ticket['deadline'] - _workbench.clock())
+                if _workbench_ticket is not None else None,
         )
         stream.sanitized_messages = stream.actual_messages
+        if getattr(stream, "feedback_transformation", None):
+            _input_transformation += "+" + stream.feedback_transformation
         stream.input_transformation = _input_transformation
         stream.model_requested = LLAMACPP_MODEL
-        return CancellableBrainCall(raw_stream=stream)
+        call = CancellableBrainCall(raw_stream=stream)
+        return _workbench.wrap_call(call, _workbench_ticket) if _workbench is not None else call
 
     return CancellableBrainCall(
         raw_stream=_chat_ollama(
@@ -878,6 +1345,11 @@ def chat_direct(
     judge needs the same chat-template kwargs behavior proven on
     MAEZ_PRIMARY_BASE_URL.
     """
+    from core.learning.attended_workbench_trial import current as _workbench_current, Hold
+    from core.learning import information_flow
+    information_flow.unproved_route("direct_model_client")
+    if _workbench_current() is not None:
+        raise Hold('DIRECT_MODEL_PATH_OUTSIDE_ATTENDED_GATE')
     del purpose
     return _chat_primary_openai(
         model=model,
@@ -891,9 +1363,19 @@ def chat_direct(
 # ── public API ───────────────────────────────────────────────────────
 def _buffered_gateway_submit(gateway, purpose, factory):
     """Absent recorder is the exact original call, with no optional IO/import."""
+    from core.learning.attended_workbench_trial import current as _workbench_current
+    if _workbench_current() is not None:
+        return gateway.submit(purpose=purpose, run_streaming_fn=factory)
     recorder = getattr(gateway, 'technical_recorder', None)
     if recorder is None:
         return gateway.submit(purpose=purpose, run_streaming_fn=factory)
+    from core.learning import information_flow
+    book = information_flow.current_book()
+    if book is not None:
+        if book.inspection_offer is not None:
+            book.inspection_recorder_route = True
+        if book.prior_read is not None or book.inspection_wire is not None:
+            information_flow.unproved_route("alternate_gateway_recorder")
     return recorder.submit(gateway, factory, purpose=purpose)
 
 
@@ -905,6 +1387,8 @@ def chat(
     options: Optional[dict] = None,
     purpose: Any = None,
     history_ticket=None,
+    experience=None,
+    ambient_feedback=None,
 ) -> Any:
     """Unified chat entry point. Dispatches to the backend chosen by the
     MAEZ_LLM_BACKEND env var at call time.
@@ -917,13 +1401,28 @@ def chat(
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
     """
+    investigation = getattr(experience,"investigation",None)
+    followup = investigation is not None and investigation.step is not None
+    from core.learning import attended_workbench_trial as _aw
+    _workbench = _aw.current()
+    if followup and (_workbench is not None or stream or history_ticket is not None):
+        raise BackendError("investigation lost ordinary buffered authority")
+    if _workbench is not None:
+        if stream or history_ticket is not None:
+            raise _aw.Hold('ISOLATED_TRIAL_BUFFERED_NO_ORDINARY_HISTORY_TICKET')
+        if not _aw.in_native_chat():
+            return _workbench.native_chat(lambda: chat(model=model, messages=messages,
+                stream=stream, think=think, options=options, purpose=purpose,
+                history_ticket=history_ticket))
     from core.learning.technical_trial import current as _trial_current, TrialRefused
     if stream and _trial_current() is not None:
         raise TrialRefused('trial requires buffered gateway calls')
     if history_ticket is not None and stream:
         messages = history_ticket.ordinary_only()
         history_ticket = None
+    from core.learning import information_flow
     if stream:
+        information_flow.unproved_route("ordinary_streaming")
         backend = active_backend()
         if backend == BACKEND_LLAMACPP:
             return _chat_llamacpp(
@@ -952,6 +1451,9 @@ def chat(
             think=think,
             options=options,
             history_ticket=history_ticket,
+            **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
+               and _producer_id in ("daemon.cycle_reasoning", "daemon.cycle_reasoning_retry") else {}),
+            **({"experience":experience} if experience is not None else {}),
         )
         call_box["call"] = call
         return call
@@ -966,79 +1468,166 @@ def chat(
         _producer_id = ""
     _t_wall0 = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _t_mono0 = _time.monotonic()
-    reply = _buffered_gateway_submit(
-        brain_gateway.GATEWAY, _purpose, _start_gateway_call,
-    )
+    allowed = (_workbench is None and _trial_current() is None and history_ticket is None
+               and _purpose is brain_gateway.BrainPurpose.OWNER_RECALL
+               and active_backend()==BACKEND_LLAMACPP
+               and _llamacpp_base_url().rstrip("/")=="http://127.0.0.1:8080/v1"
+               and getattr(brain_gateway.GATEWAY,"technical_recorder",None) is None) if investigation else False
+    if followup and not allowed:
+        raise BackendError("investigation route changed")
+    factory = _start_gateway_call
+    if information_flow.current_book() is not None:
+        factory = brain_gateway.copy_current_context_callable(factory)
+    if allowed:
+        reply = brain_gateway.GATEWAY.submit(purpose=_purpose, run_streaming_fn=factory,
+                                              investigation=investigation)
+    else:
+        reply = _buffered_gateway_submit(
+            brain_gateway.GATEWAY, _purpose, factory,
+        )
     _t_mono1 = _time.monotonic()
     _t_wall1 = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _call = call_box.get("call")
+    if _workbench is not None:
+        _workbench.returned_model(_call)
     server_prompt_ms = getattr(_call, "server_prompt_ms", None)
+    _before_experience = reply
+    raw_stream = getattr(_call,"_raw_stream",None)
+    offer = getattr(raw_stream,"ordinary_experience_offer",None)
+    # Record the actual occurrence even when optional output cannot settle.
+    continuation_error = None
+    if allowed and not followup:
+        investigation.model_requested = getattr(_call,"model_requested",None)
+        investigation.model_reported = getattr(_call,"served_model",None)
+    if followup:
+        try:
+            investigation.check()
+            if offer is None or not _ordinary_terminal(raw_stream):
+                raise BackendError("investigation response not terminal")
+            served = getattr(_call,"served_model",None)
+            if investigation.model_reported and served and investigation.model_reported != served:
+                raise BackendError("investigation reported model changed")
+        except (ValueError, BackendError) as error:
+            continuation_error = error
+    if continuation_error is None:
+        reply, _experience_offer = _settle_ordinary_experience(_call, reply)
+    else:
+        from core.learning.ordinary_experience import separate
+        reply, _experience_offer = separate(reply)[0], offer is not None
+    _experience_control_removed = _experience_offer and reply != _before_experience
+    binding = getattr(raw_stream, "operation_outcome_binding", None)
+    if (binding is not None and binding[0] is experience and continuation_error is None
+            and _workbench is None and _trial_current() is None and history_ticket is None):
+        # The existing terminal join. The ordinary scope decides custody; a refusal changes nothing.
+        try:
+            from core.learning.ordinary_experience import record_operation_outcome
+            from core.actions.execution_identity import current_turn_root
+
+            if binding[1:] == (current_turn_root(), brain_gateway.current_producer()):
+                receipt_id = record_operation_outcome(experience, _settlement_observation(
+                    _call, started_wall=_t_wall0, ended_wall=_t_wall1,
+                    collected=_before_experience, reply=reply))
+                if (receipt_id is not None and getattr(experience, "operation_outcome_custody", None)
+                        == (binding[1], "recorded")):
+                    # Import after the existing append. An older reader still gets the same v1 receipt.
+                    from core.learning.ordinary_experience import _remember_reply_window
+                    _remember_reply_window(receipt_id, _t_mono0, _t_mono1)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, AttributeError):
+            pass  # Optional custody cannot change or delay an ordinary reply.
 
     # 2026-09-02 cognitive ancestry, instrumentation only. Everything
     # below READS what this call already produced; nothing here alters
     # messages, the reply, or scheduling. Off by default.
     _pass_id = ""
     _rec = None
-    try:
-        from core.cognition import cognitive_ancestry as _anc
+    quiet_archived = False
+    flow_book = information_flow.current_book()
+    if _workbench is None and (flow_book is None or flow_book.inspection_wire is None):
+        try:
+            from core.cognition import cognitive_ancestry as _anc
+    
+            if _anc.enabled():
+                _rec = _anc.record_pass(
+                    purpose=str(getattr(_purpose, "value", _purpose) or ""),
+                    producer_id=_producer_id,
+                    priority=int(brain_gateway.priority_of(_purpose)),
+                    backend=str(active_backend() or ""),
+                    model_requested=str(getattr(_call, "model_requested", model) or model or ""),
+                    model_served=str(getattr(_call, "served_model", "") or ""),
+                    messages=messages,
+                    # G5 M10, 2026-09-05. The fallback to `messages` is REMOVED.
+                    # It inferred original==wire from the ABSENCE of the
+                    # transmitted frame, so a missing sanitized copy silently
+                    # verified declared components against the pre-transform
+                    # object. None now means "authoritative frame unavailable",
+                    # and the recorder answers `unknown` instead of guessing.
+                    sanitized_messages=getattr(_call, "sanitized_messages", None),
+                    wire_input_sha256=str(getattr(_call, "wire_input_sha256", "") or ""),
+                    input_transformation=str(getattr(_call, "input_transformation", "") or ""),
+                    body_packet_sha256="",
+                    sampling={
+                        **dict(getattr(_call, "resolved_sampling", {}) or {}),
+                        "think": think,
+                        "options": dict(options or {}),
+                    },
+                    started_at_wall=_t_wall0, ended_at_wall=_t_wall1,
+                    started_at_mono=_t_mono0, ended_at_mono=_t_mono1,
+                    server_prompt_ms=server_prompt_ms,
+                    raw_output=str(getattr(_call, "raw_output", reply) or reply),
+                    postprocessed_output=reply,
+                    **({"output_transform":"strip_special_tokens_and_experience_control"}
+                       if _experience_control_removed else {}),
+                )
+                _pass_id = _rec.pass_id if _rec is not None else ""
+                # Occurrence preservation. These exact bytes are already in
+                # hand here and were previously discarded after hashing. They
+                # are archived because they HAPPENED — not because they are
+                # true, important, or destined to become memory.
+                if _pass_id:
+                    try:
+                        from core.cognition.occurrence_archive import (
+                            archive_occurrence,
+                            live_sink,
+                        )
+    
+                        from core.infra.env_flags import strict_env_flag
 
-        if _anc.enabled():
-            _rec = _anc.record_pass(
-                purpose=str(getattr(_purpose, "value", _purpose) or ""),
-                producer_id=_producer_id,
-                priority=int(brain_gateway.priority_of(_purpose)),
-                backend=str(active_backend() or ""),
-                model_requested=str(getattr(_call, "model_requested", model) or model or ""),
-                model_served=str(getattr(_call, "served_model", "") or ""),
-                messages=messages,
-                # G5 M10, 2026-09-05. The fallback to `messages` is REMOVED.
-                # It inferred original==wire from the ABSENCE of the
-                # transmitted frame, so a missing sanitized copy silently
-                # verified declared components against the pre-transform
-                # object. None now means "authoritative frame unavailable",
-                # and the recorder answers `unknown` instead of guessing.
-                sanitized_messages=getattr(_call, "sanitized_messages", None),
-                wire_input_sha256=str(getattr(_call, "wire_input_sha256", "") or ""),
-                input_transformation=str(getattr(_call, "input_transformation", "") or ""),
-                body_packet_sha256="",
-                sampling={
-                    **dict(getattr(_call, "resolved_sampling", {}) or {}),
-                    "think": think,
-                    "options": dict(options or {}),
-                },
-                started_at_wall=_t_wall0, ended_at_wall=_t_wall1,
-                started_at_mono=_t_mono0, ended_at_mono=_t_mono1,
-                server_prompt_ms=server_prompt_ms,
-                raw_output=str(getattr(_call, "raw_output", reply) or reply),
-                postprocessed_output=reply,
-            )
-            _pass_id = _rec.pass_id if _rec is not None else ""
-            # Occurrence preservation. These exact bytes are already in
-            # hand here and were previously discarded after hashing. They
-            # are archived because they HAPPENED — not because they are
-            # true, important, or destined to become memory.
-            if _pass_id:
-                try:
-                    from core.cognition.occurrence_archive import (
-                        archive_occurrence,
-                        live_sink,
-                    )
-
-                    archive_occurrence(
-                        content=str(getattr(_call, "raw_output", reply) or reply),
-                        pass_id=_pass_id,
-                        producer_id=str(_rec.producer_id or ""),
-                        seen_at=str(_rec.started_at_wall or ""),
-                        sink_path=live_sink(),
-                    )
-                except Exception:
-                    logger.debug("occurrence archive skipped", exc_info=True)
-    except Exception:  # ancestry must never break a call
-        logger.debug("cognitive ancestry skipped", exc_info=True)
-    return _LlmResponse(
+                        check_quiet = (
+                            _producer_id in ("daemon.cycle_reasoning", "daemon.cycle_reasoning_retry")
+                            and strict_env_flag("MAEZ_AMBIENT_QUIET_READ_ENABLED")
+                            and type(raw_stream) is _LlamaCppSocketStream
+                            and _ordinary_terminal(raw_stream)
+                            and not raw_stream._parser.content_after_finish
+                            and _trial_current() is None
+                            and getattr(history_ticket, "lease", None) is None
+                            and raw_stream.raw_output == _before_experience == reply
+                        )
+                        archived = archive_occurrence(
+                            content=str(getattr(_call, "raw_output", reply) or reply),
+                            pass_id=_pass_id,
+                            producer_id=str(_rec.producer_id or ""),
+                            seen_at=str(_rec.started_at_wall or ""),
+                            sink_path=live_sink(),
+                            **({"require_append": True} if check_quiet else {}),
+                        )
+                        quiet_archived = (
+                            check_quiet and archived is not None
+                            and archived["seen_pass_id"] == _pass_id
+                            and archived["content"] == reply
+                        )
+                    except Exception:
+                        logger.debug("occurrence archive skipped", exc_info=True)
+        except Exception:  # ancestry must never break a call
+            logger.debug("cognitive ancestry skipped", exc_info=True)
+    if continuation_error is not None:
+        raise continuation_error
+    response = _LlmResponse(
         message=_LlmMessage(content=reply, thinking=None),
         server_prompt_ms=server_prompt_ms,
+        experience_step=getattr(offer,"exploration_step",None) if allowed else None,
+        experience_quiet=followup and getattr(offer,"confirmed_quiet",False),
         pass_id=_pass_id,
+        experience_control_removed=_experience_control_removed,
         # The served identity, taken from the immutable inference-pass
         # record this call just created and joined by that exact pass_id.
         # Never from config, the unit file, or an alias: dream #148
@@ -1048,6 +1637,17 @@ def chat(
         model_served=(getattr(_rec, "model_served", None) or None)
         if _rec is not None else None,
     )
+    if quiet_archived:
+        # Only a complete, unchanged response can supply an explicit quiet
+        # pair. In particular, removing a notebook control cannot create one.
+        response._complete_cycle_output = True
+    if (ambient_feedback is not None and type(raw_stream) is _LlamaCppSocketStream
+            and getattr(raw_stream, "ambient_feedback", None) is ambient_feedback
+            and _ordinary_terminal(raw_stream)):
+        response._delivered_feedback = ambient_feedback
+    elif ambient_feedback is not None:
+        response._feedback_status = getattr(raw_stream, "feedback_status", "ineligible")
+    return response
 
 
 def _chat_template_kwargs(
@@ -1105,6 +1705,11 @@ def generate(
     of a hardcoded 'gemma4:26b'. Callers that want a specific model
     still pass model= explicitly.
     """
+    from core.learning.attended_workbench_trial import current as _workbench_current, Hold
+    from core.learning import information_flow
+    information_flow.unproved_route("generate_client")
+    if _workbench_current() is not None:
+        raise Hold('GENERATE_PATH_OUTSIDE_ATTENDED_GATE')
     if model is None:
         model = _PRIMARY_MODEL
     backend = active_backend()

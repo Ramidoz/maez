@@ -133,6 +133,14 @@ def request_authorization(
         source=source, operation=operation, purpose=purpose_hash(purpose),
         model=model, expires_at=now + float(ttl_s),
     )
+    bound = env
+    if operation=="frontier_investigate":
+        from core.dispatcher.frontier_investigation import local_egress_checked_prompt
+
+        local_egress_checked_prompt(purpose)
+        if source is not ExternalSource.FRONTIER_CONSULT or model!=purpose["model"]:
+            raise GrantRefused("frontier request envelope mismatch")
+        bound = env|{"exact_request":purpose}
     # The class must DERIVE from the envelope. If it does not, the card is
     # not a metered-consumption card and must not be created as one.
     derived = derive_work_class(action=METERED_CONSUMPTION_ACTION, params=env)
@@ -145,7 +153,7 @@ def request_authorization(
         action=METERED_CONSUMPTION_ACTION,
         params=env,
         plain_english=plain_english,
-        state_fields=env,
+        state_fields=bound,
     )
 
 
@@ -200,6 +208,11 @@ def consume(
         raise GrantRefused(
             "card no longer derives metered_external_resource_use"
         )
+
+    if operation=="frontier_investigate":
+        from core.dispatcher.frontier_investigation import require_owner_binding
+
+        require_owner_binding(card,purpose)
 
     # THE ATOMIC STEP. A single conditional UPDATE gated on APPROVED, so
     # concurrent processes cannot both win.

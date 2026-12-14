@@ -1,42 +1,13 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
-"""The body manifest — what THIS Maez can actually reach from where it is.
+"""Producer-specific nominations, separate from the construction catalogue.
 
-    A capability registry describes software. A body manifest describes what
-    this Maez can actually reach from where it currently is.
-
-Those are different documents, and conflating them is the failure this module
-exists to prevent. `ACTION_TIERS` has 39 entries including `sudo_command` and
-`system_reboot`. None of them are limbs of the autonomous producer, because
-that producer has never had a path to nominate anything at all. A manifest
-built by reading the registry would be a lie told to the thing that has to act
-on it.
-
-    A globally registered action is not automatically one of Maez's limbs from
-    this producer.
-
-So an entry appears here only when BOTH hold:
-
-  1. it is **declared** for this milestone — v0 declares web read only; and
-  2. a **probe** confirms the execution path is actually wired from this
-     producer, verified by running it rather than by consulting a table.
-
-WHAT REACHABLE HONESTLY MEANS. The probe verifies the path: the executor is
-bound, its dependencies import, the authority gate is present. It deliberately
-stops short of egress, because a probe that searched the web to prove it could
-search the web would itself be an unnominated web call — the exact thing W2
-forbids. So `reachable` claims a wired and locally operational limb, never a
-reachable network, and `constraints` says so rather than letting Maez discover
-it at execution.
-
-Nominatable is not the same as executable-without-approval. A capability may
-appear WITH its approval requirement stated: "I can apparently do X, but
-executing it requires owner authorization" is more truthful than pretending the
-limb does not exist until approval arrives. Hiding a limb to prevent a desire is
-a lie about the body.
-
-Pre-registered at
-docs/superpowers/specs/2026-09-04-autonomous-internet-capability-PREREGISTRATION.md.
+The existing web/history route remains gated as before. Closed list/detail
+metadata is now independently nominatable, without importing a provider or
+claiming operational success. A bound declaration is not authorization or proof
+that a network/provider works. The full catalogue describes unavailable and
+conditional interfaces too; only this producer's eligible nominations appear
+here. No quiet or uncertainty phrase is a trigger.
 """
 from __future__ import annotations
 
@@ -67,13 +38,19 @@ class CapabilityEntry:
 
 
 # ---------------------------------------------------------------------------
-# DECLARED FOR v0. Web read only.
+# Existing read-nomination contract, extended with pure construction metadata.
 #
 # The architecture must be general; the implementation is not. Nothing is added
 # here because the registry contains it, and nothing is added because the
 # manifest COULD represent it.
 # ---------------------------------------------------------------------------
 V0_DECLARED = (
+    CapabilityEntry('capability_discover',False,'construction metadata only; no authority granted',
+                    EFFECT_READ,'paged source contracts','local_capability_contract / not identity or authority',
+                    'list/detail only; operational availability unknown; no provider probing'),
+    CapabilityEntry('technical_history',False,'explicit active host snapshot grant required',
+        'read','complete bounded recorded RAM window','recorded_only / UNKNOWN, not verified sensor truth',
+        'params: {"operation":"recorded_ram_window_v1"}; host selects source/window; optional; no live DB'),
     CapabilityEntry(
         capability="web_search",
         reachable=False,          # decided by the probe, never by this literal
@@ -103,10 +80,10 @@ def declared_capability_names() -> frozenset:
     return frozenset(d.capability for d in V0_DECLARED)
 
 
-def build_manifest(*, producer_id: str, probe) -> tuple:
+def build_manifest(*, producer_id: str, probe, include_effects=True) -> tuple:
     """The limbs this producer actually has, in this process, right now.
 
-    `probe(capability) -> bool` must answer by exercising the execution path.
+    `probe(capability) -> bool` checks binding/dependencies without an action.
     A capability the probe cannot confirm is OMITTED rather than listed as
     unreachable: an entry that says "you have this arm but it does not work"
     invites a nomination that can only fail.
@@ -114,6 +91,8 @@ def build_manifest(*, producer_id: str, probe) -> tuple:
     del producer_id  # v0 declares one set; the parameter keeps the seam honest
     live = []
     for decl in V0_DECLARED:
+        if not include_effects and decl.capability!='capability_discover':
+            continue
         try:
             ok = bool(probe(decl.capability))
         except Exception:
@@ -128,6 +107,22 @@ def build_manifest(*, producer_id: str, probe) -> tuple:
                 evidence_semantics=decl.evidence_semantics,
                 constraints=decl.constraints,
             ))
+    # Added safe handler contracts come from the engine, not another name list.
+    # include_effects controls the pre-existing external-web/history lane only;
+    # public-provider additions follow that external-read flag, local scoped
+    # source/service metadata does not acquire a fabricated owner context.
+    from core.cognition import capability_discovery as discovery
+    present={e.capability for e in live};legacy=declared_capability_names()
+    engine=getattr(probe,'engine',None)
+    additional=discovery.registry(engine) if engine is not None else {}
+    for name,row in additional.items():
+        if name in legacy or name in present or row['ambient_route']!='direct':continue
+        if not include_effects and row.get('family')=='public-provider':continue
+        if not probe(name):continue
+        live.append(CapabilityEntry(name,True,'existing native authority/aperture checks remain; not a grant',
+            EFFECT_READ,'native returned observation or explicit refusal/unavailable',
+            'actual action result; source claims are not automatically truth',
+            '; '.join(row.get('prerequisites',()))))
     return tuple(live)
 
 
@@ -137,11 +132,20 @@ def engine_probe(engine):
     Stops before egress on purpose. See the module docstring.
     """
     def _probe(capability: str) -> bool:
+        from core.cognition import capability_discovery as discovery
+        if capability not in declared_capability_names():
+            decision=discovery.route(engine,capability,mode='ambient')
+            return decision['selectable'] and decision['route']=='direct'
         if not callable(getattr(engine, capability, None)):
             return False
         if not callable(getattr(engine, f"_do_{capability}", None)):
             return False
         try:
+            if capability == "capability_discover":
+                return True  # bound pure handler only; no dependency/provider import
+            if capability == "technical_history":
+                from core.cognition import permissioned_history
+                return permissioned_history.advertisable()
             if capability == "web_search":
                 from skills.web_search import search  # noqa: F401
             elif capability == "fetch_url":
@@ -151,6 +155,7 @@ def engine_probe(engine):
         except Exception:
             return False
         return True
+    _probe.engine=engine  # construction metadata only, no provider/config read
     return _probe
 
 

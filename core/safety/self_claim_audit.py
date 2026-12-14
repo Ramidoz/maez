@@ -43,6 +43,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from core.learning.information_flow import record_reply_audit
 from core.safety.action_receipts import ACTION_WEB_SEARCH, has_action_receipt
 
 logger = logging.getLogger("maez.self_claim_audit")
@@ -1204,6 +1205,7 @@ def _rewrite(text: str, flags: list[Flag]) -> tuple[str, str]:
 # ── public API ─────────────────────────────────────────────────────────
 
 
+@record_reply_audit
 def audit(
     text: str,
     surface: str = "unknown",

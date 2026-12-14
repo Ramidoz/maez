@@ -383,6 +383,33 @@ def _s4_record_intercepted_turn(
         )
 
 
+def _checkpoint_work_boundary(result, owner_text, raw_message, logger):
+    """Post-tool, before synthesis. No transcript, replay state or lease."""
+    from core.learning.ordinary_experience import attempt_work_checkpoint
+
+    raw_text = getattr(raw_message, "text", None)
+    if type(raw_text) is str and raw_text.strip() == owner_text:
+        outcome = attempt_work_checkpoint(owner_text, getattr(result, "checkpoint_findings", ()))
+        if outcome is not None:
+            logger.info("ordinary_work_checkpoint status=%s", outcome.status)
+        return outcome
+    return None
+
+
+def _effect_frontier(observation, report, *args, **kwargs):
+    """Tell the optional attention frontier what this stage itself knows.
+
+    Inert without the authenticated adapter's opt-in turn observer. It never alters the
+    turn, its tools, its reply or its ordering, and a failure here is ignored.
+    """
+    if observation is None:
+        return
+    try:
+        getattr(observation, report)(*args, **kwargs)
+    except Exception:
+        pass
+
+
 async def run_inbound_turn(
     *,
     daemon: Any,
@@ -422,6 +449,7 @@ async def run_inbound_turn(
     #     True to SKIP D20 when pipe is None (no orphaned card to a default store).
     gate_d20_on_pipe: bool = False,
     raw_platform_metadata: Any = None,
+    native_inspection_single: bool = False,
     consent_binding_registry: Any = None,
     consent_spine_store: Any = None,
     consent_resolution_paths: Any = None,
@@ -440,6 +468,8 @@ async def run_inbound_turn(
     # Transport closures (adapter builds these capturing its loop/adapter/chat):
     send_intermediate: Callable[[str], None],
     send_progress_receipt: Callable[..., None],
+    experience_trusted_owner: bool = False,
+    attention_frontier: Any = None,
 ) -> Optional[str]:
     """Surface-agnostic inbound turn.
 
@@ -451,9 +481,18 @@ async def run_inbound_turn(
     text = (text or "").strip()
     if not text:
         return None
+    _inspection_ingress_text = text
 
     _temporal_packet: str = ""
     _temporal_receipt: dict = {}
+    from core.learning.ordinary_experience import QUIET_EXPERIENCE_REPLY, direct_owner as _experience_owner
+
+    _experience_direct = (
+        owner_surface_label == "telegram_surface" and _experience_owner(daemon, raw_platform_metadata)
+        or owner_surface_label == "cockpit" and experience_trusted_owner is True
+    )
+    if not (_experience_direct and owner_surface_label == "telegram_surface"):
+        attention_frontier = None
 
     # Set only when an S4 boundary governed part of a MIXED utterance.
     # None on every ordinary turn, which is therefore byte-identical.
@@ -1042,14 +1081,31 @@ async def run_inbound_turn(
     # Observability: wrap the whole turn in a Langfuse trace so every LLM call
     # + tool dispatch lands in the UI. No-op when LANGFUSE_PUBLIC_KEY isn't set.
     from core.observability import observe_turn
+    from core.learning import information_flow as _linux_flow
+    from core.learning.ordinary_experience import open_owner_linux_flow
+    _linux_flow_book = (
+        open_owner_linux_flow(
+            daemon, raw_platform_metadata,
+            inspection_text=(
+                text if native_inspection_single is True and text == _inspection_ingress_text else None
+            ),
+            single_text_update=native_inspection_single,
+        )
+        if _experience_direct and owner_surface_label == "telegram_surface"
+        else None
+    )
 
     with observe_turn(
         observe_turn_label,
         input={"text": text, "chat_id": chat_id},
         metadata={"user_id": user_id, "surface": owner_surface_label},
+        flow_book=_linux_flow_book,
     ) as turn:
         # Brain-loop stage — runs the tool iteration synchronously
         # with the pipeline for card-or-inline decisions.
+        # Typed and process-local. Never put consultant text into body receipts.
+        _frontier_feedback = [] if _experience_direct and owner_surface_label=="telegram_surface" else None
+        checkpoint_outcome = None
         jarvis_transcript = ""
         dispatcher_transcript = ""
         combined_mode = False
@@ -1216,11 +1272,14 @@ async def run_inbound_turn(
                 except Exception:
                     logger.debug("pre-planner recognition skipped", exc_info=True)
 
+                from core.actions.workspace_host import owner_inbound_scope as _workspace_owner_scope
+
                 with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.brain_loop_dispatch"):
                     _result = await loop.run_in_executor(
                         get_shared_executor(),
                         copy_current_context_callable(
-                            lambda: _brain_loop.run_brain_loop(
+                            lambda: _linux_flow.invoke(
+                                _linux_flow_book, "planner", _brain_loop.run_brain_loop,
                                 text,
                                 action_engine=action_engine,
                                 get_pipeline=get_pipeline,
@@ -1234,9 +1293,20 @@ async def run_inbound_turn(
                                 action_referents=action_referents,
                                 temporal_packet=_temporal_packet,
                                 delivery_packet=_delivery_packet,
+                                experience_owner=_experience_direct,
+                                frontier_feedback=_frontier_feedback,
+                                technical_scope=_workspace_owner_scope(
+                                    owner_surface_label, raw_platform_metadata),
                             )
                         ),
                     )
+                if (_experience_direct and owner_surface_label == "telegram_surface"
+                        and _s4_record_text is None and not is_photo_turn and photo_analysis is None):
+                    checkpoint_outcome = _checkpoint_work_boundary(_result, text, raw_platform_metadata, logger)
+                # The planner stage has returned: its tool calls carry the effect
+                # owner's own typed state. A legacy string result reports nothing.
+                if _experience_direct and owner_surface_label == "telegram_surface":
+                    _effect_frontier(attention_frontier, "report_planner", getattr(_result, "tool_calls", None))
                 if hasattr(_result, "transcript"):
                     jarvis_transcript = _result.transcript or ""
                     jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
@@ -1256,6 +1326,8 @@ async def run_inbound_turn(
             jarvis_tool_calls = []
             jarvis_recall_items = ()
             brain_failed = True
+            if _experience_direct and owner_surface_label == "telegram_surface":
+                _effect_frontier(attention_frontier, "report_planner", None, failed=True)
 
         if brain_failed and consent_legacy_suppressed:
             try:
@@ -1396,7 +1468,8 @@ async def run_inbound_turn(
                 reply = await loop.run_in_executor(
                     get_shared_executor(),
                     copy_current_context_callable(
-                        lambda: daemon.handle_message(
+                        lambda: _linux_flow.invoke(
+                            _linux_flow_book, "reply", daemon.handle_message,
                             text,
                             owner_surface_label,
                             transcript=jarvis_transcript or "",
@@ -1415,34 +1488,42 @@ async def run_inbound_turn(
                             record_text=_s4_record_text,
                             temporal_packet=_temporal_packet,
                             temporal_receipt=_temporal_receipt,
+                            experience_owner=_experience_direct,
+                            frontier_feedback=tuple(_frontier_feedback or ()),
+                            checkpoint_outcome=checkpoint_outcome,
                         )
                     ),
                 )
         except Exception as e:
             logger.warning("daemon dispatch failed on %s: %s", owner_surface_label, e)
             turn.update(output=f"(internal error: {e})")
+            if _experience_direct and owner_surface_label == "telegram_surface":
+                _effect_frontier(attention_frontier, "report_reply", "raised")
             return f"(internal error: {e})"
 
-        if not isinstance(reply, str) or not reply.strip():
+        if reply is QUIET_EXPERIENCE_REPLY:
+            turn.update(output=_s4_boundary_prefix or "(quiet)")
+            reply, _linux_reply_close = _s4_boundary_prefix or None, "quiet_returned"
+        elif not isinstance(reply, str) or not reply.strip():
             turn.update(output=jarvis_transcript or "(empty)")
-            return jarvis_transcript or None
+            reply, _linux_reply_close = jarvis_transcript or None, "empty_fallback"
+        else:
+            _linux_reply_close = "reply_returned"
+            # handle_message has already stripped, audited and chosen this reply.
+            try:
+                turn.update(output=reply)
+            except Exception:
+                pass
 
-        # strip_tool_call_leaks was moved INTO daemon.handle_message (before
-        # audit, before store) so the stored / audited / displayed text are all
-        # the same string. Core no longer re-strips — the reply returned here is
-        # already clean wire-format.
-
-        # Record the final reply into the trace before the with block exits and
-        # flushes. This is what the Langfuse UI shows as the turn's "output".
-        try:
-            turn.update(output=reply)
-        except Exception:
-            pass
-
-    if _s4_boundary_prefix and isinstance(reply, str) and reply.strip():
+    if _linux_reply_close == "reply_returned" and _s4_boundary_prefix:
         # Two pieces, two authors: the substrate's boundary sentence and
         # Maez's own answer. The composite is what the owner sees; the
         # store keeps Maez's half as Maez's, and the boundary half is
         # recorded on the intercept trace written above.
         reply = f"{_s4_boundary_prefix}\n\n{reply}"
+    task = asyncio.current_task()
+    if _linux_flow_book is not None and task is not None and not task.cancelling():
+        _linux_flow_book.complete(_linux_reply_close, planner_failed=brain_failed)
+    if _experience_direct and owner_surface_label == "telegram_surface":
+        _effect_frontier(attention_frontier, "report_reply", _linux_reply_close)
     return reply

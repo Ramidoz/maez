@@ -661,32 +661,34 @@ def judge(
         self_history=eff_self_history,
         tool_results=eff_tool_results,
     )
+    from core.learning import information_flow
     try:
-        if _JUDGE_BASE_URL:
-            # Dedicated judge llama-server — fast path, small model.
-            output = _call_dedicated_judge(prompt)
-        else:
-            # Fallback: route through the primary llama_client.chat
-            # (historical behavior when no separate judge endpoint exists).
-            resp = _llm_client.chat(
-                model=model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a strict grounding auditor. Output only valid JSON.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                stream=False,
-                think=False,
-                options={"temperature": _TEMP, "num_predict": _MAX_TOKENS},
-            )
-            output = getattr(resp.message, "content", "") or ""
+        with information_flow.in_stage("audit"):
+            if _JUDGE_BASE_URL:
+                information_flow.unproved_route("dedicated_judge")
+                output = _call_dedicated_judge(prompt)
+            else:
+                resp = _llm_client.chat(
+                    model=model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "You are a strict grounding auditor. Output only valid JSON.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    stream=False,
+                    think=False,
+                    options={"temperature": _TEMP, "num_predict": _MAX_TOKENS},
+                )
+                output = getattr(resp.message, "content", "") or ""
     except JudgeUnavailable:
         # Already classified by an inner caller; let it propagate.
         raise
     except BrainPreempted:
         raise
+    except information_flow.FlowBoundary as e:
+        raise JudgeUnavailable(str(e), error_class="refused") from e
     except Exception as e:
         ec = _classify_exception(e)
         logger.debug(

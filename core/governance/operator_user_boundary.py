@@ -100,6 +100,7 @@ METERED_CONSUMPTION_ACTION = "source.consume_metered"
 #: named here.
 NON_MUTATING_METERED_OPERATIONS = frozenset({
     "self_dev.propose_tests",
+    "frontier_investigate",  # finer scope and exact owner approval at the spend boundary
 })
 
 AUTH_METHODS = frozenset({
@@ -142,6 +143,7 @@ GUARDED_WORK_CLASSES = frozenset({
 })
 
 _NON_GUARDED_DIRECT_ACTIONS = frozenset({
+    "capability_discover",  # closed list/detail metadata only; never invokes a named target
     "convert_currency",
     "quote_stock",
     "read_file",
@@ -1058,6 +1060,9 @@ def derive_work_class(
     if action == "workspace_file":
         from core.actions.workspace_lease import valid_file_params
         return "scoped_workspace_use" if valid_file_params(params) else "undeterminable_work_class"
+    if action == "technical_history":
+        from core.cognition import permissioned_history as history
+        return "routine_custody" if params == {"operation":history.OPERATION} and history.available() else "undeterminable_work_class"
     if action == "self_inspect":
         return "routine_custody"  # host-bound read aperture; no roots from model
     if action == "ledger.birth_ceremony":

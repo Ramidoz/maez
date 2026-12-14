@@ -52,6 +52,7 @@ import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,14 @@ MEASURED_ESTIMATE = "conservative_estimate"
 
 
 @dataclass(frozen=True)
+class ContextObservation:
+    limit: int
+    origin: str
+    observed_at_utc: str | None
+    cache_age_at_lookup_s: float | None = None
+
+
+@dataclass(frozen=True)
 class BudgetVerdict:
     """The result of one capacity check. Purely descriptive."""
 
@@ -99,6 +108,8 @@ class BudgetVerdict:
     reserved_output_tokens: int
     safety_margin: int
     measured_by: str
+    context_observation: ContextObservation | None = None
+    evaluated_at_utc: str | None = None
 
     @property
     def available(self) -> int:
@@ -142,19 +153,20 @@ def _post_json(path: str, payload: dict, timeout: float) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
-def context_limit(*, timeout: float = 2.0) -> int:
-    """Read the running server's per-slot context size.
-
-    READ ONLY. This module never sets n_ctx; increasing it is explicitly
-    not the repair.
-    """
+def _context_observation(*, timeout: float = 2.0) -> ContextObservation:
+    """Describe the same cached, reported or fallback limit used by the guard."""
     import time as _time
 
     now = _time.monotonic()
-    cached = _PROPS_CACHE.get("limit")
-    if cached and (now - float(_PROPS_CACHE.get("ts") or 0)) < _PROPS_TTL_S:
-        return int(cached)
+    cache = _PROPS_CACHE.copy()
+    cached = cache.get("limit")
+    age = now - float(cache.get("ts") or 0)
+    if cached and age < _PROPS_TTL_S:
+        return ContextObservation(int(cached), cache.get("origin", "cached_origin_unknown"),
+                                  cache.get("observed_at_utc"), age)
     limit = None
+    origin = "server_reported_props"
+    observed = datetime.now(timezone.utc).isoformat()
     try:
         with urllib.request.urlopen(
             f"{_base_url()}/props", timeout=timeout
@@ -164,19 +176,27 @@ def context_limit(*, timeout: float = 2.0) -> int:
         limit = settings.get("n_ctx") or props.get("n_ctx")
     except (urllib.error.URLError, OSError, ValueError, TypeError):
         logger.debug("prompt_budget: /props unavailable", exc_info=True)
+    if limit and (type(limit) is not int or limit <= 0):
+        origin = "server_value_normalized_by_admission"
     if not limit:
         env_limit = os.environ.get("MAEZ_CONTEXT_LIMIT_TOKENS")
         if env_limit and env_limit.isdigit():
             limit = int(env_limit)
+            origin = "configured_client_fallback"
     if not limit:
         logger.warning(
             "prompt_budget: context limit unknown; using conservative %d",
             _CONSERVATIVE_CONTEXT_FALLBACK,
         )
-        return _CONSERVATIVE_CONTEXT_FALLBACK
-    _PROPS_CACHE["limit"] = int(limit)
-    _PROPS_CACHE["ts"] = now
-    return int(limit)
+        return ContextObservation(_CONSERVATIVE_CONTEXT_FALLBACK, "conservative_client_fallback", observed)
+    normalized = int(limit)
+    _PROPS_CACHE.update(limit=normalized, ts=now, origin=origin, observed_at_utc=observed)
+    return ContextObservation(normalized, origin, observed)
+
+
+def context_limit(*, timeout: float = 2.0) -> int:
+    """Return the existing read-only context admission limit."""
+    return _context_observation(timeout=timeout).limit
 
 
 def _messages_text(messages: Sequence[Any]) -> tuple[str, int]:
@@ -223,9 +243,17 @@ def evaluate(
     safety_margin: int = DEFAULT_SAFETY_MARGIN_TOKENS,
     limit: int | None = None,
     timeout: float = 5.0,
+    capture_context: bool = False,
 ) -> BudgetVerdict:
     """Measure a composed prompt against the running context window."""
-    resolved_limit = int(limit) if limit else context_limit()
+    observation = None
+    if capture_context:
+        observation = (ContextObservation(int(limit), "caller_supplied_limit", None)
+                       if limit else _context_observation())
+    if observation is not None:
+        resolved_limit = observation.limit
+    else:
+        resolved_limit = int(limit) if limit else context_limit()
     tokens, measured_by = count_prompt_tokens(messages, timeout=timeout)
     return BudgetVerdict(
         prompt_tokens=tokens,
@@ -233,6 +261,8 @@ def evaluate(
         reserved_output_tokens=int(reserved_output_tokens),
         safety_margin=int(safety_margin),
         measured_by=measured_by,
+        context_observation=observation,
+        evaluated_at_utc=datetime.now(timezone.utc).isoformat() if capture_context else None,
     )
 
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 PROVENANCE_EXTERNAL_WEB = "external_web"
 TRUST_UNTRUSTED = "untrusted"
@@ -90,12 +90,47 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         raise RoutingRefused(
             f"{capability!r} is not in the manifest at execution time"
         )
-    entry = getattr(engine, capability, None)
-    if not callable(entry):
-        raise RoutingRefused(
-            f"{capability!r} has no public entry point on this engine; the "
-            "manifest advertised a limb that is not wired"
-        )
+    # Closed metadata and additional annotated reads share exact native
+    # dispatch. No public queue wrapper, scope/grant fabrication or alias edit.
+    if capability not in ('web_search','fetch_url','technical_history'):
+        from core.cognition import capability_discovery as discovery
+        decision=discovery.route(engine,capability,mode='ambient')
+        if not decision['selectable'] or decision['route']!='direct':
+            raise RoutingRefused('actual ambient handler contract unavailable; no authority granted')
+        params=dict(getattr(nomination,'params',None) or {})
+        if capability=='capability_discover' and set(params)-{'operation','name','offset'}:
+            raise RoutingRefused('closed discovery params; no authority or invocation fields')
+        result=discovery.dispatch_selected(engine,capability,params,mode='ambient',
+            reasoning='nominated by Maez in inference pass '+str(getattr(nomination,'producer_pass_id','')))
+        completed=bool(getattr(result,'execution_completed',False)) and bool(getattr(result,'success',False))
+        output=str(getattr(result,'output','') or '') if completed else ''
+        metadata=capability=='capability_discover'
+        family=discovery.registry(engine)[capability]['family']
+        return ExecutionReceipt(nominating_pass_id=str(getattr(nomination,'producer_pass_id','')),
+            capability=capability,params=params,query_text='',query_sha256=_sha(''),
+            result_text=output,result_sha256=_sha(output) if completed else '',
+            fetched_at=time.strftime('%Y-%m-%dT%H:%M:%S%z',time.localtime(now if now is not None else time.time())),
+            authority_decision=str(getattr(result,'authority_decision','') or ''),executed=completed,
+            provenance_source='local_capability_contract' if metadata else ('external_provider' if family=='public-provider' else 'native_action_result'),
+            trust_tier='construction_metadata_not_identity_or_authority' if metadata else 'returned_observation_not_verified_truth',
+            ancestry={'result_of_pass_id':str(getattr(nomination,'producer_pass_id',''))},
+            failure_reason=str(getattr(result,'failure_reason','') or getattr(result,'error','') or ''),
+            execution_root_id=str(getattr(result,'execution_root_id','') or ''))
+
+    entry=getattr(engine,capability,None)
+    if not callable(entry):raise RoutingRefused('no public entry point on this engine')
+
+    if capability == "technical_history":
+        from core.cognition import permissioned_history as history
+        if nomination.params != {"operation": history.OPERATION}:
+            raise RoutingRefused("closed history operation required")
+        result = entry(history.OPERATION, "permissioned technical lookup nomination")
+        typed = getattr(result, "typed_history", None)
+        if not result.success or not isinstance(typed, history.Result):
+            active=history._ACTIVE.get()
+            history._emit('READ_REFUSED',binding=active[0] if active else None,grant=history.current())
+            return history.Routed(None)
+        return history.Routed(typed)
 
     params = dict(getattr(nomination, "params", None) or {})
     primary_key = _PRIMARY_PARAM.get(capability, "")
@@ -141,6 +176,68 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
     )
 
 
+_LOCAL_FEEDBACK = frozenset(("read_file", "search_files", "runtime_observe"))
+
+
+def action_feedback_enabled():
+    from core.infra.env_flags import strict_env_flag
+
+    return strict_env_flag("MAEZ_AMBIENT_ACTION_FEEDBACK_ENABLED")
+
+
+def _dispatch_clock():
+    try:
+        return time.monotonic_ns()
+    except Exception:
+        return None  # A missing clock cannot withhold an action or fabricate a zero.
+
+
+@dataclass(frozen=True, eq=False)
+class LocalActionFeedback:
+    """One volatile delivery, identified by object identity even for identical reads."""
+
+    root: str
+    result: str
+    measurement: str
+    missed_once: bool = False
+    plain: bool = False
+
+    def result_only(self):
+        return self if self.plain else replace(self, measurement="", plain=True)
+
+    def missed(self):
+        # One more opportunity for the pair. After that keep only the
+        # original result. Neither a miss nor withdrawal confirms delivery.
+        return self.result_only() if self.missed_once or self.plain else replace(self, missed_once=True)
+
+
+def route_ambient(*, nomination, engine, manifest_capabilities):
+    """Time one existing route, including checks and bookkeeping. No new dispatch."""
+    measure = nomination.capability in _LOCAL_FEEDBACK and action_feedback_enabled()
+    start = _dispatch_clock() if measure else None
+    receipt = route_nomination(
+        nomination=nomination, engine=engine, manifest_capabilities=manifest_capabilities
+    )
+    if not measure or receipt.provenance_source != "native_action_result":
+        return receipt, None
+    end = _dispatch_clock()
+    if not (
+        receipt.executed and receipt.authority_decision == "permitted"
+        and receipt.execution_root_id and receipt.nominating_pass_id == nomination.producer_pass_id
+        and receipt.capability == nomination.capability
+    ):
+        return receipt, None
+    measurement = ""
+    if type(start) is int and type(end) is int and end >= start:
+        measurement = (
+            f"[Local {receipt.capability} dispatch elapsed (monotonic, includes checks and bookkeeping)"
+            f" = {(end - start) // 1000} us]\n"
+        )
+    return receipt, LocalActionFeedback(
+        receipt.execution_root_id, render_result_for_cognition(receipt), measurement
+    )
+
+
 def render_result_for_cognition(receipt) -> str:
     """The block Maez reads back. Labelled at the top, never bare.
 
@@ -148,12 +245,27 @@ def render_result_for_cognition(receipt) -> str:
     has to survive being skimmed. An unlabelled block of fetched text is
     indistinguishable, in the prompt, from something Maez knows.
     """
+    if getattr(receipt, "capability", None) == "technical_history":
+        raise RoutingRefused("technical history requires typed channel")
     if not getattr(receipt, "executed", False):
+        # A local handler can refuse after entry. The receipt's boolean
+        # establishes success only, never which side of entry failed.
+        if (receipt.capability in _LOCAL_FEEDBACK
+                and getattr(receipt, "provenance_source", "") == "native_action_result"
+                and action_feedback_enabled()):
+            reason = f": {receipt.failure_reason}" if receipt.failure_reason else ""
+            return f"[YOUR {receipt.capability.upper()} DID NOT COMPLETE — {receipt.authority_decision}{reason}]\n"
         return (
             f"[YOUR {receipt.capability.upper()} DID NOT RUN — "
             f"{receipt.authority_decision or 'no result'}"
             f"{': ' + receipt.failure_reason if receipt.failure_reason else ''}]\n"
         )
+    if getattr(receipt,'provenance_source','')=='local_capability_contract':
+        return ('[YOUR CHOSEN DISCOVERY RESULT — local construction metadata, not identity, authority or successful operation of the described tools]\n'
+                +receipt.result_text+'\n')
+    if getattr(receipt,'provenance_source','') in ('native_action_result','external_provider'):
+        return ('[YOUR CHOSEN ACTION RESULT — '+receipt.provenance_source+'; returned observation/claim, not authority or verified truth]\n'
+                +receipt.result_text+'\n')
     return (
         f"[YOU ASKED FOR THIS — {receipt.capability}: {receipt.query_text!r}]\n"
         f"[provenance: {receipt.provenance_source} · trust: {receipt.trust_tier} — "
@@ -190,7 +302,7 @@ def enabled_by_env(env=None) -> bool:
     return str(source.get(CAPABILITY_FLAG, "") or "").strip().lower() in _TRUE
 
 
-def record_receipt(receipt, *, sink_path=None) -> dict:
+def record_receipt(receipt, *, sink_path=None, require_append=False) -> dict | None:
     """Append the receipt. A refusal is recorded as faithfully as a success.
 
     A reach that was refused is still a reach Maez made, and dropping it would
@@ -203,7 +315,7 @@ def record_receipt(receipt, *, sink_path=None) -> dict:
     row = receipt.to_dict() if hasattr(receipt, "to_dict") else dict(receipt)
     target = sink_path if sink_path is not None else _LIVE_SINK
     if target is None:
-        return row
+        return None if require_append else row
     try:
         target = Path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +324,8 @@ def record_receipt(receipt, *, sink_path=None) -> dict:
     except OSError:
         # Never raise into a cycle. An unwritten receipt is a lost witness,
         # not a reason to break the cycle that produced it.
-        pass
+        if require_append:
+            return None
     return row
 
 
@@ -231,8 +344,9 @@ def record_refusal(*, producer_pass_id: str, reason: str, capability: str = "",
             fetched_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             authority_decision="not_reached",
             executed=False,
-            provenance_source=PROVENANCE_EXTERNAL_WEB,
-            trust_tier=TRUST_UNTRUSTED,
+            provenance_source=('local_capability_contract' if capability=='capability_discover'
+                               else 'nomination_not_executed'),
+            trust_tier='no_returned_result',
             ancestry={"result_of_pass_id": str(producer_pass_id or "")},
             failure_reason=str(reason or ""),
             execution_root_id=_new_root_id(),

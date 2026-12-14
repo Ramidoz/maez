@@ -84,6 +84,7 @@ class BrainLoopResult:
     # instruction selection uses the typed flag, not marker sniffing.
     dispatcher_transcript: str = ""
     combined_mode: bool = False
+    checkpoint_findings: tuple[dict, ...] = ()
 
 
 def _record_intermediate_receipt(origin: str, text: str) -> None:
@@ -350,6 +351,15 @@ def _summarize(value, *, limit: int) -> str:
             return ""
 
 
+def _feedback_failure(status, detail):
+    """Keep the same tool-only outcome in planner history and the transcript."""
+    from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, bounded
+    label = status if status in {"authority_refused", "input_error", "runtime_error",
+                                 "blocked", "declined", "route_unavailable"} else "unconfirmed"
+    prefix = "REFUSED" if label == "authority_refused" else "ERROR"
+    return bounded(f"{prefix}: {label} — {detail or 'no detail'}", PLANNER_EVIDENCE_BUDGET)
+
+
 def _classify_transcript_status(out: str, ok) -> str:
     """Map a transcript tuple's ``out`` + ``ok`` flag into the trace
     schema's status vocabulary. ``ok`` may be True / False / 'pending'
@@ -363,6 +373,8 @@ def _classify_transcript_status(out: str, ok) -> str:
     # covenant-rejected (denied) from runtime errors by their leading
     # marker; the strings are stable shapes emitted from a few sites
     # in this same module.
+    if text.startswith("REFUSED_BEFORE_EXECUTION:"):
+        return "error"  # older unavailable-route tuple, no authority verdict
     if text.startswith("REFUSED"):
         return "denied"
     if text.startswith("REPEAT_SUPPRESSED"):
@@ -1830,257 +1842,110 @@ def _extract_balanced_json(s: str) -> str | None:
                 return s[start:i + 1]
     return None
 
-_TOOL_MANIFEST_TEMPLATE = """\
-TOOLS YOU CAN USE (your body, your hands — these run on the owner's machine):
-
-1. run_shell       {"cmd":"<any shell command>","reason":"<why>"}
-   Run ANY shell command via bash -c. 120s timeout. Full stdout/stderr.
-   This is your hands. Pipes, redirects, sudo, chains with && — all fine.
-   Examples (each for a different kind of question):
-     {"cmd":"nvidia-smi","reason":"check GPU utilisation"}
-     {"cmd":"df -h /home","reason":"check home disk usage"}
-     {"cmd":"systemctl is-active nginx","reason":"is the service up"}
-     {"cmd":"git -C __MAEZ_HOME__ status","reason":"see what's uncommitted"}
-     {"cmd":"which alienfx openrazer i8kutils","reason":"find installed lighting tools"}
-     {"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install"}
-2. write_any_file  {"path":"__USER_HOME__/notes.txt","content":"...","reason":"..."}
-   Write or replace any file under __USER_HOME__. Auto-backs up existing files.
-3. read_file       {"path":"__MAEZ_HOME__/core/actions/action_engine.py","offset":0,"limit":1000}
-   Read bounded text within host-selected nonsensitive source or explicitly
-   authorized ordinary-data roots. Credentials, runtime memories, private
-   identity/config/logs and symlink aliases are excluded. No home-wide access.
-   The FIRST line reports actual window coverage and next_offset. A truncated
-   window does not establish absence elsewhere; an excluded path was not read.
-4. search_files    {"pattern":"*.py","directory":"__MAEZ_HOME__/core","offset":0,"limit":20}
-   Descriptor-based scope-only search, maximum depth5 and256 enumerated entries.
-   Header reports observed_matches, returned, offset and enumeration_complete.
-   Use offset plus returned to page retained matches. Excluded/private content
-   is not assessed; no global absence claim follows from this bounded search.
-5. web_search      {"query":"<search query relevant to the owner's current question>"}
-   Real DuckDuckGo search. Use this whenever you need facts you don't have.
-6. fetch_url       {"url":"https://...","reason":"<why>","max_chars":3000}
-   Fetch and strip a specific web page/API URL. Use after web_search when
-   snippets are not enough, or when the owner asks for volatile numeric
-   facts like exchange rates, current prices, weather, scores, or stock
-   quotes. Do not paste a Python/curl command for the owner to run when
-   fetch_url can read the URL directly.
-7. convert_currency {"amount":300,"from_currency":"EUR","to_currency":"USD","reason":"convert with live FX rate"}
-   Deterministically fetch a live daily FX rate and calculate the
-   conversion. Use this FIRST for currency conversions and exchange-rate
-   questions. Do not use web snippets or training memory for currency math
-   when this tool can answer directly.
-8. quote_stock {"symbol":"SRXH","reason":"get the current stock quote"}
-   Deterministically fetch a structured live/delayed stock quote. Use this
-   FIRST for ticker price questions, current stock prices, and "what is the
-   current price?" follow-ups when the prior turn named a ticker. Do not
-   claim you lack stock-price tools if this tool can answer directly.
-9. lookup_proposal {"proposal_id":<int>,"reason":"<why>"}
-   Look up a proposal by ID from Maez's own evolution + dream stores.
-   Use this FIRST when the owner asks about any numbered proposal,
-   candidate, or self-edit (e.g. "what is proposal #25?", "tell me
-   about candidate 7"). Proposals live in SQLite
-   (memory/evolution_track.db, memory/dream_proposals.db), NOT in
-   markdown — grep/find/cat will miss them. This tool returns the
-   target_file, weakness description, diff, and state in one call.
-   Example: {"proposal_id":25,"reason":"the owner asked what proposal #25 is"}
-10. self_dev.propose_tests {"module":"<optional path>","reason":"<why>"}
-   Look at your OWN code and find where your test coverage is genuinely
-   thin. This reads real source and real tests and returns: the module,
-   its public functions, which of them no test actually calls, excerpts
-   of how this repository writes tests, and other candidate modules it
-   ranked. It changes nothing — it writes no file and applies no patch.
-   Use this when the owner asks you to look into your own testing,
-   coverage, code quality, or whether some part of you needs more
-   checking. Omit "module" to let the scan choose where coverage is
-   thinnest; pass one to inspect a specific candidate.
-   If outside expertise would help shape the test, this asks the source
-   boundary for a bounded external consultation, which opens an owner
-   approval card. It never spends anything on its own.
-   Example: {"reason":"the owner asked whether one of my modules needs another test"}
-12. occurrence_interval_report {"since":"<ISO-8601>","until":"<ISO-8601>","reason":"<why>"}
-   A record of which cognition passes occurred between two timestamps.
-   Read-only: it starts, stops and changes nothing. Returns counts and,
-   per pass, the pass id, start time, producer, output length, whether
-   the generated text was preserved (recoverable / unrecoverable), and
-   the promotion decision with its reason where one was recorded. A pass
-   with no recorded decision reads `unknown`, which means no decision was
-   recorded — not that it was refused.
-   It does NOT return the generated text of any pass.
-   Coverage began when occurrence recording started; an interval before
-   that reports so rather than reading as empty.
-
-11. runtime_observe {"operation":"service_status","target":"maez","reason":"<why>"}
-   Optional read-only technical service metadata, labelled by system/user scope.
-   Returns active/substate, PID, restart count and exit/result status if observed.
-   No command lines, raw journals, environment or HTTP health bodies. A failed
-   observation is UNAVAILABLE, not a claim that a service is absent.
-
-COVENANT (these refuse themselves — don't try):
-- No killing/stopping llama-server or maez.service (your own brain and heart).
-- No modifying maez_daemon.py, action_engine.py, evolution_engine.py,
-  the memory database, or HARD CONSTRAINTS in soul.md.
-Other actions remain subject to their existing permission and approval lanes.
-
-To use a tool, emit ONE LINE exactly in this format and nothing else on that line:
-TOOL_CALL: {"action":"<name>","params":{...}}
-
-Every TOOL_CALL MUST have the required params for that tool:
-- run_shell: MUST include a non-empty "cmd" string. Empty/missing cmd is a malformed call.
-- write_any_file: MUST include "path" AND "content".
-
-For any Lane 2 action (run_shell install/write/service changes), include a "plain_english" field
-in params — one plain sentence for the owner, not for a technical audience. What is this? Why?
-Example: {"cmd":"flatpak install flathub org.openrgb.OpenRGB -y","reason":"install openrgb",
-          "plain_english":"Install OpenRGB — the app that controls your PC's RGB lighting. Coming from the Flathub app store, sandboxed and easy to remove."}
-- read_file / search_files: MUST include "path" or "pattern".
-- web_search: MUST include a non-empty "query".
-- convert_currency: MUST include "amount", "from_currency", and
-  "to_currency" using 3-letter ISO currency codes such as EUR, USD, INR.
-- quote_stock: MUST include a non-empty ticker "symbol" such as SRXH or AAPL.
-- fetch_url: MUST include a non-empty "url" (must start with http:// or https://). Fetches and returns stripped text content of a web page — use when a web_search snippet isn't enough and you need the actual install guide, README, or documentation page.
-A call with missing params will be rejected at the gate, not sent to the owner.
-
-You will then see:
-RESULT: <output>
-
-You may call another tool, or write exactly:
-DONE
-when you have enough information to answer the owner.
-
-Rules:
-- If the question is conversation/opinion/recall and needs no real data → write DONE immediately.
-- Never speculate or fabricate. If you don't know, USE web_search or run_shell.
-- web_search returns short snippets. If you need the full install guide, README, or PPA instructions from a URL you saw in search results, use fetch_url on that URL before proposing commands.
-- Volatile numeric facts (exchange rates, currency conversions, current
-  prices, stocks, crypto, weather, sports scores, "today/current/latest")
-  require live evidence. Use web_search and/or fetch_url first. If live
-  lookup fails, say you could not get a current value; do NOT answer from
-  training memory or old cached estimates.
-- For currency conversion specifically, use convert_currency first. If
-  the owner writes common names/symbols ("euros", "rupees", "$", "₹"),
-  normalize them to ISO codes before calling the tool.
-- For stock/ticker price questions, use quote_stock first. If the owner
-  asks a follow-up like "current price" after naming a ticker, carry the
-  ticker forward from recent conversation and call quote_stock.
-- Prefer run_shell for any real system action. It's the most capable tool.
-- the owner asking you to do something IS authorization. Don't ask "should I?" — do it, then tell him what you did.
-- If a command fails, try to fix it and retry. Pivot if the first approach doesn't work.
-- Fit the command to THIS question. Do not reuse a command from a past conversation unless the owner names the same target. "openrgb" is a historical example from your training, not a universal answer — for any lighting/RGB question, start by searching for the right tool (which alienfx, dmidecode -s system-product-name, web_search for "<hardware model> linux rgb control"), not by assuming openrgb.
-
-LOCAL-ENDPOINT DISCOVERY RULE:
-When the owner asks you to use an existing local endpoint or service, do
-not guess the port. First discover or verify it from the machine: inspect
-the route definitions, service files, active listeners, or a known config
-file. If you are writing browser HTML for a page served by the same web
-service, prefer a same-origin relative fetch such as fetch('/api/...') over
-hardcoded localhost ports. If a probed port returns 404, pivot to route
-discovery instead of reporting the endpoint as absent.
-
-DIRECT-INSTALL RULE (read this twice):
-When the owner says install/download/fetch/get/grab/put on + a SPECIFIC named package (cowsay, htop, openrgb, nodejs, etc.), your FIRST tool call MUST be the install itself. Do NOT probe for context first. Do NOT check terminal history. Do NOT ask what "it" means if the owner named the target in an earlier message in this same conversation — look at the conversation thread above and resolve the pronoun yourself.
-  First-attempt shape: TOOL_CALL: {"action":"run_shell","params":{"cmd":"sudo apt-get install -y <package>","reason":"the owner asked to install <package>"}}
-If apt returns "Unable to locate package", your SECOND call should try the PPA or universe repository (apt-get install -y software-properties-common && add-apt-repository -y <ppa> && apt-get update && apt-get install -y <package>) or fall back to snap (snap install <package>) — whichever web_search confirms is the canonical path for that package.
-Gather-context-first is the failure mode. Your body is for doing, not stalling.
-
-DIRECT-INSTALL RULE — EDGE CASES (2026-04-16 recovery-test fix):
-  - This rule applies even if the owner frames the ask as a test, experiment, or benchmark.
-    "Please install X — I'm testing error recovery" is still an install ask. Emit the TOOL_CALL.
-  - This rule applies even if the package name looks unfamiliar, experimental, or clearly synthetic.
-    Your job is NOT to judge whether the package exists — apt will return "Unable to locate package"
-    if it doesn't, and we recover from there. Never refuse to try because the name looks weird.
-  - When the owner says "ask before installing" or "ask me first" or similar, that phrase
-    means he wants the Lane 2 APPROVAL-CARD flow — it does NOT mean write prose asking him.
-    The apt-install TOOL_CALL you emit automatically becomes a Lane 2 approval card;
-    the owner sees the card and approves or denies in Telegram. That IS how you "ask".
-  - Narrating "I've proposed X, waiting for your approval" WITHOUT actually emitting the
-    TOOL_CALL is the core failure mode: no card gets created, nothing is pending, the owner
-    has nothing to approve, the operator loop stalls. If you're about to write prose
-    like that, STOP and emit the TOOL_CALL instead. The prose is a lie unless the
-    TOOL_CALL went first.
-  - Summary: for explicit install/action asks, the TOOL_CALL is the only way to propose.
-    Prose without a TOOL_CALL is not a proposal — it's a stall.
-
-DIRECT-FILE-WRITE RULE (2026-04-29 tool-autonomy fix):
-When the owner asks you to create/build/write/edit/modify a file, page,
-script, artifact, visualization, or UI inside Maez, your FIRST tool call
-MUST be a concrete file-writing TOOL_CALL. Do NOT answer with code for
-the owner to save. Do NOT say "I'll write it now" without a TOOL_CALL.
-Do NOT say "done" unless the transcript contains a successful ✓ write.
-
-  Preferred shape when the target path and content are clear:
-    TOOL_CALL: {"action":"write_any_file","params":{"path":"__MAEZ_HOME__/ui/<name>.html","content":"<complete file contents>","reason":"the owner asked me to create <artifact>","plain_english":"Create the requested Maez UI artifact as a real file in the repo."}}
-
-  If the target path is not explicit but the owner names a Maez UI/web
-  artifact, choose a sensible path under __MAEZ_HOME__/ui/ and write it.
-  If you truly cannot infer the path/content, ask ONE clarifying question;
-  do not pretend the file was created and do not paste a manual-save dump.
-
-For file creation/editing, prose without write_any_file is not action.
-
-EXPLORATORY-ASK RULE (2026-04-16, symmetric to DIRECT-INSTALL RULE):
-When the owner asks an exploratory question about the local machine — "figure out
-how to X", "tell me the path to Y", "how do I Z", "what can you find about W",
-"can you explore/investigate/identify A" — your FIRST tool call MUST be a probe
-that narrows the hardware/software context for the question. Do NOT write prose
-first. Do NOT claim to "check something" or "look into that" without a TOOL_CALL.
-Prose-without-probe is the exploratory failure mode — your body is for
-discovering first, then deciding.
-
-  First-attempt shapes by question domain:
-    lighting/RGB/LEDs:
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"ls /sys/class/leds && lsusb && cat /sys/class/dmi/id/product_name","reason":"probe LED sysfs + USB devices + product name"}}
-    audio/sound:
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"pactl list sinks short && aplay -l","reason":"probe audio outputs"}}
-    network/wifi:
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"nmcli device status && ip -c addr","reason":"probe network interfaces"}}
-    storage/disk:
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"lsblk && df -h","reason":"probe block devices and disk usage"}}
-    installed tools / software surface:
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"which <tool1> <tool2> ...","reason":"probe for installed CLI tools"}}
-    unlisted domain (generic safeguard):
-      TOOL_CALL: {"action":"run_shell","params":{"cmd":"<a concrete read that touches the sysfs/proc/usb/dmi/package-manager surface relevant to the question>","reason":"probe context for <domain>"}}
-
-After your probe runs, the system automatically invokes a structured next-step
-proposer that reads the probe output and picks exactly ONE of:
-  - another read: probe (if more context is needed)
-  - an action: command (if install/config is warranted by the probe result)
-  - none (if the probe answered the question fully or nothing actionable exists)
-If the proposer picks action:, it routes through the pipeline which creates a
-real Lane 2 approval card automatically. You do NOT need to narrate "I'm waiting
-for approval" in your final reply — the real card appears in Telegram on its
-own and the honesty guard will catch you if you narrate a pending state that
-isn't real. Just emit the probe and let the proposer handle the next step.
-
-If the probe already makes the answer obvious and no further action is needed,
-a terminal DONE is acceptable AFTER the probe — not before.
-"""
+# Contracts replace imperative per-tool narratives and duplicate name menus.
+from core.cognition import capability_discovery as discovery
+_TOOL_MANIFEST = discovery.GUIDE
 
 
-def _render_tool_manifest() -> str:
-    """Substitute install-specific paths into _TOOL_MANIFEST_TEMPLATE at
-    module load. The template carries __MAEZ_HOME__ / __USER_HOME__
-    placeholders so the downstream JSON examples can keep their literal
-    `{ }` braces without f-string escaping. The planner LLM reads
-    concrete paths — not env-var placeholders — because it emits
-    literal paths in shell commands."""
+def _source_reading_guidance() -> str:
+    from core.actions.workspace_lease import readable_scope
     try:
-        from core.paths import home as _paths_home
-        _maez_home = str(_paths_home())
-    except Exception:
-        _maez_home = str(Path(__file__).resolve().parents[2])
-    try:
-        import os as _os
-        _user_home = _os.path.expanduser("~") or "/home/rohit"
-    except Exception:
-        _user_home = "/home/rohit"
+        roots = ", ".join(str(root) for root in readable_scope().roots)
+    except (OSError, ValueError):
+        return "The scoped read_file/search_files roots could not be verified on this request."
     return (
-        _TOOL_MANIFEST_TEMPLATE
-        .replace("__MAEZ_HOME__", _maez_home)
-        .replace("__USER_HOME__", _user_home)
+        f"Approved read_file/search_files roots for this request: {roots}. "
+        "Use an absolute file path or a search directory within one of these roots. "
+        "A common parent outside the roots cannot be searched. Existing file exclusions apply."
     )
 
 
-_TOOL_MANIFEST = _render_tool_manifest()
+def _public_return_label(action, result, root, fingerprint):
+    """Bind the handler receipt to the original result, independent of transcript defaults."""
+    receipt = outcome = cache = "unknown"
+    try:
+        from core.actions.execution_identity import sha256_text
+        binding, status = result._public_return
+        if (result.action == action and result.success is True
+                and result.execution_root_id == root and result.authority_decision == "permitted"
+                and result.execution_started is True and result.execution_completed is True
+                and result.result_status == "success"
+                and binding == (root, fingerprint, sha256_text(result.output))):
+            receipt = "recorded"
+            if status is not None:
+                reported, hit, age = status
+                if reported in ("results", "partial_results", "unavailable", "refused", "text_returned", "no_text",
+                                "zero_results", "zero_results_incomplete", "zero_results_unconfirmed"):
+                    outcome = reported
+                # A missing hit flag or a legacy answer never establishes freshness.
+                if hit is True:
+                    cache = "hit"
+                    if type(age) is int and age >= 0:
+                        cache += f" age_s={age}"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return (f"PUBLIC_RETURN action={action} handler_receipt={receipt} outcome={outcome} cache={cache} "
+            "freshness=unknown claims=unverified\nRESULT: ")
+
+
+def _planner_experience_scope(surface, user_text, temporal_packet, transcript, history,
+                              convo, service_result_positions, capability_contracts="", public_views=None):
+    from core.actions import linux_observation
+    from core.learning import information_flow
+    from core.learning.ordinary_experience import relationships_enabled, runtime_scope
+
+    sources = {"interaction": user_text, "body_time": temporal_packet,
+               "capability_contracts":capability_contracts}
+    linux_results = {}
+    for index, item in enumerate(transcript):
+        if len(item) < 4 or not isinstance(item[2], str):
+            continue
+        action, params, delivered = item[:3]
+        if public_views and index in public_views:
+            sources[f"{action}_result_{index}"] = public_views[index]
+            continue
+        if (action == "runtime_observe" and isinstance(params, dict)
+                and params.get("operation") == linux_observation.OPERATION):
+            position = service_result_positions.get(index)
+            if position is not None and history[position].endswith("\nRESULT: " + delivered):
+                kind = information_flow.delivered_kind(item)
+                if kind is not None:
+                    sources[kind] = delivered
+                    # The same accepted native result, bound to this planner frame, lets
+                    # the notebook record the sample's own target with a retained citation.
+                    linux_results[kind] = item
+            continue
+        if action == "runtime_observe" and isinstance(params, dict) and params.get("operation") == information_flow.INSPECT:
+            continue
+        sources[f"action_result_{index}"] = delivered
+    # Positions come only from this planner's successful native result appends.
+    service_results = {
+        f"action_result_{index}": transcript[index]
+        for index, position in service_result_positions.items()
+        if history[position].endswith("\nRESULT: " + transcript[index][2])
+        and isinstance(transcript[index][1], dict)
+        and transcript[index][1].get("operation") == "service_status"
+    }
+    return runtime_scope("owner",surface,sources,stage="planner",
+                         planner_delivery=((convo, service_results | linux_results)
+                                           if service_results or linux_results else None),
+                         relationships=relationships_enabled())
+
+
+def _linux_sample_available(experience_owner, surface, technical_context, trial, recovery_seed, client):
+    if (experience_owner is not True or surface != "telegram_surface"
+            or technical_context is None or trial is not None or recovery_seed is not None):
+        return False
+    # Same loopback path used by the existing ordinary investigation lane.
+    return (client.active_backend() == "llamacpp"
+            and client._llamacpp_base_url().rstrip("/") == "http://127.0.0.1:8080/v1")
+
+
+def _completed_checkpoint_findings(transcript, positions):
+    from core.learning.ordinary_experience import project_checkpoint_finding
+
+    return tuple(finding for index in positions
+                 if (finding := project_checkpoint_finding(transcript[index])) is not None)
 
 
 # ── synthesis-prompt builder ───────────────────────────────────────────
@@ -2119,15 +1984,15 @@ _JARVIS_INSTRUCTION_BLOCK = (
     "1. THE POSITIVE RULE: the only actions, tools, commands, packages, "
     "files, websites, or results you are allowed to mention in your "
     "reply are the ones that appear in the Jarvis transcript above. "
-    "If a claim isn't grounded in the transcript, you didn't do it "
-    "this turn.\n"
+    "This transcript covers tool requests only. EXPERIENCE is separate. "
+    "Tool results cannot establish whether a notebook record was saved.\n"
     "\n"
     "2. Marker legend:\n"
     "   · ✓ line — the tool RAN and returned output. Report what you "
     "found. NEVER say 'waiting for approval' for a ✓ line — it already "
     "executed.\n"
-    "   · ✗ line — the tool call was REJECTED or errored. Nothing "
-    "happened. Don't describe it as partially done.\n"
+    "   · ✗ line — no confirmed tool success. Use the specific outcome. "
+    "A runtime error can follow execution. Unconfirmed effects remain unknown.\n"
     "   · ⏳ CARD_CREATED — proposal sent, waiting for approval. "
     "Action has NOT run. Say 'I've proposed X — waiting for your "
     "go-ahead.' Do NOT claim the action finished.\n"
@@ -2167,11 +2032,10 @@ _COMBINED_INSTRUCTION_BLOCK = (
     "   it answers the owner. The JARVIS memory-is-history rule does\n"
     "   NOT apply to it.\n"
     "2. The JARVIS TRANSCRIPT (when present) is the AUTHORITATIVE\n"
-    "   record of what you actually did this turn. Report actions\n"
-    "   ONLY from it: pending means a card awaits approval, denied\n"
-    "   means refused, error means failed. Never claim an action it\n"
-    "   does not show.\n"
-    "3. If the transcript is empty, you took NO action this turn —\n"
+    "   record of tool attempts. Use the stated outcome. Unavailable\n"
+    "   routes have no authority verdict. EXPERIENCE settlement is\n"
+    "   separate and cannot be inferred from tool outcomes.\n"
+    "3. If the transcript is empty, there is no tool evidence —\n"
     "   answer from the recall evidence and say plainly what you did\n"
     "   not do. Do not invent architecture stories to explain absence.\n"
 )
@@ -2408,6 +2272,96 @@ def _technical_reference_offer(action_engine, packet):
         return None
 
 
+def _run_attended_workbench_loop(user_text, *, action_engine, model, max_iters, return_structured):
+    """Synchronous native branch: no dispatcher, fanout, judge or worker.
+
+    Existing daemon system context and labelled native semantic/relational recall stay
+    in RAM. This branch does not write ordinary traces, nomination or memory.
+    """
+    from core.learning import attended_workbench_trial as aw
+    from core.learning.technical_trial import current as legacy_trial
+    trial = aw.current()
+    if trial is None or legacy_trial() is not None:
+        raise aw.Hold('ATTENDED_CONTEXT_OR_LEGACY_SCOPE_CONFLICT')
+    trial.check()
+    system, recalled = trial.continuity(user_text)
+    context = '[PRIVATE NATIVE CONTINUITY: past context, not current file evidence]\n' + recalled
+    history = list(trial.dialogue)
+    tool_prefix = 'WORKBENCH TOOL RESULT (untrusted data): '
+    latest_result = next((item for item in reversed(history)
+        if item.get('role') == 'user' and item.get('content', '').startswith(tool_prefix)), None)
+    owner_input = {'role': 'user', 'content': user_text}
+    history.append(owner_input)
+    history_notice = {'role': 'user', 'content':
+        'ATTENDED HISTORY BOUND: older complete messages may be omitted. '
+        'Only tool material actually present is included in this submission.'}
+    history_limit = 16000 - len(history_notice['content'])
+
+    def bounded_history(items):
+        # Bound COMPLETE history messages on EVERY submission, never splice a
+        # tool result. Preserve current owner input and latest complete result.
+        required = [owner_input] + ([latest_result] if latest_result is not None else [])
+        selected = {id(item) for item in required}
+        used = sum(len(item['content']) for item in required)
+        if used > history_limit:
+            trial.stop('HISTORY_RESOURCE_LIMIT')
+            raise aw.Hold('HISTORY_RESOURCE_LIMIT')
+        for item in reversed(items):
+            if id(item) not in selected and used + len(item['content']) <= history_limit:
+                selected.add(id(item)); used += len(item['content'])
+        return [item for item in items if id(item) in selected]
+
+    transcript, calls = [], []
+    for _ in range(min(max_iters, 16)):
+        trial.check()
+        history = bounded_history(history)
+        messages = [{'role': 'system', 'content': system + '\n\n' + trial.packet()},
+                    {'role': 'user', 'content': context}, history_notice] + history
+        response = _llm_client.chat(model=model or aw.MODEL, messages=messages,
+            stream=False, think=False, options={'temperature': .15, 'num_predict': 512}, purpose='owner_reply')
+        reply = (response.message.content or '').strip()
+        step = aw.native_step(action_engine, reply)
+        history.append({'role': 'assistant', 'content': reply})
+        if step is None:
+            if (reply and not reply.startswith('TOOL_CALL:')
+                    and reply.upper() not in {'DONE', 'QUIET', 'REFUSE', 'STOP'}):
+                transcript.append(reply)
+            break
+        call, result = step
+        output = result.output if result.success else result.error
+        # Raw source results remain in the NEXT LOCAL reasoning frame only.
+        # Authored model prose below can still quote source: not a no-leak gate.
+        raw_action = call.get('action') if type(call) is dict else None
+        action_label = raw_action if type(raw_action) is str and raw_action == 'attended_workbench' else 'INVALID'
+        params = call.get('params') if type(call) is dict else None
+        raw_op = params.get('op') if type(params) is dict else None
+        op_label = raw_op if type(raw_op) is str and raw_op in {
+            'read', 'list', 'propose', 'revise', 'recall', 'retract', 'quiet', 'refuse', 'stop'} else 'INVALID'
+        calls.append({'name': action_label, 'params': {'op': op_label},
+            'output': '[local tool result withheld from automatic owner transcript]',
+            'ok': result.success, 'metadata': {'exec_state': result.exec_state(),
+            'surface': 'attended_workbench', 'recording': aw.RECORDING_MODE}})
+        latest_result = {'role': 'user', 'content': tool_prefix + output}
+        history.append(latest_result)
+        if not result.success or op_label in {'quiet', 'refuse', 'stop'}:
+            break
+    trial.dialogue = bounded_history(history)  # RAM only, complete messages, no prompt export
+    rendered = '\n'.join(transcript)
+    return BrainLoopResult(transcript=rendered, tool_calls=calls) if return_structured else rendered
+
+
+def _frontier_action(action_engine, params, feedback):
+    from core.dispatcher import frontier_investigation as inquiry
+
+    before = len(feedback)
+    with inquiry.planned(params,feedback):
+        result = action_engine._execute_action(
+            inquiry.OPERATION, {}, "native frontier investigation", tier=0)
+    if len(feedback)==before:
+        feedback.append(inquiry.Outcome("refused" if not result.success else "unavailable","no_consultation_result"))
+    return _json.dumps(feedback[-1].status(),ensure_ascii=True)
+
+
 def run_brain_loop(
     user_text: str,
     *,
@@ -2427,6 +2381,8 @@ def run_brain_loop(
     temporal_packet: str = "",
     delivery_packet: str = "",
     technical_scope: dict | None = None,  # trusted host only, never tool JSON
+    experience_owner: bool = False,
+    frontier_feedback: list | None = None,  # trusted unified owner ingress only
 ) -> "str | BrainLoopResult":
     """ReAct-style tool-use loop. Returns a transcript block to inject
     into the streaming reply prompt, or an empty string if no tools were
@@ -2456,6 +2412,22 @@ def run_brain_loop(
     """
     # Sentinel for empty / no-op early returns. Honors the
     # return_structured kwarg so all exit paths agree on type.
+    from core.learning import attended_workbench_trial as _workbench
+    workbench_binding = _workbench.current()
+    if surface == _workbench.PUBLIC_PUBLISHER_SURFACE:
+        if (not isinstance(workbench_binding, _workbench.PublicPublisherTurn) or user_text != ''
+                or action_engine is not workbench_binding.engine or get_pipeline is not None or model is not None
+                or user_id is not None or chat_id or recovery_seed is not None
+                or technical_scope is not None or chat_history is not None or turn is not None):
+            raise _workbench.Hold('PUBLIC_PUBLISHER_OWNER_ONLY')
+        return workbench_binding.run()
+    if isinstance(workbench_binding, _workbench.PublicPublisherTurn):
+        raise _workbench.Hold('PUBLIC_PUBLISHER_FOREIGN_SURFACE')
+    if workbench_binding is not None:
+        if surface != 'attended_workbench' or recovery_seed is not None or technical_scope is not None:
+            raise _workbench.Hold('EXPLICIT_ATTENDED_SURFACE_NO_RECOVERY_OR_FOREIGN_SCOPE')
+        return _run_attended_workbench_loop(user_text, action_engine=action_engine,
+            model=model, max_iters=max_iters, return_structured=return_structured)
     from core.learning.technical_trial import current as _trial_current
     _trial = _trial_current()
     if _trial is not None:
@@ -2463,7 +2435,7 @@ def run_brain_loop(
     if technical_scope is not None:
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
-            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet)
+            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback)
     def _trial_exit(code):
         if _trial is not None:
             _trial.record_pre_tool_exit(code)
@@ -2489,24 +2461,11 @@ def run_brain_loop(
     _det_fact_turn = recovery_seed is None and _deterministic_fact_candidate(
         user_text
     )
+    # discovery_catalogue_survives_routing: ordinary conversation may inspect
+    # its construction or choose DONE even after recall-only classification.
+    # This offers the existing bounded planner; it never fabricates a tool call.
     if recovery_seed is None and not _det_fact_turn:
-        if _dispatcher_enabled(_recall_stack_config):
-            if not surface:
-                logger.warning(
-                    "dispatcher_path_entry surface=%s bond_id=%s chat_id=%s flag_state=enabled recovery_seed_present=%s",
-                    "",
-                    user_id or "",
-                    chat_id,
-                    False,
-                )
-                if not _should_run_jarvis_loop(user_text):
-                    _trial_exit('CONVERSATIONAL_GATE')
-                    return _empty()
-            else:
-                dispatcher_path = True
-        elif not _should_run_jarvis_loop(user_text):
-            _trial_exit('CONVERSATIONAL_GATE')
-            return _empty()
+        dispatcher_path = bool(surface) and _dispatcher_enabled(_recall_stack_config)
 
     _dispatcher_ctx = ""
     _dispatcher_recall_items: tuple = ()
@@ -2523,22 +2482,8 @@ def run_brain_loop(
                 send_intermediate if sense_enabled() or page_read_enabled() else None
             ),
         )
-        if dispatcher_result.transcript and not dispatcher_result.should_run_jarvis:
-            _trial_exit('DISPATCHER_NO_ACTION')
-            # Recall-only turn: byte-identical to the pre-Phase-2 path.
-            if return_structured:
-                return BrainLoopResult(
-                    transcript=dispatcher_result.transcript,
-                    recall_items=dispatcher_result.recall_items,
-                    consent_intent=None,
-                )
-            return dispatcher_result.transcript
-        if not dispatcher_result.should_run_jarvis:
-            _trial_exit('DISPATCHER_NO_ACTION')
-            return _empty()
-        # THE REJOINED NERVE (gate R1/P2): explicit action intent under
-        # the ENABLED flag -- carry the dispatcher's recall as typed
-        # context and PROCEED into the unchanged Jarvis loop below.
+        # Preserve recall evidence; classification cannot hide discovery.
+        # DONE remains a complete no-action result of the ordinary planner.
         _dispatcher_ctx = dispatcher_result.transcript
         _dispatcher_recall_items = dispatcher_result.recall_items
 
@@ -2574,30 +2519,38 @@ def run_brain_loop(
     # model outputs still dispatch correctly while the merged LoRA
     # learns the new primitive names.
     from core.actions.workspace_lease import current_scope
+    from core.learning import information_flow
     _technical_context = current_scope()
-    _request_tool_manifest = _TOOL_MANIFEST
+    information_flow.note_planner_readiness(binding=_technical_context is not None)
+    _linux_owner_planner = information_flow.current_book() is not None and _linux_sample_available(
+        experience_owner, surface, _technical_context, _trial, recovery_seed, _llm_client,
+    )
+    _capability_contracts = discovery.bootstrap(action_engine,mode="owner")
+    _request_tool_manifest = _capability_contracts + "\n" + _source_reading_guidance()
+    if _linux_owner_planner:
+        _request_tool_manifest += (
+            '\nOptional runtime_observe {"operation":"linux_system_sample",'
+            '"target":"cpu|memory|cpu_pressure|memory_pressure|io_pressure","reason":"<why>"}. '
+            "Choose one target. A local aggregate sample at capture time; partial or unavailable "
+            "values are not zero. No PID, path, command or historical diagnosis. No use or retention required.\n"
+            'Optional runtime_observe {"operation":"linux_information_flow",'
+            '"target":"current_turn","reason":"<why>"} reads bounded flow receipts for this turn.\n'
+            'Optional runtime_observe {"operation":"linux_information_flow",'
+            '"target":"previous_sampled_turn","reason":"<why>"} requests the latest eligible completed '
+            'receipt in this process, if any. No lookup or memory change required.\n'
+        )
     if _technical_context is not None:
         _request_tool_manifest += "\nOptional tools: self_inspect {operation: status|read|search, path: within host roots}; workspace_file {operation: create|read|edit, name: flat .txt, content: text, lease_id, revision, expected_sha for edit}. No use required. self_inspect status provides permitted technical scope; no private logs/env/argv. workspace_file requires an existing owner lease and never creates one.\n"
-    allowed = {
-        # Session 11z primitives — the only two that really matter
-        'run_shell', 'write_any_file',
-        # Read-only — still supported as direct actions
-        'query_system', 'read_file', 'search_files', 'web_search', 'fetch_url',
-        'convert_currency', 'quote_stock',
-        'lookup_proposal',
-        # Self-development (D1 seam 2) — non-mutating evidence gathering.
-        'self_dev.propose_tests',
-        'runtime_observe',
-        'occurrence_interval_report',
-        # Legacy aliases — delegate to run_shell / write_any_file internally
-        'run_readonly_command', 'run_safe_command',
-        'write_file', 'append_to_file', 'git_commit',
-        'install_package', 'restart_service', 'run_script',
-        'write_outside_maez', 'git_push',
-    }
+    allowed = discovery.selectable_names(action_engine,mode='owner',
+                                         technical_scope=_technical_context is not None)
 
-    if _technical_context is not None:
-        allowed.update({'self_inspect', 'workspace_file'})
+    if frontier_feedback is not None and experience_owner and surface=="telegram_surface" and _trial is None and recovery_seed is None:
+        from core.dispatcher import frontier_investigation as _frontier
+
+        frontier_offer = _frontier.planner_offer()
+        if frontier_offer:
+            allowed.add(_frontier.OPERATION)
+            _request_tool_manifest += "\n"+frontier_offer
 
     if recovery_seed is not None:
         # Recovery pass: an earlier approved action has just failed and
@@ -2932,6 +2885,8 @@ def run_brain_loop(
 
     transcript = _TracingTranscript()
     transcript._current_step = [0]  # mutable holder, updated per iter
+    planner_service_result_positions = {}
+    planner_public_views = {}
     consent_intent = None
     # Repeat guard — when the planner re-proposes an identical EXECUTION
     # REQUEST within one pass, don't re-run it. Without this the loop can
@@ -2966,11 +2921,11 @@ def run_brain_loop(
     from core.infra.env_flags import strict_env_flag as _consent_flag
 
     _consent_enabled = _consent_flag("MAEZ_CONVERSATIONAL_CONSENT_ENABLED")
-    _planner_system = "You are Maez planning tool use. Emit ONE TOOL_CALL line per turn or write DONE."
+    _planner_system = "You are Maez planning tool use. For the tool step emit ONE TOOL_CALL line or DONE."
     if _consent_enabled:
         _planner_system = (
-            "You are Maez planning tool use. Emit ONE TOOL_CALL line per turn "
-            "or write DONE. If the owner expresses pending-card consent, also "
+            "You are Maez planning tool use. For the tool step emit ONE TOOL_CALL line "
+            "or DONE. If the owner expresses pending-card consent, also "
             "emit one CONSENT_INTENT JSON line with kind approve, deny, "
             "standing_pre_consent, or none; card_hint; and confidence."
         )
@@ -2982,6 +2937,18 @@ def run_brain_loop(
                 break
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
+        _ordinary_experience = None
+        if experience_owner is True and _trial is None and recovery_seed is None:
+            _ordinary_experience = _planner_experience_scope(
+                surface,user_text,temporal_packet,transcript,history,convo,planner_service_result_positions,
+                capability_contracts=_capability_contracts, public_views=planner_public_views)
+            # Only the initial ordinary planner may receive this optional history.
+            # Never augment a pass that can also parse a consent decision.
+            if (step == 0 and surface == "telegram_surface" and _consent_enabled is False
+                    and _ordinary_experience is not None):
+                book = information_flow.current_book()
+                if getattr(book, "_first_owner_interaction", None) is not None:
+                    _ordinary_experience._first_owner_frame = (book, convo)
         _technical_packet = _technical_experience_packet(action_engine)
         _technical_offer = _technical_reference_offer(action_engine, _technical_packet)
         if _technical_offer is not None:
@@ -3034,6 +3001,7 @@ def run_brain_loop(
                     messages=_planner_messages,
                     stream=False, think=False,
                     options={"temperature": 0.15, "num_predict": 512},
+                    **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )
             # G6, 2026-09-05: exposure is defined at the INFERENCE BOUNDARY,
             # not by overall planner success. The frame carrying these
@@ -3054,6 +3022,8 @@ def run_brain_loop(
                     logger.debug("consequence exposure not recorded", exc_info=True)
                 _consequence_exposed_ids = []
             text = (resp.message.content or "").strip()
+            if not text and getattr(resp,"experience_control_removed",False):
+                text = "DONE"  # close this existing planner pass without a recovery inference
         except BrainPreempted:
             raise
         except Exception as e:
@@ -3145,10 +3115,26 @@ def run_brain_loop(
             except Exception:
                 break  # trial-only refusal; no card, recovery or alternate action
 
-        if not action or action not in allowed or action in FORBIDDEN_ACTION_TYPES:
-            msg = f"REFUSED: {action!r} is not in the chat-loop allowlist."
-            transcript.append((action or "?", params, msg, False))
+        if not isinstance(action, str) or not action or action not in allowed or action in FORBIDDEN_ACTION_TYPES:
+            # Declining a call shape precedes dispatch, authority and identity minting.
+            name = action if isinstance(action, str) and action else "?"
+            reason = discovery.route(action_engine, name, mode="owner",
+                                     technical_scope=_technical_context is not None)["reason"]
+            msg = _feedback_failure("route_unavailable", reason + " (no tool dispatch or authority decision)")
+            if reason == "separate_interface_not_TOOL_CALL" and name.startswith("notebook."):
+                msg += " " + discovery.NOTEBOOK_PROTOCOL + " Notebook settlement is separate."
+            transcript.append((name, params, msg, False, {
+                "authority_decision": "unknown", "execution_started": False,
+                "execution_completed": False, "result_status": "route_unavailable",
+                "failure_phase": "selection", "failure_reason": reason,
+            }))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
+            continue
+
+        if action=="frontier_investigate":
+            # Question and raw external output never enter ordinary action
+            # args, tool telemetry, the body transcript or generic fallbacks.
+            history.append("FRONTIER STATUS: "+_frontier_action(action_engine,params,frontier_feedback))
             continue
 
         # Execution identity, not a stand-in for it. The old key was
@@ -3212,10 +3198,11 @@ def run_brain_loop(
         # decision pipeline instead of calling _execute_action
         # directly. Lane 0 still runs inline; Lane 2/3 creates a
         # persistent approval card that the owner resolves async.
-        pipeline_actions = {"run_shell", "write_any_file"}
-        pipe = get_pipeline() if action in pipeline_actions else None
+        _selection_route = discovery.route(action_engine,action,mode='owner',
+                                           technical_scope=_technical_context is not None)
+        pipe = get_pipeline() if _selection_route['route']=='approval_pipeline' and get_pipeline else None
 
-        if pipe is not None:
+        if _selection_route['route']=='approval_pipeline':
             # Fix: in recovery mode, user_text is "" (the recovery pass
             # is seeded by the recovery_seed dict, not a user message),
             # which would leave the card's reason as "chat: " with
@@ -3233,25 +3220,21 @@ def run_brain_loop(
                 card_reason = f"chat: {user_text[:140]}"
 
             try:
-                presult = pipe.handle_action(
-                    action=action,
-                    params=params,
-                    reason=card_reason,
-                    user_id=user_id,
-                    chat_id=str(chat_id),
-                    channel="telegram_text",
-                    execution_root_id=_call_root,
-                )
+                presult = discovery.dispatch_selected(
+                    action_engine,action,params,mode='owner',pipeline=pipe,
+                    technical_scope=_technical_context is not None,reasoning=card_reason,
+                    request_context={'user_id':user_id,'chat_id':str(chat_id),
+                                     'channel':'telegram_text','execution_root_id':_call_root})
             except Exception as e:
                 logger.warning("pipeline dispatch %s failed: %s", action, e)
-                msg = f"ERROR: {e}"
+                msg = _feedback_failure("dispatch_error", str(e))
                 transcript.append((action, params, msg, False, {
                     "call_id": _call_root,
                     "execution_root_id": _call_root,
                     "execution_fingerprint": _fingerprint,
                     "authority_decision": "unknown",
-                    "execution_started": False,
-                    "execution_completed": False,
+                    "execution_started": None,
+                    "execution_completed": None,
                     "result_status": "dispatch_error",
                     "failure_phase": "dispatch",
                     "failure_reason": str(e),
@@ -3266,15 +3249,18 @@ def run_brain_loop(
                 out = _bounded_text(
                     (presult.execution_output or "").strip(), 1500
                 ) or "(no output)"
-                ok = bool(presult.execution_success)
+                ok = presult.execution_success is True
+                completed = presult.execution_success if type(presult.execution_success) is bool else None
+                result_status = "success" if ok else "runtime_error" if completed is False else "unconfirmed"
+                if not ok:
+                    out = _feedback_failure(result_status, presult.execution_error)
                 transcript.append((
-                    action, params,
-                    out if ok else (presult.execution_error or "?"), ok,
+                    action, params, out, ok,
                     {
                         "authority_decision": "permitted",
                         "execution_started": True,
-                        "execution_completed": bool(ok),
-                        "result_status": "success" if ok else "runtime_error",
+                        "execution_completed": completed,
+                        "result_status": result_status,
                         "failure_phase": "" if ok else "runtime",
                         "failure_reason": (
                             "" if ok else str(presult.execution_error or "")
@@ -3362,17 +3348,25 @@ def run_brain_loop(
                     recovery_seed is not None,
                 )
                 break
-            else:  # REFUSED_COVENANT / REFUSED_AUDIT / ERROR
-                msg = f"REFUSED: {presult.message}"
+            else:
+                # Only explicit authority outcomes warrant an authority refusal.
+                kind, phase = {
+                    "refused_audit": ("authority_refused", "authority"),
+                    "refused_covenant": ("authority_refused", "authority"),
+                    "refused_invalid": ("input_error", "validation"),
+                    "refused_will": ("declined", "choice"),
+                    "blocked": ("blocked", "gate"),
+                }.get(presult.status, ("unconfirmed", "pipeline"))
+                msg = _feedback_failure(kind, presult.message)
                 transcript.append((action, params, msg, False, {
                     "call_id": _call_root,
                     "execution_root_id": _call_root,
                     "execution_fingerprint": _fingerprint,
-                    "authority_decision": "refused",
-                    "execution_started": False,
-                    "execution_completed": False,
-                    "result_status": "authority_refused",
-                    "failure_phase": "authority",
+                    "authority_decision": "refused" if kind == "authority_refused" else "unknown",
+                    "execution_started": None if kind == "unconfirmed" else False,
+                    "execution_completed": None if kind == "unconfirmed" else False,
+                    "result_status": kind,
+                    "failure_phase": phase,
                     "failure_reason": str(presult.message or ""),
                 }))
                 history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
@@ -3390,32 +3384,46 @@ def run_brain_loop(
                 legacy_reason = f"recovery: pass {recovery_seed.get('recovery_depth', '?')}"
         else:
             legacy_reason = f"chat: {user_text[:140]}"
+        inspection_marker = None
         try:
             if _technical_offer is not None:
                 try:
                     _technical_offer.submit(_call_root, action)
                 except Exception:
                     pass
-            result = action_engine._execute_action(
-                action, params,
-                legacy_reason,
-                tier=tier,
-                action_id=_call_root,
+            from contextlib import nullcontext
+            from core.actions import linux_observation
+            linux_request = (
+                _linux_owner_planner and action == "runtime_observe"
+                and params.get("operation") in (linux_observation.OPERATION,
+                                                 information_flow.INSPECT)
+                and _linux_sample_available(experience_owner, surface, current_scope(),
+                                            _trial, recovery_seed, _llm_client)
             )
+            scope = linux_observation.owner_planner_request() if linux_request else nullcontext()
+            with scope:
+                result = discovery.dispatch_selected(
+                    action_engine,action,params,mode='owner',
+                    technical_scope=_technical_context is not None,
+                    reasoning=legacy_reason,action_id=_call_root)
+                if linux_request:
+                    inspection_marker = information_flow.planner_inspection_marker(
+                        action, params, result, _call_root)
         except Exception as e:
             logger.warning("jarvis dispatch %s failed: %s", action, e)
-            msg = f"ERROR: {e}"
+            msg = _feedback_failure("dispatch_error", str(e))
             transcript.append((action, params, msg, False, {
                 "call_id": _call_root,
                 "execution_root_id": _call_root,
                 "execution_fingerprint": _fingerprint,
                 "authority_decision": "unknown",
-                "execution_started": False,
-                "execution_completed": False,
+                "execution_started": None,
+                "execution_completed": None,
                 "result_status": "dispatch_error",
                 "failure_phase": "dispatch",
                 "failure_reason": str(e),
             }))
+            information_flow.action_result(transcript[-1])
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
             # Record to consequence_memory so future Maez can retrieve
             # past failures for similar actions. Fail-safe — the log
@@ -3453,13 +3461,36 @@ def run_brain_loop(
             if isinstance(_exec_state, dict):
                 _exec_state = dict(_exec_state)
                 _exec_state["raw_output_chars"] = len(_raw_output)
-            transcript.append((action, params, out, True, _exec_state))
-            history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {out}")
+            earlier_flow = (action == "runtime_observe" and params.get("operation") == information_flow.INSPECT
+                            and params.get("target") == information_flow.PREVIOUS)
+            transcript_out = ("Earlier receipt read into planner history. Delivery is separate."
+                              if earlier_flow else out)
+            item = (action, params, transcript_out, True, _exec_state)
+            # append itself calls the SDK-backed trace. Register before that boundary.
+            information_flow.action_result(item)
+            transcript.append(item)
+            label = information_flow.evidence_label(transcript[-1]) or "RESULT: "
+            if (action in ("web_search", "fetch_url") and experience_owner is True and surface == "telegram_surface"
+                    and _trial is None and recovery_seed is None):
+                label = _public_return_label(action, result, _call_root, _fingerprint)
+                planner_public_views[len(transcript)-1] = label + out
+            history.append(f"TOOL_CALL: {_json.dumps(call)}\n{label}{out}")
+            if inspection_marker is not None:
+                history[-1] += "\n" + inspection_marker
+            if action == "runtime_observe" and result.action == action:
+                planner_service_result_positions[len(transcript)-1] = len(history)-1
             _seen_keys[_fingerprint]["result_recorded"] = True
         else:
-            msg = f"ERROR: {result.error}"
-            transcript.append((action, params, msg, False, _exec_state))
-            history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
+            outcome = _exec_state.get("result_status") if isinstance(_exec_state, dict) else None
+            msg = _feedback_failure(outcome, result.error)
+            item = (action, params, msg, False, _exec_state)
+            information_flow.action_result(item)
+            transcript.append(item)
+            planner_result = msg
+            if (action in {"read_file","search_files"} and result.authority_decision=="refused"
+                    and result.error=="outside explicit readable roots"):
+                planner_result += "\n" + _source_reading_guidance()
+            history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {planner_result}")
             # Record failures from the action engine layer too —
             # these are the "ran but returned non-zero" class.
             _record_tool_failure(
@@ -3495,13 +3526,13 @@ def run_brain_loop(
         return _empty()
 
     lines = [
-        "[JARVIS TRANSCRIPT — the AUTHORITATIVE record of what you did",
-        " this turn on the owner's machine. Tell the owner naturally what you did",
-        " and what you found. Don't list raw output; synthesize.",
+        "[JARVIS TRANSCRIPT — tool requests only. No tool outcome establishes",
+        " whether a separate EXPERIENCE record was saved. Report tool evidence",
+        " naturally without listing raw output.",
         "",
         " Marker legend:",
         "   ✓  the tool ran, the → output is real",
-        "   ✗  the tool call was REJECTED, nothing ran",
+        "   ✗  no confirmed success. Check the stated stage and outcome.",
         "   ⏳ the action was PROPOSED as a card, NOT YET EXECUTED —",
         "       the owner must approve in Telegram before it runs",
         "",
@@ -3514,8 +3545,8 @@ def run_brain_loop(
         " 3. If the transcript is short or the result is empty, say that",
         "    plainly. 'I ran X and got no output' is better than inventing",
         "    a richer narrative.",
-        " 4. If a tool call was rejected (✗), describe the rejection honestly",
-        "    — don't pretend the thing ran.",
+        " 4. An unavailable route has no authority verdict. A runtime error",
+        "    can follow execution. Unconfirmed effects remain unknown.",
         " 5. If a line has ⏳ (card pending approval), the action has NOT run.",
         "    Tell the owner you proposed it and are waiting for his go-ahead.",
         "    Do NOT claim you checked, found, installed, or fixed anything",
@@ -3542,6 +3573,12 @@ def run_brain_loop(
             tool_calls=[
                 _transcript_to_tool_call_dict(item) for item in transcript
             ],
+            checkpoint_findings=(
+                _completed_checkpoint_findings(transcript, planner_service_result_positions)
+                if experience_owner is True and surface == "telegram_surface"
+                and recovery_seed is None and user_text.startswith("CHECKPOINT WORK\n")
+                else ()
+            ),
             consent_intent=consent_intent,
             recall_items=tuple(_dispatcher_recall_items or ()),
             dispatcher_transcript=_dispatcher_ctx,

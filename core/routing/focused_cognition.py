@@ -367,6 +367,21 @@ def _authority_label(source_type: str) -> str:
     return _AUTHORITY_LABEL.get(source_type, "unverified")
 
 
+# Narrower display for items whose DECLARED origin_provenance is more specific than their source class.
+# Display only: source_type, selection priority, budgets, trust and every other item are unchanged.
+_PROVENANCE_DISPLAY: dict[str, tuple[str, str]] = {
+    "own_program_measurement": (
+        "own_program_measurement",
+        "in-process measurement of a prior operation — not current state; time and coverage as stated in the item",
+    ),
+}
+
+
+def _item_source_and_authority(item) -> tuple[str, str]:
+    display = _PROVENANCE_DISPLAY.get(getattr(item, "origin_provenance", None) or "")
+    return display if display is not None else (item.source_type, _authority_label(item.source_type))
+
+
 def _origin_trust_segment(origin_trust: str | None) -> str:
     """Render a DECLARED origin trust tier. Explicit unknown survives.
 
@@ -494,7 +509,7 @@ def _render_evidence_lines_contained(
                 f"[{item.local_label}] · local_date: {_memory_date_label(item)} "
                 f"· elapsed: {_memory_age_label(item)} "
                 f"· match: {_temporal_provenance_label(item.temporal_provenance)} "
-                f"· source: {item.source_type} · authority: {_authority_label(item.source_type)}"
+                f"· source: {_item_source_and_authority(item)[0]} · authority: {_item_source_and_authority(item)[1]}"
                 f"{_origin_trust_segment(item.origin_trust)}"
                 f"{_self_web_claim_segment(item.origin_provenance)}"
                 f"{_standing_segment(item)}\n"
@@ -505,7 +520,7 @@ def _render_evidence_lines_contained(
         return lines, web_segments, web_digests
 
     lines = [
-        f"[{item.local_label}] ({_authority_label(item.source_type)}"
+        f"[{item.local_label}] ({_item_source_and_authority(item)[1]}"
         f"{_origin_trust_segment(item.origin_trust)}"
         f"{_self_web_claim_segment(item.origin_provenance)}"
         f"{_standing_segment(item)}) {_txt(item)}"
@@ -582,6 +597,8 @@ class FocusedResult:
     contradiction_revision: str | None = None
     contradiction_sha256: str | None = None
     contradiction_claim_limit_exceeded: bool = False
+    explicit_quiet: bool = False
+    investigation_interrupted: bool = False
 
 
 @dataclass(frozen=True)
@@ -2208,6 +2225,7 @@ def focused_synthesize(
     screen_perception_block: str | None = None,
     body_evidence: str | None = None,
     temporal_packet: str = "",
+    experience=None,
 ) -> FocusedResult:
     import time as _time
 
@@ -2391,6 +2409,7 @@ def focused_synthesize(
     # crossed the seam into the model's context — assembled is not
     # delivered — and hashes rather than prompt bytes, so the log stays a
     # log. Never allowed to break a turn.
+    _delivered = ()
     try:
         _pdr = _pdr_module()
         if renderer_used is None:
@@ -2471,7 +2490,11 @@ def focused_synthesize(
     try:
         from core.routing import prompt_budget as _prompt_budget
 
-        _verdict = _prompt_budget.evaluate(messages)
+        bind_budget = getattr(experience, "bind_prompt_budget", None) if surface == "telegram_surface" else None
+        if bind_budget:
+            _verdict = _prompt_budget.evaluate(messages, capture_context=True)
+        else:
+            _verdict = _prompt_budget.evaluate(messages)
         logger.info(
             "focused_prompt_budget surface=%s prompt_tokens=%d available=%d "
             "context_limit=%d exceeded=%s measured_by=%s",
@@ -2484,17 +2507,51 @@ def focused_synthesize(
         )
         if _verdict.exceeded:
             raise _prompt_budget.PromptTooLargeError(_verdict, path="focused")
+        if bind_budget:
+            bind_budget(surface, _verdict)
     except ImportError:
         logger.debug("focused prompt budget unavailable", exc_info=True)
+    if surface == "telegram_surface" and hasattr(experience, "bind_focused_history"):
+        try:
+            experience.bind_focused_history(surface, (
+                (anchor_frame_header(item.memory_time), item.text.strip(),
+                 item.canonical_id, item.maez_line_authorship)
+                for item in _delivered if item.source_type == "dialogue_anchor"
+            ))
+            experience.begin_investigation()
+        except Exception:
+            logger.debug("earlier_exploration_binding_skipped", exc_info=False)
     _t1 = _time.monotonic()
-    response = chat_fn(
-        model=model,
-        messages=messages,
-        think=False,
-        options={"temperature": 0.7, "num_predict": 4096},
-    )
-    _t2 = _time.monotonic()
+    call = dict(model=model, messages=messages, think=False,
+                options={"temperature":0.7,"num_predict":4096})
+    if experience is not None:
+        call["experience"] = experience
+    response = chat_fn(**call)
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+    investigation = getattr(experience, "investigation", None)
+    explicit_quiet = False
+    investigation_interrupted = False
+    while investigation is not None and getattr(response, "experience_step", None) is not None:
+        from core.routing.cancellable_brain_call import BrainPreempted
+        from core.routing.llm_client import BackendError
+
+        investigation.step = response.experience_step
+        try:
+            investigation.check()
+            response = chat_fn(**call)
+        except (BackendError, BrainPreempted, OSError, ValueError, RuntimeError):
+            investigation_interrupted = True
+            break  # Optional work never discards a usable ordinary reply.
+        finally:
+            investigation.step = None
+        if getattr(response, "experience_quiet", False):
+            reply = ""
+            explicit_quiet = True
+            break
+        revised_reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+        if revised_reply:
+            reply = revised_reply
+    _t2 = _time.monotonic()
     cited_ids = cited_labels(reply)
     return FocusedResult(
         reply=reply,
@@ -2504,6 +2561,8 @@ def focused_synthesize(
         prompt_build_ms=int((_t1 - _t0) * 1000),
         chat_total_ms=int((_t2 - _t1) * 1000),
         reply_token_est=len(reply) // 4,
+        explicit_quiet=explicit_quiet,
+        investigation_interrupted=investigation_interrupted,
     )
 
 

@@ -427,7 +427,7 @@ def classify_action(action: str, params: dict) -> ClassificationResult:
     # Capability-acquisition intent (Step 4b). Records intent into a
     # durable queue; does NOT fetch code, install, or modify files.
     # Owner approval is REQUIRED — Lane 2 routes through audit + card.
-    if action == 'capability.acquire':
+    if action in ('capability.acquire', 'workspace_lease_create', 'workspace_lease_revoke'):
         return ClassificationResult(
             category=IntentCategory.SYSTEM_MODIFICATION,
             lane=2,

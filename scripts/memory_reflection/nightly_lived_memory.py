@@ -659,8 +659,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     ap.add_argument(
         "--synthesis-model",
-        default="qwen36-27b",
-        help="model alias for the reflection LLM call (default: qwen36-27b)",
+        default="qwen38-27b",
+        help="model alias for the reflection LLM call (default: %(default)s)",
     )
     ap.add_argument(
         "--synthesis-timeout",

@@ -1533,6 +1533,218 @@ def api_cockpit_v2_approval_decision(request_id: str):
     return jsonify(result), response_status
 
 
+_FRONTIER_REVIEW_PAGE = r"""<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Frontier approval</title>
+<style>
+body {font: 1rem system-ui; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color-scheme:light dark}
+input {max-width: 100%} button {margin: .4rem .4rem .4rem 0}
+pre {white-space:pre-wrap; overflow-wrap:anywhere; padding:.8rem; border:1px solid; unicode-bidi:plaintext}
+</style>
+<main>
+<a href="/cockpit/">Back to cockpit</a>
+<h1>Review a frontier request</h1>
+<p>Approval allows Maez one later request.</p>
+<button type="button" id="list">List pending frontier requests</button><ul id="cards"></ul>
+<form id="lookup"><label for="card">Card ID</label>
+<input id="card" required pattern="[0-9a-f]{24}" maxlength="24" autocomplete="off"
+spellcheck="false"> <button id="preview">Preview</button></form>
+<section id="material" hidden>
+<h2>Exact outbound text</h2><pre id="outbound"></pre>
+<details><summary>Destination, limits and request hashes</summary><pre id="pins"></pre></details>
+<button id="approve" type="button" disabled>Approve once</button>
+<button id="deny" type="button" disabled>Deny</button>
+</section>
+<p id="result" role="status"></p>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const card = el("card");
+const result = el("result");
+let active = null;
+let revision = 0;
+
+function clearPreview() {
+  active = null;
+  el("outbound").textContent = "";
+  el("pins").textContent = "";
+  el("material").hidden = true;
+  el("approve").disabled = el("deny").disabled = true;
+}
+
+async function review(id, data) {
+  const response = await fetch("/api/v2/cockpit/approvals/" + id + "/frontier-review", {
+    method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
+  });
+  const value = await response.json();
+  if (!response.ok || !value.ok || value.card !== id) throw new Error();
+  return value;
+}
+
+el("list").addEventListener("click", async () => {
+  el("list").disabled = true;
+  el("cards").textContent = "";
+  try {
+    const response = await fetch("/api/v2/cockpit/frontier-pending", {
+      method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store"
+    });
+    const value = await response.json();
+    if (!response.ok || !value.ok || !Array.isArray(value.cards) || value.cards.length > 6) throw new Error();
+    for (const id of value.cards) {
+      if (!/^[0-9a-f]{24}$/.test(id)) throw new Error();
+      const row = document.createElement("li");
+      const select = document.createElement("button");
+      select.type = "button";
+      select.textContent = id;
+      select.addEventListener("click", () => {
+        card.value = id;
+        revision++;
+        clearPreview();
+        result.textContent = "Card selected. Press Preview to see the exact text.";
+      });
+      row.append(select);
+      el("cards").append(row);
+    }
+    if (!value.cards.length) result.textContent = "No pending frontier requests.";
+  } catch {
+    el("cards").textContent = "";
+    result.textContent = "Pending requests unavailable.";
+  } finally {
+    el("list").disabled = false;
+  }
+});
+
+card.addEventListener("input", () => {
+  revision++;
+  clearPreview();
+  result.textContent = "";
+});
+
+el("lookup").addEventListener("submit", async event => {
+  event.preventDefault();
+  const turn = ++revision;
+  clearPreview();
+  const id = card.value;
+  if (!/^[0-9a-f]{24}$/.test(id)) return;
+  result.textContent = "Loading preview…";
+  try {
+    const value = await review(id, {operation: "preview"});
+    if (turn !== revision) return;
+    if (value.result !== "exact_preview" || typeof value.outbound_text !== "string"
+        || !/^[0-9a-f]{64}$/.test(value.request_digest)
+        || !/^frontier-preview:[0-9a-f]{64}$/.test(value.receipt)) throw new Error();
+    const textHash = Array.from(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(value.outbound_text)
+    )), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (turn !== revision) return;
+    if (textHash !== value.approved_text_sha256) throw new Error();
+    el("outbound").textContent = value.outbound_text;
+    el("pins").textContent = JSON.stringify({
+      destination: value.destination, model: value.model, request_digest: value.request_digest,
+      text_sha256: value.approved_text_sha256, body_sha256: value.approved_body_sha256,
+      generation: value.generation, expires_at: new Date(value.expires_at * 1000).toISOString(),
+      response_bytes: value.max_answer_bytes, timeout_seconds: value.timeout_s, max_calls: value.max_calls
+    }, null, 2);
+    active = {id, request_digest: value.request_digest, receipt: value.receipt};
+    el("material").hidden = false;
+    el("approve").disabled = el("deny").disabled = false;
+    result.textContent = "Review the exact text before deciding.";
+  } catch {
+    if (turn !== revision) return;
+    clearPreview();
+    result.textContent = "No preview available. Check the card and your cockpit sign-in.";
+  }
+});
+
+for (const operation of ["approve", "deny"]) {
+  el(operation).addEventListener("click", async () => {
+    if (!active) return;
+    const turn = ++revision;
+    const {id, request_digest, receipt} = active;
+    clearPreview();
+    result.textContent = "Saving your decision…";
+    try {
+      const value = await review(id, {operation, request_digest, receipt});
+      if (turn !== revision) return;
+      if (value.result !== (operation === "approve" ? "approved" : "denied")) throw new Error();
+      result.textContent = operation === "approve" ? "Approved for one later request." : "Denied.";
+    } catch {
+      if (turn === revision) result.textContent = "Decision unconfirmed. Check the card status before acting again.";
+    }
+  });
+}
+</script></html>
+"""
+
+
+@app.route("/cockpit/frontier-review")
+def cockpit_frontier_review_page():
+    if not strict_env_flag("MAEZ_COCKPIT_V2") or not _request_is_loopback():
+        return "not found", 404
+    actor = _request_claimed_owner_uuid()
+    if actor is None:
+        return _owner_private_auth_required_response()
+    from core.dispatcher.frontier_investigation import SELECTED_POLICY
+
+    if SELECTED_POLICY is None:
+        return "Frontier consultation is unavailable.", 404
+    if actor != SELECTED_POLICY.owner_id:
+        return "not found", 404
+    return _FRONTIER_REVIEW_PAGE, 200, {
+        "Cache-Control": "no-store", "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                   "connect-src 'self'; form-action 'none'; frame-ancestors 'none'",
+    }
+
+
+def _frontier_cockpit_actor():
+    from core.infra.http_security import is_trusted_loopback_origin
+
+    if not strict_env_flag("MAEZ_COCKPIT_V2"):
+        return None, (jsonify({"ok":False,"result":"cockpit_route_off"}),404)
+    origin = request.headers.get("Origin")
+    if not (_request_is_loopback() and is_trusted_loopback_origin(origin)
+            and origin==request.host_url.rstrip("/")):
+        return None, (jsonify({"ok":False,"result":"wrong_review_surface"}),403)
+    actor = _request_claimed_owner_uuid()
+    if actor is None:
+        return None, _owner_private_auth_required_response()
+
+    return actor, None
+
+
+@app.route("/api/v2/cockpit/frontier-pending", methods=["POST"])
+def api_cockpit_v2_frontier_pending():
+    actor, refusal = _frontier_cockpit_actor()
+    if refusal is not None:
+        return refusal
+    from core.dispatcher.frontier_investigation import cockpit_pending
+
+    result, status = cockpit_pending(actor)
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
+@app.route("/api/v2/cockpit/approvals/<request_id>/frontier-review", methods=["POST"])
+def api_cockpit_v2_frontier_review(request_id: str):
+    """Explicit, cookie-authenticated private review of one exact pending request."""
+    actor, refusal = _frontier_cockpit_actor()
+    if refusal is not None:
+        return refusal
+
+    from core.dispatcher.frontier_investigation import cockpit_review
+
+    result, status = cockpit_review(request_id,request.get_json(silent=True),actor=actor)
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
 @app.route("/api/v2/cockpit/connectors")
 def api_cockpit_v2_connectors_room():
     if not strict_env_flag("MAEZ_COCKPIT_V2"):
@@ -2458,7 +2670,7 @@ def _s7_cockpit_ceremony_deferred(route: str):
     return jsonify(s7_ceremony_deferred_response(surface="cockpit", route=route)), 503
 
 
-def _s7_cockpit_proxy_to_daemon(route: str, internal_route: str):
+def _s7_cockpit_proxy_to_daemon(route: str, internal_route: str, *, workspace_owner: bool = False, timeout_s=None):
     import urllib.error as _urlerr
     import urllib.request as _urlreq
 
@@ -2470,6 +2682,8 @@ def _s7_cockpit_proxy_to_daemon(route: str, internal_route: str):
         "Content-Type": request.headers.get("Content-Type", "application/json"),
         "X-Maez-S7-Internal-Channel": token,
     }
+    if workspace_owner:
+        headers["X-Maez-Owner-Authenticated"] = "1"
     try:
         req = _urlreq.Request(
             f"{_DAEMON_BASE}{internal_route}",
@@ -2477,7 +2691,7 @@ def _s7_cockpit_proxy_to_daemon(route: str, internal_route: str):
             headers=headers,
             method="POST",
         )
-        with _urlreq.urlopen(req, timeout=_COCKPIT_PROXY_TIMEOUT_S) as resp:
+        with _urlreq.urlopen(req, timeout=_COCKPIT_PROXY_TIMEOUT_S if timeout_s is None else timeout_s) as resp:
             payload = resp.read()
             status = resp.status
             ctype = resp.headers.get("Content-Type", "application/json")
@@ -2535,6 +2749,31 @@ def _s7_cockpit_status_proxy():
                 "detail": str(e)[:200],
             }
         ), 502
+
+
+@app.route("/api/v1/attended-workbench/<operation>", methods=["POST"])
+def api_attended_workbench_operation(operation):
+    # Existing global local-origin guard runs before this route, unchanged.
+    if not _request_is_loopback() or not _request_has_web_owner_cookie():
+        return jsonify({'status': 'LOCAL_CLAIMED_OWNER_REQUIRED'}), 403
+    if operation not in {'start', 'turn', 'stop', 'owner-edit', 'result'}:
+        return jsonify({'status': 'CLOSED_ATTENDED_OPERATION'}), 400
+    return _s7_cockpit_proxy_to_daemon('/api/v1/attended-workbench/'+operation,
+        '/internal/attended-workbench/'+operation, workspace_owner=True, timeout_s=10.0)
+
+
+@app.route("/api/v1/workspace-owner/<operation>", methods=["POST"])
+def api_workspace_owner_operation(operation):
+    # No loopback recovery or arbitrary local-client authority. Cookie resolves
+    # to actual claimed owner; existing browser-origin guard also applies.
+    if not _request_is_loopback() or not _request_has_web_owner_cookie():
+        return jsonify({"ok":False,"error":"local_claimed_owner_required"}),403
+    if operation not in ("request","disable"):
+        return jsonify({"ok":False,"error":"closed_operation"}),400
+    if request.get_json(silent=True)!={}:
+        return jsonify({"ok":False,"error":"empty_body_required"}),400
+    return _s7_cockpit_proxy_to_daemon("/api/v1/workspace-owner/"+operation,
+        "/internal/workspace-owner/"+operation,workspace_owner=True)
 
 
 @app.route("/api/v1/s7/webauthn/status", methods=["GET"])
@@ -2623,6 +2862,9 @@ def api_s7_covenant_first_finish(request_id: str):
 
 @app.route("/api/v1/s7/cards/<request_id>/webauthn/begin", methods=["POST"])
 def api_s7_webauthn_authorize_begin(request_id: str):
+    # Exact signed text is owner-private; no loopback recovery or anonymous proxy.
+    if not _request_is_loopback() or not _request_has_web_owner_cookie():
+        return jsonify({"ok": False, "error": "local_claimed_owner_required"}), 403
     from core.governance.operator_user_boundary import live_webauthn_ceremony_enabled
 
     route = f"/api/v1/s7/cards/{request_id}/webauthn/begin"
@@ -2630,6 +2872,7 @@ def api_s7_webauthn_authorize_begin(request_id: str):
         return _s7_cockpit_proxy_to_daemon(
             route,
             f"/internal/s7/cards/{request_id}/webauthn/begin",
+            workspace_owner=True,
         )
     return _s7_cockpit_ceremony_deferred(route)
 
@@ -10648,23 +10891,25 @@ def _jetson_device_auth_ok() -> bool:
 _OWNER_AUTHENTICATED_HEADER = "X-Maez-Owner-Authenticated"
 
 
-def _request_has_web_owner_cookie() -> bool:
-    """Stricter than _owner_private_auth_ok: a COOKIE that resolves to a CLAIMED web_owner.
-    No unclaimed-loopback recovery, no degraded-store fallback — felt-time (owner-only inner
-    life) requires proven owner identity, not access. Returns False on any uncertainty."""
+def _request_claimed_owner_uuid() -> str | None:
+    """Cookie-resolved claimed owner only. No query token or loopback fallback."""
     try:
         if not accounts.owner_claimed():
-            return False
+            return None
         token = (request.cookies.get(AUTH_COOKIE, "") or "").strip()
         if not token:
-            return False
+            return None
         user = accounts.get_by_token(token)
-        if not user:
-            return False
-        record = accounts.get_user_record(user.get("uuid", "")) or {}
-        return _is_owner(record)
+        actor = user.get("uuid") if user else None
+        if type(actor) is not str or not actor:
+            return None
+        return actor if _is_owner(accounts.get_user_record(actor) or {}) else None
     except Exception:
-        return False
+        return None
+
+
+def _request_has_web_owner_cookie() -> bool:
+    return _request_claimed_owner_uuid() is not None
 
 
 def _owner_private_auth_required_response():
