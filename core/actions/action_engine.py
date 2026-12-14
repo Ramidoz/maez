@@ -339,6 +339,7 @@ ACTION_TIERS = {
     'runtime_observe': 0,
     'body_probe': 0,
     'body_consolidate': 0,
+    'organ_trial': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
@@ -1424,7 +1425,7 @@ class ActionEngine:
                 _trial.check()  # gates may have consumed the remaining trial window
             execution_started = True
             _plastic_before = None
-            if not action.startswith("body_"):
+            if not action.startswith("body_") and action != "organ_trial":
                 try:
                     from core.plastic.bridge import live_plastic_active
                     from core.plastic.senses import sense_body
@@ -2341,6 +2342,79 @@ class ActionEngine:
             },
             sort_keys=True,
         )
+
+    def organ_trial(
+        self,
+        name: str,
+        path: str,
+        extract: str = "key_value",
+        key: str = "",
+        field_index: int = 1,
+        mode: str = "rate",
+        scale: float = 1.0,
+        n_samples: int = 32,
+        workload: str = "hash_scan",
+        reasoning: str = "",
+    ) -> ActionResult:
+        """Tier 0: judge a declarative read-only Linux telemetry sensor against live Motor Brain residuals."""
+        return self._execute_action(
+            "organ_trial",
+            {
+                "name": name,
+                "path": path,
+                "extract": extract,
+                "key": key,
+                "field_index": field_index,
+                "mode": mode,
+                "scale": scale,
+                "n_samples": n_samples,
+                "workload": workload,
+            },
+            reasoning or f"Self-grown declarative sensory organ trial: {name}",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='body-proprioception')
+    def _do_organ_trial(
+        self,
+        name: str = "",
+        path: str = "",
+        extract: str = "key_value",
+        key: str = "",
+        field_index: int = 1,
+        mode: str = "rate",
+        scale: float = 1.0,
+        n_samples: int = 32,
+        workload: str = "hash_scan",
+    ) -> str:
+        """Judge a declarative read-only /proc|/sys sensor (zero code exec) on held-out A/B + time + 19-placebo rank."""
+        from core.plastic.bridge import get_live_plastic_organ
+
+        try:
+            samples = int(n_samples)
+        except (TypeError, ValueError):
+            samples = 32
+        samples = min(48, max(32, samples))
+        try:
+            f_idx = int(field_index)
+        except (TypeError, ValueError):
+            f_idx = 1
+        try:
+            sc = float(scale)
+        except (TypeError, ValueError):
+            sc = 1.0
+        verdict = get_live_plastic_organ().organ_trial(
+            name=str(name or ""),
+            path=str(path or ""),
+            extract=str(extract or "key_value"),
+            key=str(key or ""),
+            field_index=f_idx,
+            mode=str(mode or "rate"),
+            scale=sc,
+            n_samples=samples,
+            workload=str(workload or "hash_scan"),
+        )
+        return json.dumps(verdict, sort_keys=True)
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:

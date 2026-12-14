@@ -157,6 +157,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "runtime_observe",
     "body_probe",
     "body_consolidate",
+    "organ_trial",
     "search_files",
     "web_search",
     "fetch_url",

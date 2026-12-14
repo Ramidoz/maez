@@ -3700,7 +3700,7 @@ _QUIET_CYCLE_INSTRUCTIONS = (
     "<final>HEARTBEAT_OK</final> is complete. For quiet with an optional\n"
     "local action, use just two lines inside the block: HEARTBEAT_OK then\n"
     "one offered TOOL_CALL: for read_file, search_files, capability_discover,\n"
-    "body_probe or body_consolidate.\n"
+    "body_probe, body_consolidate or organ_trial.\n"
     "Quiet affects reporting only. Action logging still applies.\n\n"
     + _STATIC_CYCLE_INSTRUCTIONS_TAIL
 )
@@ -3717,7 +3717,7 @@ def _explicit_quiet_read(response, receipt):
             or receipt.nominating_pass_id != response.pass_id
             or receipt.capability not in {
                 "read_file", "search_files", "capability_discover",
-                "body_probe", "body_consolidate",
+                "body_probe", "body_consolidate", "organ_trial",
             }
             or receipt.provenance_source not in {"native_action_result", "local_capability_contract"}):
         return False
@@ -8081,7 +8081,7 @@ class MaezDaemon:
         from core.infra.env_flags import strict_env_flag
         quiet_reads = False
         if (_history_lease is None and strict_env_flag("MAEZ_AMBIENT_QUIET_READ_ENABLED")
-                and {"read_file", "search_files", "capability_discover", "body_probe", "body_consolidate"}.intersection(cycle_offers)):
+                and {"read_file", "search_files", "capability_discover", "body_probe", "body_consolidate", "organ_trial"}.intersection(cycle_offers)):
             from core.cognition import cognitive_ancestry
 
             quiet_reads = (cognitive_ancestry.enabled()

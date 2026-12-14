@@ -107,6 +107,12 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                'card metadata.'],
  'remember_fact': ['fact: required concise durable fact to persist in permanent core memory (max 1200 chars); '
                    'category defaults to owner_fact. Deduplicates exact repeats automatically.'],
+ 'organ_trial': ['Declarative read-only Linux telemetry sensor trial (zero code execution). '
+                 'name: snake_case; path: allowlisted /proc/pressure/*|/proc/stat|/proc/vmstat|/proc/meminfo|'
+                 '/proc/loadavg|/proc/diskstats|/sys/class/thermal/*|/sys/devices/system/cpu/*/cpufreq/*|'
+                 '/sys/class/hwmon/*; extract: single_float|key_value|line_field; key: prefix; '
+                 'mode: value|delta|rate; n_samples defaults 32 (32..48). Auto-kept iff held-out RMSE beats '
+                 'incumbent, monotonic time-index, AND all 19 shuffled placebos (p<=0.05) within 5ms rent.'],
  'runtime_observe': ['operation/target are needed for a useful call. service_status target is a known '
                      'unit/service identifier (e.g. maez); native defaults empty fail. Returns filtered '
                      'active/substate/PID/restarts/exit/result by scope. No argv/env/journal/HTTP body. '

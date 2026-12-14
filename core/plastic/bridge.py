@@ -35,7 +35,8 @@ import numpy as np
 import torch
 
 from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
-from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, run_autonomous_step
+from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, execute_workload, run_autonomous_step
+from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, validate_sensor_spec
 from core.plastic.senses import BODY_DIM, BodySnapshot, sense_body
 from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
 
@@ -98,6 +99,7 @@ class LivePlasticOrgan:
         self.ckpt_path = self.state_dir / "body_brain.pt"
         self.cortex_ckpt_path = self.state_dir / "cortex_brain.pt"
         self.memory_ckpt_path = self.state_dir / "memory_brain.pt"
+        self.organ_forge = OrganForge(organs_dir=self.state_dir / "organs")
         self.meta_path = self.state_dir / "live_state.json"
         self.lock_path = self.state_dir / ".plastic.lock"
         self.save_every = max(1, int(save_every))
@@ -211,6 +213,17 @@ class LivePlasticOrgan:
         threshold = 1 if total <= 10 else self.save_every
         return self._unsaved >= threshold
 
+    @staticmethod
+    def _sustained_surprise(brain: PlasticBodyBrain, window: int = 16) -> float:
+        recent = list(getattr(brain, "_recent", ()))
+        if len(recent) < 8:
+            return 0.0
+        return float(np.median([float(item[2]) for item in recent[-window:]]))
+
+    def _active_organ_vector_locked(self, slots: int = 8) -> np.ndarray:
+        """Read active declarative sensors directly into their permanent immutable slots (<0.1ms)."""
+        return self.organ_forge.sample_active_slots(slots=slots)
+
     def _flush_locked(self, *, include_gpu: bool = False) -> None:
         self.brain.save(self.ckpt_path)
         self._loaded_mtime_ns = self.ckpt_path.stat().st_mtime_ns
@@ -226,14 +239,26 @@ class LivePlasticOrgan:
         ph = self.brain.physiology
         cph = self.cortex_brain.physiology
         mst = self.memory_brain.snapshot_stats()
+        forge_stats = self.organ_forge.summary_stats()
+        gap = detect_stubborn_gap(
+            motor_ema_surprise=self._sustained_surprise(self.brain),
+            cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
+            total_consolidations=ph.total_consolidations + cph.total_consolidations,
+            total_updates=ph.total_updates + cph.total_updates,
+        )
         meta = {
             "updated_at": time.time(),
             "motor_updates": ph.total_updates,
             "cortex_updates": cph.total_updates,
             "hippocampus_updates": mst["total_updates"],
             "hippocampus_traces": mst["trace_count"],
+            "hippocampus_archived_traces": mst["archived_trace_count"],
             "hippocampus_memory_gain": mst["ema_memory_gain"],
             "hippocampus_tau": mst["tau"],
+            "organ_forge": {
+                **forge_stats,
+                "stubborn_gap": gap.gap_id if gap is not None else None,
+            },
             "total_updates": ph.total_updates + cph.total_updates + mst["total_updates"],
             "total_consolidations": (
                 ph.total_consolidations + cph.total_consolidations + mst["total_consolidations"]
@@ -473,12 +498,14 @@ class LivePlasticOrgan:
                 ],
                 dtype=np.float32,
             )
+            organ_slots = self._active_organ_vector_locked(slots=8)
             hippo_raw = np.concatenate(
                 [
                     before.to_vector(),
                     action_vec,
                     np.array([1.0, 0.0], dtype=np.float32),
-                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(action_vec) - 2, dtype=np.float32),
+                    organ_slots,
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(action_vec) - 2 - len(organ_slots), dtype=np.float32),
                 ],
                 axis=0,
             )
@@ -547,12 +574,14 @@ class LivePlasticOrgan:
                 ],
                 dtype=np.float32,
             )
+            organ_slots = self._active_organ_vector_locked(slots=8)
             hippo_raw = np.concatenate(
                 [
                     before.to_vector(),
                     act_vec,
                     np.array([0.0, 1.0], dtype=np.float32),
-                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(act_vec) - 2, dtype=np.float32),
+                    organ_slots,
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(act_vec) - 2 - len(organ_slots), dtype=np.float32),
                 ],
                 axis=0,
             )
@@ -591,19 +620,152 @@ class LivePlasticOrgan:
             z_body = self._body_latent_locked(self._latest_snap)
             return self.memory_brain.rank_external_candidates(query_vec, z_body, candidates)
 
+    def organ_trial(
+        self,
+        *,
+        name: str,
+        path: str,
+        extract: str = "key_value",
+        key: str = "",
+        field_index: int = 1,
+        mode: str = "rate",
+        scale: float = 1.0,
+        n_samples: int = 32,
+        workload: str = "hash_scan",
+    ) -> dict:
+        """Judge a declarative read-only Linux telemetry sensor against Maez's actual
+        Motor Brain prediction residuals using held-out A/B + time-index + 19-placebo rank test."""
+        import re as _re
+
+        clean_name = _re.sub(r"[^a-z0-9_]+", "_", str(name or "").strip().lower()).strip("_")
+        if not _re.fullmatch(r"^[a-z][a-z0-9_]{1,47}$", clean_name):
+            return {
+                "name": str(name or ""),
+                "kept": False,
+                "status": "rejected",
+                "reason": "invalid_organ_name",
+                "compute_ms": 0.0,
+            }
+        spec = SensorSpec(
+            path=str(path or ""),
+            extract=str(extract or "key_value"),
+            key=str(key or ""),
+            field_index=int(field_index),
+            mode=str(mode or "rate"),
+            scale=float(scale),
+        )
+        ok_spec, spec_reason = validate_sensor_spec(spec)
+        if not ok_spec:
+            return {
+                "name": clean_name,
+                "kept": False,
+                "status": "rejected",
+                "reason": f"spec_rejected:{spec_reason}",
+                "compute_ms": 0.0,
+            }
+
+        probe = self.organ_forge.read_sensor(spec)
+        if not probe.ok:
+            return {
+                "name": clean_name,
+                "kept": False,
+                "status": "rejected",
+                "reason": f"sensor_read_failed:{probe.error}",
+                "compute_ms": round(probe.compute_ms, 4),
+            }
+
+        samples = max(32, min(48, int(n_samples)))
+        wl = workload if workload in WORKLOADS else WORKLOADS[0]
+        base_rows = []
+        cand_vals = []
+        residual_targets = []
+        compute_times = [probe.compute_ms]
+
+        for idx in range(samples):
+            snap_b = sense_body(include_gpu=False)
+            pr = self.organ_forge.read_sensor(spec)
+            if not pr.ok:
+                return {
+                    "name": clean_name,
+                    "kept": False,
+                    "status": "rejected",
+                    "reason": f"sensor_flaky:{pr.error}",
+                    "compute_ms": round(float(np.mean(compute_times)), 4),
+                }
+            compute_times.append(pr.compute_ms)
+            w_scale = 0.05 + 0.08 * ((idx % 3) / 2.0)
+            strat = STRATEGIES[idx % len(STRATEGIES)]
+            act_v = encode_action(wl, w_scale, strat)
+            b_vec = snap_b.to_vector()
+            with self._lock:
+                pred_log_ms = float(self.brain.predict(b_vec, act_v).predicted_log_ms)
+            ex = execute_workload(workload=wl, size_scale=w_scale, strategy=strat)
+            actual_log_ms = float(math.log1p(max(0.0, ex.duration_ms)))
+            # Omit noisy cpu_pct (index 0) from base features; target actual Motor Brain residual!
+            base_rows.append(np.concatenate([b_vec[1:], act_v], axis=0))
+            cand_vals.append(pr.value)
+            residual_targets.append(actual_log_ms - pred_log_ms)
+
+        with self._lock, self._file_lock():
+            ph = self.brain.physiology
+            cph = self.cortex_brain.physiology
+            gap = detect_stubborn_gap(
+                motor_ema_surprise=self._sustained_surprise(self.brain),
+                cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
+                total_consolidations=ph.total_consolidations + cph.total_consolidations,
+                total_updates=ph.total_updates + cph.total_updates,
+            )
+            verdict = self.organ_forge.evaluate_and_register(
+                name=clean_name,
+                spec=spec,
+                base_features=np.asarray(base_rows, dtype=np.float32),
+                candidate_values=np.asarray(cand_vals, dtype=np.float32),
+                outcomes=np.asarray(residual_targets, dtype=np.float32),
+                origin="maez_residual_gap" if gap is not None else "self_initiated_probe",
+                gap_id=gap.gap_id if gap is not None else "",
+                compute_ms=float(np.mean(compute_times)),
+            )
+            self._flush_locked(include_gpu=False)
+        return {
+            "name": verdict.name,
+            "kept": verdict.kept,
+            "status": verdict.status,
+            "slot": verdict.slot,
+            "origin": verdict.origin,
+            "gap_id": verdict.gap_id,
+            "incumbent_rmse": verdict.incumbent_rmse,
+            "time_baseline_rmse": verdict.time_baseline_rmse,
+            "candidate_rmse": verdict.candidate_rmse,
+            "placebo_median_rmse": verdict.placebo_median_rmse,
+            "placebo_rank": verdict.placebo_rank,
+            "rel_gain_vs_incumbent": verdict.rel_gain_vs_incumbent,
+            "rel_gain_vs_time": verdict.rel_gain_vs_time,
+            "rel_gain_vs_placebo": verdict.rel_gain_vs_placebo,
+            "compute_ms": verdict.compute_ms,
+            "reason": verdict.reason,
+        }
+
     def format_body_feel(self) -> str:
         """Concise non-prescriptive physiological feel for Qwen's context."""
         s = self.physiology_snapshot()
         mst = self.memory_brain.snapshot_stats()
+        fstats = self.organ_forge.summary_stats()
+        gap = detect_stubborn_gap(
+            motor_ema_surprise=self._sustained_surprise(self.brain),
+            cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
+            total_consolidations=self.brain.total_consolidations + self.cortex_brain.total_consolidations,
+            total_updates=s["motor_updates"] + s["cortex_updates"],
+        )
         shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
+        gap_note = f" | STUBBORN RESIDUAL GAP ({gap.organ_target}, sustained_surprise={gap.sustained_surprise:.2f})" if gap else ""
         return (
             f"Plastic body-brain ({s['motor_updates']} motor + {s['cortex_updates']} cortex + "
             f"{mst['total_updates']} hippocampus weight updates, "
             f"{self.brain.total_consolidations + self.cortex_brain.total_consolidations + mst['total_consolidations']} consolidations, "
-            f"16-D latent bus active): "
+            f"{fstats['active_count']} self-grown senses, 16-D latent bus active): "
             f"surprise={s['surprise']:.2f}, curiosity={s['curiosity_pressure']:.2f}, "
             f"consolidation pressure={s['consolidation_pressure']:.2f}, "
-            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}."
+            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}{gap_note}."
         )
 
 
