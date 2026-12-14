@@ -34,6 +34,7 @@ import time
 import numpy as np
 import torch
 
+from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
 from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, run_autonomous_step
 from core.plastic.senses import BODY_DIM, BodySnapshot, sense_body
 from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
@@ -96,6 +97,7 @@ class LivePlasticOrgan:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.ckpt_path = self.state_dir / "body_brain.pt"
         self.cortex_ckpt_path = self.state_dir / "cortex_brain.pt"
+        self.memory_ckpt_path = self.state_dir / "memory_brain.pt"
         self.meta_path = self.state_dir / "live_state.json"
         self.lock_path = self.state_dir / ".plastic.lock"
         self.save_every = max(1, int(save_every))
@@ -103,6 +105,7 @@ class LivePlasticOrgan:
         self._unsaved = 0
         self._loaded_mtime_ns = 0
         self._cortex_loaded_mtime_ns = 0
+        self._memory_loaded_mtime_ns = 0
         self._queue: queue.Queue[dict] = queue.Queue(maxsize=256)
         self._worker: threading.Thread | None = None
         self._worker_busy = False
@@ -121,6 +124,12 @@ class LivePlasticOrgan:
                 self.cortex_ckpt_path,
                 factory=lambda: PlasticBodyBrain(body_dim=CORTEX_BODY_DIM),
             )
+            self.memory_brain, self._memory_loaded_mtime_ns = self._load_or_quarantine_locked(
+                self.memory_ckpt_path,
+                loader=PlasticHippocampus.load,
+                factory=lambda: PlasticHippocampus(raw_dim=DEFAULT_RAW_DIM, z_body_dim=LATENT_DIM),
+            )
+            self.memory_brain.archive_path = self.state_dir / "memory_traces_archive.jsonl"
 
         if start_worker:
             self._ensure_worker()
@@ -137,12 +146,18 @@ class LivePlasticOrgan:
             finally:
                 os.close(fd)
 
-    def _load_or_quarantine_locked(self, path: Path, *, factory) -> tuple[PlasticBodyBrain, int]:
+    def _load_or_quarantine_locked(
+        self,
+        path: Path,
+        *,
+        factory,
+        loader=PlasticBodyBrain.load,
+    ):
         if not path.exists():
             return factory(), 0
         try:
             st = path.stat()
-            brain = PlasticBodyBrain.load(path)
+            brain = loader(path)
             return brain, st.st_mtime_ns
         except Exception as exc:
             quarantine = path.with_name(f"{path.name}.corrupt.{int(time.time())}")
@@ -171,12 +186,24 @@ class LivePlasticOrgan:
                     self.cortex_ckpt_path,
                     factory=lambda: PlasticBodyBrain(body_dim=CORTEX_BODY_DIM),
                 )
+        if self.memory_ckpt_path.exists():
+            mmtime = self.memory_ckpt_path.stat().st_mtime_ns
+            if mmtime > self._memory_loaded_mtime_ns:
+                self.memory_brain, self._memory_loaded_mtime_ns = self._load_or_quarantine_locked(
+                    self.memory_ckpt_path,
+                    loader=PlasticHippocampus.load,
+                    factory=lambda: PlasticHippocampus(raw_dim=DEFAULT_RAW_DIM, z_body_dim=LATENT_DIM),
+                )
+                self.memory_brain.archive_path = self.state_dir / "memory_traces_archive.jsonl"
+
+    def _body_latent_from_vec_locked(self, bvec: np.ndarray) -> np.ndarray:
+        """Re-encode any raw 12-D body vector into the Motor Brain's CURRENT 16-D latent space."""
+        neutral_action = encode_action(WORKLOADS[0], 0.25, STRATEGIES[0])
+        return self.brain.predict(np.asarray(bvec[:BODY_DIM], dtype=np.float32), neutral_action).latent
 
     def _body_latent_locked(self, snap: BodySnapshot) -> np.ndarray:
         """Compute current 16-D non-English body latent vector `z_body` (Phase 3a Latent Bus)."""
-        bvec = snap.to_vector()
-        neutral_action = encode_action(WORKLOADS[0], 0.25, STRATEGIES[0])
-        return self.brain.predict(bvec, neutral_action).latent
+        return self._body_latent_from_vec_locked(snap.to_vector())
 
     def _should_flush_locked(self) -> bool:
         total = self.brain.total_updates + self.cortex_brain.total_updates
@@ -189,6 +216,8 @@ class LivePlasticOrgan:
         self._loaded_mtime_ns = self.ckpt_path.stat().st_mtime_ns
         self.cortex_brain.save(self.cortex_ckpt_path)
         self._cortex_loaded_mtime_ns = self.cortex_ckpt_path.stat().st_mtime_ns
+        self.memory_brain.save(self.memory_ckpt_path)
+        self._memory_loaded_mtime_ns = self.memory_ckpt_path.stat().st_mtime_ns
 
         snap = sense_body(include_gpu=include_gpu)
         self._latest_snap = snap
@@ -196,12 +225,19 @@ class LivePlasticOrgan:
 
         ph = self.brain.physiology
         cph = self.cortex_brain.physiology
+        mst = self.memory_brain.snapshot_stats()
         meta = {
             "updated_at": time.time(),
             "motor_updates": ph.total_updates,
             "cortex_updates": cph.total_updates,
-            "total_updates": ph.total_updates + cph.total_updates,
-            "total_consolidations": ph.total_consolidations + cph.total_consolidations,
+            "hippocampus_updates": mst["total_updates"],
+            "hippocampus_traces": mst["trace_count"],
+            "hippocampus_memory_gain": mst["ema_memory_gain"],
+            "hippocampus_tau": mst["tau"],
+            "total_updates": ph.total_updates + cph.total_updates + mst["total_updates"],
+            "total_consolidations": (
+                ph.total_consolidations + cph.total_consolidations + mst["total_consolidations"]
+            ),
             "body_epoch": max(ph.body_epoch, cph.body_epoch),
             "surprise": round(max(ph.surprise, cph.surprise), 4),
             "curiosity_pressure": round(max(ph.curiosity_pressure, cph.curiosity_pressure), 4),
@@ -421,44 +457,113 @@ class LivePlasticOrgan:
 
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
-            # Direct non-English latent coupling: feed motor brain's 16-D z_body straight into cortex_brain!
+            # Direct non-English latent coupling: feed motor brain's 16-D z_body straight into cortex_brain & memory_brain!
             z_body = self._body_latent_locked(before)
             coupled_input = np.concatenate([before.to_vector(), z_body], axis=0)
             step = self.cortex_brain.observe_and_learn(coupled_input, action_vec, outcome_vec)
+            # Organ #3 (Plastic Hippocampus): uniform 4-D physical consequence vector
+            # [log_duration_ms, ram_delta_norm, strain_delta, gpu_temp_delta + err_flag]
+            # with live z_body re-encoding so coordinates never drift as Motor Brain evolves.
+            hippo_outcome = np.array(
+                [
+                    float(math.log1p(max(0.0, duration_ms))),
+                    float(max(-1.0, min(1.0, (after.ram_pct - before.ram_pct) / 100.0))),
+                    float(max(-1.0, min(1.0, after.strain - before.strain))),
+                    float(max(-1.0, min(1.0, gpu_temp_delta + (0.0 if ok else 0.5)))),
+                ],
+                dtype=np.float32,
+            )
+            hippo_raw = np.concatenate(
+                [
+                    before.to_vector(),
+                    action_vec,
+                    np.array([1.0, 0.0], dtype=np.float32),
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(action_vec) - 2, dtype=np.float32),
+                ],
+                axis=0,
+            )
+            self.memory_brain.observe_transition(
+                trace_id=f"act-{int(time.time() * 1000)}-{self.memory_brain.total_updates}",
+                raw_vec=hippo_raw,
+                z_body=z_body,
+                actual_outcome=hippo_outcome,
+                metadata={"kind": action_kind, "ok": bool(ok)},
+                train_steps=1,
+                z_encoder=self._body_latent_from_vec_locked,
+            )
             self._unsaved += 1
             if save_now or self._should_flush_locked():
                 self._flush_locked(include_gpu=include_gpu)
             return step
 
     def consolidate(self, *, steps: int = 24) -> ConsolidationReport:
-        """Maez-initiated consolidation ("sleep") across both motor and cortex plastic brains."""
+        """Maez-initiated consolidation ("sleep") across motor, cortex, and associative hippocampus."""
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             r_motor = self.brain.consolidate(steps=steps)
             r_cortex = self.cortex_brain.consolidate(steps=steps)
+            r_hippo = self.memory_brain.consolidate(
+                steps=steps, z_encoder=self._body_latent_from_vec_locked
+            )
             self._flush_locked(include_gpu=True)
             return ConsolidationReport(
                 steps=steps,
-                samples_replayed=r_motor.samples_replayed + r_cortex.samples_replayed,
-                loss_before=round(r_motor.loss_before + r_cortex.loss_before, 6),
-                loss_after=round(r_motor.loss_after + r_cortex.loss_after, 6),
+                samples_replayed=r_motor.samples_replayed + r_cortex.samples_replayed + r_hippo.samples_replayed,
+                loss_before=round(r_motor.loss_before + r_cortex.loss_before + r_hippo.loss_before, 6),
+                loss_after=round(r_motor.loss_after + r_cortex.loss_after + r_hippo.loss_after, 6),
                 pressure_before=max(r_motor.pressure_before, r_cortex.pressure_before),
                 pressure_after=max(r_motor.pressure_after, r_cortex.pressure_after),
             )
 
     def probe_body(self, *, workload: str = "hash_scan", size_scale: float = 0.25) -> dict:
-        """Run one reversible physical silicon probe on the Motor Brain and update its weights."""
+        """Run one reversible physical silicon probe on the Motor Brain and update weights."""
         if workload not in WORKLOADS:
             workload = WORKLOADS[0]
         size_clamped = float(min(0.5, max(0.05, size_scale)))
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
+            before = sense_body(include_gpu=True)
+            z_body_before = self._body_latent_locked(before)
             step = run_autonomous_step(
                 self.brain,
                 workload=workload,
                 size_scale=size_clamped,
                 include_gpu=True,
                 learn=True,
+            )
+            act_vec = encode_action(step.workload, size_clamped, step.strategy)
+            after_probe = sense_body(include_gpu=True)
+            gpu_temp_delta = (
+                (after_probe.gpu_temp_c - before.gpu_temp_c) / 20.0
+                if (after_probe.gpu_temp_c > 0 and before.gpu_temp_c > 0)
+                else 0.0
+            )
+            probe_outcome_unified = np.array(
+                [
+                    float(math.log1p(max(0.0, step.execution.duration_ms))),
+                    float(max(-1.0, min(1.0, (after_probe.ram_pct - before.ram_pct) / 100.0))),
+                    float(max(-1.0, min(1.0, after_probe.strain - before.strain))),
+                    float(max(-1.0, min(1.0, gpu_temp_delta))),
+                ],
+                dtype=np.float32,
+            )
+            hippo_raw = np.concatenate(
+                [
+                    before.to_vector(),
+                    act_vec,
+                    np.array([0.0, 1.0], dtype=np.float32),
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(act_vec) - 2, dtype=np.float32),
+                ],
+                axis=0,
+            )
+            self.memory_brain.observe_transition(
+                trace_id=f"probe-{int(time.time() * 1000)}-{self.memory_brain.total_updates}",
+                raw_vec=hippo_raw,
+                z_body=z_body_before,
+                actual_outcome=probe_outcome_unified,
+                metadata={"kind": f"probe:{step.workload}:{step.strategy}"},
+                train_steps=1,
+                z_encoder=self._body_latent_from_vec_locked,
             )
             self._unsaved += 1
             self._flush_locked(include_gpu=True)
@@ -473,15 +578,28 @@ class LivePlasticOrgan:
                 "consolidation_pressure": round(step.learn_step.physiology.consolidation_pressure, 3),
                 "body_shift_felt": step.learn_step.physiology.body_shift_felt,
                 "motor_updates": step.learn_step.physiology.total_updates,
+                "hippocampus_updates": self.memory_brain.total_updates,
             }
+
+    def rank_memory_candidates(
+        self,
+        query_vec: np.ndarray,
+        candidates: list[tuple[str, np.ndarray, float]],
+    ) -> list[tuple[str, float]]:
+        """Score candidate memories using Maez's live body state z_body + learned Plastic Hippocampus."""
+        with self._lock:
+            z_body = self._body_latent_locked(self._latest_snap)
+            return self.memory_brain.rank_external_candidates(query_vec, z_body, candidates)
 
     def format_body_feel(self) -> str:
         """Concise non-prescriptive physiological feel for Qwen's context."""
         s = self.physiology_snapshot()
+        mst = self.memory_brain.snapshot_stats()
         shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
         return (
-            f"Plastic body-brain ({s['motor_updates']} motor + {s['cortex_updates']} cortex weight updates, "
-            f"{self.brain.total_consolidations + self.cortex_brain.total_consolidations} consolidations, "
+            f"Plastic body-brain ({s['motor_updates']} motor + {s['cortex_updates']} cortex + "
+            f"{mst['total_updates']} hippocampus weight updates, "
+            f"{self.brain.total_consolidations + self.cortex_brain.total_consolidations + mst['total_consolidations']} consolidations, "
             f"16-D latent bus active): "
             f"surprise={s['surprise']:.2f}, curiosity={s['curiosity_pressure']:.2f}, "
             f"consolidation pressure={s['consolidation_pressure']:.2f}, "
