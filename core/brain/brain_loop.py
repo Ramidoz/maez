@@ -2548,6 +2548,23 @@ def run_brain_loop(
             '\nOptional remember_fact {"fact":"<concise durable fact>","category":"owner_fact"} '
             "persists a durable fact directly to permanent core memory.\n"
         )
+    # Rev 2.1 / Oracle-V2 seam: deliver calibrated brain-independent lived action
+    # priors & recent high-surprise detective targets directly to Qwen's planner.
+    try:
+        from core.plastic.transition_learner import (
+            get_live_transition_learner as _get_tl_planner,
+            live_transition_learner_active as _tl_planner_active,
+            lived_priors_prompt_enabled as _tl_prompt_on,
+        )
+
+        if _tl_planner_active() and _tl_prompt_on():
+            _lived_priors = _get_tl_planner().format_lived_priors_for_planner(
+                allowed_actions=allowed
+            )
+            if _lived_priors:
+                _request_tool_manifest += "\n" + _lived_priors + "\n"
+    except Exception:
+        pass
 
     if frontier_feedback is not None and experience_owner and surface=="telegram_surface" and _trial is None and recovery_seed is None:
         from core.dispatcher import frontier_investigation as _frontier

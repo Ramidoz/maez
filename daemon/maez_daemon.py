@@ -7954,6 +7954,23 @@ class MaezDaemon:
                         salience=58,
                         provenance_source="own_program_measurement",
                     )
+            from core.plastic.transition_learner import (
+                get_live_transition_learner as _get_tl_cycle,
+                live_transition_learner_active as _tl_cycle_active,
+                lived_priors_prompt_enabled as _tl_cycle_prompt_on,
+            )
+
+            if _tl_cycle_active() and _tl_cycle_prompt_on():
+                _lived_priors_cycle = _get_tl_cycle().format_lived_priors_for_planner()
+                if _lived_priors_cycle:
+                    prompt += f"\n{_lived_priors_cycle}\n"
+                    _extend_cycle_candidates(
+                        "fresh_evidence",
+                        _lived_priors_cycle,
+                        durable_prefix="lived_action_priors",
+                        salience=60,
+                        provenance_source="own_program_measurement",
+                    )
         except Exception:
             pass
 

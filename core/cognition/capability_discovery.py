@@ -113,6 +113,11 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                  '/sys/class/hwmon/*; extract: single_float|key_value|line_field; key: prefix; '
                  'mode: value|delta|rate; n_samples defaults 32 (32..48). Auto-kept iff held-out RMSE beats '
                  'incumbent, monotonic time-index, AND all 19 shuffled placebos (p<=0.05) within 5ms rent.'],
+ 'propose_hypothesis': ['Record an unadjudicated INFERRED detective hypothesis (never updates lived predictors). '
+                        'target_action: engine action name; predicted_outcome_class: WITNESSED_CHANGE|'
+                        'WITNESSED_NO_CHANGE|CHANNEL_SUCCESS|CHANNEL_FAILURE|ATTEMPT_SUCCESS|ATTEMPT_REFUSED|'
+                        'ATTEMPT_ERROR; hypothesis_text: concise falsifiable explanation (max 500 chars); '
+                        'evidence_roots: optional comma-separated execution_root_ids. Scored read-only on future transitions.'],
  'runtime_observe': ['operation/target are needed for a useful call. service_status target is a known '
                      'unit/service identifier (e.g. maez); native defaults empty fail. Returns filtered '
                      'active/substate/PID/restarts/exit/result by scope. No argv/env/journal/HTTP body. '

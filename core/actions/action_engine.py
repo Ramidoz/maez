@@ -340,6 +340,7 @@ ACTION_TIERS = {
     'body_probe': 0,
     'body_consolidate': 0,
     'organ_trial': 0,
+    'propose_hypothesis': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
@@ -1285,6 +1286,25 @@ class ActionEngine:
         from core.learning.attended_workbench_trial import note_native_invocation
         note_native_invocation(action, params, action_id)
         _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
+        if action != "propose_hypothesis":
+            try:
+                from core.actions.action_identity import execution_fingerprint as _tl_fp
+                from core.plastic.senses import sense_body as _tl_sense
+                from core.plastic.transition_learner import (
+                    get_live_transition_learner as _get_tl,
+                    live_transition_learner_active as _tl_active,
+                )
+
+                if _tl_active():
+                    _get_tl().predict_before_action(
+                        execution_root_id=action_id,
+                        action=action,
+                        tier=tier,
+                        fingerprint=_tl_fp(action, params),
+                        body_vec=_tl_sense(include_gpu=False).to_vector(),
+                    )
+            except Exception:
+                pass  # E1 learner observation never stalls or raises into action execution.
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
         # closed actions use the lease authority check; S7 enrollment is consumed
@@ -1426,7 +1446,7 @@ class ActionEngine:
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
-            if not action.startswith("body_") and action != "organ_trial":
+            if not action.startswith("body_") and action not in {"organ_trial", "propose_hypothesis"}:
                 try:
                     from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
                     from core.plastic.senses import sense_body
@@ -1619,6 +1639,17 @@ class ActionEngine:
             from core.learning.attended_workbench_trial import note_native_outcome
             note_native_outcome(row, _persisted)
             _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
+            if _persisted and action != "propose_hypothesis":
+                try:
+                    from core.plastic.transition_learner import (
+                        get_live_transition_learner as _get_tl,
+                        live_transition_learner_active as _tl_active,
+                    )
+
+                    if _tl_active():
+                        _get_tl().record_outcome_and_learn(row)
+                except Exception:
+                    pass  # E1 learner scoring/update never raises into receipt handling.
             observer = getattr(self, "technical_experience", None)
             if observer is not None:
                 try:
@@ -2418,6 +2449,48 @@ class ActionEngine:
             workload=str(workload or "hash_scan"),
         )
         return json.dumps(verdict, sort_keys=True)
+
+    def propose_hypothesis(
+        self,
+        target_action: str,
+        predicted_outcome_class: str,
+        hypothesis_text: str,
+        evidence_roots: str = "",
+        reasoning: str = "",
+    ) -> ActionResult:
+        """Tier 0: record an unadjudicated detective hypothesis (Rev 2.1 Ruling #3; never updates lived predictors)."""
+        return self._execute_action(
+            "propose_hypothesis",
+            {
+                "target_action": target_action,
+                "predicted_outcome_class": predicted_outcome_class,
+                "hypothesis_text": hypothesis_text,
+                "evidence_roots": evidence_roots,
+            },
+            reasoning or f"Detective hypothesis for {target_action}",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=False, family='body-proprioception')
+    def _do_propose_hypothesis(
+        self,
+        target_action: str = "",
+        predicted_outcome_class: str = "",
+        hypothesis_text: str = "",
+        evidence_roots: str = "",
+    ) -> str:
+        """Record an unadjudicated INFERRED causal hypothesis to be tested read-only on future transitions."""
+        from core.plastic.transition_learner import get_live_transition_learner
+
+        roots = [r.strip() for r in str(evidence_roots or "").split(",") if r.strip()]
+        rec = get_live_transition_learner().record_hypothesis(
+            target_action=str(target_action or ""),
+            predicted_outcome_class=str(predicted_outcome_class or ""),
+            hypothesis_text=str(hypothesis_text or ""),
+            evidence_roots=roots,
+            producer="brain",
+        )
+        return json.dumps(rec, sort_keys=True)
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:
