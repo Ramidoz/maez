@@ -105,6 +105,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                'The audit/card pipeline classifies actual command material; it can require a card/S7 '
                'consumable grant or refuse. This is not a closed read-only sensor. params.plain_english is '
                'card metadata.'],
+ 'remember_fact': ['fact: required concise durable fact to persist in permanent core memory (max 1200 chars); '
+                   'category defaults to owner_fact. Deduplicates exact repeats automatically.'],
  'runtime_observe': ['operation/target are needed for a useful call. service_status target is a known '
                      'unit/service identifier (e.g. maez); native defaults empty fail. Returns filtered '
                      'active/substate/PID/restarts/exit/result by scope. No argv/env/journal/HTTP body. '

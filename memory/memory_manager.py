@@ -2351,6 +2351,159 @@ class MemoryManager:
             })
         return memories
 
+    _IDENTITY_CORE_SOURCES = frozenset({
+        "origin_story",
+        "personal_context",
+        "rohit_directive",
+        "face_enrollment",
+    })
+    _REMEMBERED_CORE_SOURCES = frozenset({
+        "maez_remember",
+        "owner_chat_fact",
+    })
+
+    def _select_core_for_prompt(
+        self,
+        query: str,
+        *,
+        max_items: int = 24,
+        max_chars: int = 18_000,
+    ) -> list[dict]:
+        """Select a bounded, high-signal slice of core memories for prompt injection.
+
+        Small core stores (<= max_items and <= max_chars) are returned unchanged.
+        When core memory accumulates hundreds of entries (e.g. nightly journals
+        and developmental heartbeats), dumping all rows unconditionally blows
+        past the prompt budget and evicts recent raw chat turns.
+
+        Priority order (each tier bounded so later/older entries never starve
+        identity anchors or recent non-journal memories):
+          1A. Permanent identity anchors (origin_story, personal_context,
+              rohit_directive, face_enrollment, owner_preference_*).
+          1B. Explicitly remembered facts (maez_remember, owner_chat_fact),
+              newest first.
+          2.  Topically relevant non-journal core matches + newest non-journal
+              core entries.
+          3.  At most 2 nightly_journal / developmental_heartbeat_* entries
+              (semantic match first, then newest).
+        """
+        all_core = self.get_all_core()
+        if not all_core:
+            return []
+        total_chars = sum(len(str(m.get("content", ""))) for m in all_core)
+        if len(all_core) <= max_items and total_chars <= max_chars:
+            return all_core
+
+        def _ts_key(row: dict) -> str:
+            meta = row.get("metadata") or {}
+            return str(meta.get("timestamp") or meta.get("date") or "")
+
+        def _is_identity(row: dict) -> bool:
+            src = str((row.get("metadata") or {}).get("source") or "")
+            return src in self._IDENTITY_CORE_SOURCES or src.startswith("owner_preference_")
+
+        def _is_remembered(row: dict) -> bool:
+            src = str((row.get("metadata") or {}).get("source") or "")
+            return src in self._REMEMBERED_CORE_SOURCES
+
+        def _is_journal_or_heartbeat(row: dict) -> bool:
+            src = str((row.get("metadata") or {}).get("source") or "")
+            return src == "nightly_journal" or src.startswith("developmental_heartbeat")
+
+        selected: list[dict] = []
+        seen: set[str] = set()
+        used_chars = 0
+
+        def _try_add(row: dict, char_limit: int) -> bool:
+            nonlocal used_chars
+            rid = str(row.get("id", ""))
+            if rid and rid in seen:
+                return False
+            clen = len(str(row.get("content", "")))
+            if selected and (len(selected) >= max_items or used_chars + clen > char_limit):
+                return False
+            if rid:
+                seen.add(rid)
+            selected.append(row)
+            used_chars += clen
+            return True
+
+        # 1A. Permanent identity anchors FIRST (never displaced by remembered facts).
+        identities = sorted(
+            [r for r in all_core if _is_identity(r)],
+            key=_ts_key,
+            reverse=True,
+        )
+        identity_cap = min(max_chars, max(6_000, max_chars // 3))
+        for row in identities[:8]:
+            _try_add(row, identity_cap)
+
+        # 1B. Explicitly remembered facts (newest first, capped separately).
+        remembered = sorted(
+            [r for r in all_core if _is_remembered(r)],
+            key=_ts_key,
+            reverse=True,
+        )
+        remembered_cap = min(max_chars, used_chars + max(5_000, max_chars // 3))
+        for row in remembered[:8]:
+            _try_add(row, remembered_cap)
+
+        # 2. Topically relevant non-journal core matches + newest non-journal core.
+        semantic_rows: list[dict] = []
+        if query and getattr(self, "core", None) is not None:
+            try:
+                semantic_rows = list(
+                    self._query_collection(
+                        self.core,
+                        query,
+                        n=12,
+                        record_recalls=False,
+                    )
+                    or []
+                )
+            except Exception:
+                semantic_rows = []
+
+        semantic_non_journal = [r for r in semantic_rows if not _is_journal_or_heartbeat(r)]
+        semantic_journals = [r for r in semantic_rows if _is_journal_or_heartbeat(r)]
+
+        non_journal_cap = min(max_chars, max(used_chars + 2_000, max_chars - 2_000))
+        for row in semantic_non_journal[:6]:
+            _try_add(row, non_journal_cap)
+
+        other_recent = sorted(
+            [
+                r
+                for r in all_core
+                if not _is_identity(r) and not _is_remembered(r) and not _is_journal_or_heartbeat(r)
+            ],
+            key=_ts_key,
+            reverse=True,
+        )
+        for row in other_recent[:4]:
+            _try_add(row, non_journal_cap)
+
+        # 3. At most 2 journal/heartbeat recaps (semantic match first, then newest).
+        journal_added = 0
+        for row in semantic_journals:
+            if journal_added >= 2:
+                break
+            if _try_add(row, max_chars):
+                journal_added += 1
+
+        recent_journals = sorted(
+            [r for r in all_core if _is_journal_or_heartbeat(r)],
+            key=_ts_key,
+            reverse=True,
+        )
+        for row in recent_journals:
+            if journal_added >= 2:
+                break
+            if _try_add(row, max_chars):
+                journal_added += 1
+
+        return selected
+
     def get_recent_daily(self, limit: int = 30) -> list[dict]:
         """Return the most recent daily consolidations, newest first.
 
@@ -2768,7 +2921,7 @@ class MemoryManager:
 
     def recall_for_cycle(self, context_query: str) -> dict:
         """Build context for a reasoning cycle with topic-aware retrieval."""
-        core = self.get_all_core()
+        core = self._select_core_for_prompt(context_query)
         daily = self._query_collection(self.daily, context_query, n=3)
         raw = self._query_collection(self.raw, context_query, n=10)
         raw = self._merge_recall_candidates(
@@ -2942,7 +3095,7 @@ class MemoryManager:
                 if _row_in_window(row.get("metadata") or {}, window)
             ],
         )
-        core = self.get_all_core()
+        core = self._select_core_for_prompt(query)
 
         if daily_in or raw_in:
             return {
@@ -3327,7 +3480,7 @@ class MemoryManager:
             ):
                 label = self._RELATIVE_ANCHOR_LABEL[anchor_kind]
                 return {
-                    "core": self.get_all_core(),
+                    "core": self._select_core_for_prompt(query),
                     "daily": [],
                     "raw": [],
                     "temporal_status": {
@@ -3346,7 +3499,7 @@ class MemoryManager:
             )
             return self._relative_temporal_address_recall(query, window)
 
-        core = self.get_all_core()
+        core = self._select_core_for_prompt(query)
         daily = self._query_collection(self.daily, query, n=3)
         raw = self._query_collection(self.raw, query, n=20)
         raw = self._merge_recall_candidates(
@@ -3577,7 +3730,10 @@ class MemoryManager:
         daily_full_ids: list[str] = []
         raw_full_ids: list[str] = []
 
-        # Core — permanent, no timestamp (age="permanent")
+        # Core — permanent, no timestamp (age="permanent"). Track block starts
+        # so an oversized core payload can be safely trimmed if raw eviction
+        # alone cannot satisfy max_chars.
+        core_block_starts: list[int] = []
         for i, mem in enumerate(core, 1):
             _full_id = str(mem.get("id", f"core-{i}"))
             core_full_ids.append(_full_id)
@@ -3586,6 +3742,7 @@ class MemoryManager:
             meta = mem.get("metadata")
             prov = self._provenance_attrs(meta)
             temporal = self._temporal_attrs(meta)
+            core_block_starts.append(len(lines))
             lines.append(
                 f'<RECALLED tier="core" age="permanent" '
                 f'id="{mem_id}"{prov}{temporal}>'
@@ -3662,7 +3819,8 @@ class MemoryManager:
         # lived brief makes this hot path strictly bigger; without a
         # budget, /message returns a 400 instead of a reply.
         dropped = 0
-        if max_chars is not None and raw_block_starts:
+        dropped_core = 0
+        if max_chars is not None:
             tail_len = sum(len(s) for s in tail_lines) + len(tail_lines)
             while raw_block_starts:
                 joined_len = sum(len(s) for s in lines) + len(lines) + tail_len
@@ -3673,24 +3831,41 @@ class MemoryManager:
                 # close tag, blank — invariant from the loop above.
                 del lines[start : start + 4]
                 dropped += 1
+            # Safety net: if core blocks alone still blow past max_chars, drop
+            # tail core blocks (always retaining at least 1 core entry) so the
+            # prompt never overflows the model context window.
+            while len(core_block_starts) > 1:
+                joined_len = sum(len(s) for s in lines) + len(lines) + tail_len
+                if joined_len <= max_chars:
+                    break
+                start = core_block_starts.pop()
+                del lines[start : start + 4]
+                dropped_core += 1
         if dropped:
             lines.append(
                 f"[{dropped} additional raw memory entr"
                 f"{'y' if dropped == 1 else 'ies'} truncated to fit prompt budget]"
             )
+        if dropped_core:
+            lines.append(
+                f"[{dropped_core} additional core memory entr"
+                f"{'y' if dropped_core == 1 else 'ies'} truncated to fit prompt budget]"
+            )
 
         lines.extend(tail_lines)
         text = "\n".join(lines)
 
-        # Raw blocks are dropped from the TAIL, so the survivors are the
-        # first (n - dropped). Core and daily are never dropped.
+        # Raw and core blocks are dropped from the TAIL, so the survivors are
+        # the leading slices.
+        kept_core = core_full_ids[: len(core_full_ids) - dropped_core] if dropped_core else list(core_full_ids)
+        trimmed_core = core_full_ids[len(core_full_ids) - dropped_core:] if dropped_core else []
         kept_raw = raw_full_ids[: len(raw_full_ids) - dropped] if dropped else list(raw_full_ids)
         trimmed_raw = raw_full_ids[len(raw_full_ids) - dropped:] if dropped else []
         receipt = {
             "schema_version": "recall_delivery_receipt.v1",
             "surface": "chroma_recall",
-            "delivered_ids": [*core_full_ids, *daily_full_ids, *kept_raw],
-            "trimmed_ids": list(trimmed_raw),
+            "delivered_ids": [*kept_core, *daily_full_ids, *kept_raw],
+            "trimmed_ids": [*trimmed_core, *trimmed_raw],
             "display_id_chars": 16,
             "artifact_sha256": _hashlib.sha256(text.encode("utf-8")).hexdigest(),
         }

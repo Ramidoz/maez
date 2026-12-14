@@ -353,6 +353,7 @@ ACTION_TIERS = {
     'self_dev.propose_tests': 0,
     'frontier_investigate': 0,  # no quota without the independent atomic source grant
     # Soul + memory tools — Lane 0; soul_editor has its own per-section guard.
+    'remember_fact': 0,
     'promote_to_core_memory': 0, 'write_soul_note': 0,
     'update_baseline': 0, 'edit_soul_section': 0,
     # Legacy read aliases — Lane 0 (delegate to run_shell internally
@@ -869,6 +870,21 @@ class ActionResult:
     def __repr__(self):
         status = "OK" if self.success else "FAILED"
         return f"ActionResult({self.action}, tier={self.tier}, {status})"
+
+
+_REMEMBER_FACT_LOCK = threading.Lock()
+_REMEMBER_TURN_STATE = threading.local()
+
+
+@contextmanager
+def remember_turn_context(*, saw_external_web: bool = False):
+    """Host-scoped turn provenance context for remember_fact (never model-controlled)."""
+    prev = getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
+    _REMEMBER_TURN_STATE.saw_external_web = bool(saw_external_web)
+    try:
+        yield
+    finally:
+        _REMEMBER_TURN_STATE.saw_external_web = prev
 
 
 class ActionEngine:
@@ -1875,6 +1891,72 @@ class ActionEngine:
     # ------------------------------------------------------------------ #
     #  TIER 0 — Breathing (immediate)                                      #
     # ------------------------------------------------------------------ #
+
+    def remember_fact(
+        self,
+        fact: str,
+        category: str = "owner_fact",
+        reasoning: str = "",
+    ) -> ActionResult:
+        """Tier 0: persist a concise durable fact directly to permanent core memory."""
+        return self._execute_action(
+            "remember_fact",
+            {"fact": fact, "category": category},
+            reasoning or f"Remember durable fact ({category})",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=False, family='memory')
+    def _do_remember_fact(
+        self,
+        fact: str = "",
+        category: str = "owner_fact",
+        **_ignored,
+    ) -> str:
+        """Persist a concise durable fact directly into permanent core memory with atomic deduplication."""
+        if not self.memory:
+            raise ValueError("No memory manager attached")
+        cleaned = " ".join(str(fact or "").split()).strip()
+        if not cleaned:
+            raise ValueError("fact must be a non-empty string")
+        if len(cleaned) > 1200:
+            cleaned = cleaned[:1200].rstrip()
+        cat = re.sub(r"[^a-z0-9_.-]+", "_", str(category or "owner_fact").strip().lower()).strip("_")
+        if not cat:
+            cat = "owner_fact"
+        entry = f"[{cat}] {cleaned}"
+        norm_new = cleaned.lower()
+        # Honest provenance: Maez is recording its summary of a fact, never a
+        # verbatim owner transcript. If this turn already consulted external
+        # web sources, downgrade trust_tier to "untrusted" so web text cannot
+        # be laundered into trusted lived core memory.
+        saw_external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        trust = "untrusted" if saw_external else "lived"
+
+        with _REMEMBER_FACT_LOCK:
+            try:
+                existing = self.memory.get_all_core() or []
+            except Exception:
+                existing = []
+            for row in existing:
+                meta = row.get("metadata") or {}
+                if meta.get("source") not in {"maez_remember", "owner_chat_fact"}:
+                    continue
+                prev_text = str(row.get("content", "")).strip()
+                if prev_text.startswith("[") and "] " in prev_text[:48]:
+                    prev_body = prev_text.split("] ", 1)[1].strip()
+                else:
+                    prev_body = prev_text
+                if " ".join(prev_body.split()).lower() == norm_new:
+                    return f"Already remembered in permanent core memory ({row.get('id', 'unknown')}): {cleaned}"
+
+            core_id = self.memory.store_core(
+                entry,
+                source="maez_remember",
+                provenance_source="introspection",
+                trust_tier=trust,
+            )
+        return f"Remembered in permanent core memory ({core_id}): {cleaned}"
 
     def promote_to_core_memory(self, memory_id: str, reason: str) -> ActionResult:
         """Elevate a raw memory to core tier."""

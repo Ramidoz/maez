@@ -2543,6 +2543,11 @@ def run_brain_loop(
         _request_tool_manifest += "\nOptional tools: self_inspect {operation: status|read|search, path: within host roots}; workspace_file {operation: create|read|edit, name: flat .txt, content: text, lease_id, revision, expected_sha for edit}. No use required. self_inspect status provides permitted technical scope; no private logs/env/argv. workspace_file requires an existing owner lease and never creates one.\n"
     allowed = discovery.selectable_names(action_engine,mode='owner',
                                          technical_scope=_technical_context is not None)
+    if "remember_fact" in allowed:
+        _request_tool_manifest += (
+            '\nOptional remember_fact {"fact":"<concise durable fact>","category":"owner_fact"} '
+            "persists a durable fact directly to permanent core memory.\n"
+        )
 
     if frontier_feedback is not None and experience_owner and surface=="telegram_surface" and _trial is None and recovery_seed is None:
         from core.dispatcher import frontier_investigation as _frontier
@@ -3123,6 +3128,11 @@ def run_brain_loop(
             msg = _feedback_failure("route_unavailable", reason + " (no tool dispatch or authority decision)")
             if reason == "separate_interface_not_TOOL_CALL" and name.startswith("notebook."):
                 msg += " " + discovery.NOTEBOOK_PROTOCOL + " Notebook settlement is separate."
+                if "remember_fact" in allowed:
+                    msg += (
+                        ' To save a durable fact directly via TOOL_CALL, use '
+                        '{"action":"remember_fact","params":{"fact":"<fact>","category":"owner_fact"}}.'
+                    )
             transcript.append((name, params, msg, False, {
                 "authority_decision": "unknown", "execution_started": False,
                 "execution_completed": False, "result_status": "route_unavailable",
@@ -3392,6 +3402,7 @@ def run_brain_loop(
                 except Exception:
                     pass
             from contextlib import nullcontext
+            from core.actions import action_engine as _ae_mod
             from core.actions import linux_observation
             linux_request = (
                 _linux_owner_planner and action == "runtime_observe"
@@ -3401,7 +3412,19 @@ def run_brain_loop(
                                             _trial, recovery_seed, _llm_client)
             )
             scope = linux_observation.owner_planner_request() if linux_request else nullcontext()
-            with scope:
+            _remember_scope = (
+                _ae_mod.remember_turn_context(
+                    saw_external_web=any(
+                        isinstance(item, tuple)
+                        and item
+                        and item[0] in {"web_search", "fetch_url", "frontier_investigate"}
+                        for item in transcript
+                    )
+                )
+                if action == "remember_fact"
+                else nullcontext()
+            )
+            with scope, _remember_scope:
                 result = discovery.dispatch_selected(
                     action_engine,action,params,mode='owner',
                     technical_scope=_technical_context is not None,

@@ -160,6 +160,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "search_files",
     "web_search",
     "fetch_url",
+    "remember_fact",
     "promote_to_core_memory",
     "update_baseline",
 })
