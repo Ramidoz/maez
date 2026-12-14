@@ -348,6 +348,7 @@ class LivePlasticOrgan:
                         ok=item["ok"],
                         body_before=item["body_before"],
                         body_after=item["body_after"],
+                        organ_slots_before=item.get("organ_slots_before"),
                         include_gpu=True,
                     )
             except Exception:
@@ -405,6 +406,7 @@ class LivePlasticOrgan:
         ok: bool = True,
         body_before: BodySnapshot | None = None,
         body_after: BodySnapshot | None = None,
+        organ_slots_before: np.ndarray | None = None,
     ) -> bool:
         """Non-blocking submission for hot daemon/action paths (returns in microseconds)."""
         self._ensure_worker()
@@ -421,6 +423,7 @@ class LivePlasticOrgan:
                     "ok": bool(ok),
                     "body_before": before,
                     "body_after": after,
+                    "organ_slots_before": organ_slots_before,
                 }
             )
             return True
@@ -437,6 +440,7 @@ class LivePlasticOrgan:
         ok: bool = True,
         body_before: BodySnapshot | None = None,
         body_after: BodySnapshot | None = None,
+        organ_slots_before: np.ndarray | None = None,
         include_gpu: bool = False,
         save_now: bool = False,
     ) -> LearnStep:
@@ -498,14 +502,20 @@ class LivePlasticOrgan:
                 ],
                 dtype=np.float32,
             )
-            organ_slots = self._active_organ_vector_locked(slots=8)
+            organ_slots_act = (
+                np.asarray(organ_slots_before, dtype=np.float32)[:8]
+                if organ_slots_before is not None
+                else np.zeros(8, dtype=np.float32)
+            )
+            if organ_slots_act.size < 8:
+                organ_slots_act = np.pad(organ_slots_act, (0, 8 - organ_slots_act.size))
             hippo_raw = np.concatenate(
                 [
                     before.to_vector(),
                     action_vec,
                     np.array([1.0, 0.0], dtype=np.float32),
-                    organ_slots,
-                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(action_vec) - 2 - len(organ_slots), dtype=np.float32),
+                    organ_slots_act,
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(action_vec) - 2 - len(organ_slots_act), dtype=np.float32),
                 ],
                 axis=0,
             )
@@ -551,6 +561,9 @@ class LivePlasticOrgan:
             self._sync_from_disk_locked()
             before = sense_body(include_gpu=True)
             z_body_before = self._body_latent_locked(before)
+            # Capture self-grown sensory organ slots STRICTLY BEFORE executing the workload
+            # so post-workload kernel telemetry never leaks into pre-action predictions.
+            organ_slots_before_probe = self._active_organ_vector_locked(slots=8)
             step = run_autonomous_step(
                 self.brain,
                 workload=workload,
@@ -574,14 +587,13 @@ class LivePlasticOrgan:
                 ],
                 dtype=np.float32,
             )
-            organ_slots = self._active_organ_vector_locked(slots=8)
             hippo_raw = np.concatenate(
                 [
                     before.to_vector(),
                     act_vec,
                     np.array([0.0, 1.0], dtype=np.float32),
-                    organ_slots,
-                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(act_vec) - 2 - len(organ_slots), dtype=np.float32),
+                    organ_slots_before_probe,
+                    np.zeros(DEFAULT_RAW_DIM - BODY_DIM - len(act_vec) - 2 - len(organ_slots_before_probe), dtype=np.float32),
                 ],
                 axis=0,
             )

@@ -1425,13 +1425,15 @@ class ActionEngine:
                 _trial.check()  # gates may have consumed the remaining trial window
             execution_started = True
             _plastic_before = None
+            _plastic_organ_slots_before = None
             if not action.startswith("body_") and action != "organ_trial":
                 try:
-                    from core.plastic.bridge import live_plastic_active
+                    from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
                     from core.plastic.senses import sense_body
 
                     if live_plastic_active():
                         _plastic_before = sense_body(include_gpu=False)
+                        _plastic_organ_slots_before = get_live_plastic_organ().organ_forge.sample_active_slots(slots=8)
                 except Exception:
                     pass
             output = method(**params)
@@ -1451,6 +1453,7 @@ class ActionEngine:
                         ok=True,
                         body_before=_plastic_before,
                         body_after=sense_body(include_gpu=False),
+                        organ_slots_before=_plastic_organ_slots_before,
                     )
                 except Exception:
                     pass  # Plastic body-brain observation never blocks action execution.
