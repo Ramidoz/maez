@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import math
+import os
 import time
 import zlib
 
@@ -154,9 +155,15 @@ def execute_workload(
                 fn(take)
                 rem -= take
         elif strategy in ("multi_thread_4", "multi_thread_12"):
-            workers = 4 if strategy == "multi_thread_4" else 12
-            # Split work across worker threads; small jobs pay real thread-pool spawn cost,
-            # constrained 1-core bodies pay real context-switch contention!
+            avail = max(2, (os.process_cpu_count() if hasattr(os, "process_cpu_count") else os.cpu_count()) or 4)
+            # Cap safely to smaller hosts while preserving exact 4/12 worker counts
+            # on multi-core workstations (and still exposing thread contention when
+            # affinity is pinned to 1 core during blind body-transplant probes).
+            workers = (
+                min(4, max(2, avail))
+                if strategy == "multi_thread_4"
+                else min(12, max(4, avail))
+            )
             base, extra = divmod(total_units, workers)
             chunks = [base + (1 if i < extra else 0) for i in range(workers)]
             chunks = [c for c in chunks if c > 0]

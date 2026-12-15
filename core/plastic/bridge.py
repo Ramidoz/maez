@@ -45,7 +45,7 @@ from core.plastic.neuromodulator import (
     build_pre_call_state,
 )
 from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, validate_sensor_spec
-from core.plastic.senses import BODY_DIM, BodySnapshot, sense_body
+from core.plastic.senses import BODY_DIM, SENSOR_SCHEMA_VERSION, BodySnapshot, sense_body
 from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
 
 logger = logging.getLogger("maez.plastic")
@@ -176,6 +176,24 @@ class LivePlasticOrgan:
         try:
             st = path.stat()
             brain = loader(path)
+            loaded_schema = int(getattr(brain, "sensor_schema_version", 1))
+            if loaded_schema != SENSOR_SCHEMA_VERSION:
+                # Non-destructive recoding transition (Decision 12): archive old-coordinate
+                # weights & replay rather than mixing coordinates or firing a fake body shift!
+                archive = path.with_name(f"{path.name}.schema_v{loaded_schema}.archive.{int(time.time())}")
+                try:
+                    path.replace(archive)
+                    logger.info(
+                        "Archived plastic checkpoint %s (sensor_schema v%d -> v%d) -> %s; "
+                        "starting clean in recoded sensor coordinates (no fake body shift)",
+                        path.name,
+                        loaded_schema,
+                        SENSOR_SCHEMA_VERSION,
+                        archive.name,
+                    )
+                except OSError:
+                    logger.warning("Failed to archive legacy-schema checkpoint %s", path.name)
+                return factory(), 0
             return brain, st.st_mtime_ns
         except Exception as exc:
             quarantine = path.with_name(f"{path.name}.corrupt.{int(time.time())}")
@@ -496,8 +514,10 @@ class LivePlasticOrgan:
             "gpu_vram_total_mb": float(snap.gpu_vram_total_mb),
             "gpu_vram_used_mb": float(snap.gpu_vram_used_mb),
             "gpu_temp_c": float(snap.gpu_temp_c),
+            "gpu_temp_limit_c": float(snap.gpu_temp_limit_c),
             "gpu_util_pct": float(snap.gpu_util_pct),
             "gpu_power_w": float(snap.gpu_power_w),
+            "gpu_power_limit_w": float(snap.gpu_power_limit_w),
         }
 
     def build_neuromod_state(
@@ -550,9 +570,11 @@ class LivePlasticOrgan:
             trans_attempt_logloss=att_ll,
             trans_attempt_n=att_n,
             gpu_temp_c=float(cached["gpu_temp_c"]),
+            gpu_temp_limit_c=float(cached.get("gpu_temp_limit_c", 0.0)),
             gpu_util_pct=float(cached["gpu_util_pct"]),
             gpu_vram_ratio=vram_ratio,
             gpu_power_w=float(cached["gpu_power_w"]),
+            gpu_power_limit_w=float(cached.get("gpu_power_limit_w", 0.0)),
             input_chars=int(input_chars),
             gpu_valid=gpu_valid,
             hippo_valid=bool(cached["hippo_valid"]),
@@ -653,6 +675,9 @@ class LivePlasticOrgan:
                 gpu_temp_c=g.gpu_temp_c,
                 gpu_power_w=g.gpu_power_w,
                 gpu_sm_mhz=g.gpu_sm_mhz,
+                gpu_power_limit_w=g.gpu_power_limit_w,
+                gpu_sm_max_mhz=g.gpu_sm_max_mhz,
+                gpu_temp_limit_c=g.gpu_temp_limit_c,
             )
 
         action_vec = _encode_cortex_action(action_kind, size_hint, server_prompt_ms)

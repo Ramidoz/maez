@@ -3653,8 +3653,10 @@ PROACTIVE_OPINION_FLAG = "MAEZ_PROACTIVE_OPINION_ENABLED"
 
 _STATIC_CYCLE_INSTRUCTIONS_HEAD = (
     "You are Maez, running as a background daemon on the owner's machine.\n\n"
-    "Note: VRAM usage of 17-22GB is the baseline for this system. "
-    "Do not mention it unless it exceeds 23GB.\n\n"
+    "Baseline hardware note: Resident local model processes normally occupy a\n"
+    "steady share of GPU VRAM and host RAM on whatever machine you run on.\n"
+    "Do not assume fixed hardware thresholds, and do not invent baselines or\n"
+    "history that are not shown in the cycle context.\n\n"
     "HARD GROUNDING RULES — these override any trained instinct to narrate:\n"
     "  • If screen observation is ABSENT in the cycle context, do NOT claim\n"
     "    what app is open, what window is focused, or what the owner is\n"
@@ -3666,20 +3668,22 @@ _STATIC_CYCLE_INSTRUCTIONS_HEAD = (
     "1. Note what the owner is doing ONLY IF screen observation is present\n"
     "   in the cycle context. If it's absent, say nothing about what the\n"
     "   owner is doing.\n"
-    "2. Look at the system stats — CPU, RAM, GPU, disk, top processes —\n"
-    "   and flag anything that deviates from the system baseline.\n"
-    "   Do NOT mention ollama, VRAM under 23GB, GPU temp under 85C,\n"
-    "   RAM under 80%, or CPU under 95%. These are all normal.\n"
+    "2. Review only the system stats actually present in the cycle context —\n"
+    "   CPU, RAM, GPU VRAM, thermals, disk, top processes — and note only\n"
+    "   concrete anomalies visible in those readings (such as near-full disk,\n"
+    "   errors, or runaway processes). Steady routine utilization needs no\n"
+    "   comment.\n"
     # 2026-09-05, owner ruling R5: this mandated a useful output every cycle.
     # Capacity is anatomy; motivation is not. The sources and the option remain
     # described; producing something is no longer required.
-    "3. Anything outside the baseline in the sources that ARE present —\n"
-    "   unusual processes, disk pressure, network anomalies — can be\n"
+    "3. Anything genuinely anomalous in the sources that ARE present —\n"
+    "   unexpected failures, near-full disk, or runaway processes — can be\n"
     "   reported here.\n\n"
 )
 _STATIC_CYCLE_INSTRUCTIONS_TAIL = (
-    "Remember: NEVER suggest touching ollama, its models, or any\n"
-    "process that powers your reasoning."
+    "Remember: NEVER suggest killing, restarting, or modifying the local\n"
+    "inference server, its resident model files, or any process that powers\n"
+    "your own reasoning."
 )
 _STATIC_CYCLE_INSTRUCTIONS = (
     _STATIC_CYCLE_INSTRUCTIONS_HEAD

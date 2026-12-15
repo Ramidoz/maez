@@ -218,8 +218,9 @@ def prompt_snippet() -> str:
             f"{fab_str}. Do not reach for them again in this reply."
         )
 
+    from core.infra.env_flags import strict_env_flag as _res_env_flag
     rl = d["residue_level"]
-    if rl >= 0.15:
+    if rl >= 0.15 and _res_env_flag("MAEZ_INNER_RESIDUE_PROMPT_INJECTION"):
         lines.append(
             f"Residue level: {rl:.2f} (unresolved weight from recent "
             f"turns — see INNER RESIDUE block if present)."

@@ -318,14 +318,17 @@ def prompt_snippet() -> str:
     except Exception:
         fab_snip = ""
 
-    # Append inner-residue block if current level is above threshold.
-    # Different provenance again — live transient state shaped by
-    # unresolved moments from recent turns. See core/inner_residue.py.
-    try:
-        from core import inner_residue as _residue
-        res_snip = _residue.prompt_snippet()
-    except Exception:
-        res_snip = ""
+    # Append inner-residue block ONLY when explicitly opted in via
+    # MAEZ_INNER_RESIDUE_PROMPT_INJECTION=1 (default OFF: shadow-record only,
+    # avoiding hardcoded 30-min decay/keyword tone instructions in live replies).
+    res_snip = ""
+    from core.infra.env_flags import strict_env_flag as _res_env_flag
+    if _res_env_flag("MAEZ_INNER_RESIDUE_PROMPT_INJECTION"):
+        try:
+            from core import inner_residue as _residue
+            res_snip = _residue.prompt_snippet()
+        except Exception:
+            res_snip = ""
 
     # Append self-model block — Maez's own picture of "how I've been
     # lately" built from cognition.log + wonderings + fabrication memory

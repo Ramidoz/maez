@@ -38,6 +38,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from core.plastic.senses import SENSOR_SCHEMA_VERSION
+
 MEMORY_LATENT_DIM = 64
 DEFAULT_RAW_DIM = 32
 DEFAULT_Z_BODY_DIM = 16
@@ -320,6 +322,7 @@ class PlasticHippocampus:
         self.max_traces = int(max_traces)
         self.max_replay = int(max_replay)
         self.candidate_dropout = float(candidate_dropout)
+        self.sensor_schema_version = SENSOR_SCHEMA_VERSION
 
         self.model = _AssociativeModule(
             raw_dim=self.raw_dim,
@@ -810,6 +813,7 @@ class PlasticHippocampus:
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": 1,
+            "sensor_schema_version": self.sensor_schema_version,
             "config": {
                 "raw_dim": self.raw_dim,
                 "z_body_dim": self.z_body_dim,
@@ -883,6 +887,8 @@ class PlasticHippocampus:
             max_replay=cfg["max_replay"],
             candidate_dropout=cfg["candidate_dropout"],
         )
+        # Missing sensor_schema_version in legacy checkpoints means schema v1.
+        inst.sensor_schema_version = int(data.get("sensor_schema_version", 1))
         inst.model.load_state_dict(data["model_state"])
         inst.opt_base.load_state_dict(data["opt_base_state"])
         inst.opt_mem.load_state_dict(data["opt_mem_state"])

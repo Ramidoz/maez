@@ -64,6 +64,8 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+from core.plastic.senses import SENSOR_SCHEMA_VERSION
+
 logger = logging.getLogger(__name__)
 
 NEUROMOD_STATE_DIM = 40
@@ -209,9 +211,11 @@ def build_pre_call_state(
     trans_attempt_logloss: float = 0.0,
     trans_attempt_n: int = 0,
     gpu_temp_c: float = 40.0,
+    gpu_temp_limit_c: float = 0.0,
     gpu_util_pct: float = 0.0,
     gpu_vram_ratio: float = 0.0,
     gpu_power_w: float = 0.0,
+    gpu_power_limit_w: float = 0.0,
     input_chars: int = 0,
     gpu_valid: bool = False,
     hippo_valid: bool = False,
@@ -261,9 +265,11 @@ def build_pre_call_state(
         trans_attempt_logloss,
         trans_attempt_n,
         gpu_temp_c,
+        gpu_temp_limit_c,
         gpu_util_pct,
         gpu_vram_ratio,
         gpu_power_w,
+        gpu_power_limit_w,
         input_chars,
     )
     if valid and not all(_is_finite_number(x) for x in scalars):
@@ -295,10 +301,22 @@ def build_pre_call_state(
         vec[27] = _clip01(_safe(trans_attempt_logloss) / 3.0)
         vec[28] = _clip01(math.log1p(max(0.0, _safe(trans_attempt_n))) / 8.0)
     if gpu_valid:
-        vec[29] = _clip01((_safe(gpu_temp_c, 40.0) - 30.0) / 60.0)
+        t_c = max(0.0, _safe(gpu_temp_c, 0.0))
+        t_lim = max(0.0, _safe(gpu_temp_limit_c, 0.0))
+        if t_c <= 0.0:
+            vec[29] = 0.0
+        elif t_lim > 25.0:
+            vec[29] = _clip01((t_c - 20.0) / (t_lim - 20.0))
+        else:
+            vec[29] = _clip01(t_c / 100.0)
         vec[30] = _clip01(_safe(gpu_util_pct) / 100.0)
         vec[31] = _clip01(_safe(gpu_vram_ratio))
-        vec[32] = _clip01(_safe(gpu_power_w) / 450.0)
+        p_w = max(0.0, _safe(gpu_power_w))
+        p_lim = max(0.0, _safe(gpu_power_limit_w))
+        if p_lim > 0.0:
+            vec[32] = _clip01(p_w / p_lim)
+        else:
+            vec[32] = float(math.tanh(math.log1p(p_w) / 6.0)) if p_w > 0.0 else 0.0
     vec[33 + SURFACES.index(surface)] = 1.0
     vec[36] = _clip01(math.log1p(max(0.0, _safe(input_chars))) / 12.0)
     vec[37] = 1.0 if gpu_valid else 0.0
@@ -583,7 +601,8 @@ class LiveNeuromodulator:
                     base_temp REAL NOT NULL,
                     transmitted_temp REAL NOT NULL,
                     base_max_iters INTEGER NOT NULL,
-                    transmitted_max_iters INTEGER NOT NULL
+                    transmitted_max_iters INTEGER NOT NULL,
+                    sensor_schema_version INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS outcomes (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -611,7 +630,8 @@ class LiveNeuromodulator:
                     state_json TEXT NOT NULL,
                     applied_m_json TEXT NOT NULL,
                     motor_adv REAL,
-                    hippo_adv REAL
+                    hippo_adv REAL,
+                    sensor_schema_version INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TRIGGER IF NOT EXISTS episodes_no_update
                 BEFORE UPDATE ON episodes
@@ -645,6 +665,13 @@ class LiveNeuromodulator:
                 END;
                 """
             )
+            # Forward-compatible migration for existing v1 DBs (safe append-only ALTER TABLE ADD COLUMN).
+            for tbl in ("episodes", "organ_feedback"):
+                cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "sensor_schema_version" not in cols:
+                    con.execute(
+                        f"ALTER TABLE {tbl} ADD COLUMN sensor_schema_version INTEGER NOT NULL DEFAULT 1"
+                    )
             con.commit()
         finally:
             con.close()
@@ -656,6 +683,24 @@ class LiveNeuromodulator:
                 with self._file_lock():
                     st_stat = self.ckpt_path.stat()
                     payload = torch.load(self.ckpt_path, map_location="cpu", weights_only=False)
+                ckpt_schema = int(payload.get("sensor_schema_version", 1))
+                if ckpt_schema != SENSOR_SCHEMA_VERSION:
+                    if self.is_writer:
+                        archive = self.ckpt_path.with_name(
+                            f"{self.ckpt_path.name}.schema_v{ckpt_schema}.archive.{int(time.time())}"
+                        )
+                        try:
+                            self.ckpt_path.replace(archive)
+                            logger.info(
+                                "Archived neuromodulator checkpoint (sensor_schema v%d -> v%d) -> %s",
+                                ckpt_schema,
+                                SENSOR_SCHEMA_VERSION,
+                                archive.name,
+                            )
+                        except OSError:
+                            logger.warning("Failed to archive legacy neuromodulator checkpoint")
+                    self.rebuild_from_ledger(save_after=self.is_writer)
+                    return
                 self.net.load_state_dict(payload["model_state"])
                 self.opt_bandit.load_state_dict(payload["opt_bandit_state"])
                 self.opt_broadcast.load_state_dict(payload["opt_broadcast_state"])
@@ -709,19 +754,19 @@ class LiveNeuromodulator:
                        o.latency_ms, o.disqualified_reason
                 FROM outcomes o
                 JOIN episodes e ON e.episode_id = o.episode_id
-                WHERE o.seq > ?
+                WHERE o.seq > ? AND e.sensor_schema_version = ?
                 ORDER BY o.seq ASC
                 """,
-                (self._last_outcome_seq,),
+                (self._last_outcome_seq, SENSOR_SCHEMA_VERSION),
             ).fetchall()
             organ_rows = con.execute(
                 """
                 SELECT seq, state_json, applied_m_json, motor_adv, hippo_adv
                 FROM organ_feedback
-                WHERE seq > ?
+                WHERE seq > ? AND sensor_schema_version = ?
                 ORDER BY seq ASC
                 """,
-                (self._last_organ_seq,),
+                (self._last_organ_seq, SENSOR_SCHEMA_VERSION),
             ).fetchall()
         finally:
             con.close()
@@ -801,6 +846,7 @@ class LiveNeuromodulator:
         tmp = self.ckpt_path.with_suffix(".pt.tmp")
         payload = {
             "version": POLICY_VERSION,
+            "sensor_schema_version": SENSOR_SCHEMA_VERSION,
             "model_seed": self.model_seed,
             "lr": self.lr,
             "broadcast_lr": self.broadcast_lr,
@@ -1098,8 +1144,8 @@ class LiveNeuromodulator:
                         episode_id, boot_id, started_mono_ns, created_wall_ts,
                         surface, active_modulation, arm, propensity, policy_version,
                         state_json, broadcast_json, base_temp, transmitted_temp,
-                        base_max_iters, transmitted_max_iters
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        base_max_iters, transmitted_max_iters, sensor_schema_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         dec.episode_id,
@@ -1117,6 +1163,7 @@ class LiveNeuromodulator:
                         dec.transmitted_temperature,
                         dec.base_max_iters,
                         dec.transmitted_max_iters,
+                        SENSOR_SCHEMA_VERSION,
                     ),
                 )
                 con.commit()
@@ -1538,8 +1585,8 @@ class LiveNeuromodulator:
                     """
                     INSERT INTO organ_feedback (
                         boot_id, recorded_wall_ts, state_json, applied_m_json,
-                        motor_adv, hippo_adv
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        motor_adv, hippo_adv, sensor_schema_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         _BOOT_ID,
@@ -1548,6 +1595,7 @@ class LiveNeuromodulator:
                         json.dumps([round(float(x), 5) for x in applied_m.tolist()]),
                         motor_adv,
                         hippo_adv,
+                        SENSOR_SCHEMA_VERSION,
                     ),
                 )
                 inserted_seq = int(cur.lastrowid or 0)
@@ -1588,15 +1636,19 @@ class LiveNeuromodulator:
                        o.latency_ms, o.disqualified_reason
                 FROM outcomes o
                 JOIN episodes e ON e.episode_id = o.episode_id
+                WHERE e.sensor_schema_version = ?
                 ORDER BY o.seq ASC
-                """
+                """,
+                (SENSOR_SCHEMA_VERSION,),
             ).fetchall()
             organ_rows = con.execute(
                 """
                 SELECT seq, state_json, applied_m_json, motor_adv, hippo_adv
                 FROM organ_feedback
+                WHERE sensor_schema_version = ?
                 ORDER BY seq ASC
-                """
+                """,
+                (SENSOR_SCHEMA_VERSION,),
             ).fetchall()
         finally:
             con.close()

@@ -22,7 +22,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from core.plastic.senses import BODY_DIM
+from core.plastic.senses import BODY_DIM, SENSOR_SCHEMA_VERSION
 
 DEFAULT_ACTION_DIM = 8
 DEFAULT_OUTCOME_DIM = 4  # [log1p(duration_ms), cpu_cost, mem_delta, strain_delta]
@@ -147,6 +147,7 @@ class PlasticBodyBrain(nn.Module):
         self.latent_dim = latent_dim
         self.lr = lr
         self.seed = seed
+        self.sensor_schema_version = SENSOR_SCHEMA_VERSION
 
         in_dim = body_dim + action_dim
         self.members = nn.ModuleList(
@@ -508,6 +509,7 @@ class PlasticBodyBrain(nn.Module):
         tmp = target.with_suffix(target.suffix + ".tmp")
         payload = {
             "version": 2,
+            "sensor_schema_version": self.sensor_schema_version,
             "config": {
                 "body_dim": self.body_dim,
                 "action_dim": self.action_dim,
@@ -548,6 +550,8 @@ class PlasticBodyBrain(nn.Module):
         payload = torch.load(Path(path), map_location="cpu", weights_only=False)
         cfg = payload["config"]
         brain = cls(**cfg)
+        # Missing sensor_schema_version in legacy checkpoints means schema v1.
+        brain.sensor_schema_version = int(payload.get("sensor_schema_version", 1))
         brain.load_state_dict(payload["model_state"])
         brain.optimizer.load_state_dict(payload["optimizer_state"])
         brain._recent = deque(payload.get("recent", []), maxlen=brain.recent_capacity)
