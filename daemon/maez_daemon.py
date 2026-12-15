@@ -8030,6 +8030,80 @@ class MaezDaemon:
         except Exception:
             pass
 
+        # Slice 1: Continuous felt sensory stream + unbidden Hippocampus associations
+        # (raw structured material bounded by context budget, zero prose coaching).
+        try:
+            from core.plastic.event_bus import get_live_event_bus as _get_live_bus
+
+            _bus_reason = _get_live_bus(start_if_live=True)
+            if _bus_reason is not None:
+                _felt_block, _rendered_ts = _bus_reason.world.format_felt_present(max_chars=900)
+                if _felt_block:
+                    prompt += f"\n{_felt_block}\n"
+                    _extend_cycle_candidates(
+                        "fresh_evidence",
+                        _felt_block,
+                        durable_prefix="felt_sensory_stream",
+                        salience=62,
+                        provenance_source="own_program_measurement",
+                    )
+                    _bus_reason.world.ring.mark_attended_events(_rendered_ts)
+                # Unbidden association: project trained continuous h_t into Organ #3
+                # non-blockingly over trusted recalled rows only (never re-label web content!).
+                try:
+                    from core.plastic.bridge import get_live_plastic_organ as _get_po_assoc
+                    from core.plastic.recall_ranker import (
+                        _parse_timestamp as _parse_mem_ts,
+                        is_untrusted_meta as _is_unt_assoc,
+                        text_to_sketch_12 as _sketch12,
+                    )
+
+                    _hipp_q = _bus_reason.world.project_to_hippocampus_query()
+                    _now_assoc = time.time()
+                    _assoc_pool = [
+                        m for tier in ("raw", "daily") for m in (recalled.get(tier) or [])
+                        if m.get("id") and m.get("content") and not _is_unt_assoc(m.get("metadata"))
+                    ]
+                    if _assoc_pool:
+                        _packed = [
+                            (
+                                str(m["id"]),
+                                _sketch12(str(m["content"])),
+                                _parse_mem_ts(m.get("metadata"), _now_assoc),
+                            )
+                            for m in _assoc_pool
+                        ]
+                        _ranked_assoc = _get_po_assoc().rank_memory_candidates_nonblocking(
+                            _hipp_q, _packed
+                        )
+                        if _ranked_assoc:
+                            _by_id = {str(m["id"]): str(m["content"]) for m in _assoc_pool}
+                            _assoc_lines = ["UNBIDDEN ASSOCIATIONS (from current sensory state):"]
+                            _used_a = len(_assoc_lines[0])
+                            for _cid, _aw in _ranked_assoc:
+                                if _cid not in _by_id:
+                                    continue
+                                _snip = " ".join(_by_id[_cid].split())[:140]
+                                _ln = f"  - ({_aw:.2f}) {_snip}"
+                                if _used_a + len(_ln) + 1 > 500:
+                                    break
+                                _assoc_lines.append(_ln)
+                                _used_a += len(_ln) + 1
+                            if len(_assoc_lines) > 1:
+                                _assoc_block = "\n".join(_assoc_lines)
+                                prompt += f"\n{_assoc_block}\n"
+                                _extend_cycle_candidates(
+                                    "fresh_evidence",
+                                    _assoc_block,
+                                    durable_prefix="unbidden_associations",
+                                    salience=56,
+                                    provenance_source="introspection",
+                                )
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
         # Maez's own Open-Threads desk (private reflections, open wonderings,
         # Workshop files, non-tainted pending wakes, recent snags).
         # Honestly tagged as introspection (never own_program_measurement).
@@ -14483,12 +14557,16 @@ class MaezDaemon:
             _attention_ctrl = None
             _attention_decision = None
             _attention_wake = False
+            _event_bus = None
+            _cf_started_for_wake = False
+            _wake_started_mono = 0.0
             try:
                 from core.plastic.attention_controller import (
                     AttentionState as _AttentionState,
                     collect_open_threads as _collect_open_threads,
                     get_live_attention_controller as _get_attention_ctrl,
                 )
+                from core.plastic.event_bus import get_live_event_bus as _get_bus_loop
                 from core.routing import brain_gateway as _bgw_att
 
                 _recent_fail_notes = [
@@ -14497,6 +14575,20 @@ class MaezDaemon:
                     if not getattr(r, "success", True)
                 ]
                 _attention_ctrl = _get_attention_ctrl()
+                _event_bus = _get_bus_loop(start_if_live=True)
+
+                # Settle symmetric prospective counterfactual credit once enough
+                # subsequent independent EXTERNAL events have been scored pre-update!
+                if _event_bus is not None:
+                    _cf_res = _event_bus.poll_counterfactual_credit(min_external_events=4)
+                    if _cf_res is not None and _cf_res.settled:
+                        _attention_ctrl.record_outcome(
+                            episode_id=_cf_res.episode_id,
+                            outcome_kind="learning_progress",
+                            learning_progress=_cf_res.learning_progress,
+                            resource_cost=_cf_res.resource_cost,
+                        )
+
                 _ot_snap = _collect_open_threads(
                     recent_failures=_recent_fail_notes,
                     surfaced_dreams=_attention_ctrl.get_surfaced_dreams(),
@@ -14509,13 +14601,28 @@ class MaezDaemon:
                 _att_telemetry_fresh = bool(
                     _plastic_snap is not None and _plastic_snap.get("telemetry_fresh", False)
                 )
+                # Only treat genuine top-decile empirical surprise (>= 0.90) as elevated
+                # bus surprise so normal ticks never falsely trip curiosity exploration.
+                _bus_surprise = 0.0
+                if _event_bus is not None:
+                    _bsnap = _event_bus.felt_present_snapshot()
+                    _max_pct = max(
+                        float(_bsnap.get("last_surprise_pct", 0.0)),
+                        float(_bsnap.get("absence_surprise_pct", 0.0)),
+                    )
+                    if _max_pct >= 0.90:
+                        _bus_surprise = (_max_pct - 0.85) * 10.0  # 0.90 -> 0.50, 0.95 -> 1.00, 1.0 -> 1.50
+                _combined_surprise = max(
+                    float((_plastic_snap or {}).get("surprise", 0.0)),
+                    _bus_surprise,
+                )
                 _att_state = _AttentionState(
                     open_thread_count=_ot_snap.open_thread_count,
                     oldest_thread_age_s=_ot_snap.oldest_thread_age_s,
                     dream_threads=_ot_snap.dream_threads,
                     wondering_threads=_ot_snap.wondering_threads,
                     workshop_files=_ot_snap.workshop_files,
-                    plastic_surprise=float((_plastic_snap or {}).get("surprise", 0.0)),
+                    plastic_surprise=_combined_surprise,
                     plastic_curiosity=float((_plastic_snap or {}).get("curiosity_pressure", 0.0)),
                     plastic_strain=float((_plastic_snap or {}).get("strain", 0.0)),
                     consolidation_pressure=float((_plastic_snap or {}).get("consolidation_pressure", 0.0)),
@@ -14645,6 +14752,35 @@ class MaezDaemon:
                 else:
                     self._mark_cycle_stage("reasoning_model")
                     self._last_reason_wake_ts = time.time()
+                    _wake_started_mono = time.monotonic()
+                    if _event_bus is not None:
+                        _event_bus.set_self_wake_active(True)
+                        # Coalesced gap marker flushed at most ONCE per real wake!
+                        for _gm in _event_bus.world.ring.drain_gap_markers():
+                            try:
+                                self.memory.store_raw(
+                                    (
+                                        f"[sensory_gap] {_gm.dropped_count} unattended sensory ticks "
+                                        f"expired from RAM skull across {max(0.0, _gm.span_end_mono - _gm.span_start_mono):.0f}s "
+                                        f"(channels={','.join(_gm.channels[:6])})"
+                                    ),
+                                    metadata={
+                                        "type": "sensory_gap_marker",
+                                        "source": "sensory_gap_marker",
+                                        "provenance_source": "own_program_measurement",
+                                        "trust_tier": "lived",
+                                    },
+                                )
+                            except Exception:
+                                pass
+                        if (
+                            _attention_decision is not None
+                            and _attention_decision.wake
+                            and _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
+                        ):
+                            _cf_started_for_wake = _event_bus.start_counterfactual_episode(
+                                _attention_decision.episode_id
+                            )
                     try:
                         result = self._reason(snap, stale_fields=stale)
                     except BrainPreempted:
@@ -14655,6 +14791,33 @@ class MaezDaemon:
                         )
                         self._s1b_flush_residue_events()
                         result = None
+                    finally:
+                        if _event_bus is not None:
+                            _event_bus.set_self_wake_active(False)
+            if _event_bus is not None and _cycle_doorman_gate.wake and not cycle_preempted:
+                try:
+                    from core.plastic.sensory_world import (
+                        CausalOrigin as _BusOrigin,
+                        SensoryEvent as _BusEvent,
+                    )
+
+                    _w_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
+                    _event_bus.publish(
+                        _BusEvent(
+                            mono_ts=time.monotonic(),
+                            channel="self_cognition",
+                            features=(
+                                1.0 if (result and str(result).strip() != _HEARTBEAT_OK) else 0.0,
+                                min(1.0, float(_w_tools.get("tool_succeeded", 0)) / 5.0),
+                                min(1.0, float(_w_tools.get("tool_failed", 0)) / 5.0),
+                                0.0,
+                            ),
+                            validity_mask=(1.0, 1.0, 1.0, 0.0),
+                            causal_origin=_BusOrigin.SELF_GENERATED,
+                        )
+                    )
+                except Exception:
+                    pass
             if (
                 _attention_ctrl is not None
                 and _attention_decision is not None
@@ -14665,27 +14828,46 @@ class MaezDaemon:
                 try:
                     _att_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
                     if cycle_preempted or _att_tools.get("preempted"):
-                        _att_kind, _att_tool_ok, _att_ud = "preempted", False, 0.0
+                        if _event_bus is not None and _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
+                        _attention_ctrl.record_outcome(
+                            episode_id=_attention_decision.episode_id,
+                            outcome_kind="preempted",
+                        )
                     elif result is None:
-                        _att_kind, _att_tool_ok, _att_ud = "error", False, 0.0
+                        if _event_bus is not None and _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
+                        _attention_ctrl.record_outcome(
+                            episode_id=_attention_decision.episode_id,
+                            outcome_kind="error",
+                        )
                     elif str(result).strip() == _HEARTBEAT_OK:
-                        _att_kind, _att_tool_ok, _att_ud = "heartbeat_ok", False, 0.0
-                    elif int(_att_tools.get("tool_total", 0)) > 0:
-                        _ok_steps = int(_att_tools.get("tool_succeeded", 0))
-                        if _ok_steps > 0:
-                            _att_kind = "productive_tool"
-                            _att_tool_ok = True
-                            _att_ud = min(1.0, _ok_steps / 3.0)
-                        else:
-                            _att_kind, _att_tool_ok, _att_ud = "tool_failed", False, 0.0
+                        if _event_bus is not None and _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
+                        _attention_ctrl.record_outcome(
+                            episode_id=_attention_decision.episode_id,
+                            outcome_kind="heartbeat_ok",
+                        )
+                    elif int(_att_tools.get("tool_total", 0)) > 0 and int(_att_tools.get("tool_succeeded", 0)) == 0:
+                        if _event_bus is not None and _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
+                        _attention_ctrl.record_outcome(
+                            episode_id=_attention_decision.episode_id,
+                            outcome_kind="tool_failed",
+                        )
+                    elif _event_bus is not None and _cf_started_for_wake:
+                        # Close wake window so subsequent EXTERNAL events are scored prospectively
+                        # on BOTH withheld shadow twin and experienced model!
+                        _wake_dur_s = max(0.0, time.monotonic() - _wake_started_mono)
+                        _event_bus.finish_counterfactual_wake(
+                            _attention_decision.episode_id,
+                            resource_cost=round(min(0.25, 0.02 + _wake_dur_s / 180.0), 4),
+                        )
                     else:
-                        _att_kind, _att_tool_ok, _att_ud = "grounded_reflection", False, 0.0
-                    _attention_ctrl.record_outcome(
-                        episode_id=_attention_decision.episode_id,
-                        outcome_kind=_att_kind,
-                        tool_succeeded=_att_tool_ok,
-                        uncertainty_delta=_att_ud,
-                    )
+                        _attention_ctrl.record_outcome(
+                            episode_id=_attention_decision.episode_id,
+                            outcome_kind="grounded_reflection",
+                        )
                 except Exception as _att_rec_err:
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
             # Slice B: feed verified background-cycle consequences to ConsequenceRecallRanker
@@ -15629,6 +15811,12 @@ class MaezDaemon:
         logger.info("=== Maez Daemon shutting down (signal: %s) ===", signum)
         self.running = False
         self._close_gateway_recorder()
+        try:
+            from core.plastic.event_bus import stop_live_event_bus as _stop_event_bus
+
+            _stop_event_bus()
+        except Exception:
+            pass
         # Write continuity capsule before anything else
         try:
             continuity_shutdown(memory_manager=self.memory)

@@ -428,19 +428,33 @@ def compute_attention_reward(
     outcome_kind: str,
     tool_succeeded: bool = False,
     uncertainty_delta: float = 0.0,
+    learning_progress: float | None = None,
+    resource_cost: float = 0.0,
 ) -> float | None:
     """Consequence-only developmental reward compared against WAKE_COST_THRESHOLD (0.20).
 
-    - Verified tool / workshop / exploration success clears the thinking-cost threshold.
-    - Unverified plain prose (`grounded_reflection`) scores +0.05 (BELOW 0.20), so
-      routine chatter can never self-excite an empty-desk wake loop.
-    - `heartbeat_ok` carries an explicit negative cost (-0.25).
-    - Preempted cycles are disqualified (never penalize foreground arrival).
-    - Never reads owner approval or message length (ADR 0024 compliant).
+    - When counterfactual `learning_progress` is supplied (withheld vs. experienced
+      loss delta on subsequent independent external observations), credit is purely
+      `clip(learning_progress - resource_cost, -1.0, 1.5)` — NO free guaranteed
+      tool-count bonus (closes the 84x `body_probe` farming loophole!).
+    - When `outcome_kind == "learning_progress"` and `learning_progress is None`,
+      returns `None` (preserves unknown credit when external evidence is insufficient).
+    - Legacy fallback when counterfactual `learning_progress` is not supplied:
+      verified tool/exploration success clears threshold; plain prose (+0.05) stays
+      below threshold; `heartbeat_ok` (-0.25) and errors (-0.30) carry negative cost.
+    - Preempted cycles are disqualified; never reads owner approval (ADR 0024).
     """
     kind = str(outcome_kind or "").strip().lower()
     if kind in {"preempted", "skipped", "invalid"}:
         return None
+    if kind == "learning_progress":
+        if learning_progress is None or not math.isfinite(float(learning_progress)):
+            return None
+        return round(_clip(float(learning_progress) - max(0.0, float(resource_cost)), -1.0, 1.5), 6)
+    if learning_progress is not None:
+        if not math.isfinite(float(learning_progress)):
+            return None
+        return round(_clip(float(learning_progress) - max(0.0, float(resource_cost)), -1.0, 1.5), 6)
     if kind == "productive_tool":
         if tool_succeeded:
             return round(min(1.5, 0.75 + 0.75 * _clip(uncertainty_delta, 0.0, 1.0)), 6)
@@ -862,6 +876,8 @@ class AttentionController:
         outcome_kind: str,
         tool_succeeded: bool = False,
         uncertainty_delta: float = 0.0,
+        learning_progress: float | None = None,
+        resource_cost: float = 0.0,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         """Durably record an observed wake consequence and apply one serialized gradient step."""
@@ -870,6 +886,8 @@ class AttentionController:
             outcome_kind=outcome_kind,
             tool_succeeded=tool_succeeded,
             uncertainty_delta=uncertainty_delta,
+            learning_progress=learning_progress,
+            resource_cost=resource_cost,
         )
         disqualified = "" if reward is not None else str(outcome_kind or "disqualified")
 
