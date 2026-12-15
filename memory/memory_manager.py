@@ -2369,6 +2369,72 @@ class MemoryManager:
         logger.info("Core memory stored: %s (%d chars)", memory_id, len(content))
         return memory_id
 
+    def supersede_core(
+        self,
+        old_id: str,
+        new_content: str,
+        *,
+        source: str = "maez_remember",
+        provenance_source: str | None = "introspection",
+        trust_tier: str | None = "lived",
+        allowed_sources: frozenset[str] | None = None,
+    ) -> str:
+        """Record a revised core memory that supersedes an older entry without deleting it.
+
+        Decision 12 compliant: the older row remains permanently archived on disk
+        with ``superseded_by`` metadata, while active prompt selection excludes
+        superseded rows so corrected mistakes do not poison future reasoning.
+        """
+        target_id = str(old_id or "").strip()
+        if not target_id:
+            raise ValueError("old_id is required to supersede a core memory")
+        got = self.core.get(ids=[target_id], include=["documents", "metadatas"])
+        ids = got.get("ids") or []
+        if not ids:
+            raise ValueError(f"Core memory not found: {target_id}")
+        old_meta = dict((got.get("metadatas") or [{}])[0] or {})
+        if allowed_sources is not None:
+            old_src = str(old_meta.get("source") or "")
+            if old_src not in allowed_sources:
+                raise ValueError(
+                    f"Cannot supersede core memory {target_id} with source={old_src!r}; "
+                    f"only Maez's own remembered notes may be revised here"
+                )
+        if old_meta.get("superseded_by"):
+            raise ValueError(
+                f"Core memory {target_id} was already superseded by {old_meta['superseded_by']}"
+            )
+        new_id = self.store_core(
+            new_content,
+            source=source,
+            provenance_source=provenance_source,
+            trust_tier=trust_tier,
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            # Stamp supersedes link on the new row and superseded_by on the old row.
+            new_got = self.core.get(ids=[new_id], include=["metadatas"])
+            new_meta = dict((new_got.get("metadatas") or [{}])[0] or {})
+            new_meta["supersedes"] = target_id
+            self.core.update(ids=[new_id], metadatas=[new_meta])
+
+            old_meta["superseded_by"] = new_id
+            old_meta["superseded_at"] = now
+            self.core.update(ids=[target_id], metadatas=[old_meta])
+        except Exception:
+            # Roll back visibility of the newly stored row so partial failure
+            # never leaves an unlinked duplicate active in prompt selection.
+            try:
+                new_got = self.core.get(ids=[new_id], include=["metadatas"])
+                new_meta = dict((new_got.get("metadatas") or [{}])[0] or {})
+                new_meta["superseded_by"] = "rollback_error"
+                self.core.update(ids=[new_id], metadatas=[new_meta])
+            except Exception:
+                pass
+            raise
+        logger.info("Core memory %s superseded by %s (old row archived)", target_id, new_id)
+        return new_id
+
     def get_all_core(self) -> list[dict]:
         """Retrieve all core memories (always injected into context)."""
         count = self.core.count()
@@ -2421,7 +2487,10 @@ class MemoryManager:
           3.  At most 2 nightly_journal / developmental_heartbeat_* entries
               (semantic match first, then newest).
         """
-        all_core = self.get_all_core()
+        all_core = [
+            r for r in self.get_all_core()
+            if not (r.get("metadata") or {}).get("superseded_by")
+        ]
         if not all_core:
             return []
         total_chars = sum(len(str(m.get("content", ""))) for m in all_core)
@@ -2498,6 +2567,10 @@ class MemoryManager:
             except Exception:
                 semantic_rows = []
 
+        semantic_rows = [
+            r for r in semantic_rows
+            if not (r.get("metadata") or {}).get("superseded_by")
+        ]
         semantic_non_journal = [r for r in semantic_rows if not _is_journal_or_heartbeat(r)]
         semantic_journals = [r for r in semantic_rows if _is_journal_or_heartbeat(r)]
 
@@ -2615,6 +2688,8 @@ class MemoryManager:
             meta = results["metadatas"][0][i] or {}
             integrity = meta.get("integrity")
             if integrity in self._EXCLUDED_INTEGRITY:
+                continue
+            if meta.get("superseded_by"):
                 continue
             memories.append({
                 "id": results["ids"][0][i],
@@ -3191,7 +3266,10 @@ class MemoryManager:
         labels are attached to metadata copies so Chroma metadata remains the
         source-of-record and is not mutated by recall.
         """
-        core_all = self.get_all_core()
+        core_all = [
+            r for r in self.get_all_core()
+            if not (r.get("metadata") or {}).get("superseded_by")
+        ]
         daily_all = self._all_daily_rows()
         core_in = [
             row for row in core_all

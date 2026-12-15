@@ -14,6 +14,7 @@ class ReasonCode(str, Enum):
     WAKE_SCHEDULED = "wake_scheduled"
     WAKE_MIN_FLOOR = "wake_min_floor"
     WAKE_PLASTIC_SHIFT = "wake_plastic_shift"
+    WAKE_ATTENTION = "wake_attention"
     WAKE_FAIL_OPEN = "wake_fail_open"
     SKIP_NOTHING_SALIENT = "skip_nothing_salient"
     SKIP_UNCHANGED = "skip_unchanged"
@@ -33,6 +34,8 @@ class DoormanSignals:
     presence: str = "unknown"
     # Internal edge-triggered plastic body shift or sustained surprise wake signal.
     plastic_shift: bool = False
+    # Learned attention controller decision to wake on Maez's own open threads/curiosity.
+    attention_wake: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,6 +123,7 @@ def decide(signals: object) -> DoormanVerdict:
         signal_availability_changed = _bool(signals.signal_availability_changed)
         scheduled_due = _bool(signals.scheduled_due)
         plastic_shift = _bool(signals.plastic_shift)
+        attention_wake = _bool(signals.attention_wake)
 
         present: list[str] = []
         if new_failures > 0:
@@ -134,6 +138,8 @@ def decide(signals: object) -> DoormanVerdict:
             present.append("perception_changed")
         if plastic_shift:
             present.append("plastic_shift")
+        if attention_wake:
+            present.append("attention_wake")
         if scheduled_due:
             present.append("scheduled_due")
         if quiet_skips >= min_floor:
@@ -166,6 +172,8 @@ def decide(signals: object) -> DoormanVerdict:
             )
         if scheduled_due:
             return DoormanVerdict(True, ReasonCode.WAKE_SCHEDULED, signals_present)
+        if attention_wake:
+            return DoormanVerdict(True, ReasonCode.WAKE_ATTENTION, signals_present)
         if quiet_skips >= min_floor:
             return DoormanVerdict(True, ReasonCode.WAKE_MIN_FLOOR, signals_present)
         return DoormanVerdict(False, ReasonCode.SKIP_NOTHING_SALIENT, signals_present)

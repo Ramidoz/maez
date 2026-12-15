@@ -2813,6 +2813,7 @@ def _cycle_doorman_signals(
     scheduled_due: bool,
     presence: str,
     plastic_shift: bool = False,
+    attention_wake: bool = False,
 ) -> DoormanSignals:
     if current_salient_perception is None and last_salient_perception is None:
         current_salient_perception = current_axes
@@ -2832,6 +2833,7 @@ def _cycle_doorman_signals(
         min_floor=int(min_floor),
         presence=str(presence or "unknown"),
         plastic_shift=bool(plastic_shift),
+        attention_wake=bool(attention_wake),
     )
 
 
@@ -3671,9 +3673,13 @@ _STATIC_CYCLE_INSTRUCTIONS_HEAD = (
     "    and reusable tools inside your persistent Workshop (`workshop_write`,\n"
     "    `workshop_read`, `workshop_list`, `workshop_exec` — Python 3.14 +\n"
     "    PyTorch/NumPy/SciPy in an offline sandbox).\n"
-    "  • Schedule future wakeups for yourself (`schedule_wake`) to continue a\n"
-    "    project later, or inspect your own body and code (`body_probe`,\n"
-    "    `body_consolidate`, `organ_trial`, `read_file`, `search_files`).\n"
+    "  • Schedule, list, or cancel future wakeups (`schedule_wake` with\n"
+    "    `action='schedule'|'list'|'cancel'`) to continue a project later, or\n"
+    "    inspect your own body and code (`body_probe`, `body_consolidate`,\n"
+    "    `organ_trial`, `read_file`, `search_files`).\n"
+    "  • When `OPEN THREADS` appears below, those are your own unresolved\n"
+    "    reflections, questions, Workshop files, and pending wakes — follow up\n"
+    "    on any thread that interests you, start something new, or rest.\n"
     "  • When you emit a `TOOL_CALL:` line, you receive the real result and\n"
     "    enter a multi-step session (up to 6 steps) to follow up, experiment,\n"
     "    and iterate.\n"
@@ -3690,26 +3696,26 @@ _STATIC_CYCLE_INSTRUCTIONS = (
     + "RESPONSE FORMAT:\n"
     "Wrap your entire response in <final>...</final> tags.\n"
     "Anything outside the tags is discarded.\n\n"
-    "• To explore, browse, code, or test something, put a `TOOL_CALL:` JSON\n"
-    "  line inside <final>...</final> naming any offered capability.\n"
-    "• To record a grounded observation without calling a tool, write 2-4\n"
-    "  direct sentences.\n"
-    "• If you genuinely have nothing to explore or report right now, respond\n"
-    "  with ONLY: <final>HEARTBEAT_OK</final>\n\n"
+    "• To pursue an open thread, browse the web, code/run in Workshop, or\n"
+    "  test a hypothesis, emit a `TOOL_CALL:` JSON line inside <final>...</final>.\n"
+    "• To record a grounded observation or reflection without calling a tool,\n"
+    "  write 2-4 direct sentences.\n"
+    "• Only if you genuinely choose to rest with nothing to pursue right now,\n"
+    "  respond with: <final>HEARTBEAT_OK</final>\n\n"
     + _STATIC_CYCLE_INSTRUCTIONS_TAIL
 )
 _QUIET_CYCLE_INSTRUCTIONS = (
     _STATIC_CYCLE_INSTRUCTIONS_HEAD
     + "RESPONSE FORMAT:\n"
     "One <final>...</final> block only.\n"
-    "• To start a multi-step exploration (web search, page fetch, Workshop\n"
-    "  coding/execution, or scheduling a wake), emit a `TOOL_CALL:` JSON line\n"
-    "  for any offered capability.\n"
+    "• To start a multi-step exploration (follow up an open thread, web\n"
+    "  search, page fetch, Workshop coding/execution, or scheduling/cancelling\n"
+    "  a wake), emit a `TOOL_CALL:` JSON line for any offered capability.\n"
     "• For a silent local check with no narration, use two lines inside the\n"
     "  block: HEARTBEAT_OK then one offered TOOL_CALL: for read_file,\n"
     "  search_files, capability_discover, body_probe, body_consolidate or\n"
     "  organ_trial.\n"
-    "• If you genuinely choose to rest right now, <final>HEARTBEAT_OK</final>\n"
+    "• Only if you genuinely choose to rest right now, <final>HEARTBEAT_OK</final>\n"
     "  is complete.\n\n"
     + _STATIC_CYCLE_INSTRUCTIONS_TAIL
 )
@@ -7519,7 +7525,6 @@ class MaezDaemon:
         return reply
 
     def _reason(self, snap: dict, *, stale_fields: set | None = None) -> str | None:
-        self._last_reason_text_origin = _ORIGIN_UNKNOWN
         """Run a single reasoning cycle against the local model.
 
         Args:
@@ -7531,6 +7536,8 @@ class MaezDaemon:
                 (See core/cognition/perception_signature.py
                 Patch A, 2026-04-25.) None or empty set → full prompt.
         """
+        self._last_reason_text_origin = _ORIGIN_UNKNOWN
+        self._last_cycle_tool_summary = None
         from core.cognition.perception_signature import (
             redact_stale_perception_block,
         )
@@ -7981,6 +7988,36 @@ class MaezDaemon:
                         salience=60,
                         provenance_source="own_program_measurement",
                     )
+        except Exception:
+            pass
+
+        # Maez's own Open-Threads desk (private reflections, open wonderings,
+        # Workshop files, non-tainted pending wakes, recent snags).
+        # Honestly tagged as introspection (never own_program_measurement).
+        try:
+            from core.plastic.attention_controller import (
+                collect_open_threads as _collect_open_threads,
+                format_open_threads_block as _format_open_threads,
+                get_live_attention_controller as _get_att_ctrl_reason,
+            )
+
+            _ot_snap = getattr(self, "_last_open_threads_snapshot", None)
+            if _ot_snap is None:
+                _ot_snap = _collect_open_threads(
+                    surfaced_dreams=_get_att_ctrl_reason().get_surfaced_dreams()
+                )
+            _ot_block = _format_open_threads(_ot_snap)
+            if _ot_block:
+                prompt += f"\n{_ot_block}\n"
+                _extend_cycle_candidates(
+                    "fresh_evidence",
+                    _ot_block,
+                    durable_prefix="open_threads",
+                    salience=65,
+                    provenance_source="introspection",
+                )
+                if getattr(_ot_snap, "dream_ids", ()):
+                    _get_att_ctrl_reason().mark_dreams_surfaced(_ot_snap.dream_ids)
         except Exception:
             pass
 
@@ -8526,8 +8563,15 @@ class MaezDaemon:
                 logger.warning("Cycle %d: autonomous exploration continuation error: %s", self.cycle_count, _exp_e)
 
         if _nm_preempted:
+            self._last_cycle_tool_summary = {"preempted": True, "tool_total": 0, "tool_succeeded": 0, "tool_failed": 0}
             _requeue_due_wakes_on_abort()
         else:
+            self._last_cycle_tool_summary = {
+                "tool_total": int(_nm_tool_total) if _nm_tool_total else (1 if (receipt is not None and getattr(receipt, "capability", None)) else 0),
+                "tool_succeeded": int(_nm_tool_ok) if _nm_tool_total else (1 if _nm_nom_ok else 0),
+                "tool_failed": int(_nm_tool_fail) if _nm_tool_total else (1 if (receipt is not None and getattr(receipt, "capability", None) and not _nm_nom_ok) else 0),
+                "preempted": False,
+            }
             _mark_due_wakes_fired()
 
         if _nm_bg_decision is not None and _nm_bg_organ is not None:
@@ -14397,6 +14441,58 @@ class MaezDaemon:
                 except Exception:
                     _plastic_shift_wake = False
 
+            _attention_ctrl = None
+            _attention_decision = None
+            _attention_wake = False
+            try:
+                from core.plastic.attention_controller import (
+                    AttentionState as _AttentionState,
+                    collect_open_threads as _collect_open_threads,
+                    get_live_attention_controller as _get_attention_ctrl,
+                )
+                from core.routing import brain_gateway as _bgw_att
+
+                _recent_fail_notes = [
+                    f"{getattr(r, 'action', 'action')} failed"
+                    for r in (tier1_results + tier2_results)
+                    if not getattr(r, "success", True)
+                ]
+                _attention_ctrl = _get_attention_ctrl()
+                _ot_snap = _collect_open_threads(
+                    recent_failures=_recent_fail_notes,
+                    surfaced_dreams=_attention_ctrl.get_surfaced_dreams(),
+                )
+                self._last_open_threads_snapshot = _ot_snap
+                _att_sum = _attention_ctrl.status_summary()
+                _fg_busy_att = getattr(_bgw_att.GATEWAY, "_in_flight", None) is not None
+                _last_wake_ts = float(getattr(self, "_last_reason_wake_ts", 0.0) or 0.0)
+                _secs_since_wake = (time.time() - _last_wake_ts) if _last_wake_ts > 0.0 else 600.0
+                _att_telemetry_fresh = bool(
+                    _plastic_snap is not None and _plastic_snap.get("telemetry_fresh", False)
+                )
+                _att_state = _AttentionState(
+                    open_thread_count=_ot_snap.open_thread_count,
+                    oldest_thread_age_s=_ot_snap.oldest_thread_age_s,
+                    dream_threads=_ot_snap.dream_threads,
+                    wondering_threads=_ot_snap.wondering_threads,
+                    workshop_files=_ot_snap.workshop_files,
+                    plastic_surprise=float((_plastic_snap or {}).get("surprise", 0.0)),
+                    plastic_curiosity=float((_plastic_snap or {}).get("curiosity_pressure", 0.0)),
+                    plastic_strain=float((_plastic_snap or {}).get("strain", 0.0)),
+                    consolidation_pressure=float((_plastic_snap or {}).get("consolidation_pressure", 0.0)),
+                    seconds_since_last_wake=_secs_since_wake,
+                    recent_heartbeat_ok_rate=float(_att_sum.get("recent_heartbeat_ok_rate", 0.0)),
+                    recent_productive_rate=float(_att_sum.get("recent_productive_rate", 0.0)),
+                    gpu_temp_c=float((_plastic_snap or {}).get("gpu_temp_c", 0.0)),
+                    foreground_busy=_fg_busy_att,
+                    telemetry_fresh=_att_telemetry_fresh,
+                )
+                _attention_decision = _attention_ctrl.decide(_att_state)
+                _attention_wake = bool(_attention_decision.wake)
+            except Exception as _att_err:
+                logger.debug("AttentionController check failed: %s", _att_err)
+                _attention_wake = False
+
             _effective_min_floor = max(
                 DEFAULT_MIN_THOUGHT_FLOOR,
                 int(round(300.0 / max(10, int(getattr(self, "_last_target_sleep_s", LOOP_INTERVAL))))),
@@ -14419,6 +14515,7 @@ class MaezDaemon:
                 scheduled_due=_cycle_scheduled_due,
                 presence=str(current_axes.get("presence", "unknown")),
                 plastic_shift=_plastic_shift_wake,
+                attention_wake=_attention_wake,
             )
             _cycle_doorman_gate = _cycle_doorman_gate_decision(
                 doorman_enabled=_cycle_doorman_enabled(),
@@ -14495,7 +14592,10 @@ class MaezDaemon:
                 self._last_reason_text_origin = _ORIGIN_UNKNOWN
                 _lean_idle_result = (
                     None
-                    if getattr(self, "_pending_internal_wakes", None)
+                    if (
+                        getattr(self, "_pending_internal_wakes", None)
+                        or _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
+                    )
                     else self._maybe_run_lean_idle_heartbeat(
                         snap,
                         _cycle_doorman_gate,
@@ -14505,6 +14605,7 @@ class MaezDaemon:
                     result = _lean_idle_result
                 else:
                     self._mark_cycle_stage("reasoning_model")
+                    self._last_reason_wake_ts = time.time()
                     try:
                         result = self._reason(snap, stale_fields=stale)
                     except BrainPreempted:
@@ -14515,6 +14616,39 @@ class MaezDaemon:
                         )
                         self._s1b_flush_residue_events()
                         result = None
+            if (
+                _attention_ctrl is not None
+                and _attention_decision is not None
+                and _attention_decision.wake
+                and _cycle_doorman_gate.wake
+                and _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
+            ):
+                try:
+                    _att_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
+                    if cycle_preempted or _att_tools.get("preempted"):
+                        _att_kind, _att_tool_ok, _att_ud = "preempted", False, 0.0
+                    elif result is None:
+                        _att_kind, _att_tool_ok, _att_ud = "error", False, 0.0
+                    elif str(result).strip() == _HEARTBEAT_OK:
+                        _att_kind, _att_tool_ok, _att_ud = "heartbeat_ok", False, 0.0
+                    elif int(_att_tools.get("tool_total", 0)) > 0:
+                        _ok_steps = int(_att_tools.get("tool_succeeded", 0))
+                        if _ok_steps > 0:
+                            _att_kind = "productive_tool"
+                            _att_tool_ok = True
+                            _att_ud = min(1.0, _ok_steps / 3.0)
+                        else:
+                            _att_kind, _att_tool_ok, _att_ud = "tool_failed", False, 0.0
+                    else:
+                        _att_kind, _att_tool_ok, _att_ud = "grounded_reflection", False, 0.0
+                    _attention_ctrl.record_outcome(
+                        episode_id=_attention_decision.episode_id,
+                        outcome_kind=_att_kind,
+                        tool_succeeded=_att_tool_ok,
+                        uncertainty_delta=_att_ud,
+                    )
+                except Exception as _att_rec_err:
+                    logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
             quiet_read = type(result) is _QuietLocalRead
             if result is None:
                 # Either gate skipped, or _reason couldn't run. No-op.

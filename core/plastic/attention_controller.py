@@ -1,0 +1,948 @@
+"""Learned Attention & Initiative Controller + Open-Threads Desk.
+
+Replaces hardcoded sysadmin-dashboard wake gating ("did CPU or disk change?")
+with two minimal developmental primitives:
+
+1. **Open-Threads Desk** (`collect_open_threads`, `format_open_threads_block`):
+   Aggregates Maez's *own* unresolved threads — private audited dreams (bounded
+   by a surfacing cooldown/cap so pending dreams never repeat endlessly), open
+   wonderings (respecting the G2 digestion quarantine), sanitized Workshop
+   filenames, non-web-tainted pending wakes, and recent action failures.
+
+2. **AttentionController** (CPU-only `12 -> 24 -> 1` contextual bandit):
+   Predicts the expected developmental value of waking `V_wake(s)` and compares
+   it against an explicit thinking-cost threshold (`WAKE_COST_THRESHOLD = 0.20`).
+   - Verified productive tool/exploration steps earn +0.75..+1.50 (clears threshold).
+   - Unverified plain prose (`grounded_reflection`) earns +0.05 (below threshold,
+     preventing self-reinforcing empty-desk wake loops).
+   - `heartbeat_ok` earns -0.25; errors/failed tools earn -0.30.
+   - Preempted cycles are disqualified (no penalty when the owner arrives).
+   - Never rewards chatter or owner engagement (ADR 0024 compliant).
+   - Hard physical/foreground survival guards fail CLOSED when telemetry is
+     missing or stale (`telemetry_fresh=False`).
+   - Durably logs every woken decision and its observed outcome to SQLite
+     (`synchronous=FULL`) with exact bit-reproducible `rebuild_from_ledger()`.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import math
+import os
+import random
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+logger = logging.getLogger("maez.plastic.attention")
+
+ATTENTION_SCHEMA_VERSION: int = 2
+ATTENTION_FEATURE_DIM: int = 12
+WAKE_COST_THRESHOLD: float = 0.20
+MIN_ATTENTION_COOLDOWN_S: float = 45.0
+MAX_SAFE_GPU_TEMP_C: float = 80.0
+MAX_SAFE_STRAIN: float = 0.75
+MAX_DREAM_SURFACES: int = 2
+DREAM_RESURFACE_COOLDOWN_S: float = 6.0 * 3600.0
+
+_SAFE_WORKSHOP_RELPATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
+
+try:
+    from core import paths as _paths
+
+    DEFAULT_ATTENTION_DIR: Path = _paths.memory_dir() / "plastic"
+    DEFAULT_DREAM_DB: Path = _paths.memory_dir() / "dream_proposals.db"
+    DEFAULT_WONDERINGS_DB: Path = _paths.wonderings_db()
+    DEFAULT_WORKSHOP_DIR: Path = _paths.memory_dir() / "workshop"
+    DEFAULT_WAKES_DB: Path = _paths.memory_dir() / "workshop_wakes.db"
+except Exception:
+    _ROOT = Path(__file__).resolve().parents[2]
+    DEFAULT_ATTENTION_DIR = _ROOT / "memory" / "plastic"
+    DEFAULT_DREAM_DB = _ROOT / "memory" / "dream_proposals.db"
+    DEFAULT_WONDERINGS_DB = _ROOT / "memory" / "wonderings.db"
+    DEFAULT_WORKSHOP_DIR = _ROOT / "memory" / "workshop"
+    DEFAULT_WAKES_DB = _ROOT / "memory" / "workshop_wakes.db"
+
+DEFAULT_ATTENTION_DB: Path = DEFAULT_ATTENTION_DIR / "attention_controller.db"
+DEFAULT_ATTENTION_CKPT: Path = DEFAULT_ATTENTION_DIR / "attention_controller.pt"
+
+
+def _clip(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return lo
+    if not math.isfinite(v):
+        return lo
+    return max(lo, min(hi, v))
+
+
+@dataclass(frozen=True)
+class OpenThread:
+    kind: str  # "dream" | "wondering" | "workshop" | "wake" | "failure"
+    ref_id: str
+    summary: str
+    age_seconds: float = 0.0
+
+
+@dataclass(frozen=True)
+class OpenThreadsSnapshot:
+    threads: tuple[OpenThread, ...] = ()
+    dream_threads: int = 0
+    wondering_threads: int = 0
+    workshop_files: int = 0
+    pending_wakes: int = 0
+    failure_threads: int = 0
+    oldest_thread_age_s: float = 0.0
+
+    @property
+    def open_thread_count(self) -> int:
+        return len(self.threads)
+
+    @property
+    def dream_ids(self) -> tuple[int, ...]:
+        ids: list[int] = []
+        for t in self.threads:
+            if t.kind == "dream" and t.ref_id.startswith("dream#"):
+                try:
+                    ids.append(int(t.ref_id.split("#", 1)[1]))
+                except ValueError:
+                    pass
+        return tuple(ids)
+
+
+def _read_pending_dreams(
+    dream_db_path: Path,
+    *,
+    now: float,
+    limit: int = 3,
+    surfaced_info: dict[int, tuple[int, float]] | None = None,
+) -> list[OpenThread]:
+    if not dream_db_path.exists():
+        return []
+    out: list[OpenThread] = []
+    con = None
+    surf = surfaced_info or {}
+    try:
+        con = sqlite3.connect(f"file:{dream_db_path}?mode=ro", uri=True, timeout=0.5)
+        rows = con.execute(
+            """
+            SELECT id, created_at, insight
+            FROM dream_proposals
+            WHERE status = 'pending' AND COALESCE(proposal_type, 'append') != 'training_run'
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (max(12, int(limit) * 4),),
+        ).fetchall()
+        for rid, created_at, insight in rows:
+            did = int(rid)
+            cnt, last_ts = surf.get(did, (0, 0.0))
+            if cnt >= MAX_DREAM_SURFACES:
+                continue
+            if cnt > 0 and (now - last_ts) < DREAM_RESURFACE_COOLDOWN_S:
+                continue
+            text = " ".join(str(insight or "").split()).strip()
+            if not text:
+                continue
+            age = max(0.0, now - float(created_at or now))
+            out.append(
+                OpenThread(
+                    kind="dream",
+                    ref_id=f"dream#{did}",
+                    summary=text[:240],
+                    age_seconds=age,
+                )
+            )
+            if len(out) >= int(limit):
+                break
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return out
+
+
+def _read_open_wonderings(wonderings_db_path: Path, *, now: float, limit: int = 4) -> list[OpenThread]:
+    if not wonderings_db_path.exists():
+        return []
+    out: list[OpenThread] = []
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{wonderings_db_path}?mode=ro", uri=True, timeout=0.5)
+        # Respect the G2 constitutional quarantine on digestion-sourced wonderings.
+        rows = con.execute(
+            """
+            SELECT id, question, opened_at, last_advanced
+            FROM wonderings
+            WHERE status = 'open' AND COALESCE(source, '') != 'digestion'
+            ORDER BY COALESCE(last_advanced, opened_at, 0) ASC, id DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        for wid, question, opened_at, last_advanced in rows:
+            text = " ".join(str(question or "").split()).strip()
+            if not text:
+                continue
+            ref_ts = float(last_advanced or opened_at or now)
+            age = max(0.0, now - ref_ts)
+            out.append(
+                OpenThread(
+                    kind="wondering",
+                    ref_id=f"wondering#{int(wid)}",
+                    summary=text[:220],
+                    age_seconds=age,
+                )
+            )
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return out
+
+
+def _read_workshop_files(workshop_dir: Path, *, now: float, limit: int = 5) -> list[OpenThread]:
+    if not workshop_dir.exists() or not workshop_dir.is_dir():
+        return []
+    entries: list[tuple[float, str]] = []
+    try:
+        for root, dirs, files in os.walk(workshop_dir, followlinks=False):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+            for fname in files:
+                if fname.startswith("."):
+                    continue
+                fpath = Path(root) / fname
+                try:
+                    if fpath.is_symlink():
+                        continue
+                    rel = fpath.relative_to(workshop_dir).as_posix()
+                    if not _SAFE_WORKSHOP_RELPATH_RE.fullmatch(rel):
+                        continue
+                    st = fpath.stat()
+                    entries.append((float(st.st_mtime), rel))
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        return []
+    entries.sort(key=lambda item: item[0], reverse=True)
+    out: list[OpenThread] = []
+    for mtime, rel in entries[: int(limit)]:
+        out.append(
+            OpenThread(
+                kind="workshop",
+                ref_id=f"workshop:{rel}",
+                summary=f"Workshop file `{rel}` (modified {int(max(0.0, now - mtime) // 60)}m ago)",
+                age_seconds=max(0.0, now - mtime),
+            )
+        )
+    return out
+
+
+def _read_pending_wakes(wakes_db_path: Path, *, now: float, limit: int = 4) -> list[OpenThread]:
+    if not wakes_db_path.exists():
+        return []
+    out: list[OpenThread] = []
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{wakes_db_path}?mode=ro", uri=True, timeout=0.5)
+        # Exclude web-tainted wakes from ambient open-threads desk to prevent
+        # untrusted web notes from leaking into ordinary introspection prompts.
+        rows = con.execute(
+            """
+            SELECT id, created_at, due_at, note, deliver_to_owner
+            FROM wakes
+            WHERE status = 'pending' AND COALESCE(web_tainted, 0) = 0
+            ORDER BY due_at ASC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        for wid, created_at, due_at, note, deliver_to_owner in rows:
+            rem_s = int(round(float(due_at or now) - now))
+            rem_str = f"due in {rem_s}s" if rem_s > 0 else "due now"
+            mode = "owner delivery" if deliver_to_owner else "internal wake"
+            clean = " ".join(str(note or "").split()).strip()[:160]
+            out.append(
+                OpenThread(
+                    kind="wake",
+                    ref_id=str(wid),
+                    summary=f"[{mode}, {rem_str}] {clean}",
+                    age_seconds=max(0.0, now - float(created_at or now)),
+                )
+            )
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+    return out
+
+
+def collect_open_threads(
+    *,
+    dream_db_path: Path | None = None,
+    wonderings_db_path: Path | None = None,
+    workshop_dir: Path | None = None,
+    wakes_db_path: Path | None = None,
+    recent_failures: Sequence[str] = (),
+    surfaced_dreams: dict[int, tuple[int, float]] | None = None,
+    now: float | None = None,
+) -> OpenThreadsSnapshot:
+    """Collect Maez's own unresolved threads strictly from persisted local state."""
+    now_ts = time.time() if now is None else float(now)
+    dreams = _read_pending_dreams(
+        dream_db_path or DEFAULT_DREAM_DB,
+        now=now_ts,
+        surfaced_info=surfaced_dreams,
+    )
+    wonderings = _read_open_wonderings(wonderings_db_path or DEFAULT_WONDERINGS_DB, now=now_ts)
+    workshop = _read_workshop_files(workshop_dir or DEFAULT_WORKSHOP_DIR, now=now_ts)
+    wakes = _read_pending_wakes(wakes_db_path or DEFAULT_WAKES_DB, now=now_ts)
+
+    failures: list[OpenThread] = []
+    for idx, raw_fail in enumerate(list(recent_failures)[:3]):
+        # Only expose sanitized action names + short bounded error labels (no raw stdout).
+        clean = " ".join(str(raw_fail or "").split()).strip()
+        if clean:
+            failures.append(
+                OpenThread(
+                    kind="failure",
+                    ref_id=f"failure#{idx + 1}",
+                    summary=clean[:140],
+                    age_seconds=0.0,
+                )
+            )
+
+    all_threads = tuple(dreams + wonderings + workshop + wakes + failures)
+    oldest = max((t.age_seconds for t in all_threads), default=0.0)
+    return OpenThreadsSnapshot(
+        threads=all_threads,
+        dream_threads=len(dreams),
+        wondering_threads=len(wonderings),
+        workshop_files=len(workshop),
+        pending_wakes=len(wakes),
+        failure_threads=len(failures),
+        oldest_thread_age_s=oldest,
+    )
+
+
+def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int = 2200) -> str:
+    """Render Maez's own open threads neutrally with honest per-item provenance labels."""
+    if not snapshot.threads:
+        return ""
+    lines = [
+        "OPEN THREADS (prior self-notes, open questions, workshop files, and pending wakes — verify before acting):"
+    ]
+    kind_labels = {
+        "dream": "Prior reflection (unverified self-note)",
+        "wondering": "Open question (self-authored)",
+        "workshop": "Workshop file",
+        "wake": "Pending wake",
+        "failure": "Recent action error",
+    }
+    used = len(lines[0])
+    for thread in snapshot.threads:
+        label = kind_labels.get(thread.kind, thread.kind)
+        line = f"  • [{label} | {thread.ref_id}] {thread.summary}"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class AttentionState:
+    open_thread_count: int = 0
+    oldest_thread_age_s: float = 0.0
+    dream_threads: int = 0
+    wondering_threads: int = 0
+    workshop_files: int = 0
+    plastic_surprise: float = 0.0
+    plastic_curiosity: float = 0.0
+    plastic_strain: float = 0.0
+    consolidation_pressure: float = 0.0
+    seconds_since_last_wake: float = 0.0
+    recent_heartbeat_ok_rate: float = 0.0
+    recent_productive_rate: float = 0.0
+    gpu_temp_c: float = 0.0
+    foreground_busy: bool = False
+    telemetry_fresh: bool = True
+
+
+def build_attention_features(state: AttentionState) -> list[float]:
+    """Convert AttentionState into a bounded 12-D numeric vector."""
+    return [
+        _clip(math.log1p(max(0, int(state.open_thread_count))) / 3.0),
+        _clip(float(state.oldest_thread_age_s) / 7200.0),
+        _clip(float(state.dream_threads) / 4.0),
+        _clip(float(state.wondering_threads) / 4.0),
+        _clip(float(state.workshop_files) / 6.0),
+        _clip(float(state.plastic_surprise) / 3.0),
+        _clip(float(state.plastic_curiosity)),
+        _clip(float(state.plastic_strain)),
+        _clip(float(state.consolidation_pressure)),
+        _clip(float(state.seconds_since_last_wake) / 1800.0),
+        _clip(float(state.recent_heartbeat_ok_rate)),
+        _clip(float(state.recent_productive_rate)),
+    ]
+
+
+@dataclass(frozen=True)
+class AttentionDecision:
+    episode_id: str
+    wake: bool
+    reason: str
+    wake_value: float
+    rest_value: float
+    explored: bool
+    features: tuple[float, ...] = field(default_factory=tuple)
+
+
+def compute_attention_reward(
+    *,
+    outcome_kind: str,
+    tool_succeeded: bool = False,
+    uncertainty_delta: float = 0.0,
+) -> float | None:
+    """Consequence-only developmental reward compared against WAKE_COST_THRESHOLD (0.20).
+
+    - Verified tool / workshop / exploration success clears the thinking-cost threshold.
+    - Unverified plain prose (`grounded_reflection`) scores +0.05 (BELOW 0.20), so
+      routine chatter can never self-excite an empty-desk wake loop.
+    - `heartbeat_ok` carries an explicit negative cost (-0.25).
+    - Preempted cycles are disqualified (never penalize foreground arrival).
+    - Never reads owner approval or message length (ADR 0024 compliant).
+    """
+    kind = str(outcome_kind or "").strip().lower()
+    if kind in {"preempted", "skipped", "invalid"}:
+        return None
+    if kind == "productive_tool":
+        if tool_succeeded:
+            return round(min(1.5, 0.75 + 0.75 * _clip(uncertainty_delta, 0.0, 1.0)), 6)
+        return -0.25
+    if kind == "grounded_reflection":
+        return 0.05
+    if kind == "heartbeat_ok":
+        return -0.25
+    if kind in {"tool_failed", "error"}:
+        return -0.30
+    return 0.0
+
+
+class _AttentionMLP(nn.Module):
+    def __init__(self, in_dim: int = ATTENTION_FEATURE_DIM, hidden: int = 24) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(in_dim, hidden)
+        self.fc2 = nn.Linear(hidden, 1)
+        nn.init.zeros_(self.fc2.weight)
+        nn.init.zeros_(self.fc2.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = torch.tanh(self.fc1(x))
+        return self.fc2(h)
+
+
+class AttentionController:
+    """CPU-only learned wake/attention value controller with durable SQLite ledger."""
+
+    def __init__(
+        self,
+        *,
+        db_path: Path | None = None,
+        checkpoint_path: Path | None = None,
+        seed: int = 1337,
+        lr: float = 0.03,
+        min_cooldown_s: float = MIN_ATTENTION_COOLDOWN_S,
+        wake_cost_threshold: float = WAKE_COST_THRESHOLD,
+    ) -> None:
+        self.db_path = Path(db_path or DEFAULT_ATTENTION_DB)
+        self.checkpoint_path = Path(checkpoint_path or DEFAULT_ATTENTION_CKPT)
+        self._lock_path = self.checkpoint_path.with_suffix(".lock")
+        self._seed = int(seed)
+        self._lr = float(lr)
+        self._min_cooldown_s = float(min_cooldown_s)
+        self._wake_cost_threshold = float(wake_cost_threshold)
+        self._lock = threading.RLock()
+        self._file_lock_local = threading.local()
+        self._rng = random.Random(self._seed)
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self.net = self._make_fresh_net()
+        self.optimizer = torch.optim.Adam(self.net.parameters(), lr=self._lr)
+        self.total_updates: int = 0
+        self.last_outcome_seq: int = 0
+        self._last_wake_ts: float = 0.0
+        self._ckpt_mtime: float = 0.0
+        self._recent_outcomes: list[str] = []
+        self._cached_summary: dict[str, Any] = {}
+
+        self._init_db()
+        self._load_or_rebuild_locked()
+        self._refresh_cached_summary_locked()
+
+    def _make_fresh_net(self) -> _AttentionMLP:
+        gen = torch.Generator()
+        gen.manual_seed(self._seed)
+        net = _AttentionMLP(ATTENTION_FEATURE_DIM, 24)
+        with torch.no_grad():
+            bound = 1.0 / math.sqrt(ATTENTION_FEATURE_DIM)
+            net.fc1.weight.uniform_(-bound, bound, generator=gen)
+            net.fc1.bias.zero_()
+            net.fc2.weight.zero_()
+            net.fc2.bias.zero_()
+        return net
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=FULL")
+        con.execute("PRAGMA busy_timeout=5000")
+        return con
+
+    @contextmanager
+    def _file_lock(self) -> Iterator[None]:
+        depth = int(getattr(self._file_lock_local, "depth", 0))
+        if depth > 0:
+            self._file_lock_local.depth = depth + 1
+            try:
+                yield
+            finally:
+                self._file_lock_local.depth = depth
+            return
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self._lock_path, "a+")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            self._file_lock_local.depth = 1
+            yield
+        finally:
+            self._file_lock_local.depth = 0
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
+
+    def _init_db(self) -> None:
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS attention_decisions (
+                        episode_id TEXT PRIMARY KEY,
+                        created_at REAL NOT NULL,
+                        schema_version INTEGER NOT NULL,
+                        features_json TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        wake INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        explored INTEGER NOT NULL,
+                        wake_value REAL NOT NULL,
+                        rest_value REAL NOT NULL
+                    )
+                    """
+                )
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS attention_outcomes (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        episode_id TEXT NOT NULL UNIQUE,
+                        recorded_at REAL NOT NULL,
+                        outcome_kind TEXT NOT NULL,
+                        tool_succeeded INTEGER NOT NULL,
+                        uncertainty_delta REAL NOT NULL,
+                        reward REAL,
+                        disqualified_reason TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS surfaced_dreams (
+                        dream_id INTEGER PRIMARY KEY,
+                        surface_count INTEGER NOT NULL DEFAULT 0,
+                        last_surfaced_at REAL NOT NULL DEFAULT 0.0
+                    )
+                    """
+                )
+                con.execute("COMMIT")
+            finally:
+                con.close()
+
+    def get_surfaced_dreams(self) -> dict[int, tuple[int, float]]:
+        """Return `{dream_id: (surface_count, last_surfaced_at)}` for cooldown filtering."""
+        with self._lock:
+            con = self._connect()
+            try:
+                rows = con.execute(
+                    "SELECT dream_id, surface_count, last_surfaced_at FROM surfaced_dreams"
+                ).fetchall()
+            finally:
+                con.close()
+        return {int(r[0]): (int(r[1]), float(r[2])) for r in rows}
+
+    def mark_dreams_surfaced(self, dream_ids: Sequence[int], *, now_ts: float | None = None) -> None:
+        """Increment surface counters so pending dreams rotate off the active desk."""
+        ids = [int(d) for d in dream_ids if int(d) > 0]
+        if not ids:
+            return
+        ts = time.time() if now_ts is None else float(now_ts)
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                for did in ids:
+                    con.execute(
+                        """
+                        INSERT INTO surfaced_dreams (dream_id, surface_count, last_surfaced_at)
+                        VALUES (?, 1, ?)
+                        ON CONFLICT(dream_id) DO UPDATE SET
+                            surface_count = surface_count + 1,
+                            last_surfaced_at = excluded.last_surfaced_at
+                        """,
+                        (did, ts),
+                    )
+                con.execute("COMMIT")
+            finally:
+                con.close()
+
+    def _load_or_rebuild_locked(self) -> None:
+        if self.checkpoint_path.exists():
+            try:
+                with self._file_lock():
+                    data = torch.load(str(self.checkpoint_path), map_location="cpu", weights_only=True)
+                    if int(data.get("schema_version", 0)) == ATTENTION_SCHEMA_VERSION:
+                        self.net.load_state_dict(data["net"])
+                        self.optimizer.load_state_dict(data["opt"])
+                        self.total_updates = int(data.get("total_updates", 0))
+                        self.last_outcome_seq = int(data.get("last_outcome_seq", 0))
+                        self._ckpt_mtime = self.checkpoint_path.stat().st_mtime
+                        self._catch_up_from_ledger_locked()
+                        return
+            except Exception as exc:
+                logger.warning("Attention checkpoint unreadable; quarantining and rebuilding: %s", exc)
+                try:
+                    quarantine = self.checkpoint_path.with_suffix(
+                        f".corrupt.{int(time.time())}.pt"
+                    )
+                    os.replace(self.checkpoint_path, quarantine)
+                except OSError:
+                    pass
+        self._rebuild_from_ledger_locked()
+
+    def _save_checkpoint_locked(self) -> None:
+        payload = {
+            "schema_version": ATTENTION_SCHEMA_VERSION,
+            "net": self.net.state_dict(),
+            "opt": self.optimizer.state_dict(),
+            "total_updates": self.total_updates,
+            "last_outcome_seq": self.last_outcome_seq,
+        }
+        tmp_path = self.checkpoint_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        try:
+            with self._file_lock():
+                torch.save(payload, str(tmp_path))
+                os.replace(tmp_path, self.checkpoint_path)
+                self._ckpt_mtime = self.checkpoint_path.stat().st_mtime
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    def _apply_step_locked(self, features: Sequence[float], reward: float) -> None:
+        x = torch.tensor([list(features)], dtype=torch.float32)
+        self.optimizer.zero_grad()
+        pred = self.net(x)[0, 0]
+        target = torch.tensor(float(reward), dtype=torch.float32)
+        loss = F.smooth_l1_loss(pred, target)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.net.parameters(), 1.0)
+        self.optimizer.step()
+        self.total_updates += 1
+
+    def _catch_up_from_ledger_locked(self) -> None:
+        con = self._connect()
+        try:
+            rows = con.execute(
+                """
+                SELECT o.seq, d.features_json, o.outcome_kind, o.reward
+                FROM attention_outcomes o
+                JOIN attention_decisions d ON d.episode_id = o.episode_id
+                WHERE o.seq > ? AND d.schema_version = ?
+                ORDER BY o.seq ASC
+                """,
+                (int(self.last_outcome_seq), ATTENTION_SCHEMA_VERSION),
+            ).fetchall()
+            recent_rows = con.execute(
+                "SELECT outcome_kind FROM attention_outcomes ORDER BY seq DESC LIMIT 20"
+            ).fetchall()
+            self._recent_outcomes = [str(r[0]) for r in reversed(recent_rows)]
+        finally:
+            con.close()
+        for seq, feats_json, _kind, reward in rows:
+            if reward is not None:
+                feats = json.loads(feats_json)
+                self._apply_step_locked(feats, float(reward))
+            self.last_outcome_seq = max(self.last_outcome_seq, int(seq))
+        if rows:
+            self._save_checkpoint_locked()
+
+    def _rebuild_from_ledger_locked(self) -> None:
+        self.net = self._make_fresh_net()
+        self.optimizer = torch.optim.Adam(self.net.parameters(), lr=self._lr)
+        self.total_updates = 0
+        self.last_outcome_seq = 0
+        self._recent_outcomes = []
+        self._catch_up_from_ledger_locked()
+
+    def rebuild_from_ledger(self) -> dict[str, Any]:
+        """Reset and deterministically replay all qualified woken outcomes from SQLite."""
+        with self._lock:
+            self._rebuild_from_ledger_locked()
+            self._refresh_cached_summary_locked()
+            return dict(self._cached_summary)
+
+    def _refresh_cached_summary_locked(self) -> None:
+        recent = list(self._recent_outcomes[-20:])
+        n_rec = len(recent)
+        hb_rate = (sum(1 for k in recent if k == "heartbeat_ok") / n_rec) if n_rec else 0.0
+        prod_rate = (
+            sum(1 for k in recent if k == "productive_tool") / n_rec
+            if n_rec
+            else 0.0
+        )
+        self._cached_summary = {
+            "schema_version": ATTENTION_SCHEMA_VERSION,
+            "total_updates": self.total_updates,
+            "last_outcome_seq": self.last_outcome_seq,
+            "wake_cost_threshold": self._wake_cost_threshold,
+            "recent_heartbeat_ok_rate": round(hb_rate, 4),
+            "recent_productive_rate": round(prod_rate, 4),
+            "recent_count": n_rec,
+        }
+
+    def status_summary(self) -> dict[str, Any]:
+        """Lock-free cached summary for hot-path callers."""
+        return dict(self._cached_summary)
+
+    def predict_values(self, state: AttentionState) -> dict[str, float]:
+        feats = build_attention_features(state)
+        with self._lock:
+            with torch.no_grad():
+                wake_val = float(self.net(torch.tensor([feats], dtype=torch.float32))[0, 0].item())
+                return {
+                    "rest_value": self._wake_cost_threshold,
+                    "wake_value": wake_val,
+                }
+
+    def decide(
+        self,
+        state: AttentionState,
+        *,
+        now_ts: float | None = None,
+        explore: bool = True,
+        force_action: str | None = None,
+    ) -> AttentionDecision:
+        """Choose whether Maez's learned attention controller opens the wake gate.
+
+        Only woken decisions are persisted to `attention_decisions` (rest turns
+        consume no reasoning budget and do not accumulate ledger rows).
+        """
+        ts = time.time() if now_ts is None else float(now_ts)
+        feats = build_attention_features(state)
+        ep_id = f"att-{uuid.uuid4().hex[:12]}"
+        rest_val = self._wake_cost_threshold
+
+        with self._lock:
+            with torch.no_grad():
+                wake_val = float(self.net(torch.tensor([feats], dtype=torch.float32))[0, 0].item())
+
+            # Hard physical & foreground boundaries fail closed when telemetry is missing/stale.
+            if force_action is None:
+                if state.foreground_busy:
+                    return AttentionDecision(ep_id, False, "foreground_busy", wake_val, rest_val, False, tuple(feats))
+                if not state.telemetry_fresh:
+                    return AttentionDecision(ep_id, False, "telemetry_unavailable", wake_val, rest_val, False, tuple(feats))
+                if float(state.gpu_temp_c) >= MAX_SAFE_GPU_TEMP_C:
+                    return AttentionDecision(ep_id, False, "thermal_guard", wake_val, rest_val, False, tuple(feats))
+                if float(state.plastic_strain) >= MAX_SAFE_STRAIN:
+                    return AttentionDecision(ep_id, False, "strain_guard", wake_val, rest_val, False, tuple(feats))
+                if self._last_wake_ts > 0.0 and (ts - self._last_wake_ts) < self._min_cooldown_s:
+                    return AttentionDecision(ep_id, False, "cooldown", wake_val, rest_val, False, tuple(feats))
+
+            explored = False
+            if force_action in {"wake", "rest"}:
+                wake = force_action == "wake"
+                reason = f"forced_{force_action}"
+            else:
+                has_threads = int(state.open_thread_count) > 0
+                curious = float(state.plastic_curiosity) >= 0.35 or float(state.plastic_surprise) >= 0.75
+                eps = 0.15 if (has_threads or curious) else 0.02
+                if explore and self._rng.random() < eps:
+                    explored = True
+                    wake = bool(has_threads or curious or (self._rng.random() < 0.25))
+                    reason = "explore_wake" if wake else "explore_rest"
+                else:
+                    wake = wake_val > rest_val
+                    reason = "learned_wake" if wake else "learned_rest"
+
+            if wake:
+                self._last_wake_ts = ts
+                con = self._connect()
+                try:
+                    con.execute("BEGIN IMMEDIATE")
+                    con.execute(
+                        """
+                        INSERT INTO attention_decisions (
+                            episode_id, created_at, schema_version, features_json,
+                            action, wake, reason, explored, wake_value, rest_value
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ep_id,
+                            ts,
+                            ATTENTION_SCHEMA_VERSION,
+                            json.dumps(feats),
+                            "wake",
+                            1,
+                            reason,
+                            1 if explored else 0,
+                            wake_val,
+                            rest_val,
+                        ),
+                    )
+                    con.execute("COMMIT")
+                finally:
+                    con.close()
+
+            return AttentionDecision(
+                episode_id=ep_id,
+                wake=wake,
+                reason=reason,
+                wake_value=wake_val,
+                rest_value=rest_val,
+                explored=explored,
+                features=tuple(feats),
+            )
+
+    def record_outcome(
+        self,
+        *,
+        episode_id: str,
+        outcome_kind: str,
+        tool_succeeded: bool = False,
+        uncertainty_delta: float = 0.0,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Durably record an observed wake consequence and apply one serialized gradient step."""
+        ts = time.time() if now_ts is None else float(now_ts)
+        reward = compute_attention_reward(
+            outcome_kind=outcome_kind,
+            tool_succeeded=tool_succeeded,
+            uncertainty_delta=uncertainty_delta,
+        )
+        disqualified = "" if reward is not None else str(outcome_kind or "disqualified")
+
+        with self._lock:
+            with self._file_lock():
+                if self.checkpoint_path.exists():
+                    try:
+                        mtime = self.checkpoint_path.stat().st_mtime
+                        if mtime > self._ckpt_mtime:
+                            data = torch.load(str(self.checkpoint_path), map_location="cpu", weights_only=True)
+                            if int(data.get("schema_version", 0)) == ATTENTION_SCHEMA_VERSION:
+                                self.net.load_state_dict(data["net"])
+                                self.optimizer.load_state_dict(data["opt"])
+                                self.total_updates = int(data.get("total_updates", 0))
+                                self.last_outcome_seq = int(data.get("last_outcome_seq", 0))
+                                self._ckpt_mtime = mtime
+                    except Exception:
+                        pass
+
+                con = self._connect()
+                try:
+                    con.execute("BEGIN IMMEDIATE")
+                    dec_row = con.execute(
+                        "SELECT features_json, wake FROM attention_decisions WHERE episode_id = ?",
+                        (str(episode_id),),
+                    ).fetchone()
+                    if dec_row is None:
+                        con.execute("ROLLBACK")
+                        return {"recorded": False, "reason": "unknown_episode"}
+                    cur = con.execute(
+                        """
+                        INSERT OR IGNORE INTO attention_outcomes (
+                            episode_id, recorded_at, outcome_kind, tool_succeeded,
+                            uncertainty_delta, reward, disqualified_reason
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(episode_id),
+                            ts,
+                            str(outcome_kind),
+                            1 if tool_succeeded else 0,
+                            float(uncertainty_delta),
+                            reward,
+                            disqualified,
+                        ),
+                    )
+                    if cur.rowcount == 0:
+                        con.execute("COMMIT")
+                        return {"recorded": False, "reason": "duplicate_outcome"}
+                    seq = int(cur.lastrowid)
+                    con.execute("COMMIT")
+                finally:
+                    con.close()
+
+                # Catch up any earlier unapplied seqs in exact ledger order so multi-process
+                # updates stay deterministic and never skip a sequence number.
+                self._catch_up_from_ledger_locked()
+                self._refresh_cached_summary_locked()
+                return {
+                    "recorded": True,
+                    "seq": seq,
+                    "reward": reward,
+                    "total_updates": self.total_updates,
+                }
+
+
+_LIVE_CONTROLLER_LOCK = threading.Lock()
+_LIVE_CONTROLLER: AttentionController | None = None
+
+
+def get_live_attention_controller() -> AttentionController:
+    global _LIVE_CONTROLLER
+    with _LIVE_CONTROLLER_LOCK:
+        if _LIVE_CONTROLLER is None:
+            _LIVE_CONTROLLER = AttentionController()
+        return _LIVE_CONTROLLER

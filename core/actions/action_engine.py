@@ -1935,15 +1935,23 @@ class ActionEngine:
 
     def remember_fact(
         self,
-        fact: str,
+        fact: str = "",
         category: str = "owner_fact",
         reasoning: str = "",
+        *,
+        action: str = "remember",
+        supersedes_id: str = "",
     ) -> ActionResult:
-        """Tier 0: persist a concise durable fact directly to permanent core memory."""
+        """Tier 0: persist, inspect, or supersede a concise durable self-note in core memory."""
         return self._execute_action(
             "remember_fact",
-            {"fact": fact, "category": category},
-            reasoning or f"Remember durable fact ({category})",
+            {
+                "fact": fact,
+                "category": category,
+                "action": action,
+                "supersedes_id": supersedes_id,
+            },
+            reasoning or f"Remember fact ({action}/{category})",
             tier=0,
         )
 
@@ -1952,11 +1960,31 @@ class ActionEngine:
         self,
         fact: str = "",
         category: str = "owner_fact",
+        action: str = "remember",
+        supersedes_id: str = "",
         **_ignored,
     ) -> str:
-        """Persist a concise durable fact directly into permanent core memory with atomic deduplication."""
+        """Persist, list, or revise (supersede without deletion) Maez's own remembered core notes."""
         if not self.memory:
             raise ValueError("No memory manager attached")
+
+        act = str(action or "remember").strip().lower()
+        if act == "list":
+            rows = self.memory.get_all_core() or []
+            active_notes = [
+                r for r in rows
+                if (r.get("metadata") or {}).get("source") == "maez_remember"
+                and not (r.get("metadata") or {}).get("superseded_by")
+            ]
+            if not active_notes:
+                return "No active remembered self-notes in core memory."
+            lines = ["Active remembered self-notes (use supersedes_id to revise without deleting):"]
+            for row in active_notes[-30:]:
+                rid = str(row.get("id", "unknown"))
+                content = " ".join(str(row.get("content", "")).split())[:220]
+                lines.append(f"  - {rid}: {content}")
+            return "\n".join(lines)
+
         cleaned = " ".join(str(fact or "").split()).strip()
         if not cleaned:
             raise ValueError("fact must be a non-empty string")
@@ -1973,14 +2001,33 @@ class ActionEngine:
         # be laundered into trusted lived core memory.
         saw_external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
         trust = "untrusted" if saw_external else "lived"
+        sup_id = str(supersedes_id or "").strip()
 
         with _REMEMBER_FACT_LOCK:
+            if sup_id:
+                if saw_external:
+                    return (
+                        "Refused: remember_fact(supersedes_id=...) is not permitted in a turn "
+                        "that read untrusted external web content."
+                    )
+                new_id = self.memory.supersede_core(
+                    sup_id,
+                    entry,
+                    source="maez_remember",
+                    provenance_source="introspection",
+                    trust_tier=trust,
+                    allowed_sources=frozenset({"maez_remember"}),
+                )
+                return f"Revised core self-note ({new_id}, supersedes {sup_id}): {cleaned}"
+
             try:
                 existing = self.memory.get_all_core() or []
             except Exception:
                 existing = []
             for row in existing:
                 meta = row.get("metadata") or {}
+                if meta.get("superseded_by"):
+                    continue
                 if meta.get("source") not in {"maez_remember", "owner_chat_fact"}:
                     continue
                 prev_text = str(row.get("content", "")).strip()
@@ -2610,20 +2657,25 @@ class ActionEngine:
 
     def schedule_wake(
         self,
-        delay_seconds: float,
-        note: str,
+        delay_seconds: float = 0.0,
+        note: str = "",
         deliver_to_owner: bool = False,
         reasoning: str = "",
+        *,
+        action: str = "schedule",
+        wake_id: str = "",
     ) -> ActionResult:
-        """Tier 0: persist a future wakeup (internal autonomous wake or owner delivery)."""
+        """Tier 0: schedule, list, or cancel future wakeups (internal wake or owner delivery)."""
         return self._execute_action(
             "schedule_wake",
             {
                 "delay_seconds": delay_seconds,
                 "note": note,
                 "deliver_to_owner": deliver_to_owner,
+                "action": action,
+                "wake_id": wake_id,
             },
-            reasoning or f"Schedule wake in {delay_seconds}s",
+            reasoning or f"Wake {action}",
             tier=0,
         )
 
@@ -2633,19 +2685,47 @@ class ActionEngine:
         delay_seconds: float = 0.0,
         note: str = "",
         deliver_to_owner: bool = False,
+        action: str = "schedule",
+        wake_id: str = "",
     ) -> str:
-        """Persist a future wakeup or audited owner delivery (blocks owner delivery on web-tainted turns)."""
+        """Schedule, list, or cancel future wakeups (blocks owner delivery on web-tainted turns)."""
         from core.self_dev import workshop_runtime as wr
 
-        want_owner = bool(deliver_to_owner)
+        store = wr.WakeScheduleStore(db_path=wr.DEFAULT_WAKES_DB)
         saw_web = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        act = str(action or "schedule").strip().lower()
+        if act == "list":
+            pending = store.list_pending(limit=20)
+            if saw_web:
+                pending = [w for w in pending if not w.get("deliver_to_owner")]
+            if not pending:
+                return "No pending wakes scheduled."
+            now_ts = time.time()
+            lines = ["Pending wakes (pass action='cancel' and wake_id=... to cancel):"]
+            for w in pending:
+                rem = max(0, int(round(float(w["due_at"]) - now_ts)))
+                mode = "owner delivery" if w["deliver_to_owner"] else "internal wake"
+                lines.append(f"  - {w['id']} [{mode}, due in {rem}s]: {w['note']}")
+            return "\n".join(lines)
+
+        if act == "cancel":
+            if saw_web:
+                return (
+                    "Refused: schedule_wake(action='cancel') is not permitted in a turn "
+                    "that read untrusted external web content."
+                )
+            res = store.cancel(str(wake_id or ""))
+            if res.get("cancelled"):
+                return f"Cancelled wake ({res['id']}): {res['note']}"
+            return f"Wake ({res['id']}) was not pending (status={res['status']})."
+
+        want_owner = bool(deliver_to_owner)
         if want_owner and saw_web:
             return (
                 "Refused: schedule_wake(deliver_to_owner=True) is not permitted in a turn "
                 "that read untrusted external web content. Use deliver_to_owner=False for an "
                 "internal wakeup instead."
             )
-        store = wr.WakeScheduleStore(db_path=wr.DEFAULT_WAKES_DB)
         rec = store.schedule(
             delay_seconds=float(delay_seconds),
             note=str(note or ""),

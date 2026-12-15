@@ -200,13 +200,20 @@ class TestWakeScheduleStore(unittest.TestCase):
             self.assertEqual(store.recover_stale_claims(stale_after_s=180.0, now=1600.0), 1)
             self.assertEqual(len(store.list_pending()), 1)
 
-            # Hourly owner delivery rate limit enforced cleanly
-            from core.self_dev.workshop_runtime import MAX_OWNER_DELIVERIES_PER_HOUR, WorkshopError
+            # Generous pending owner delivery bound still protects against runaway loops
+            # (artificial 3/hour cap removed per owner ruling; cancel frees slots cleanly)
+            from core.self_dev.workshop_runtime import MAX_PENDING_OWNER_DELIVERIES, WorkshopError
 
-            for idx in range(MAX_OWNER_DELIVERIES_PER_HOUR - 1):
-                store.schedule(delay_seconds=100.0, note=f"ok {idx}", deliver_to_owner=True, now=1010.0 + idx)
+            # w2 is already 1 pending owner delivery
+            created_ids = []
+            for idx in range(MAX_PENDING_OWNER_DELIVERIES - 1):
+                rec = store.schedule(delay_seconds=100.0, note=f"ok {idx}", deliver_to_owner=True, now=1010.0 + idx)
+                created_ids.append(rec["id"])
             with self.assertRaises(WorkshopError):
-                store.schedule(delay_seconds=100.0, note="spam", deliver_to_owner=True, now=1050.0)
+                store.schedule(delay_seconds=100.0, note="overflow", deliver_to_owner=True, now=1050.0)
+            # Cancelling one frees a slot immediately without deleting history
+            store.cancel(created_ids[0])
+            store.schedule(delay_seconds=100.0, note="after cancel", deliver_to_owner=True, now=1055.0)
 
 
 class TestActionEngineWorkshopWiringAndWebTaint(unittest.TestCase):

@@ -68,8 +68,7 @@ DEFAULT_TIMEOUT_S: int = 30
 MAX_TIMEOUT_S: int = 60
 
 MAX_PENDING_WAKES: int = 50
-MAX_PENDING_OWNER_DELIVERIES: int = 8
-MAX_OWNER_DELIVERIES_PER_HOUR: int = 3
+MAX_PENDING_OWNER_DELIVERIES: int = 16
 MIN_WAKE_DELAY_S: float = 5.0
 MAX_WAKE_DELAY_S: float = 30.0 * 86400.0
 MAX_WAKE_NOTE_CHARS: int = 1000
@@ -926,16 +925,8 @@ class WakeScheduleStore:
                     if pending_owner >= MAX_PENDING_OWNER_DELIVERIES:
                         con.execute("ROLLBACK")
                         raise WorkshopError(
-                            f"pending owner delivery limit reached ({MAX_PENDING_OWNER_DELIVERIES})"
-                        )
-                    recent_owner = con.execute(
-                        "SELECT COUNT(*) FROM wakes WHERE deliver_to_owner = 1 AND created_at >= ?",
-                        (now_ts - 3600.0,),
-                    ).fetchone()[0]
-                    if recent_owner >= MAX_OWNER_DELIVERIES_PER_HOUR:
-                        con.execute("ROLLBACK")
-                        raise WorkshopError(
-                            f"hourly owner delivery limit reached ({MAX_OWNER_DELIVERIES_PER_HOUR}/hour)"
+                            f"pending owner delivery limit reached ({MAX_PENDING_OWNER_DELIVERIES}); "
+                            "cancel an existing pending wake first if needed"
                         )
                 con.execute(
                     """
@@ -1061,3 +1052,42 @@ class WakeScheduleStore:
             }
             for r in rows
         ]
+
+    def cancel(self, wake_id: str) -> dict[str, object]:
+        """Cancel a pending wake in place (preserves row with status='cancelled')."""
+        wid = str(wake_id or "").strip()
+        if not wid:
+            raise WorkshopError("wake_id is required to cancel a wake")
+        now_ts = time.time()
+        with self._lock:
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                row = con.execute(
+                    "SELECT id, status, note FROM wakes WHERE id = ?",
+                    (wid,),
+                ).fetchone()
+                if row is None:
+                    con.execute("ROLLBACK")
+                    raise WorkshopError(f"wake not found: {wid}")
+                if str(row[1]) != "pending":
+                    con.execute("ROLLBACK")
+                    return {
+                        "id": wid,
+                        "cancelled": False,
+                        "status": str(row[1]),
+                        "note": str(row[2]),
+                    }
+                con.execute(
+                    "UPDATE wakes SET status = 'cancelled' WHERE id = ?",
+                    (wid,),
+                )
+                con.execute("COMMIT")
+                return {
+                    "id": wid,
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "note": str(row[2]),
+                }
+            finally:
+                con.close()

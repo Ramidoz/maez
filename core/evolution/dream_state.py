@@ -64,6 +64,17 @@ def _dream_synthesis_enabled() -> bool:
     """
     return strict_env_flag("MAEZ_DREAM_SYNTHESIS_ENABLED")
 
+
+def _dream_telegram_tickets_enabled() -> bool:
+    """Whether newly synthesized dreams push `/apply_dream` Telegram approval cards.
+
+    Default OFF (2026-12-15): dreams are Maez's private background reflections
+    and feed directly into Maez's own open-threads desk instead of turning into
+    an approval inbox for the owner. Opt back in explicitly with
+    `MAEZ_DREAM_TELEGRAM_TICKETS=1` if desired.
+    """
+    return strict_env_flag("MAEZ_DREAM_TELEGRAM_TICKETS")
+
 from typing import Any, Optional
 
 
@@ -676,7 +687,21 @@ class DreamState:
             )
             return None
 
-        # 6. Store as proposal
+        # 6. Run the F2 self-claim/output audit BEFORE storing so private dreams
+        # surfaced into Maez's open-threads desk are audited just like outbound ones.
+        audited_insight = insight
+        try:
+            from core.safety.audited_output import audit_assistant_text
+
+            audited_insight = audit_assistant_text(
+                insight,
+                surface="dream_state",
+            )
+        except Exception as _aud_exc:
+            logger.debug("dream: pre-store audit fail-open: %s", _aud_exc)
+        insight = audited_insight
+
+        # Store as proposal
         prop_id = self._store_proposal(insight)
         self._last_dream_at = now
         logger.info("dream: proposal #%d stored — %s", prop_id, insight[:120])
@@ -739,17 +764,10 @@ class DreamState:
         except Exception:
             logger.debug("root ancestry skipped", exc_info=True)
 
-        # 7. Send to private Telegram bot.
-        # Wrap command hints in backticks so Telegram MarkdownV2
-        # renders the underscores literally instead of converting
-        # `_dream_` into italic text. The italic form caused the
-        # command to arrive at the bot as "/apply dream 49" (space
-        # instead of underscore), fell through the CommandHandler
-        # match, and got routed to chat — the _process_message
-        # variant-tolerant dispatch now catches that shape too, but
-        # emitting proper code-formatted commands is the right fix
-        # at the source.
-        if self.telegram is not None:
+        # 7. Keep dreams private by default (surfaced into Maez's own open-threads
+        # desk). Only push legacy `/apply_dream` · `/reject_dream` Telegram
+        # approval tickets when explicitly opted in via MAEZ_DREAM_TELEGRAM_TICKETS=1.
+        if self.telegram is not None and _dream_telegram_tickets_enabled():
             # 2026-04-24 audit pass (docs/audits/2026-04-24/
             # autonomous_surface_audit.md, F2): `insight` is raw LLM
             # output — route it through the same audit stack the
@@ -776,6 +794,8 @@ class DreamState:
                 )
             except Exception as e:
                 logger.debug("dream: telegram send failed: %s", e)
+        else:
+            logger.info("dream: proposal #%d kept private (available on Maez's open-threads desk)", prop_id)
 
         _emit_dream_consolidation_telemetry(
             started_mono=started_mono,
