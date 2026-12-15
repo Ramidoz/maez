@@ -163,6 +163,11 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "web_search",
     "fetch_url",
     "remember_fact",
+    "workshop_write",
+    "workshop_read",
+    "workshop_list",
+    "workshop_exec",
+    "schedule_wake",
     "promote_to_core_memory",
     "update_baseline",
 })

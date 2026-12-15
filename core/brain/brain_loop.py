@@ -2548,6 +2548,15 @@ def run_brain_loop(
             '\nOptional remember_fact {"fact":"<concise durable fact>","category":"owner_fact"} '
             "persists a durable fact directly to permanent core memory.\n"
         )
+    if "workshop_exec" in allowed:
+        _request_tool_manifest += (
+            "\nYour own persistent executable Workshop (sandboxed /workspace with Python 3.14 + PyTorch/NumPy, offline):\n"
+            '  workshop_write {"path":"<relpath>","content":"<text>"} — write/revise scripts or notes (auto-versioned)\n'
+            '  workshop_read {"path":"<relpath>","offset":0,"limit":16000} — read files/results\n'
+            '  workshop_list {"path":""} — list your workshop files/projects\n'
+            '  workshop_exec {"argv":["python3","<script.py>"],"timeout_s":30} or {"command":"<bash>"} — run & test code in reality\n'
+            '  schedule_wake {"delay_seconds":<N>,"note":"<text>","deliver_to_owner":false} — wake yourself later or deliver a timed note to the owner (deliver_to_owner=true refused on web-tainted turns).\n'
+        )
     # Rev 2.1 / Oracle-V2 seam: deliver calibrated brain-independent lived action
     # priors & recent high-surprise detective targets directly to Qwen's planner.
     try:
@@ -3291,6 +3300,9 @@ def run_brain_loop(
                 _exec_summary(action, params), _fingerprint[:12],
             )
             continue
+        if action == "workshop_write":
+            # Mutating workshop files invalidates prior exec/read fingerprints so Maez can edit -> re-run.
+            _seen_keys.clear()
         _seen_keys[_fingerprint] = {"result_recorded": False}
 
         tier = ACTION_TIERS.get(action, 2)
@@ -3503,16 +3515,26 @@ def run_brain_loop(
                                             _trial, recovery_seed, _llm_client)
             )
             scope = linux_observation.owner_planner_request() if linux_request else nullcontext()
+            def _item_web_tainted(item) -> bool:
+                if not (isinstance(item, tuple) and item):
+                    return False
+                if item[0] in {"web_search", "fetch_url", "frontier_investigate"}:
+                    return True
+                if item[0] == "workshop_read" and len(item) >= 3 and '"web_tainted": true' in str(item[2]):
+                    return True
+                return False
+
             _remember_scope = (
                 _ae_mod.remember_turn_context(
-                    saw_external_web=any(
-                        isinstance(item, tuple)
-                        and item
-                        and item[0] in {"web_search", "fetch_url", "frontier_investigate"}
-                        for item in transcript
-                    )
+                    saw_external_web=any(_item_web_tainted(item) for item in transcript)
                 )
-                if action == "remember_fact"
+                if action in {
+                    "remember_fact",
+                    "schedule_wake",
+                    "workshop_write",
+                    "workshop_read",
+                    "workshop_exec",
+                }
                 else nullcontext()
             )
             with scope, _remember_scope:

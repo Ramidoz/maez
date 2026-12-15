@@ -107,6 +107,16 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                'card metadata.'],
  'remember_fact': ['fact: required concise durable fact to persist in permanent core memory (max 1200 chars); '
                    'category defaults to owner_fact. Deduplicates exact repeats automatically.'],
+ 'workshop_write': ['path: relative file path inside /workspace (Maez own persistent workshop; no .. or symlinks); '
+                    'content: UTF-8 text/code to save. Automatically archives prior versions in .versions/.'],
+ 'workshop_read': ['path: relative file path inside /workspace; offset defaults 0; limit defaults 16000 chars.'],
+ 'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'workshop_exec': ['Execute scripts/programs inside Maez own offline allowlisted bwrap sandbox (/workspace writable, '
+                   'Python 3.14 + PyTorch/NumPy/SciPy in /opt/venv, zero host secrets, zero network). '
+                   'Pass argv (list of strings, e.g. ["python3","script.py"]) or command (shell string); timeout_s defaults 30 (max 60).'],
+ 'schedule_wake': ['Persist a future wakeup: delay_seconds (5..2592000), note (what to wake for or deliver), '
+                   'deliver_to_owner (bool, default False; True sends the note to the owner when due, '
+                   'refused during untrusted web-tainted turns).'],
  'organ_trial': ['Declarative read-only Linux telemetry sensor trial (zero code execution). '
                  'name: snake_case; path: allowlisted /proc/pressure/*|/proc/stat|/proc/vmstat|/proc/meminfo|'
                  '/proc/loadavg|/proc/diskstats|/sys/class/thermal/*|/sys/devices/system/cpu/*/cpufreq/*|'

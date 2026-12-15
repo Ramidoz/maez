@@ -315,6 +315,13 @@ class BrainGateway:
         witness=None,
     ) -> tuple[_InFlight, bool, int, bool]:
         probe_started = time.monotonic()
+        if priority >= 50:
+            try:
+                from core.self_dev.workshop_runtime import cancel_background_workshop_jobs
+
+                cancel_background_workshop_jobs()
+            except Exception:
+                pass
         from core.learning.technical_trial import current as _trial_current
         trial = _trial_current()
         while True:

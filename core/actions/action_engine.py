@@ -341,6 +341,11 @@ ACTION_TIERS = {
     'body_consolidate': 0,
     'organ_trial': 0,
     'propose_hypothesis': 0,
+    'workshop_write': 0,
+    'workshop_read': 0,
+    'workshop_list': 0,
+    'workshop_exec': 0,
+    'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
@@ -970,6 +975,7 @@ class ActionEngine:
         "capability_discover",
         "read_file", "search_files", "web_search", "quote_stock",
         "runtime_observe",
+        "workshop_read", "workshop_list",
         "occurrence_interval_report",
         "promote_to_core_memory",
         "update_baseline",
@@ -2491,6 +2497,164 @@ class ActionEngine:
             producer="brain",
         )
         return json.dumps(rec, sort_keys=True)
+
+    # ── Pass 4: Maez's self-owned sandboxed Workshop & Wakeup Spine ──
+
+    def workshop_write(self, path: str, content: str, reasoning: str = "") -> ActionResult:
+        """Tier 0: write/update a file strictly inside Maez's self-owned workshop."""
+        return self._execute_action(
+            "workshop_write",
+            {"path": path, "content": content},
+            reasoning or f"Write workshop file {path}",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_workshop_write(self, path: str = "", content: str = "") -> str:
+        """Write or update a persistent file inside Maez's workshop (with host-side version archiving)."""
+        from core.self_dev import workshop_runtime as wr
+
+        saw_web = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        rec = wr.workshop_write(
+            wr.DEFAULT_WORKSHOP_DIR,
+            path=str(path),
+            content=str(content),
+            web_tainted=saw_web,
+        )
+        return json.dumps(rec, sort_keys=True)
+
+    def workshop_read(
+        self, path: str, offset: int = 0, limit: int = 16000, reasoning: str = ""
+    ) -> ActionResult:
+        """Tier 0: read a text file inside Maez's workshop."""
+        return self._execute_action(
+            "workshop_read",
+            {"path": path, "offset": offset, "limit": limit},
+            reasoning or f"Read workshop file {path}",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_workshop_read(self, path: str = "", offset: int = 0, limit: int = 16000) -> str:
+        """Read a UTF-8 file slice inside Maez's workshop (propagates web taint if file is tainted)."""
+        from core.self_dev import workshop_runtime as wr
+
+        rec = wr.workshop_read(
+            wr.DEFAULT_WORKSHOP_DIR,
+            path=str(path),
+            offset=int(offset or 0),
+            limit=int(limit or 16000),
+        )
+        if rec.get("web_tainted"):
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return json.dumps(rec, sort_keys=True)
+
+    def workshop_list(self, path: str = "", reasoning: str = "") -> ActionResult:
+        """Tier 0: list files/projects inside Maez's workshop."""
+        return self._execute_action(
+            "workshop_list",
+            {"path": path},
+            reasoning or f"List workshop directory {path or '/'}",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_workshop_list(self, path: str = "") -> str:
+        """List files and projects inside Maez's workshop."""
+        from core.self_dev import workshop_runtime as wr
+
+        rec = wr.workshop_list(wr.DEFAULT_WORKSHOP_DIR, path=str(path or ""))
+        return json.dumps(rec, sort_keys=True)
+
+    def workshop_exec(
+        self,
+        command: str = "",
+        argv: list[str] | None = None,
+        timeout_s: int = 30,
+        reasoning: str = "",
+    ) -> ActionResult:
+        """Tier 0: execute a program or script inside Maez's offline allowlisted bwrap sandbox."""
+        return self._execute_action(
+            "workshop_exec",
+            {"command": command, "argv": argv, "timeout_s": timeout_s},
+            reasoning or "Execute command in offline bwrap workshop sandbox",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_workshop_exec(
+        self,
+        command: str = "",
+        argv: list[str] | None = None,
+        timeout_s: int = 30,
+    ) -> str:
+        """Execute a script or command strictly inside Maez's offline allowlisted bwrap sandbox."""
+        from core.self_dev import workshop_runtime as wr
+
+        saw_web = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        res = wr.workshop_exec(
+            wr.DEFAULT_WORKSHOP_DIR,
+            command=str(command or ""),
+            argv=list(argv) if isinstance(argv, (list, tuple)) else None,
+            timeout_s=int(timeout_s or 30),
+            web_tainted=saw_web,
+        )
+        if not res.ok:
+            reason_err = res.stderr.strip() or (
+                "timed_out" if res.timed_out else ("cancelled" if res.cancelled else f"exit={res.returncode}")
+            )
+            raise RuntimeError(
+                f"workshop_exec exit={res.returncode}\nstderr: {reason_err[:2000]}\nstdout: {res.stdout[:4000]}"
+            )
+        return json.dumps(res.to_dict(), sort_keys=True)
+
+    def schedule_wake(
+        self,
+        delay_seconds: float,
+        note: str,
+        deliver_to_owner: bool = False,
+        reasoning: str = "",
+    ) -> ActionResult:
+        """Tier 0: persist a future wakeup (internal autonomous wake or owner delivery)."""
+        return self._execute_action(
+            "schedule_wake",
+            {
+                "delay_seconds": delay_seconds,
+                "note": note,
+                "deliver_to_owner": deliver_to_owner,
+            },
+            reasoning or f"Schedule wake in {delay_seconds}s",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_schedule_wake(
+        self,
+        delay_seconds: float = 0.0,
+        note: str = "",
+        deliver_to_owner: bool = False,
+    ) -> str:
+        """Persist a future wakeup or audited owner delivery (blocks owner delivery on web-tainted turns)."""
+        from core.self_dev import workshop_runtime as wr
+
+        want_owner = bool(deliver_to_owner)
+        saw_web = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        if want_owner and saw_web:
+            return (
+                "Refused: schedule_wake(deliver_to_owner=True) is not permitted in a turn "
+                "that read untrusted external web content. Use deliver_to_owner=False for an "
+                "internal wakeup instead."
+            )
+        store = wr.WakeScheduleStore(db_path=wr.DEFAULT_WAKES_DB)
+        rec = store.schedule(
+            delay_seconds=float(delay_seconds),
+            note=str(note or ""),
+            deliver_to_owner=want_owner,
+            source_surface="web_tainted" if saw_web else "direct",
+            web_tainted=saw_web,
+        )
+        mode = "owner delivery" if want_owner else "internal autonomous wake"
+        return f"Scheduled {mode} ({rec['id']}) in {int(round(rec['delay_seconds']))}s: {rec['note']}"
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:
