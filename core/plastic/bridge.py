@@ -923,6 +923,27 @@ class LivePlasticOrgan:
             z_body = self._body_latent_locked(self._latest_snap)
             return self.memory_brain.rank_external_candidates(query_vec, z_body, candidates)
 
+    def rank_memory_candidates_nonblocking(
+        self,
+        query_vec: np.ndarray,
+        candidates: list[tuple[str, np.ndarray, float]],
+    ) -> list[tuple[str, float]] | None:
+        """Non-blocking Hippocampus scoring for hot-path memory recall.
+
+        If the background training/consolidation worker currently holds `_lock`,
+        returns `None` immediately (<1 ms) so live chat and reasoning prompts
+        never stall waiting on plastic weight updates.
+        """
+        if not candidates:
+            return []
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            z_body = self._body_latent_locked(self._latest_snap)
+            return self.memory_brain.rank_external_candidates(query_vec, z_body, candidates)
+        finally:
+            self._lock.release()
+
     def organ_trial(
         self,
         *,

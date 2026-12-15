@@ -7538,6 +7538,7 @@ class MaezDaemon:
         """
         self._last_reason_text_origin = _ORIGIN_UNKNOWN
         self._last_cycle_tool_summary = None
+        self._last_cycle_recalled_ids = []
         from core.cognition.perception_signature import (
             redact_stale_perception_block,
         )
@@ -7554,10 +7555,20 @@ class MaezDaemon:
             else None
         )
 
-        # Build context query from real content for topic-aware retrieval
-        # Use last screen observation or perception summary — not timestamp labels
+        # Build context query from real content for topic-aware retrieval.
+        # Prefer Maez's own open wonderings / workshop files over raw system-stats
+        # text when screen observation is absent (skip dreams & failures so recall
+        # never orbits repeating dreams or error text).
+        _ot_for_query = getattr(self, "_last_open_threads_snapshot", None)
+        _ot_query_threads = (
+            [t for t in getattr(_ot_for_query, "threads", ()) if t.kind in {"wondering", "workshop"}]
+            if _ot_for_query is not None
+            else []
+        )
         if admitted_screen_obs is not None:
             context_query = admitted_screen_obs.activity
+        elif _ot_query_threads:
+            context_query = " ; ".join(t.summary[:100] for t in _ot_query_threads[:2])
         else:
             context_query = system_state[:200]
         recalled = self.memory.recall_for_cycle(context_query)
@@ -7585,10 +7596,38 @@ class MaezDaemon:
         from core.cognition import cycle_packet as _cycle_packet
         from core.cognition.cycle_packet import CycleEvidenceCandidate as _CycleCandidate
 
-        memory_block = self.memory.format_for_prompt(
+        memory_block, _cycle_recall_receipt = self.memory.format_for_prompt_with_receipt(
             recalled,
             max_chars=resolve_recall_cap_chars(),
         )
+        # Credit only memories ACTUALLY delivered in the rendered prompt, excluding
+        # owner-verified/identity rows (never deweighted) and tracking untrusted IDs.
+        try:
+            from core.plastic.recall_ranker import (
+                is_owner_verified_meta as _is_owner_meta,
+                is_untrusted_meta as _is_unt_meta,
+            )
+
+            _delivered_set = set(_cycle_recall_receipt.get("delivered_ids") or [])
+            _meta_by_id = {
+                str(m.get("id")): (m.get("metadata") or {})
+                for tier in ("core", "daily", "raw")
+                for m in (recalled.get(tier) or [])
+                if m.get("id")
+            }
+            self._last_cycle_recalled_ids = [
+                mid
+                for mid in (_cycle_recall_receipt.get("delivered_ids") or [])
+                if mid in _delivered_set and not _is_owner_meta(_meta_by_id.get(mid))
+            ]
+            self._last_cycle_untrusted_recalled_ids = [
+                mid
+                for mid in self._last_cycle_recalled_ids
+                if _is_unt_meta(_meta_by_id.get(mid))
+            ]
+        except Exception:
+            self._last_cycle_recalled_ids = []
+            self._last_cycle_untrusted_recalled_ids = []
         stats = self.memory.memory_stats()
         if memory_block:
             logger.info(
@@ -14649,6 +14688,35 @@ class MaezDaemon:
                     )
                 except Exception as _att_rec_err:
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
+            # Slice B: feed verified background-cycle consequences to ConsequenceRecallRanker
+            # (strictly background cycles only — never owner_reply per ADR 0024).
+            _recalled_ids_cycle = getattr(self, "_last_cycle_recalled_ids", None) or []
+            if _cycle_doorman_gate.wake and _recalled_ids_cycle and not cycle_preempted:
+                try:
+                    from core.plastic.recall_ranker import get_live_recall_ranker as _get_rr
+
+                    _rr_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
+                    if _rr_tools.get("preempted"):
+                        _rr_kind, _rr_ok = "preempted", False
+                    elif result is None:
+                        _rr_kind, _rr_ok = "error", False
+                    elif str(result).strip() == _HEARTBEAT_OK:
+                        _rr_kind, _rr_ok = "heartbeat_ok", False
+                    elif int(_rr_tools.get("tool_total", 0)) > 0:
+                        _rr_ok = int(_rr_tools.get("tool_succeeded", 0)) > 0
+                        _rr_kind = "productive_tool" if _rr_ok else "tool_failed"
+                    else:
+                        _rr_kind, _rr_ok = "grounded_reflection", False
+                    _rr_live = _get_rr()
+                    if _rr_live is not None:
+                        _rr_live.record_outcome(
+                            delivered_ids=_recalled_ids_cycle,
+                            outcome_kind=_rr_kind,
+                            tool_succeeded=_rr_ok,
+                            untrusted_ids=getattr(self, "_last_cycle_untrusted_recalled_ids", ()),
+                        )
+                except Exception as _rr_err:
+                    logger.debug("ConsequenceRecallRanker record_outcome failed: %s", _rr_err)
             quiet_read = type(result) is _QuietLocalRead
             if result is None:
                 # Either gate skipped, or _reason couldn't run. No-op.

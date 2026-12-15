@@ -2493,17 +2493,36 @@ class MemoryManager:
         ]
         if not all_core:
             return []
-        total_chars = sum(len(str(m.get("content", ""))) for m in all_core)
-        if len(all_core) <= max_items and total_chars <= max_chars:
-            return all_core
-
-        def _ts_key(row: dict) -> str:
-            meta = row.get("metadata") or {}
-            return str(meta.get("timestamp") or meta.get("date") or "")
 
         def _is_identity(row: dict) -> bool:
             src = str((row.get("metadata") or {}).get("source") or "")
             return src in self._IDENTITY_CORE_SOURCES or src.startswith("owner_preference_")
+
+        def _rank_with_consequence(rows: list[dict]) -> list[dict]:
+            if len(rows) <= 1:
+                return rows
+            try:
+                from core.plastic.recall_ranker import get_live_recall_ranker
+
+                ranker = get_live_recall_ranker()
+                if ranker is None:
+                    return rows
+                return ranker.rank_candidates(
+                    query=str(query or ""),
+                    candidates=rows,
+                )
+            except Exception:
+                return rows
+
+        total_chars = sum(len(str(m.get("content", ""))) for m in all_core)
+        if len(all_core) <= max_items and total_chars <= max_chars:
+            ident_small = [r for r in all_core if _is_identity(r)]
+            other_small = [r for r in all_core if not _is_identity(r)]
+            return ident_small + _rank_with_consequence(other_small)
+
+        def _ts_key(row: dict) -> str:
+            meta = row.get("metadata") or {}
+            return str(meta.get("timestamp") or meta.get("date") or "")
 
         def _is_remembered(row: dict) -> bool:
             src = str((row.get("metadata") or {}).get("source") or "")
@@ -2541,17 +2560,22 @@ class MemoryManager:
         for row in identities[:8]:
             _try_add(row, identity_cap)
 
-        # 1B. Explicitly remembered facts (newest first, capped separately).
-        remembered = sorted(
-            [r for r in all_core if _is_remembered(r)],
-            key=_ts_key,
-            reverse=True,
+        # 1B. Explicitly remembered facts ranked by provenance + learned utility
+        # (so owner_chat_fact naturally precedes Maez self-notes, and helpful
+        # notes rise ahead of stale ones).
+        remembered = _rank_with_consequence(
+            sorted(
+                [r for r in all_core if _is_remembered(r)],
+                key=_ts_key,
+                reverse=True,
+            )
         )
         remembered_cap = min(max_chars, used_chars + max(5_000, max_chars // 3))
         for row in remembered[:8]:
             _try_add(row, remembered_cap)
 
-        # 2. Topically relevant non-journal core matches + newest non-journal core.
+        # 2. Topically relevant non-journal core matches + newest non-journal core,
+        # re-ordered by consequence-trained recall ranker + Organ #3 Hippocampus.
         semantic_rows: list[dict] = []
         if query and getattr(self, "core", None) is not None:
             try:
@@ -2571,8 +2595,12 @@ class MemoryManager:
             r for r in semantic_rows
             if not (r.get("metadata") or {}).get("superseded_by")
         ]
-        semantic_non_journal = [r for r in semantic_rows if not _is_journal_or_heartbeat(r)]
-        semantic_journals = [r for r in semantic_rows if _is_journal_or_heartbeat(r)]
+        semantic_non_journal = _rank_with_consequence(
+            [r for r in semantic_rows if not _is_journal_or_heartbeat(r)]
+        )
+        semantic_journals = _rank_with_consequence(
+            [r for r in semantic_rows if _is_journal_or_heartbeat(r)]
+        )
 
         non_journal_cap = min(max_chars, max(used_chars + 2_000, max_chars - 2_000))
         for row in semantic_non_journal[:6]:
@@ -3029,15 +3057,53 @@ class MemoryManager:
         return mmr_rerank(candidate_pool, k=n, lambda_=0.7)
 
     def recall_for_cycle(self, context_query: str) -> dict:
-        """Build context for a reasoning cycle with topic-aware retrieval."""
+        """Build context for a reasoning cycle using consequence-trained recall + Hippocampus."""
         core = self._select_core_for_prompt(context_query)
-        daily = self._query_collection(self.daily, context_query, n=3)
-        raw = self._query_collection(self.raw, context_query, n=10)
+        daily = self._query_collection(self.daily, context_query, n=6)
+        raw = self._query_collection(self.raw, context_query, n=12)
         raw = self._merge_recall_candidates(
             raw,
             self._recent_reddit_source_rows(self.raw, context_query),
         )
-        raw = self._topic_rerank(context_query, raw, n=5)
+        try:
+            from core.plastic.recall_ranker import get_live_recall_ranker
+
+            ranker = get_live_recall_ranker()
+            if ranker is None:
+                daily = daily[:3]
+                raw = self._topic_rerank(context_query, raw, n=5)
+            else:
+                if len(daily) > 1:
+                    daily = ranker.rank_candidates(query=context_query, candidates=daily)[:3]
+                else:
+                    daily = daily[:3]
+                if len(raw) > 1:
+                    raw = ranker.rank_candidates(query=context_query, candidates=raw)
+                    # Preserve MMR diversity WITHOUT mutating real Chroma distances:
+                    # attach transient `_rank_distance` on shallow copies, run MMR
+                    # using `distance_key="_rank_distance"`, and return originals.
+                    try:
+                        from memory.mmr import mmr_rerank
+
+                        pool_orig = raw[: max(5 * 2, 7)]
+                        pool_tagged = [
+                            {**mem, "_rank_distance": round(idx / max(len(pool_orig), 1), 4), "_orig_idx": idx}
+                            for idx, mem in enumerate(pool_orig)
+                        ]
+                        picked = mmr_rerank(
+                            pool_tagged,
+                            k=5,
+                            lambda_=0.75,
+                            distance_key="_rank_distance",
+                        )
+                        raw = [pool_orig[p["_orig_idx"]] for p in picked]
+                    except ImportError:
+                        raw = raw[:5]
+                else:
+                    raw = raw[:5]
+        except Exception:
+            daily = daily[:3]
+            raw = self._topic_rerank(context_query, raw, n=5)
 
         return {"core": core, "daily": daily, "raw": raw}
 
@@ -3853,11 +3919,16 @@ class MemoryManager:
             content = sanitize_prompt_text(mem.get("content", ""))
             meta = mem.get("metadata")
             prov = self._provenance_attrs(meta)
+            self_note_attr = (
+                ' author="maez_self_note"'
+                if str((meta or {}).get("source") or "") == "maez_remember"
+                else ""
+            )
             temporal = self._temporal_attrs(meta)
             core_block_starts.append(len(lines))
             lines.append(
                 f'<RECALLED tier="core" age="permanent" '
-                f'id="{mem_id}"{prov}{temporal}>'
+                f'id="{mem_id}"{self_note_attr}{prov}{temporal}>'
             )
             lines.append(content)
             lines.append("</RECALLED>")
