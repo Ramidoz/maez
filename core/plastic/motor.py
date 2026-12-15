@@ -211,19 +211,31 @@ def run_autonomous_step(
     blind_hardware: bool = False,
     include_gpu: bool = False,
     learn: bool = True,
+    lr_scale: float = 1.0,
+    curiosity_scale: float = 1.0,
 ) -> AutonomousStep:
     """Full non-linguistic sensorimotor cycle: sense -> choose -> execute -> feel surprise -> learn."""
     snap = sense_body(include_gpu=include_gpu)
     body_vec = snap.to_vector(blind_hardware=blind_hardware)
     candidates = [encode_action(workload, size_scale, s) for s in STRATEGIES]
-    choice = brain.select_action(body_vec, candidates, explore_weight=explore_weight)
+    choice = brain.select_action(
+        body_vec,
+        candidates,
+        explore_weight=explore_weight,
+        curiosity_scale=curiosity_scale,
+    )
     strategy = STRATEGIES[choice.index]
 
     exec_res = execute_workload(workload=workload, size_scale=size_scale, strategy=strategy)
     actual_vec = outcome_to_vector(exec_res)
 
     if learn:
-        learn_step = brain.observe_and_learn(body_vec, candidates[choice.index], actual_vec)
+        learn_step = brain.observe_and_learn(
+            body_vec,
+            candidates[choice.index],
+            actual_vec,
+            lr_scale=lr_scale,
+        )
     else:
         pred = choice.predictions[choice.index]
         raw_mse = float(np.mean((actual_vec - pred.mean) ** 2))

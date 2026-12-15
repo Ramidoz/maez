@@ -36,6 +36,14 @@ import torch
 
 from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
 from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, execute_workload, run_autonomous_step
+from core.plastic.neuromodulator import (
+    BroadcastSignals,
+    EpisodeDecision,
+    EpisodeOutcome,
+    LiveNeuromodulator,
+    PreCallState,
+    build_pre_call_state,
+)
 from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, validate_sensor_spec
 from core.plastic.senses import BODY_DIM, BodySnapshot, sense_body
 from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
@@ -100,6 +108,7 @@ class LivePlasticOrgan:
         self.cortex_ckpt_path = self.state_dir / "cortex_brain.pt"
         self.memory_ckpt_path = self.state_dir / "memory_brain.pt"
         self.organ_forge = OrganForge(organs_dir=self.state_dir / "organs")
+        self.neuromodulator = LiveNeuromodulator(state_dir=self.state_dir)
         self.meta_path = self.state_dir / "live_state.json"
         self.lock_path = self.state_dir / ".plastic.lock"
         self.save_every = max(1, int(save_every))
@@ -108,6 +117,12 @@ class LivePlasticOrgan:
         self._loaded_mtime_ns = 0
         self._cortex_loaded_mtime_ns = 0
         self._memory_loaded_mtime_ns = 0
+        self._last_hippo_entropy: float = 0.0
+        self._last_hippo_corr_norm: float = 0.0
+        self._cached_trans_stats: tuple[float, dict | None] = (0.0, None)
+        self._prev_cortex_feedback: tuple[PreCallState, BroadcastSignals] | None = None
+        self._prev_motor_feedback: tuple[PreCallState, BroadcastSignals] | None = None
+        self._cached_nm_snapshot: dict = {}
         self._queue: queue.Queue[dict] = queue.Queue(maxsize=256)
         self._worker: threading.Thread | None = None
         self._worker_busy = False
@@ -132,6 +147,7 @@ class LivePlasticOrgan:
                 factory=lambda: PlasticHippocampus(raw_dim=DEFAULT_RAW_DIM, z_body_dim=LATENT_DIM),
             )
             self.memory_brain.archive_path = self.state_dir / "memory_traces_archive.jsonl"
+            self._refresh_cached_nm_snapshot_locked()
 
         if start_worker:
             self._ensure_worker()
@@ -259,6 +275,7 @@ class LivePlasticOrgan:
                 **forge_stats,
                 "stubborn_gap": gap.gap_id if gap is not None else None,
             },
+            "neuromodulator": self.neuromodulator.snapshot_stats(),
             "total_updates": ph.total_updates + cph.total_updates + mst["total_updates"],
             "total_consolidations": (
                 ph.total_consolidations + cph.total_consolidations + mst["total_consolidations"]
@@ -307,6 +324,7 @@ class LivePlasticOrgan:
             with self._lock:
                 self._latest_snap = snap
                 self._latest_snap_mono = time.monotonic()
+                self._refresh_cached_nm_snapshot_locked()
         except Exception:
             pass
 
@@ -322,6 +340,7 @@ class LivePlasticOrgan:
                         with self._lock:
                             self._latest_snap = snap
                             self._latest_snap_mono = now_m
+                            self._refresh_cached_nm_snapshot_locked()
                     with self._lock:
                         need_motor_sleep = self.brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
                         need_cortex_sleep = self.cortex_brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
@@ -430,6 +449,175 @@ class LivePlasticOrgan:
         except queue.Full:
             return False
 
+    def _cached_transition_summary(self) -> dict | None:
+        """Non-blocking cached snapshot of Organ #4 calibration (refreshed <= every 15s)."""
+        now_m = time.monotonic()
+        ts, cached = self._cached_trans_stats
+        if now_m - ts < 15.0:
+            return cached
+        summary = None
+        try:
+            from core.plastic.transition_learner import get_live_transition_learner
+
+            summary = get_live_transition_learner(state_dir=self.state_dir).calibration_summary()
+        except Exception:
+            summary = None
+        self._cached_trans_stats = (now_m, summary)
+        return summary
+
+    def _refresh_cached_nm_snapshot_locked(self) -> None:
+        """Atomically publish a lock-free immutable snapshot for hot-path neuromodulation.
+
+        Called ONLY on the background worker / training thread while `self._lock` is
+        already held, so LLM call sites (`build_neuromod_state`) never wait on training
+        locks or run forward passes on the caller thread.
+        """
+        snap = self._latest_snap
+        ph = self.brain.physiology
+        cph = self.cortex_brain.physiology
+        z_body = self._body_latent_locked(snap)
+        c_act = _encode_cortex_action("daemon_cycle", 1024.0, server_prompt_ms=None)
+        c_in = np.concatenate([snap.to_vector(), z_body], axis=0)
+        c_pred = self.cortex_brain.predict(c_in, c_act)
+        hippo_valid = self.memory_brain.total_updates > 0
+        self._cached_nm_snapshot = {
+            "snap_mono": float(self._latest_snap_mono),
+            "z_body": z_body.copy(),
+            "surprise": float(max(ph.surprise, cph.surprise)),
+            "strain": float(snap.strain),
+            "curiosity_pressure": float(max(ph.curiosity_pressure, cph.curiosity_pressure)),
+            "consolidation_pressure": float(max(ph.consolidation_pressure, cph.consolidation_pressure)),
+            "cortex_pred_log_ms": float(c_pred.predicted_log_ms),
+            "cortex_epistemic": float(c_pred.uncertainty_scalar),
+            "hippo_valid": bool(hippo_valid),
+            "hippo_ent": float(self._last_hippo_entropy) if hippo_valid else 0.0,
+            "hippo_corr": float(self._last_hippo_corr_norm) if hippo_valid else 0.0,
+            "hippo_gain": float(self.memory_brain.ema_memory_gain) if hippo_valid else 0.0,
+            "gpu_vram_total_mb": float(snap.gpu_vram_total_mb),
+            "gpu_vram_used_mb": float(snap.gpu_vram_used_mb),
+            "gpu_temp_c": float(snap.gpu_temp_c),
+            "gpu_util_pct": float(snap.gpu_util_pct),
+            "gpu_power_w": float(snap.gpu_power_w),
+        }
+
+    def build_neuromod_state(
+        self,
+        *,
+        surface: str,
+        input_chars: int = 0,
+    ) -> PreCallState:
+        """Lock-free capture of an immutable 40-D wordless state snapshot BEFORE inference.
+
+        Reads ONLY the atomically published pre-call snapshot — zero lock waits,
+        zero PyTorch forward passes on the caller thread, zero post-call backfill.
+        """
+        trans_summary = self._cached_transition_summary()
+        cached = self._cached_nm_snapshot  # atomic dict reference read (lock-free!)
+        if not cached:
+            return build_pre_call_state(surface=surface, input_chars=int(input_chars))
+
+        age_s = time.monotonic() - float(cached.get("snap_mono", 0.0))
+        vram_tot = float(cached.get("gpu_vram_total_mb", 0.0))
+        gpu_valid = bool(age_s < 30.0 and vram_tot > 0.0)
+        vram_ratio = float(cached.get("gpu_vram_used_mb", 0.0) / vram_tot) if gpu_valid else 0.0
+
+        trans_valid = False
+        wit_ll, wit_n = 0.0, 0
+        att_ll, att_n = 0.0, 0
+        if isinstance(trans_summary, dict) and int(trans_summary.get("total_scored", 0)) > 0:
+            wit = trans_summary.get("lived_witnessed") or {}
+            att = trans_summary.get("attempt_only") or {}
+            wit_n = int(wit.get("count", 0) or 0)
+            att_n = int(att.get("count", 0) or 0)
+            wit_ll = float(wit.get("empirical_mean_logloss") or 0.0)
+            att_ll = float(att.get("empirical_mean_logloss") or 0.0)
+            trans_valid = (wit_n + att_n) > 0
+
+        return build_pre_call_state(
+            surface=surface,
+            z_body=cached["z_body"],
+            surprise=float(cached["surprise"]),
+            strain=float(cached["strain"]),
+            curiosity_pressure=float(cached["curiosity_pressure"]),
+            consolidation_pressure=float(cached["consolidation_pressure"]),
+            cortex_pred_log_ms=float(cached["cortex_pred_log_ms"]),
+            cortex_epistemic=float(cached["cortex_epistemic"]),
+            hippo_attn_entropy=float(cached["hippo_ent"]),
+            hippo_corr_norm=float(cached["hippo_corr"]),
+            hippo_memory_gain=float(cached["hippo_gain"]),
+            trans_witnessed_logloss=wit_ll,
+            trans_witnessed_n=wit_n,
+            trans_attempt_logloss=att_ll,
+            trans_attempt_n=att_n,
+            gpu_temp_c=float(cached["gpu_temp_c"]),
+            gpu_util_pct=float(cached["gpu_util_pct"]),
+            gpu_vram_ratio=vram_ratio,
+            gpu_power_w=float(cached["gpu_power_w"]),
+            input_chars=int(input_chars),
+            gpu_valid=gpu_valid,
+            hippo_valid=bool(cached["hippo_valid"]),
+            transition_valid=trans_valid,
+        )
+
+    def begin_inference_episode(
+        self,
+        *,
+        surface: str,
+        input_chars: int = 0,
+        base_temperature: float = 0.7,
+        base_max_iters: int = 1,
+        allow_active: bool = False,
+    ) -> EpisodeDecision:
+        """Select one episode-level cortical posture from Maez's live wordless state."""
+        st = self.build_neuromod_state(surface=surface, input_chars=input_chars)
+        return self.neuromodulator.begin_episode(
+            state=st,
+            base_temperature=base_temperature,
+            base_max_iters=base_max_iters,
+            allow_active=allow_active,
+        )
+
+    def finish_inference_episode(
+        self,
+        *,
+        episode_id: str,
+        tool_total: int = 0,
+        tool_succeeded: int = 0,
+        tool_failed: int = 0,
+        tool_pending: int = 0,
+        parse_errors: int = 0,
+        truncations: int = 0,
+        exhausted_iters: bool = False,
+        heartbeat_ok: bool = False,
+        nomination_ok: bool | None = None,
+        backend_error: bool = False,
+        preempted: bool = False,
+        latency_ms: float = 0.0,
+        gpu_temp_before_c: float | None = None,
+    ) -> EpisodeOutcome:
+        """Record objective post-episode consequences and train the neuromodulator."""
+        gpu_delta = 0.0
+        if gpu_temp_before_c is not None and gpu_temp_before_c > 0.0:
+            cur_temp = float(self._cached_nm_snapshot.get("gpu_temp_c", 0.0))
+            if cur_temp > 0.0:
+                gpu_delta = cur_temp - float(gpu_temp_before_c)
+        return self.neuromodulator.finish_episode(
+            episode_id=episode_id,
+            tool_total=tool_total,
+            tool_succeeded=tool_succeeded,
+            tool_failed=tool_failed,
+            tool_pending=tool_pending,
+            parse_errors=parse_errors,
+            truncations=truncations,
+            exhausted_iters=exhausted_iters,
+            heartbeat_ok=heartbeat_ok,
+            nomination_ok=nomination_ok,
+            backend_error=backend_error,
+            preempted=preempted,
+            latency_ms=latency_ms,
+            gpu_temp_delta_c=gpu_delta,
+        )
+
     def observe_action(
         self,
         *,
@@ -484,12 +672,20 @@ class LivePlasticOrgan:
             dtype=np.float32,
         )
 
+        nm_surface = "daemon_cycle" if "daemon" in action_kind else "tool_planner"
+        nm_state = self.build_neuromod_state(surface=nm_surface, input_chars=int(size_hint))
+        bcast = self.neuromodulator.broadcast_signals(nm_state, explore=True)
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             # Direct non-English latent coupling: feed motor brain's 16-D z_body straight into cortex_brain & memory_brain!
             z_body = self._body_latent_locked(before)
             coupled_input = np.concatenate([before.to_vector(), z_body], axis=0)
-            step = self.cortex_brain.observe_and_learn(coupled_input, action_vec, outcome_vec)
+            step = self.cortex_brain.observe_and_learn(
+                coupled_input,
+                action_vec,
+                outcome_vec,
+                lr_scale=bcast.plasticity_gain,
+            )
             # Organ #3 (Plastic Hippocampus): uniform 4-D physical consequence vector
             # [log_duration_ms, ram_delta_norm, strain_delta, gpu_temp_delta + err_flag]
             # with live z_body re-encoding so coordinates never drift as Motor Brain evolves.
@@ -519,7 +715,7 @@ class LivePlasticOrgan:
                 ],
                 axis=0,
             )
-            self.memory_brain.observe_transition(
+            h_rep = self.memory_brain.observe_transition(
                 trace_id=f"act-{int(time.time() * 1000)}-{self.memory_brain.total_updates}",
                 raw_vec=hippo_raw,
                 z_body=z_body,
@@ -527,7 +723,29 @@ class LivePlasticOrgan:
                 metadata={"kind": action_kind, "ok": bool(ok)},
                 train_steps=1,
                 z_encoder=self._body_latent_from_vec_locked,
+                precision_scale=bcast.precision_gain,
             )
+            self._last_hippo_entropy = float(h_rep.entropy)
+            self._last_hippo_corr_norm = float(h_rep.correction_norm)
+            # Credit OUT-OF-SAMPLE pre-update RMSE on THIS step to the PREVIOUS step's
+            # applied plasticity/arousal broadcast (never training-fit `online_loss`!).
+            pre_rmse = math.sqrt(max(0.0, float(step.raw_mse)))
+            if self._prev_cortex_feedback is not None:
+                prev_st, prev_bc = self._prev_cortex_feedback
+                self.neuromodulator.observe_organ_feedback(
+                    state=prev_st,
+                    applied_broadcast=prev_bc,
+                    next_motor_pre_rmse=pre_rmse,
+                )
+            self._prev_cortex_feedback = (nm_state, bcast)
+            # Hippocampus pre-update loss_base vs loss_mem is already strictly out-of-sample!
+            self.neuromodulator.observe_organ_feedback(
+                state=nm_state,
+                applied_broadcast=bcast,
+                hippo_pre_loss_base=float(h_rep.loss_base),
+                hippo_pre_loss_mem=float(h_rep.loss_mem),
+            )
+            self._refresh_cached_nm_snapshot_locked()
             self._unsaved += 1
             if save_now or self._should_flush_locked():
                 self._flush_locked(include_gpu=include_gpu)
@@ -543,6 +761,7 @@ class LivePlasticOrgan:
                 steps=steps, z_encoder=self._body_latent_from_vec_locked
             )
             self._flush_locked(include_gpu=True)
+            self._refresh_cached_nm_snapshot_locked()
             return ConsolidationReport(
                 steps=steps,
                 samples_replayed=r_motor.samples_replayed + r_cortex.samples_replayed + r_hippo.samples_replayed,
@@ -557,6 +776,8 @@ class LivePlasticOrgan:
         if workload not in WORKLOADS:
             workload = WORKLOADS[0]
         size_clamped = float(min(0.5, max(0.05, size_scale)))
+        nm_state = self.build_neuromod_state(surface="daemon_cycle", input_chars=0)
+        bcast = self.neuromodulator.broadcast_signals(nm_state, explore=True)
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             before = sense_body(include_gpu=True)
@@ -570,6 +791,8 @@ class LivePlasticOrgan:
                 size_scale=size_clamped,
                 include_gpu=True,
                 learn=True,
+                lr_scale=bcast.plasticity_gain,
+                curiosity_scale=bcast.exploration_gain,
             )
             act_vec = encode_action(step.workload, size_clamped, step.strategy)
             after_probe = sense_body(include_gpu=True)
@@ -597,7 +820,7 @@ class LivePlasticOrgan:
                 ],
                 axis=0,
             )
-            self.memory_brain.observe_transition(
+            h_rep = self.memory_brain.observe_transition(
                 trace_id=f"probe-{int(time.time() * 1000)}-{self.memory_brain.total_updates}",
                 raw_vec=hippo_raw,
                 z_body=z_body_before,
@@ -605,7 +828,26 @@ class LivePlasticOrgan:
                 metadata={"kind": f"probe:{step.workload}:{step.strategy}"},
                 train_steps=1,
                 z_encoder=self._body_latent_from_vec_locked,
+                precision_scale=bcast.precision_gain,
             )
+            self._last_hippo_entropy = float(h_rep.entropy)
+            self._last_hippo_corr_norm = float(h_rep.correction_norm)
+            pre_rmse = math.sqrt(max(0.0, float(step.learn_step.raw_mse)))
+            if self._prev_motor_feedback is not None:
+                prev_st, prev_bc = self._prev_motor_feedback
+                self.neuromodulator.observe_organ_feedback(
+                    state=prev_st,
+                    applied_broadcast=prev_bc,
+                    next_motor_pre_rmse=pre_rmse,
+                )
+            self._prev_motor_feedback = (nm_state, bcast)
+            self.neuromodulator.observe_organ_feedback(
+                state=nm_state,
+                applied_broadcast=bcast,
+                hippo_pre_loss_base=float(h_rep.loss_base),
+                hippo_pre_loss_mem=float(h_rep.loss_mem),
+            )
+            self._refresh_cached_nm_snapshot_locked()
             self._unsaved += 1
             self._flush_locked(include_gpu=True)
             return {

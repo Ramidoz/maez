@@ -259,6 +259,7 @@ class PlasticBodyBrain(nn.Module):
         actual_outcome: np.ndarray,
         *,
         replay_batch_size: int = 24,
+        lr_scale: float = 1.0,
     ) -> LearnStep:
         """Predict before seeing reality, feel surprise, update neural weights online."""
         pred = self.predict(body, action)
@@ -360,14 +361,21 @@ class PlasticBodyBrain(nn.Module):
         )
 
         n_steps = 4 if (shock_now or self._body_shift_felt) else 2
+        eff_scale = float(max(0.5, min(2.0, lr_scale if math.isfinite(lr_scale) else 1.0)))
         loss_val = 0.0
-        for _ in range(n_steps):
-            self.optimizer.zero_grad(set_to_none=True)
-            loss = self._loss_batch(xs_t, ys_t, bootstrap_weights=boot)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=3.0)
-            self.optimizer.step()
-            loss_val = float(loss.item())
+        for pg in self.optimizer.param_groups:
+            pg["lr"] = self.lr * eff_scale
+        try:
+            for _ in range(n_steps):
+                self.optimizer.zero_grad(set_to_none=True)
+                loss = self._loss_batch(xs_t, ys_t, bootstrap_weights=boot)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=3.0)
+                self.optimizer.step()
+                loss_val = float(loss.item())
+        finally:
+            for pg in self.optimizer.param_groups:
+                pg["lr"] = self.lr
 
         self.total_updates += 1
         return LearnStep(
@@ -462,6 +470,7 @@ class PlasticBodyBrain(nn.Module):
         *,
         explore_weight: float = 0.45,
         strain_weight: float = 0.30,
+        curiosity_scale: float = 1.0,
     ) -> ActionChoice:
         """Autonomous non-linguistic strategy selection (Active Inference / UCB style).
 
@@ -470,7 +479,8 @@ class PlasticBodyBrain(nn.Module):
         the latest felt body shift.
         """
         preds = [self.predict(body, a) for a in candidate_actions]
-        eff_explore = explore_weight * (2.5 if self._body_shift_felt else 1.0)
+        c_scale = float(max(0.5, min(2.0, curiosity_scale if math.isfinite(curiosity_scale) else 1.0)))
+        eff_explore = explore_weight * c_scale * (2.5 if self._body_shift_felt else 1.0)
 
         best_idx = 0
         best_score = float("inf")

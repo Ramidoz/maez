@@ -93,6 +93,7 @@ class HippocampusUpdateReport:
     entropy: float
     total_updates: int
     top_trace_id: str | None
+    correction_norm: float = 0.0
 
 
 @dataclass
@@ -269,6 +270,7 @@ class _AssociativeModule(nn.Module):
         cand_age_util: torch.Tensor | None,
         *,
         drop_mask: torch.Tensor | None = None,
+        precision_scale: float = 1.0,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         baseline = self.base_net(x)
         if cand_x is None or cand_x.shape[0] == 0:
@@ -278,7 +280,9 @@ class _AssociativeModule(nn.Module):
 
         q = self.encode_query(x)
         keys, vals, salience = self.encode_candidates(cand_x, cand_outcomes, cand_age_util)
-        logits = torch.matmul(keys, q) / self.tau + salience
+        p_scale = float(max(0.5, min(2.0, precision_scale if math.isfinite(precision_scale) else 1.0)))
+        eff_tau = torch.clamp(self.tau / p_scale, 0.05, 1.0)
+        logits = torch.matmul(keys, q) / eff_tau + salience
         if drop_mask is not None and bool(drop_mask.any()):
             logits = logits.masked_fill(drop_mask, -1e9)
         weights = torch.softmax(logits, dim=0)
@@ -459,6 +463,7 @@ class PlasticHippocampus:
         now_ts: float | None = None,
         candidates: Sequence[MemoryTrace] | None = None,
         z_encoder=None,
+        precision_scale: float = 1.0,
     ) -> MemoryReadout:
         """Run inference strictly over traces with timestamp < now_ts."""
         ts = float(time.time() if now_ts is None else now_ts)
@@ -484,7 +489,9 @@ class PlasticHippocampus:
             )
 
         cand_x, cand_out, cand_au = self._pack_candidates(eligible, ts, z_encoder=z_encoder)
-        base, corr, m_vec, weights = self.model.forward_read(x_t, cand_x, cand_out, cand_au)
+        base, corr, m_vec, weights = self.model.forward_read(
+            x_t, cand_x, cand_out, cand_au, precision_scale=precision_scale
+        )
         w_np = weights.numpy()
         order = np.argsort(-w_np)
         ranked_ids = [eligible[int(i)].trace_id for i in order]
@@ -513,7 +520,8 @@ class PlasticHippocampus:
         *,
         update_loo_utility: bool = False,
         z_encoder=None,
-    ) -> tuple[float, float, float, str | None]:
+        precision_scale: float = 1.0,
+    ) -> tuple[float, float, float, str | None, float]:
         x_np = np.concatenate(
             [_to_fixed_vec(raw_vec, self.raw_dim), _to_fixed_vec(z_body, self.z_body_dim)],
             axis=0,
@@ -530,7 +538,7 @@ class PlasticHippocampus:
             loss_base.backward()
             torch.nn.utils.clip_grad_norm_(self.model.base_net.parameters(), 2.0)
             self.opt_base.step()
-            return pre_base, pre_base, 0.0, None
+            return pre_base, pre_base, 0.0, None, 0.0
 
         cand_x, cand_out, cand_au = self._pack_candidates(eligible, timestamp, z_encoder=z_encoder)
 
@@ -538,10 +546,11 @@ class PlasticHippocampus:
         # (measured strictly BEFORE any gradient update on this transition!).
         with torch.no_grad():
             base_eval, corr_all, _, w_eval = self.model.forward_read(
-                x_t, cand_x, cand_out, cand_au, drop_mask=None
+                x_t, cand_x, cand_out, cand_au, drop_mask=None, precision_scale=precision_scale
             )
             pre_loss_base = float(F.mse_loss(base_eval, y_t).item())
             pre_loss_mem = float(F.mse_loss(base_eval + corr_all, y_t).item())
+            corr_norm = float(torch.linalg.vector_norm(corr_all).item())
             w_np = w_eval.numpy()
             ent = float(-np.sum(w_np * np.log(np.clip(w_np, 1e-9, 1.0))))
             top_id = eligible[int(np.argmax(w_np))].trace_id
@@ -588,7 +597,7 @@ class PlasticHippocampus:
         with torch.no_grad():
             base_det = self.model.base_net(x_t)
         _, corr, _, _ = self.model.forward_read(
-            x_t, cand_x, cand_out, cand_au, drop_mask=drop_mask
+            x_t, cand_x, cand_out, cand_au, drop_mask=drop_mask, precision_scale=precision_scale
         )
         y_mem = base_det + corr
         loss_mem = F.mse_loss(y_mem, y_t)
@@ -597,7 +606,7 @@ class PlasticHippocampus:
         torch.nn.utils.clip_grad_norm_(mem_params, 2.0)
         self.opt_mem.step()
 
-        return pre_loss_base, pre_loss_mem, ent, top_id
+        return pre_loss_base, pre_loss_mem, ent, top_id, corr_norm
 
     def observe_transition(
         self,
@@ -610,6 +619,7 @@ class PlasticHippocampus:
         metadata: dict | None = None,
         train_steps: int = 2,
         z_encoder=None,
+        precision_scale: float = 1.0,
     ) -> HippocampusUpdateReport:
         """Online learning step with strict temporal causality (predict/update BEFORE store)."""
         raw_ts = float(time.time() if timestamp is None else timestamp)
@@ -628,9 +638,10 @@ class PlasticHippocampus:
         pre_loss_mem = 0.0
         ent = 0.0
         top_id: str | None = None
+        corr_norm = 0.0
         n_steps = max(1, int(train_steps))
         for step_idx in range(n_steps):
-            lb, lm, e_val, tid = self._train_step_on_episode(
+            lb, lm, e_val, tid, cn = self._train_step_on_episode(
                 raw_arr,
                 z_arr,
                 y_arr,
@@ -638,9 +649,10 @@ class PlasticHippocampus:
                 eligible,
                 update_loo_utility=(step_idx == 0),
                 z_encoder=z_encoder,
+                precision_scale=precision_scale,
             )
             if step_idx == 0:
-                pre_loss_base, pre_loss_mem, ent, top_id = lb, lm, e_val, tid
+                pre_loss_base, pre_loss_mem, ent, top_id, corr_norm = lb, lm, e_val, tid, cn
 
         gain = pre_loss_base - pre_loss_mem
         self.total_updates += 1
@@ -679,6 +691,7 @@ class PlasticHippocampus:
             entropy=ent,
             total_updates=self.total_updates,
             top_trace_id=top_id,
+            correction_norm=corr_norm,
         )
 
     def consolidate(self, steps: int = 24, *, z_encoder=None) -> HippocampusSleepReport:

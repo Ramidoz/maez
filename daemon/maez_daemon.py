@@ -8109,6 +8109,28 @@ class MaezDaemon:
         chat_messages, ordinary_chat_messages = _history_message_pair(
             system_content, _history_ordinary_prompt, prompt)
         chat_options = {"temperature": 0.7, "num_predict": 300}
+        _nm_bg_decision = None
+        _nm_bg_organ = None
+        _nm_bg_gpu_before = None
+        if _history_lease is None:
+            try:
+                from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+
+                if live_plastic_active():
+                    _nm_bg_organ = get_live_plastic_organ()
+                    _nm_bg_gpu_before = float(_nm_bg_organ._cached_nm_snapshot.get("gpu_temp_c", 0.0))
+                    _bg_active = os.environ.get("MAEZ_NEUROMOD_BACKGROUND_ACTIVE", "0").strip() == "1"
+                    _nm_bg_decision = _nm_bg_organ.begin_inference_episode(
+                        surface="daemon_cycle",
+                        input_chars=len(prompt),
+                        base_temperature=0.7,
+                        base_max_iters=1,
+                        allow_active=_bg_active,
+                    )
+                    chat_options["temperature"] = float(_nm_bg_decision.transmitted_temperature)
+            except Exception:
+                _nm_bg_decision = None
+                _nm_bg_organ = None
         _cycle_chat_started = time.monotonic()
         from core.learning.ordinary_experience import relationships_enabled, runtime_scope
         _experience = runtime_scope("ambient","daemon_cycle",_experience_sources,
@@ -8141,6 +8163,17 @@ class MaezDaemon:
                         **({"experience":_experience} if _experience is not None else {}),
                     )
         except BrainPreempted:
+            if _nm_bg_decision is not None and _nm_bg_organ is not None:
+                try:
+                    _nm_bg_organ.finish_inference_episode(
+                        episode_id=_nm_bg_decision.episode_id,
+                        preempted=True,
+                        latency_ms=max(0.0, (time.monotonic() - _cycle_chat_started) * 1000.0),
+                        gpu_temp_before_c=_nm_bg_gpu_before,
+                    )
+                except Exception:
+                    pass
+                _nm_bg_decision = None
             feedback_missed(feedback_args.get("ambient_feedback"), "interrupted")
             raise
         except Exception as first_err:
@@ -8185,6 +8218,17 @@ class MaezDaemon:
                             **feedback_args,
                         )
                 except BrainPreempted:
+                    if _nm_bg_decision is not None and _nm_bg_organ is not None:
+                        try:
+                            _nm_bg_organ.finish_inference_episode(
+                                episode_id=_nm_bg_decision.episode_id,
+                                preempted=True,
+                                latency_ms=max(0.0, (time.monotonic() - _cycle_chat_started) * 1000.0),
+                                gpu_temp_before_c=_nm_bg_gpu_before,
+                            )
+                        except Exception:
+                            pass
+                        _nm_bg_decision = None
                     feedback_missed(feedback_args.get("ambient_feedback"), "interrupted")
                     raise
                 except Exception as retry_err:
@@ -8193,6 +8237,17 @@ class MaezDaemon:
                         _emit_err(_classify(retry_err), surface="daemon_cycle_retry")
                     except Exception:
                         pass
+                    if _nm_bg_decision is not None and _nm_bg_organ is not None:
+                        try:
+                            _nm_bg_organ.finish_inference_episode(
+                                episode_id=_nm_bg_decision.episode_id,
+                                backend_error=True,
+                                latency_ms=max(0.0, (time.monotonic() - _cycle_chat_started) * 1000.0),
+                                gpu_temp_before_c=_nm_bg_gpu_before,
+                            )
+                        except Exception:
+                            pass
+                        _nm_bg_decision = None
                     logger.error(
                         "Cycle %d: retry also failed: %s",
                         self.cycle_count,
@@ -8203,6 +8258,17 @@ class MaezDaemon:
             else:
                 # Structural / unknown / non-retryable → skip cleanly.
                 feedback_failed(first_err)
+                if _nm_bg_decision is not None and _nm_bg_organ is not None:
+                    try:
+                        _nm_bg_organ.finish_inference_episode(
+                            episode_id=_nm_bg_decision.episode_id,
+                            backend_error=True,
+                            latency_ms=max(0.0, (time.monotonic() - _cycle_chat_started) * 1000.0),
+                            gpu_temp_before_c=_nm_bg_gpu_before,
+                        )
+                    except Exception:
+                        pass
+                    _nm_bg_decision = None
                 logger.error(
                     "Cycle %d: reasoning failed (%s): %s",
                     self.cycle_count,
@@ -8257,13 +8323,30 @@ class MaezDaemon:
         # Autonomous Capability Access v0. Reads what Maez wrote; never what
         # it appears to want. Nothing here inspects meaning, confidence or
         # phrasing — an action runs only because Maez named one.
+        _nm_nom_ok = None
         try:
             receipt = self._route_capability_nomination(content, response)
+            if receipt is not None and getattr(receipt, "capability", None):
+                _nm_nom_ok = getattr(receipt, "executed", None)
+                if _nm_nom_ok is not None:
+                    _nm_nom_ok = bool(getattr(receipt, "ok", _nm_nom_ok))
             if (quiet_reads and _explicit_quiet_read(response, receipt)
                     and receipt.capability in cycle_offers):
                 content = _QuietLocalRead(content)
         except Exception as _cap_e:
             logger.debug("capability nomination handling failed: %s", _cap_e)
+        if _nm_bg_decision is not None and _nm_bg_organ is not None:
+            try:
+                _nm_bg_organ.finish_inference_episode(
+                    episode_id=_nm_bg_decision.episode_id,
+                    heartbeat_ok=bool(content.strip().upper().startswith("HEARTBEAT_OK")),
+                    nomination_ok=_nm_nom_ok,
+                    truncations=1 if getattr(response, "finish_reason", "") == "length" else 0,
+                    latency_ms=float(_cycle_chat_total_ms) if isinstance(_cycle_chat_total_ms, (int, float)) else 0.0,
+                    gpu_temp_before_c=_nm_bg_gpu_before,
+                )
+            except Exception:
+                pass
         # Authorship Continuity Pass (2026-09-05). "(empty response)" is a
         # substrate placeholder for a model that returned nothing. Stored
         # untyped it became a cycle thought indistinguishable from one Maez
@@ -10794,6 +10877,25 @@ class MaezDaemon:
                             "owner", source, {}, stage="reply", checkpoint_outcome=checkpoint_outcome,
                             checkpoint_feedback_only=True,
                         )
+                    _nm_owner_dec = None
+                    _nm_owner_organ = None
+                    _nm_owner_started = time.monotonic()
+                    try:
+                        from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+
+                        if live_plastic_active():
+                            _nm_owner_organ = get_live_plastic_organ()
+                            # ADR 0024: owner_reply is STRICTLY observation-only (0.70 / 4096 untouched).
+                            _nm_owner_dec = _nm_owner_organ.begin_inference_episode(
+                                surface="owner_reply",
+                                input_chars=sum(len(str(m.get("content", ""))) for m in messages),
+                                base_temperature=0.7,
+                                base_max_iters=1,
+                                allow_active=False,
+                            )
+                    except Exception:
+                        _nm_owner_dec = None
+                        _nm_owner_organ = None
                     with _brain_purpose("owner_reply", producer="daemon.legacy_synthesis"):
                         response = _llm_client.chat(
                             model=MODEL,
@@ -10802,6 +10904,15 @@ class MaezDaemon:
                             options={"temperature": 0.7, "num_predict": 4096},
                             **({"experience": _checkpoint_experience} if _checkpoint_experience is not None else {}),
                         )
+                    if _nm_owner_dec is not None and _nm_owner_organ is not None:
+                        try:
+                            _nm_owner_organ.finish_inference_episode(
+                                episode_id=_nm_owner_dec.episode_id,
+                                truncations=1 if getattr(response, "finish_reason", "") == "length" else 0,
+                                latency_ms=max(0.0, (time.monotonic() - _nm_owner_started) * 1000.0),
+                            )
+                        except Exception:
+                            pass
                     reply = (response.message.content or "").strip() or "(no response)"
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _reply_path = ReplyPath.LEGACY

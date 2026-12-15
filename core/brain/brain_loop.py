@@ -2952,7 +2952,45 @@ def run_brain_loop(
             "standing_pre_consent, or none; card_hint; and confidence."
         )
 
-    for step in range(max_iters):
+    # Phase 3b Organ #5: episode-level wordless neuromodulation for ordinary
+    # tool-planning turns (strictly excluding pinned technical/workbench/recovery trials).
+    _nm_decision = None
+    _nm_organ = None
+    _nm_temp = 0.15
+    _nm_effective_max_iters = max_iters
+    _nm_started_mono = time.monotonic()
+    _nm_gpu_temp_before = None
+    _nm_parse_errors = 0
+    _nm_truncations = 0
+    _nm_exhausted = False
+    _nm_backend_error = False
+    if _trial is None and recovery_seed is None:
+        try:
+            import os as _nm_os
+
+            from core.learning import attended_workbench_trial as _aw_mod
+            from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+
+            if _aw_mod.current() is None and live_plastic_active():
+                _nm_organ = get_live_plastic_organ()
+                _nm_gpu_temp_before = float(_nm_organ._cached_nm_snapshot.get("gpu_temp_c", 0.0))
+                _nm_planner_active = _nm_os.environ.get("MAEZ_NEUROMOD_PLANNER_ACTIVE", "0").strip() == "1"
+                _nm_decision = _nm_organ.begin_inference_episode(
+                    surface="tool_planner",
+                    input_chars=len(user_text or "") + len(system_prompt or ""),
+                    base_temperature=0.15,
+                    base_max_iters=max_iters,
+                    allow_active=_nm_planner_active,
+                )
+                _nm_temp = float(_nm_decision.transmitted_temperature)
+                _nm_effective_max_iters = int(_nm_decision.transmitted_max_iters)
+        except Exception:
+            _nm_decision = None
+            _nm_organ = None
+            _nm_temp = 0.15
+            _nm_effective_max_iters = max_iters
+
+    for step in range(_nm_effective_max_iters):
         if _trial is not None:
             _trial.check()
             if _trial.attempts >= 3:
@@ -3022,9 +3060,11 @@ def run_brain_loop(
                     model=model,
                     messages=_planner_messages,
                     stream=False, think=False,
-                    options={"temperature": 0.15, "num_predict": 512},
+                    options={"temperature": _nm_temp, "num_predict": 512},
                     **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )
+                if getattr(resp, "finish_reason", "") == "length":
+                    _nm_truncations += 1
             # G6, 2026-09-05: exposure is defined at the INFERENCE BOUNDARY,
             # not by overall planner success. The frame carrying these
             # consequences has been submitted and served the moment chat()
@@ -3047,8 +3087,20 @@ def run_brain_loop(
             if not text and getattr(resp,"experience_control_removed",False):
                 text = "DONE"  # close this existing planner pass without a recovery inference
         except BrainPreempted:
+            if _nm_decision is not None and _nm_organ is not None:
+                try:
+                    _nm_organ.finish_inference_episode(
+                        episode_id=_nm_decision.episode_id,
+                        preempted=True,
+                        latency_ms=max(0.0, (time.monotonic() - _nm_started_mono) * 1000.0),
+                        gpu_temp_before_c=_nm_gpu_temp_before,
+                    )
+                except Exception:
+                    pass
+                _nm_decision = None
             raise
         except Exception as e:
+            _nm_backend_error = True
             logger.warning("jarvis loop LLM call failed at step %d: %s", step, e)
             _trial_exit('PLANNER_STAGE_EXCEPTION')
             break
@@ -3056,12 +3108,18 @@ def run_brain_loop(
         # Record the planning LLM call into the turn trace. Silent on
         # failure — observability never breaks brain_loop.
         try:
+            _llm_meta = {"step": step, "max_iters": _nm_effective_max_iters}
+            if _nm_decision is not None:
+                _llm_meta["neuromod_episode_id"] = _nm_decision.episode_id
+                _llm_meta["neuromod_arm"] = _nm_decision.arm_name
+                _llm_meta["neuromod_temp"] = _nm_temp
+                _llm_meta["neuromod_active"] = _nm_decision.active_modulation
             turn.llm_call(
                 name=f"planner_iter_{step}",
                 model=model,
                 input=_planner_messages,
                 output=text,
-                metadata={"step": step, "max_iters": max_iters},
+                metadata=_llm_meta,
             )
         except Exception:
             pass
@@ -3125,6 +3183,7 @@ def run_brain_loop(
             if _re.search(r'\bdone\b', text, _re.IGNORECASE):
                 _trial_exit('DONE_TOKEN_NO_TOOL')
                 break
+            _nm_parse_errors += 1
             history.append("PARSE_ERROR: could not extract a TOOL_CALL from your reply. Emit exactly one line in the form TOOL_CALL: {\"action\":\"<name>\",\"params\":{...}} or write DONE.")
             continue
 
@@ -3540,8 +3599,30 @@ def run_brain_loop(
             )
 
     else:
-        if max_iters > 0:
+        if _nm_effective_max_iters > 0:
+            _nm_exhausted = True
             _trial_exit('PARSE_EXHAUSTED')
+
+    if _nm_decision is not None and _nm_organ is not None:
+        try:
+            _nm_ok = sum(1 for _it in transcript if len(_it) >= 4 and _it[3] is True)
+            _nm_fail = sum(1 for _it in transcript if len(_it) >= 4 and _it[3] is False)
+            _nm_pend = sum(1 for _it in transcript if len(_it) >= 4 and _it[3] == "pending")
+            _nm_organ.finish_inference_episode(
+                episode_id=_nm_decision.episode_id,
+                tool_total=_nm_ok + _nm_fail + _nm_pend,
+                tool_succeeded=_nm_ok,
+                tool_failed=_nm_fail,
+                tool_pending=_nm_pend,
+                parse_errors=_nm_parse_errors,
+                truncations=_nm_truncations,
+                exhausted_iters=_nm_exhausted,
+                backend_error=_nm_backend_error,
+                latency_ms=max(0.0, (time.monotonic() - _nm_started_mono) * 1000.0),
+                gpu_temp_before_c=_nm_gpu_temp_before,
+            )
+        except Exception:
+            pass
 
     _trial_exit('UNCLASSIFIED')
     if not transcript and consent_intent is not None and return_structured:
