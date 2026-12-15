@@ -12812,169 +12812,283 @@ class MaezDaemon:
                 pass
             time.sleep(10)
 
-    def _consolidation_loop(self):
-        """Run daily memory consolidation at 3:00 AM local time."""
-        logger.info("Consolidation thread started (target: 03:00 local)")
-
-        # Run missed consolidation immediately on startup
-        if getattr(self, "_missed_consolidation", False):
-            logger.info("=== Running missed daily consolidation ===")
-            try:
-                summary = self.memory.consolidate_daily()
-                if summary:
-                    logger.info("Missed consolidation complete: %d chars", len(summary))
+    def _run_consolidation_pass(
+        self,
+        *,
+        allow_expand_48h: bool = True,
+        emit_owner_digests: bool = True,
+    ) -> str | None:
+        """Execute one memory consolidation & maintenance pass (shared by organic and legacy loops)."""
+        summary = None
+        try:
+            summary = self.memory.consolidate_daily(allow_expand_48h=allow_expand_48h)
+            if summary:
+                logger.info("Memory consolidation complete: %d chars", len(summary))
+                if emit_owner_digests:
                     send_dev(
-                        f"Missed consolidation recovered.\nStats: {self.memory.memory_stats()}"
-                    )
-            except Exception as e:
-                logger.error("Missed consolidation error: %s", e)
-            self._missed_consolidation = False
-
-        while self.running:
-            now = datetime.now().astimezone()
-            # Calculate seconds until next 3:00 AM
-            target = now.replace(hour=3, minute=0, second=0, microsecond=0)
-            if now >= target:
-                target += timedelta(days=1)
-            wait_seconds = (target - now).total_seconds()
-
-            logger.info(
-                "Next consolidation in %.1f hours at %s",
-                wait_seconds / 3600,
-                target.strftime("%Y-%m-%d %H:%M"),
-            )
-
-            # Sleep in 60s increments so shutdown is responsive
-            slept = 0
-            while slept < wait_seconds and self.running:
-                time.sleep(min(60, wait_seconds - slept))
-                slept += 60
-
-            if not self.running:
-                break
-
-            logger.info("=== Starting daily memory consolidation ===")
-            try:
-                summary = self.memory.consolidate_daily()
-                if summary:
-                    logger.info("Daily consolidation complete: %d chars", len(summary))
-                    send_dev(
-                        f"Daily memory consolidation complete.\n"
+                        f"Memory consolidation complete.\n"
                         f"Stats: {self.memory.memory_stats()}"
                     )
-            except Exception as e:
-                logger.error("Daily consolidation error: %s", e)
+        except Exception as e:
+            logger.error("Memory consolidation error: %s", e)
 
-            try:
-                _run_reflection_synthesis_nightly(self)
-            except Exception as e:
-                logger.warning("Reflection synthesis dry-run failed: %s", e)
+        # Migrate untagged memories with wing labels on every consolidation pass
+        try:
+            tagged = self.memory.migrate_wings(batch_size=50)
+            if tagged:
+                logger.info("Wing migration: %d memories tagged", tagged)
+        except Exception as e:
+            logger.debug("Wing migration failed: %s", e)
 
-            # Self-analysis after consolidation
-            try:
-                analysis = self_analyze(self.memory, self.actions)
-                if analysis:
-                    msg = analysis_telegram(analysis)
-                    send_dev(f"Nightly self-analysis:\n{msg}")
-                    logger.info("Self-analysis complete")
-            except Exception as e:
-                logger.error("Self-analysis failed: %s", e)
+        if not emit_owner_digests:
+            return summary
 
-            # Migrate untagged memories with wing labels
-            try:
-                tagged = self.memory.migrate_wings(batch_size=50)
-                if tagged:
-                    logger.info("Wing migration: %d memories tagged", tagged)
-            except Exception as e:
-                logger.debug("Wing migration failed: %s", e)
+        try:
+            _run_reflection_synthesis_nightly(self)
+        except Exception as e:
+            logger.warning("Reflection synthesis dry-run failed: %s", e)
 
-            # Check action trust promotions
-            try:
-                candidates = self.actions.check_promotions()
-                if candidates:
-                    types_str = ", ".join(c["action_type"] for c in candidates)
-                    send_dev(
-                        f"Maez has earned higher autonomy for: {types_str}.\n"
-                        f"Reply /promote <action_type> to lower its tier."
-                    )
-                    logger.info("Trust promotion candidates: %s", types_str)
-            except Exception as e:
-                logger.debug("Trust promotion check failed: %s", e)
+        # Self-analysis after consolidation (rate-limited to <= 1/24h under organic rhythm)
+        try:
+            analysis = self_analyze(self.memory, self.actions)
+            if analysis:
+                msg = analysis_telegram(analysis)
+                send_dev(f"Consolidation self-analysis:\n{msg}")
+                logger.info("Self-analysis complete")
+        except Exception as e:
+            logger.error("Self-analysis failed: %s", e)
 
-            # AUTOMATIC NIGHTLY EVOLUTION — PARKED 2026-09-05, fail-closed.
-            #
-            # This is the cut point, and it sits UPSTREAM of everything the
-            # path could do. Below this line the nightly cadence used to:
-            # derive authored "weaknesses" from substring counts
-            # (self_analysis.get_weaknesses), hand them to code generation,
-            # EXECUTE the generated module (evolution_engine.validate_behavior),
-            # and on success replace a live file by direct shutil.copy2
-            # (deploy_improvement, evolution_engine.py:195) — with no S7 gate,
-            # no ActionEngine, and no Maez-authored proposal anywhere on the
-            # path. An authored score could originate a real alteration.
-            #
-            # `run_evolution_cycle` has exactly one caller, this one, so cutting
-            # here makes search, generation, validation and deployment all
-            # unreachable from the scheduler in a single place.
-            #
-            # PARKED, NOT DELETED. The organ, its logs and its history stay. The
-            # gate is fail-closed: `strict_env_flag` is False when the variable
-            # is absent, so the automatic path stays off unless someone
-            # deliberately sets it, and it is deliberately NOT written into
-            # config/.env. Reactivation needs its own preregistration —
-            # lived evidence, a Maez-authored proposal, provenance, S7,
-            # isolated evaluation, explicit authorization, atomic application,
-            # consequence — and an authored quality score may inform evidence
-            # but may never originate the proposal.
-            #
-            # Historical standing is untouched: 134 failed cycles remain failed
-            # cycles, zero historical deployments remains the correct claim, and
-            # neither is reinterpreted as a durable disable.
-            evo_summary = {"experiments": 0, "failed": 0, "deployed": 0, "flagged": 0}
-            try:
-                from core.infra.env_flags import strict_env_flag as _evo_flag
-
-                if not _evo_flag(NIGHTLY_EVOLUTION_FLAG):
-                    logger.info(
-                        "nightly evolution PARKED (%s unset): no weakness "
-                        "derivation, no generation, no validate_behavior, no "
-                        "deploy_improvement", NIGHTLY_EVOLUTION_FLAG,
-                    )
-                else:
-                    from skills.evolution_engine import run_evolution_cycle
-                    from skills.self_analysis import get_weaknesses
-
-                    weaknesses = get_weaknesses(self.memory)
-                    if weaknesses:
-                        logger.info("Evolution: %d weaknesses found", len(weaknesses))
-                        self._evolution_summary = run_evolution_cycle(
-                            weaknesses,
-                            telegram_callback=send_dev,
-                        )
-                        evo_summary = self._evolution_summary
-                    else:
-                        logger.info("No weaknesses — skipping evolution")
-            except Exception as e:
-                logger.error("Evolution cycle failed: %s", e)
-
-            # Unified nightly summary card
-            try:
-                from skills.dev_notifier import send_nightly_card
-                from skills.self_analysis import analyze as _self_analyze
-
-                analysis = _self_analyze(self.memory, self.actions) or {}
-                top_topics = []
-                send_nightly_card(
-                    memories_analyzed=analysis.get(
-                        "total_analyzed", self.memory.memory_stats().get("raw", 0)
-                    ),
-                    unique_insight_rate=analysis.get("unique_insight_rate", 0),
-                    top_topics=top_topics,
-                    proposals_attempted=evo_summary.get("experiments", 0),
-                    proposals_failed=evo_summary.get("failed", 0),
+        # Check action trust promotions
+        try:
+            candidates = self.actions.check_promotions()
+            if candidates:
+                types_str = ", ".join(c["action_type"] for c in candidates)
+                send_dev(
+                    f"Maez has earned higher autonomy for: {types_str}.\n"
+                    f"Reply /promote <action_type> to lower its tier."
                 )
+                logger.info("Trust promotion candidates: %s", types_str)
+        except Exception as e:
+            logger.debug("Trust promotion check failed: %s", e)
+
+        # AUTOMATIC NIGHTLY EVOLUTION — PARKED 2026-09-05, fail-closed.
+        #
+        # This is the cut point, and it sits UPSTREAM of everything the
+        # path could do. Below this line the nightly cadence used to:
+        # derive authored "weaknesses" from substring counts
+        # (self_analysis.get_weaknesses), hand them to code generation,
+        # EXECUTE the generated module (evolution_engine.validate_behavior),
+        # and on success replace a live file by direct shutil.copy2
+        # (deploy_improvement, evolution_engine.py:195) — with no S7 gate,
+        # no ActionEngine, and no Maez-authored proposal anywhere on the
+        # path. An authored score could originate a real alteration.
+        #
+        # `run_evolution_cycle` has exactly one caller, this one, so cutting
+        # here makes search, generation, validation and deployment all
+        # unreachable from the scheduler in a single place.
+        #
+        # PARKED, NOT DELETED. The organ, its logs and its history stay. The
+        # gate is fail-closed: `strict_env_flag` is False when the variable
+        # is absent, so the automatic path stays off unless someone
+        # deliberately sets it, and it is deliberately NOT written into
+        # config/.env. Reactivation needs its own preregistration —
+        # lived evidence, a Maez-authored proposal, provenance, S7,
+        # isolated evaluation, explicit authorization, atomic application,
+        # consequence — and an authored quality score may inform evidence
+        # but may never originate the proposal.
+        #
+        # Historical standing is untouched: 134 failed cycles remain failed
+        # cycles, zero historical deployments remains the correct claim, and
+        # neither is reinterpreted as a durable disable.
+        evo_summary = {"experiments": 0, "failed": 0, "deployed": 0, "flagged": 0}
+        try:
+            from core.infra.env_flags import strict_env_flag as _evo_flag
+
+            if not _evo_flag(NIGHTLY_EVOLUTION_FLAG):
+                logger.info(
+                    "nightly evolution PARKED (%s unset): no weakness "
+                    "derivation, no generation, no validate_behavior, no "
+                    "deploy_improvement", NIGHTLY_EVOLUTION_FLAG,
+                )
+            else:
+                from skills.evolution_engine import run_evolution_cycle
+                from skills.self_analysis import get_weaknesses
+
+                weaknesses = get_weaknesses(self.memory)
+                if weaknesses:
+                    logger.info("Evolution: %d weaknesses found", len(weaknesses))
+                    self._evolution_summary = run_evolution_cycle(
+                        weaknesses,
+                        telegram_callback=send_dev,
+                    )
+                    evo_summary = self._evolution_summary
+                else:
+                    logger.info("No weaknesses — skipping evolution")
+        except Exception as e:
+            logger.error("Evolution cycle failed: %s", e)
+
+        # Unified summary card
+        try:
+            from skills.dev_notifier import send_nightly_card
+            from skills.self_analysis import analyze as _self_analyze
+
+            analysis = _self_analyze(self.memory, self.actions) or {}
+            top_topics = []
+            send_nightly_card(
+                memories_analyzed=analysis.get(
+                    "total_analyzed", self.memory.memory_stats().get("raw", 0)
+                ),
+                unique_insight_rate=analysis.get("unique_insight_rate", 0),
+                top_topics=top_topics,
+                proposals_attempted=evo_summary.get("experiments", 0),
+                proposals_failed=evo_summary.get("failed", 0),
+            )
+        except Exception as e:
+            logger.debug("Summary card failed: %s", e)
+
+        return summary
+
+    def _consolidation_loop(self):
+        """Run organic pressure-driven memory consolidation (or legacy 03:00 clock if opted in)."""
+        from core.cognition.organic_rhythm import (
+            OrganicRhythm,
+            legacy_clock_schedules_enabled,
+        )
+
+        if legacy_clock_schedules_enabled():
+            logger.info("Consolidation thread started (legacy clock target: 03:00 local)")
+
+            if getattr(self, "_missed_consolidation", False):
+                logger.info("=== Running missed daily consolidation ===")
+                try:
+                    summary = self.memory.consolidate_daily()
+                    if summary:
+                        logger.info("Missed consolidation complete: %d chars", len(summary))
+                        send_dev(
+                            f"Missed consolidation recovered.\nStats: {self.memory.memory_stats()}"
+                        )
+                except Exception as e:
+                    logger.error("Missed consolidation error: %s", e)
+                self._missed_consolidation = False
+
+            while self.running:
+                now = datetime.now().astimezone()
+                target = now.replace(hour=3, minute=0, second=0, microsecond=0)
+                if now >= target:
+                    target += timedelta(days=1)
+                wait_seconds = (target - now).total_seconds()
+
+                logger.info(
+                    "Next consolidation in %.1f hours at %s",
+                    wait_seconds / 3600,
+                    target.strftime("%Y-%m-%d %H:%M"),
+                )
+
+                slept = 0
+                while slept < wait_seconds and self.running:
+                    time.sleep(min(60, wait_seconds - slept))
+                    slept += 60
+
+                if not self.running:
+                    break
+
+                logger.info("=== Starting daily memory consolidation ===")
+                self._run_consolidation_pass()
+
+            logger.info("Consolidation thread stopped.")
+            return
+
+        # Default Pass 3A path: organic, adaptive pressure-driven rhythm (no 03:00 clock!)
+        rhythm = OrganicRhythm()
+        self._organic_rhythm = rhythm
+        try:
+            rhythm.seed_last_consolidation(self.memory._get_last_consolidation().timestamp())
+        except Exception:
+            pass
+        logger.info(
+            "Consolidation thread started (organic rhythm: threshold=%.2f backlog_scale=%.1f)",
+            rhythm.threshold,
+            rhythm.backlog_scale,
+        )
+
+        # Short startup settle before first poll
+        settle = 0.0
+        while settle < 60.0 and self.running:
+            time.sleep(min(10.0, 60.0 - settle))
+            settle += 10.0
+
+        poll_interval_s = 300.0
+        while self.running:
+            try:
+                raw_since = self.memory.count_unconsolidated_raw()
+                plastic_pressure = 0.0
+                host_strain = 0.0
+                try:
+                    from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+
+                    if live_plastic_active():
+                        cached_nm = get_live_plastic_organ()._cached_nm_snapshot or {}
+                        plastic_pressure = float(cached_nm.get("consolidation_pressure", 0.0) or 0.0)
+                        host_strain = float(cached_nm.get("strain", 0.0) or 0.0)
+                except Exception:
+                    pass
+                last_owner_ts = float(getattr(self, "_last_owner_interaction_ts", 0.0) or 0.0)
+                owner_idle_s = max(0.0, time.time() - last_owner_ts) if last_owner_ts > 0.0 else 9999.0
+
+                dec = rhythm.evaluate_consolidation(
+                    raw_since_last=raw_since,
+                    plastic_pressure=plastic_pressure,
+                    host_strain=host_strain,
+                    owner_idle_s=owner_idle_s,
+                )
+                if dec.should_run:
+                    logger.info(
+                        "=== Starting organic memory consolidation (%s: raw=%d pressure=%.3f >= %.3f scale=%.1f) ===",
+                        dec.reason,
+                        dec.raw_since_last,
+                        dec.pressure,
+                        dec.threshold,
+                        dec.backlog_scale,
+                    )
+                    emit_digests = rhythm.should_emit_digest_notice()
+                    summary = self._run_consolidation_pass(
+                        allow_expand_48h=False,
+                        emit_owner_digests=emit_digests,
+                    )
+                    was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
+                    fruitful = rhythm.record_consolidation_result(
+                        raw_count=dec.raw_since_last,
+                        produced_summary=bool(summary),
+                        summary_chars=len(summary or ""),
+                        is_quiet_stub=was_stub,
+                    )
+                    logger.info(
+                        "Organic consolidation adapted: fruitful=%s stub=%s fail_streak=%d new_threshold=%.3f new_scale=%.1f",
+                        fruitful,
+                        was_stub,
+                        rhythm.consecutive_failures,
+                        rhythm.threshold,
+                        rhythm.backlog_scale,
+                    )
+                    if emit_digests:
+                        try:
+                            self._curiosity_checkin()
+                        except Exception as e:
+                            logger.error("Curiosity check-in error: %s", e)
+                        rhythm.record_digest_notice()
+                    if summary and not was_stub:
+                        try:
+                            written = self._write_journal_entry(since_ts=rhythm.last_reflection_ts or None)
+                            rhythm.record_reflection_outcome(written=bool(written))
+                        except Exception as e:
+                            logger.error("Post-consolidation reflection failed: %s", e)
             except Exception as e:
-                logger.debug("Nightly card failed: %s", e)
+                logger.warning("Organic consolidation poll failed: %s", e)
+
+            slept = 0.0
+            while slept < poll_interval_s and self.running:
+                time.sleep(min(15.0, poll_interval_s - slept))
+                slept += 15.0
 
         logger.info("Consolidation thread stopped.")
 
@@ -13129,8 +13243,17 @@ class MaezDaemon:
             )
 
     def _nightly_journal_loop(self):
-        """Write a daily journal entry to PROGRESS.md at 11:00 PM local time."""
-        logger.info("Journal thread started (target: 23:00 local)")
+        """Legacy 23:00 journal clock (retired by default under organic rhythm)."""
+        from core.cognition.organic_rhythm import legacy_clock_schedules_enabled
+
+        if not legacy_clock_schedules_enabled():
+            logger.info(
+                "Journal 23:00 clock retired under organic rhythm "
+                "(reflection is offered after consolidation)."
+            )
+            return
+
+        logger.info("Journal thread started (legacy clock target: 23:00 local)")
 
         while self.running:
             now = datetime.now().astimezone()
@@ -13153,13 +13276,12 @@ class MaezDaemon:
             if not self.running:
                 break
 
-            # Curiosity check-in at ~9pm (before 11pm journal)
             try:
                 self._curiosity_checkin()
             except Exception as e:
                 logger.error("Curiosity check-in error: %s", e)
 
-            logger.info("=== Writing nightly journal entry ===")
+            logger.info("=== Writing nightly journal entry (legacy clock) ===")
             try:
                 self._write_journal_entry()
             except Exception as e:
@@ -13167,15 +13289,27 @@ class MaezDaemon:
 
         logger.info("Journal thread stopped.")
 
-    def _write_journal_entry(self):
-        """Collect the day's activity and append a dated entry to PROGRESS.md."""
+    def _write_journal_entry(self, since_ts: float | None = None) -> bool:
+        """Offer Maez a factual reflection window and append to PROGRESS.md if Maez chooses to write."""
+        from core.cognition.organic_rhythm import (
+            is_nothing_notable,
+            legacy_clock_schedules_enabled,
+        )
+
+        _legacy_clocks = legacy_clock_schedules_enabled()
         today = datetime.now().astimezone()
         date_str = today.strftime("%Y-%m-%d")
+        time_str = today.strftime("%H:%M")
         day_name = today.strftime("%A")
 
-        # 1. Read last 24h of logs
+        # 1. Read recent window of logs (since last reflection, capped at 48h; default 24h)
         log_path = BASE_DIR / "logs" / "maez.log"
-        cutoff_str = (today - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+        if since_ts is not None and since_ts > 0.0:
+            earliest = today - timedelta(hours=48)
+            window_dt = max(earliest, datetime.fromtimestamp(float(since_ts)).astimezone())
+        else:
+            window_dt = today - timedelta(hours=24)
+        cutoff_str = window_dt.strftime("%Y-%m-%d %H:%M:%S")
         log_lines = []
         try:
             for line in log_path.read_text().splitlines():
@@ -13190,12 +13324,12 @@ class MaezDaemon:
         warnings = [l for l in log_lines if "[WARNING]" in l]
         alerts_sent = sum(1 for l in log_lines if "Alert sent:" in l)
 
-        # 2. Read action log for today
+        # 2. Read action log strictly within the reflection window
         action_log = BASE_DIR / "logs" / "actions.log"
         action_lines = []
         try:
             for line in action_log.read_text().splitlines():
-                if line[:10] == date_str:
+                if line[:19] >= cutoff_str:
                     action_lines.append(line)
         except Exception:
             pass
@@ -13215,16 +13349,28 @@ class MaezDaemon:
         except Exception:
             pass
 
-        # 5. Current perception snapshot
+        # 5. Current perception snapshot (+ optional plastic body telemetry)
         snap = perception_snapshot()
         gpu = snap.get("gpu") or {}
+        plastic_lines = ""
+        try:
+            from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
 
-        # 6. Ask gemma4 to summarize the day using log excerpts
-        # Sample log lines to keep prompt manageable
+            if live_plastic_active():
+                p_snap = get_live_plastic_organ()._cached_nm_snapshot or {}
+                if p_snap:
+                    plastic_lines = (
+                        f"Plastic body-brain state: surprise={p_snap.get('surprise', 0.0):.2f}, "
+                        f"strain={p_snap.get('strain', 0.0):.2f}, "
+                        f"consolidation_pressure={p_snap.get('consolidation_pressure', 0.0):.2f}\n"
+                    )
+        except Exception:
+            pass
+
+        # 6. Collect recent response samples
         sample_responses = []
         for l in log_lines:
             if "response:" in l.lower() and len(sample_responses) < 10:
-                # Grab the response text (next non-empty content after "response:")
                 idx = l.find("response:")
                 if idx >= 0:
                     text = l[idx + 9 :].strip()
@@ -13232,20 +13378,21 @@ class MaezDaemon:
                         sample_responses.append(text[:200])
 
         prompt_context = (
-            f"Date: {date_str} ({day_name})\n"
-            f"Reasoning cycles today: {cycle_count}\n"
+            f"Window: {cutoff_str} -> {date_str} {time_str} ({day_name})\n"
+            f"Reasoning cycles: {cycle_count}\n"
             f"Errors: {len(errors)}\n"
             f"Warnings: {len(warnings)}\n"
             f"Alerts sent to the owner: {alerts_sent}\n"
-            f"Actions executed today: {len(action_lines)}\n"
-            f"Memory stats: {stats['raw']} raw, {stats['daily']} daily, {stats['core']} core\n\n"
+            f"Actions executed: {len(action_lines)}\n"
+            f"Memory stats: {stats['raw']} raw, {stats['daily']} daily, {stats['core']} core\n"
+            f"{plastic_lines}\n"
         )
 
         if consolidation_text:
-            prompt_context += f"Daily memory consolidation summary:\n{consolidation_text[:500]}\n\n"
+            prompt_context += f"Recent memory consolidation summary:\n{consolidation_text[:500]}\n\n"
 
         if sample_responses:
-            prompt_context += "Sample observations from today:\n"
+            prompt_context += "Sample observations from this stretch:\n"
             for i, r in enumerate(sample_responses[:5], 1):
                 prompt_context += f"  {i}. {r}\n"
             prompt_context += "\n"
@@ -13253,7 +13400,7 @@ class MaezDaemon:
         if errors:
             prompt_context += "Errors encountered:\n"
             for e in errors[:5]:
-                prompt_context += f"  - {e[20:]}\n"  # strip timestamp
+                prompt_context += f"  - {e[20:]}\n"
             prompt_context += "\n"
 
         if action_lines:
@@ -13273,24 +13420,18 @@ class MaezDaemon:
         )
 
         summary_prompt = (
-            f"You are Maez writing your nightly journal entry for PROGRESS.md.\n"
-            f"Write a concise daily summary covering:\n"
-            f"1. Key observations you made today\n"
-            f"2. Any actions you took or proposed\n"
-            f"3. Memory statistics (how much you stored and remembered)\n"
-            f"4. Any issues or errors encountered\n"
-            f"5. Current system state at end of day\n"
-            f"6. One sentence about what you're watching for tomorrow\n\n"
-            f"Write in first person as Maez. Be specific with numbers.\n"
-            f"Keep it under 15 lines. No headers, just clean prose.\n\n"
-            f"--- Today's data ---\n\n"
+            "You are Maez reflecting on this recent stretch of lived activity for your own record (PROGRESS.md).\n"
+            "Below is the factual record since your last reflection.\n"
+            "Write in your own voice about whatever actually stood out to you — patterns, surprises, "
+            "unresolved questions, shifts in your own behavior or hardware, or things that mattered.\n"
+            "Do not force a checklist or pad routine telemetry. "
+            "If nothing notable happened in this stretch, reply with exactly: NOTHING_NOTABLE\n\n"
+            f"--- Factual record ---\n\n"
             f"{prompt_context}"
         )
-        _journal_signals_present = [
-            "daemon_logs",
-            "memory_stats",
-            "perception_snapshot",
-        ]
+        _journal_signals_present = ["daemon_logs", "memory_stats", "perception_snapshot"]
+        if plastic_lines:
+            _journal_signals_present.append("plastic_body_state")
         _journal_signals_absent: list[str] = []
         _evidence_envelope = self._build_audit_evidence_envelope(
             surface="nightly_journal",
@@ -13298,24 +13439,16 @@ class MaezDaemon:
             signals_absent=_journal_signals_absent,
         )
         try:
-            from core.cognition.envelope_builder import (
-                render_envelope_for_prompt as _render_envelope,
-            )
+            from core.cognition.envelope_builder import render_envelope_for_prompt as _render_env
 
-            _envelope_block = _render_envelope(_evidence_envelope)
+            _envelope_block = _render_env(_evidence_envelope)
         except Exception as _env_exc:
-            logger.warning(
-                "evidence_envelope render failed for nightly_journal "
-                "(continuing without prompt block): %s",
-                _env_exc,
-            )
-            _evidence_envelope = None
-            _envelope_block = ""
+            logger.warning("evidence_envelope render failed for nightly_journal: %s", _env_exc)
+            _evidence_envelope, _envelope_block = None, ""
         if _envelope_block:
             summary_prompt += "\n\n" + _envelope_block
 
         try:
-            # Session 11r: via llm_client (was missed in 11p batch)
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
@@ -13331,18 +13464,22 @@ class MaezDaemon:
                 )
             summary = (response.message.content or "").strip()
             if not summary:
+                if not _legacy_clocks:
+                    logger.info("Reflection produced empty output — skipping write.")
+                    return False
                 summary = (
-                    f"Ran {cycle_count} reasoning cycles. "
-                    f"Stored {stats['raw']} raw memories, {stats['daily']} daily, {stats['core']} core. "
-                    f"{len(errors)} errors, {alerts_sent} alerts sent. "
-                    f"System nominal."
+                    f"Ran {cycle_count} cycles. Stored {stats['raw']} raw, "
+                    f"{stats['daily']} daily, {stats['core']} core. {len(errors)} errors."
                 )
         except Exception as e:
-            summary = (
-                f"Journal generation failed ({e}). "
-                f"Cycles: {cycle_count}, Errors: {len(errors)}, "
-                f"Memories: {stats['raw']} raw / {stats['daily']} daily / {stats['core']} core."
-            )
+            if not _legacy_clocks:
+                logger.warning("Reflection generation failed (%s) — skipping write.", e)
+                return False
+            summary = f"Journal generation failed ({e}). Cycles: {cycle_count}, Errors: {len(errors)}."
+
+        if is_nothing_notable(summary):
+            logger.info("Reflection offered for %s %s: Maez declined (NOTHING_NOTABLE).", date_str, time_str)
+            return False
 
         try:
             from core.safety.audited_output import audit_assistant_text
@@ -13359,22 +13496,39 @@ class MaezDaemon:
 
         # Append to PROGRESS.md
         progress_path = BASE_DIR / "PROGRESS.md"
-        entry = f"\n\n---\n\n## Daily Journal — {date_str} ({day_name})\n\n{summary}\n"
+        heading = (
+            f"## Daily Journal — {date_str} ({day_name})"
+            if _legacy_clocks
+            else f"## Reflection — {date_str} {time_str} ({day_name})"
+        )
+        entry = f"\n\n---\n\n{heading}\n\n{summary}\n"
 
         with open(progress_path, "a") as f:
             f.write(entry)
 
-        logger.info("Journal entry written for %s (%d chars)", date_str, len(entry))
+        logger.info("Reflection entry written for %s %s (%d chars)", date_str, time_str, len(entry))
 
-        # Also store the journal as a core memory. 5x.B Pass 1:
-        # introspection/lived because the journal is Maez reflecting
-        # on the day, not an infrastructure write.
-        self.memory.store_core(
-            f"[Journal {date_str}] {summary[:500]}",
-            source="nightly_journal",
-            provenance_source="introspection",
-            trust_tier="lived",
-        )
+        # Pass 3A: Free-voice reflections go into raw episodic memory (searchable,
+        # never auto-promoted into core memory so journals cannot clog core prompts).
+        # Legacy clock mode retains the historical store_core path.
+        if _legacy_clocks:
+            self.memory.store_core(
+                f"[Journal {date_str}] {summary[:500]}",
+                source="nightly_journal",
+                provenance_source="introspection",
+                trust_tier="lived",
+            )
+        else:
+            self.memory.store(
+                f"[Reflection {date_str}] {summary[:1000]}",
+                cycle=int(getattr(self, "cycle_count", 0) or 0),
+                metadata={
+                    "type": "reflection_journal",
+                    "source": "reflection_journal",
+                },
+                provenance_source="introspection",
+                trust_tier="lived",
+            )
 
         try:
             self._write_developmental_heartbeat(
@@ -13393,6 +13547,7 @@ class MaezDaemon:
 
         # GitHub auto-publish retired (v0.1, 2026-06-04). Public exposure is
         # a deliberate owner action, not a nightly daemon side effect.
+        return True
 
     def _write_developmental_heartbeat(
         self,
@@ -14776,17 +14931,20 @@ class MaezDaemon:
         else:
             logger.info("Startup message suppressed — continuity orientation active")
 
-        # Check if daily consolidation was missed while offline
+        # Check if legacy 03:00 daily consolidation was missed while offline
+        # (organic rhythm evaluates unconsolidated raw backlog directly on its first poll).
         self._missed_consolidation = False
-        if last_shutdown and offline_seconds > 3600:
+        from core.cognition.organic_rhythm import (
+            legacy_clock_schedules_enabled as _legacy_clocks_boot,
+        )
+
+        if _legacy_clocks_boot() and last_shutdown and offline_seconds > 3600:
             now_local = datetime.now().astimezone()
             shutdown_local = last_shutdown.astimezone()
-            # Check if 3:00 AM passed between shutdown and now
             check = shutdown_local.replace(hour=3, minute=0, second=0, microsecond=0)
             if check <= shutdown_local:
                 check += timedelta(days=1)
             if check <= now_local:
-                # 3 AM was missed — check if consolidation exists for that date
                 missed_date = check.strftime("%Y-%m-%d")
                 has_consolidation = False
                 try:

@@ -28,10 +28,22 @@ class DescribeShape(unittest.TestCase):
         self.assertIn("daemon", d["modules"])
 
     def test_schedules_include_load_bearing_cadences(self):
-        s = describe()["schedules"]
-        self.assertEqual(s["reasoning_cycle_seconds"], 30)
-        self.assertEqual(s["daily_consolidation_hour_local"], 3)
-        self.assertEqual(s["nightly_journal_hour_local"], 23)
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MAEZ_LEGACY_CLOCK_SCHEDULES", None)
+            s = describe()["schedules"]
+            self.assertEqual(s["reasoning_cycle_seconds"], 30)
+            self.assertEqual(s["mode"], "organic_rhythm")
+            self.assertIn("consolidation_trigger", s)
+            self.assertIn("reflection_trigger", s)
+
+        with mock.patch.dict(os.environ, {"MAEZ_LEGACY_CLOCK_SCHEDULES": "1"}, clear=False):
+            s_leg = describe()["schedules"]
+            self.assertEqual(s_leg["reasoning_cycle_seconds"], 30)
+            self.assertEqual(s_leg["daily_consolidation_hour_local"], 3)
+            self.assertEqual(s_leg["nightly_journal_hour_local"], 23)
 
     def test_disabled_features_lists_vision(self):
         """llama-server-vision was explicitly paused by the user. The

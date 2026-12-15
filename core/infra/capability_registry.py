@@ -45,13 +45,31 @@ except Exception:
 
 # ── static schedules (from daemon source constants) ────────────────────
 
-_STATIC_SCHEDULES = {
+_LEGACY_STATIC_SCHEDULES = {
+    "mode": "legacy_clock",
     "reasoning_cycle_seconds": 30,
     "daily_consolidation_hour_local": 3,
     "nightly_journal_hour_local": 23,
     "curiosity_checkin_hour_local": 21,
     "dreams_trigger": "AFK threshold (event-triggered, not scheduled)",
 }
+
+_ORGANIC_SCHEDULES = {
+    "mode": "organic_rhythm",
+    "reasoning_cycle_seconds": 30,
+    "consolidation_trigger": "adaptive organic pressure (unconsolidated experience + plastic consolidation_pressure, not clock-scheduled)",
+    "reflection_trigger": "offered after consolidation (Maez writes in its own voice or declines, not clock-scheduled)",
+    "curiosity_checkin_trigger": "checked after consolidation when unconfirmed users exist",
+    "dreams_trigger": "AFK threshold (event-triggered, not scheduled)",
+}
+
+
+def _active_schedules() -> dict[str, Any]:
+    from core.cognition.organic_rhythm import legacy_clock_schedules_enabled
+
+    if legacy_clock_schedules_enabled():
+        return dict(_LEGACY_STATIC_SCHEDULES)
+    return dict(_ORGANIC_SCHEDULES)
 
 # Features that are code-present but operationally disabled. Explicit
 # list — not introspected — so re-enables require a deliberate edit.
@@ -188,7 +206,7 @@ def describe() -> dict[str, Any]:
     snapshot: dict[str, Any] = {
         "modules": _list_modules(),
         "services": _list_services(),
-        "schedules": dict(_STATIC_SCHEDULES),
+        "schedules": _active_schedules(),
         "disabled_features": dict(_DISABLED_FEATURES),
         "recent_activity": _recent_activity(),
         "memory_counts": _memory_counts(),
@@ -284,16 +302,30 @@ def prompt_snippet() -> str:
         )
         body_line = "\n".join(body_lines) + "\n"
 
+    sched = d["schedules"]
+    if sched.get("mode") == "legacy_clock":
+        schedule_line = (
+            "Schedules: 30-second reasoning cycle; daily consolidation at "
+            "03:00 local; nightly journal at 23:00 local; curiosity check-in "
+            "at 21:00 local; dreams are event-triggered (AFK), not scheduled.\n"
+        )
+    else:
+        schedule_line = (
+            "Schedules: 30-second base reasoning cycle (physiologically paced); "
+            "consolidation is adaptive (driven by unconsolidated experience and "
+            "plastic consolidation pressure, not a fixed clock hour); reflection "
+            "is offered after consolidation and may be declined; dreams are "
+            "event-triggered (AFK), not scheduled.\n"
+        )
+
     base = (
         "# CAPABILITIES (source of truth for self-description)\n"
         f"Modules on disk: {modules}.\n"
         f"Services active: {', '.join(services_active) or '(none)'}.\n"
         f"Services inactive/stopped: {', '.join(services_inactive) or '(none)'}.\n"
         f"Disabled features: {disabled}.\n"
-        "Schedules: 30-second reasoning cycle; daily consolidation at "
-        "03:00 local; nightly journal at 23:00 local; curiosity check-in "
-        "at 21:00 local; dreams are event-triggered (AFK), not scheduled.\n"
-        f"Last evolution db write: {ev}. Last dream db write: {dr}. "
+        + schedule_line
+        + f"Last evolution db write: {ev}. Last dream db write: {dr}. "
         f"Last cognition log write: {cog}.\n"
         + (f"{mem_line}\n" if mem_line else "")
         + (body_line if body_line else "")

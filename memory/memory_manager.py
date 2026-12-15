@@ -667,7 +667,7 @@ _LIVING_RECALL_DISTANCE_FLOOR = 1e-3
 _RECALL_RELEVANCE_FLOOR_DEFAULT = 0.7800
 _RECALL_CONTEXT_CASUAL_FLOOR_DEFAULT = 0.7200
 _SELF_DIGEST_METADATA_TYPES = frozenset({"daily_consolidation"})
-_SELF_DIGEST_METADATA_SOURCES = frozenset({"nightly_journal"})
+_SELF_DIGEST_METADATA_SOURCES = frozenset({"nightly_journal", "reflection_journal"})
 _DEVELOPMENTAL_HEARTBEAT_SOURCE_PREFIX = "developmental_heartbeat_"
 _RECALL_PROMOTION_RERANK_STRENGTH = 0.20
 _LIVING_RECALL_INVALID_DISTANCE_RANK = 1_000_000.0
@@ -1892,14 +1892,43 @@ class MemoryManager:
             datetime.now(timezone.utc).isoformat()
         )
 
-    def consolidate_daily(self) -> str | None:
+    def count_unconsolidated_raw(self) -> int:
+        """Count raw memories recorded since the last consolidation (excluding self-reflections)."""
+        try:
+            total = int(self.raw.count())
+        except Exception:
+            return 0
+        if total <= 0:
+            return 0
+        last = self._get_last_consolidation()
+        cutoff = last.isoformat() if last.tzinfo else last.replace(tzinfo=timezone.utc).isoformat()
+        batch_size = min(total, 500)
+        offset = max(0, total - batch_size)
+        try:
+            results = self.raw.get(limit=batch_size, offset=offset, include=["metadatas"])
+        except Exception:
+            return 0
+        count = 0
+        for meta in results.get("metadatas") or []:
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("source") == "reflection_journal":
+                continue
+            ts = str(meta.get("timestamp") or "")
+            if ts >= cutoff:
+                count += 1
+        return count
+
+    def consolidate_daily(self, *, allow_expand_48h: bool = True) -> str | None:
         """Distill raw memories since last consolidation into a daily summary."""
         started_mono = time.monotonic()
+        self._last_consolidation_was_stub = False
         metabolic_enabled = strict_env_flag("MAEZ_METABOLIC_MEMORY")
         last = self._get_last_consolidation()
         cutoff = last.isoformat() if last.tzinfo else last.replace(tzinfo=timezone.utc).isoformat()
 
         def _write_quiet_stub(*, candidate_count: int) -> str:
+            self._last_consolidation_was_stub = True
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             stub = build_quiet_day_stub(
                 cycles=candidate_count,
@@ -1963,6 +1992,8 @@ class MemoryManager:
         # partition helper can read trust_tier downstream.
         candidates: list[dict] = []
         for i, meta in enumerate(results["metadatas"]):
+            if isinstance(meta, dict) and meta.get("source") == "reflection_journal":
+                continue
             ts = meta.get("timestamp", "")
             if ts >= cutoff:
                 candidates.append({
@@ -1971,11 +2002,14 @@ class MemoryManager:
                     "metadata": meta,
                 })
 
-        # If fewer than 10 memories found, expand window to 48 hours
-        if len(candidates) < 10:
+        # If fewer than 10 memories found, expand window to 48 hours (legacy mode only;
+        # organic mode passes allow_expand_48h=False to prevent duplicate re-summarization).
+        if allow_expand_48h and len(candidates) < 10:
             expanded_cutoff = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
             candidates = []
             for i, meta in enumerate(results["metadatas"]):
+                if isinstance(meta, dict) and meta.get("source") == "reflection_journal":
+                    continue
                 ts = meta.get("timestamp", "")
                 if ts >= expanded_cutoff:
                     candidates.append({
