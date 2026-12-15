@@ -282,8 +282,8 @@ class _AssociativeModule(nn.Module):
 
         q = self.encode_query(x)
         keys, vals, salience = self.encode_candidates(cand_x, cand_outcomes, cand_age_util)
-        p_scale = float(max(0.5, min(2.0, precision_scale if math.isfinite(precision_scale) else 1.0)))
-        eff_tau = torch.clamp(self.tau / p_scale, 0.05, 1.0)
+        p_scale = float(max(0.1, min(8.0, precision_scale if math.isfinite(precision_scale) else 1.0)))
+        eff_tau = torch.clamp(self.tau / p_scale, 0.01, 5.0)
         logits = torch.matmul(keys, q) / eff_tau + salience
         if drop_mask is not None and bool(drop_mask.any()):
             logits = logits.masked_fill(drop_mask, -1e9)

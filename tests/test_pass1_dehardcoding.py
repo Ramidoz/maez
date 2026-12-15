@@ -266,8 +266,8 @@ class TestSensorSchemaRecodingGuard(unittest.TestCase):
             raw.pop("sensor_schema_version", None)
             torch.save(raw, td_path / "body_brain.pt")
 
-            # Also seed a legacy v1 neuromodulator ledger row
-            nm0 = LiveNeuromodulator(state_dir=td_path, seed=9)
+            # Also seed a legacy v1-schema neuromodulator checkpoint & DB row
+            nm0 = LiveNeuromodulator(state_dir=td_path, seed=9, control_prob=0.0)
             st = build_pre_call_state(surface="tool_planner", z_body=np.ones(16, dtype=np.float32))
             dec = nm0.begin_episode(state=st, base_temperature=0.15, base_max_iters=5, allow_active=True)
             nm0.finish_episode(
@@ -278,14 +278,13 @@ class TestSensorSchemaRecodingGuard(unittest.TestCase):
                 latency_ms=20.0,
             )
             nm0.save()
-            # Rewrite checkpoint & DB row schema to v1 to simulate pre-upgrade state
             nm_ckpt = torch.load(td_path / "neuromodulator.pt", map_location="cpu", weights_only=False)
             nm_ckpt["sensor_schema_version"] = 1
             torch.save(nm_ckpt, td_path / "neuromodulator.pt")
             con = sqlite3.connect(td_path / "neuromodulator_episodes.db")
             try:
-                con.execute("DROP TRIGGER episodes_no_update")
-                con.execute("UPDATE episodes SET sensor_schema_version = 1")
+                con.execute("DROP TRIGGER continuous_decisions_no_update")
+                con.execute("UPDATE continuous_decisions SET sensor_schema_version = 1")
                 con.commit()
             finally:
                 con.close()

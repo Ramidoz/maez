@@ -2957,6 +2957,8 @@ def run_brain_loop(
     _nm_decision = None
     _nm_organ = None
     _nm_temp = 0.15
+    _nm_top_p = None
+    _nm_min_p = None
     _nm_effective_max_iters = max_iters
     _nm_started_mono = time.monotonic()
     _nm_gpu_temp_before = None
@@ -2977,17 +2979,21 @@ def run_brain_loop(
                 _nm_planner_active = _nm_os.environ.get("MAEZ_NEUROMOD_PLANNER_ACTIVE", "0").strip() == "1"
                 _nm_decision = _nm_organ.begin_inference_episode(
                     surface="tool_planner",
-                    input_chars=len(user_text or "") + len(system_prompt or ""),
+                    input_chars=len(user_text or "") + len(_planner_system or ""),
                     base_temperature=0.15,
                     base_max_iters=max_iters,
                     allow_active=_nm_planner_active,
                 )
                 _nm_temp = float(_nm_decision.transmitted_temperature)
+                _nm_top_p = _nm_decision.transmitted_top_p
+                _nm_min_p = _nm_decision.transmitted_min_p
                 _nm_effective_max_iters = int(_nm_decision.transmitted_max_iters)
         except Exception:
             _nm_decision = None
             _nm_organ = None
             _nm_temp = 0.15
+            _nm_top_p = None
+            _nm_min_p = None
             _nm_effective_max_iters = max_iters
 
     for step in range(_nm_effective_max_iters):
@@ -3056,11 +3062,16 @@ def run_brain_loop(
             with _declare(_declared), _brain_purpose(
                 "owner_reply", producer="brain_loop.tool_planner"
             ):
+                _planner_opts = {"temperature": _nm_temp, "num_predict": 512}
+                if _nm_top_p is not None:
+                    _planner_opts["top_p"] = float(_nm_top_p)
+                if _nm_min_p is not None:
+                    _planner_opts["min_p"] = float(_nm_min_p)
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,
                     stream=False, think=False,
-                    options={"temperature": _nm_temp, "num_predict": 512},
+                    options=_planner_opts,
                     **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )
                 if getattr(resp, "finish_reason", "") == "length":
@@ -3111,8 +3122,12 @@ def run_brain_loop(
             _llm_meta = {"step": step, "max_iters": _nm_effective_max_iters}
             if _nm_decision is not None:
                 _llm_meta["neuromod_episode_id"] = _nm_decision.episode_id
-                _llm_meta["neuromod_arm"] = _nm_decision.arm_name
                 _llm_meta["neuromod_temp"] = _nm_temp
+                if _nm_top_p is not None:
+                    _llm_meta["neuromod_top_p"] = _nm_top_p
+                if _nm_min_p is not None:
+                    _llm_meta["neuromod_min_p"] = _nm_min_p
+                _llm_meta["neuromod_control"] = _nm_decision.is_control
                 _llm_meta["neuromod_active"] = _nm_decision.active_modulation
             turn.llm_call(
                 name=f"planner_iter_{step}",

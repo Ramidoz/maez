@@ -922,6 +922,7 @@ def _chat_openai_compat(
     merged = _chat_template_kwargs(think=think, options=options)
     if merged:
         extra_body['chat_template_kwargs'] = merged
+    extra_body.update(_optional_sampling_extra(options))
 
     try:
         completion = client.chat.completions.create(
@@ -1005,6 +1006,7 @@ def _chat_llamacpp(
         merged = _chat_template_kwargs(think=think, options=options)
         if merged:
             extra_body['chat_template_kwargs'] = merged
+    extra_body.update(_optional_sampling_extra(options))
 
     try:
         messages = _sanitize_messages_for_llamacpp(messages)
@@ -1174,10 +1176,46 @@ def _start_llamacpp_stream(
         stream.operation_output_choice = getattr(investigation.step, "output_tokens", None) if followup else None
     stream.resolved_sampling = {
         "temperature": temperature, "max_tokens": max_tokens,
+        **({"top_p": extra_body["top_p"]} if extra_body and "top_p" in extra_body else {}),
+        **({"min_p": extra_body["min_p"]} if extra_body and "min_p" in extra_body else {}),
         **({"chat_template_kwargs": extra_body.get("chat_template_kwargs")}
            if extra_body and extra_body.get("chat_template_kwargs") else {}),
     }
     return stream
+
+
+def _optional_sampling_extra(options: Optional[dict]) -> dict[str, float]:
+    """Forward optional continuous sampling knobs (`top_p`, `min_p`) ONLY when supplied."""
+    if not options:
+        return {}
+    out: dict[str, float] = {}
+    top_p = options.get("top_p")
+    if top_p is not None and not isinstance(top_p, bool):
+        try:
+            v = float(top_p)
+            if 0.0 < v <= 1.0:
+                out["top_p"] = v
+        except (TypeError, ValueError):
+            pass
+    min_p = options.get("min_p")
+    if min_p is not None and not isinstance(min_p, bool):
+        try:
+            v = float(min_p)
+            if 0.0 <= v <= 1.0:
+                out["min_p"] = v
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _extract_stream_finish_reason(raw_stream: Any) -> Optional[str]:
+    """Extract terminal finish_reason ('stop', 'length', etc.) from llama-server stream."""
+    if type(raw_stream) is _LlamaCppSocketStream:
+        reasons = getattr(getattr(raw_stream, "_parser", None), "terminal_reasons", None)
+        if isinstance(reasons, list) and reasons:
+            val = str(reasons[-1] or "").strip()
+            return val or None
+    return None
 
 
 def _ordinary_terminal(stream):
@@ -1278,6 +1316,7 @@ def start_cancellable_chat(
             merged = _chat_template_kwargs(think=think, options=options)
             if merged:
                 extra_body['chat_template_kwargs'] = merged
+        extra_body.update(_optional_sampling_extra(options))
         stream = _start_llamacpp_stream(
             model=LLAMACPP_MODEL,
             messages=messages,
@@ -1624,6 +1663,7 @@ def chat(
     response = _LlmResponse(
         message=_LlmMessage(content=reply, thinking=None),
         server_prompt_ms=server_prompt_ms,
+        finish_reason=_extract_stream_finish_reason(raw_stream),
         experience_step=getattr(offer,"exploration_step",None) if allowed else None,
         experience_quiet=followup and getattr(offer,"confirmed_quiet",False),
         pass_id=_pass_id,

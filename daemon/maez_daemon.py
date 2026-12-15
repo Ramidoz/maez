@@ -8132,6 +8132,10 @@ class MaezDaemon:
                         allow_active=_bg_active,
                     )
                     chat_options["temperature"] = float(_nm_bg_decision.transmitted_temperature)
+                    if _nm_bg_decision.transmitted_top_p is not None:
+                        chat_options["top_p"] = float(_nm_bg_decision.transmitted_top_p)
+                    if _nm_bg_decision.transmitted_min_p is not None:
+                        chat_options["min_p"] = float(_nm_bg_decision.transmitted_min_p)
             except Exception:
                 _nm_bg_decision = None
                 _nm_bg_organ = None

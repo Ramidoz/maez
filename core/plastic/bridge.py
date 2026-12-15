@@ -37,11 +37,11 @@ import torch
 from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
 from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, execute_workload, run_autonomous_step
 from core.plastic.neuromodulator import (
-    BroadcastSignals,
     EpisodeDecision,
     EpisodeOutcome,
     LiveNeuromodulator,
     PreCallState,
+    SampledBroadcast,
     build_pre_call_state,
 )
 from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, validate_sensor_spec
@@ -120,8 +120,8 @@ class LivePlasticOrgan:
         self._last_hippo_entropy: float = 0.0
         self._last_hippo_corr_norm: float = 0.0
         self._cached_trans_stats: tuple[float, dict | None] = (0.0, None)
-        self._prev_cortex_feedback: tuple[PreCallState, BroadcastSignals] | None = None
-        self._prev_motor_feedback: tuple[PreCallState, BroadcastSignals] | None = None
+        self._prev_cortex_feedback: tuple[PreCallState, SampledBroadcast, float] | None = None
+        self._prev_motor_feedback: tuple[PreCallState, SampledBroadcast, float] | None = None
         self._cached_nm_snapshot: dict = {}
         self._queue: queue.Queue[dict] = queue.Queue(maxsize=256)
         self._worker: threading.Thread | None = None
@@ -699,7 +699,13 @@ class LivePlasticOrgan:
 
         nm_surface = "daemon_cycle" if "daemon" in action_kind else "tool_planner"
         nm_state = self.build_neuromod_state(surface=nm_surface, input_chars=int(size_hint))
-        bcast = self.neuromodulator.broadcast_signals(nm_state, explore=True)
+        organ_gains_active = os.environ.get("MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE", "1").strip() == "1"
+        sampled_bc = self.neuromodulator.sample_organ_broadcast(
+            nm_state,
+            explore=organ_gains_active,
+            force_control=(None if organ_gains_active else True),
+        )
+        bcast = sampled_bc.signals
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             # Direct non-English latent coupling: feed motor brain's 16-D z_body straight into cortex_brain & memory_brain!
@@ -752,21 +758,25 @@ class LivePlasticOrgan:
             )
             self._last_hippo_entropy = float(h_rep.entropy)
             self._last_hippo_corr_norm = float(h_rep.correction_norm)
-            # Credit OUT-OF-SAMPLE pre-update RMSE on THIS step to the PREVIOUS step's
-            # applied plasticity/arousal broadcast (never training-fit `online_loss`!).
+            # Credit OUT-OF-SAMPLE pre-update Cortex RMSE on THIS step to the PREVIOUS
+            # step's applied plasticity gain (strictly separated from Motor & arousal!).
             pre_rmse = math.sqrt(max(0.0, float(step.raw_mse)))
             if self._prev_cortex_feedback is not None:
-                prev_st, prev_bc = self._prev_cortex_feedback
+                prev_st, prev_samp, prev_applied = self._prev_cortex_feedback
                 self.neuromodulator.observe_organ_feedback(
+                    organ="cortex",
                     state=prev_st,
-                    applied_broadcast=prev_bc,
-                    next_motor_pre_rmse=pre_rmse,
+                    sampled=prev_samp,
+                    applied_gain=prev_applied,
+                    next_pre_rmse=pre_rmse,
                 )
-            self._prev_cortex_feedback = (nm_state, bcast)
-            # Hippocampus pre-update loss_base vs loss_mem is already strictly out-of-sample!
+            self._prev_cortex_feedback = (nm_state, sampled_bc, float(step.applied_lr_scale))
+            # Hippocampus pre-update loss_base vs loss_mem credits precision ONLY!
             self.neuromodulator.observe_organ_feedback(
+                organ="hippocampus",
                 state=nm_state,
-                applied_broadcast=bcast,
+                sampled=sampled_bc,
+                applied_gain=float(bcast.precision_gain),
                 hippo_pre_loss_base=float(h_rep.loss_base),
                 hippo_pre_loss_mem=float(h_rep.loss_mem),
             )
@@ -802,7 +812,13 @@ class LivePlasticOrgan:
             workload = WORKLOADS[0]
         size_clamped = float(min(0.5, max(0.05, size_scale)))
         nm_state = self.build_neuromod_state(surface="daemon_cycle", input_chars=0)
-        bcast = self.neuromodulator.broadcast_signals(nm_state, explore=True)
+        organ_gains_active = os.environ.get("MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE", "1").strip() == "1"
+        sampled_bc = self.neuromodulator.sample_organ_broadcast(
+            nm_state,
+            explore=organ_gains_active,
+            force_control=(None if organ_gains_active else True),
+        )
+        bcast = sampled_bc.signals
         with self._lock, self._file_lock():
             self._sync_from_disk_locked()
             before = sense_body(include_gpu=True)
@@ -859,16 +875,24 @@ class LivePlasticOrgan:
             self._last_hippo_corr_norm = float(h_rep.correction_norm)
             pre_rmse = math.sqrt(max(0.0, float(step.learn_step.raw_mse)))
             if self._prev_motor_feedback is not None:
-                prev_st, prev_bc = self._prev_motor_feedback
+                prev_st, prev_samp, prev_applied = self._prev_motor_feedback
                 self.neuromodulator.observe_organ_feedback(
+                    organ="motor",
                     state=prev_st,
-                    applied_broadcast=prev_bc,
-                    next_motor_pre_rmse=pre_rmse,
+                    sampled=prev_samp,
+                    applied_gain=prev_applied,
+                    next_pre_rmse=pre_rmse,
                 )
-            self._prev_motor_feedback = (nm_state, bcast)
+            self._prev_motor_feedback = (
+                nm_state,
+                sampled_bc,
+                float(step.learn_step.applied_lr_scale),
+            )
             self.neuromodulator.observe_organ_feedback(
+                organ="hippocampus",
                 state=nm_state,
-                applied_broadcast=bcast,
+                sampled=sampled_bc,
+                applied_gain=float(bcast.precision_gain),
                 hippo_pre_loss_base=float(h_rep.loss_base),
                 hippo_pre_loss_mem=float(h_rep.loss_mem),
             )

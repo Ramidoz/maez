@@ -66,6 +66,7 @@ class LearnStep:
     surprise: float
     online_loss: float
     physiology: PhysiologyState
+    applied_lr_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,7 @@ class PlasticBodyBrain(nn.Module):
         *,
         replay_batch_size: int = 24,
         lr_scale: float = 1.0,
+        max_rel_displacement: float = 0.35,
     ) -> LearnStep:
         """Predict before seeing reality, feel surprise, update neural weights online."""
         pred = self.predict(body, action)
@@ -362,18 +364,62 @@ class PlasticBodyBrain(nn.Module):
         )
 
         n_steps = 4 if (shock_now or self._body_shift_felt) else 2
-        eff_scale = float(max(0.5, min(2.0, lr_scale if math.isfinite(lr_scale) else 1.0)))
+        # Survival-only continuous gain domain [0.1x, 8.0x] protected by real AdamW
+        # parameter-displacement & non-finite rollback guard (not a narrow 2.0x wall).
+        eff_scale = float(max(0.1, min(8.0, lr_scale if math.isfinite(lr_scale) else 1.0)))
         loss_val = 0.0
-        for pg in self.optimizer.param_groups:
-            pg["lr"] = self.lr * eff_scale
+        applied_scale = eff_scale
+
+        # Snapshot parameters and AdamW optimizer moments for clean rollback on divergence.
+        import copy as _copy
+
+        snap_params = {k: v.detach().clone() for k, v in self.state_dict().items()}
+        snap_opt = _copy.deepcopy(self.optimizer.state_dict())
+        with torch.no_grad():
+            base_norm = math.sqrt(
+                sum(float(torch.sum(p.detach() ** 2).item()) for p in self.parameters())
+            )
+
         try:
-            for _ in range(n_steps):
-                self.optimizer.zero_grad(set_to_none=True)
-                loss = self._loss_batch(xs_t, ys_t, bootstrap_weights=boot)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=3.0)
-                self.optimizer.step()
-                loss_val = float(loss.item())
+            for _attempt in range(4):
+                for pg in self.optimizer.param_groups:
+                    pg["lr"] = self.lr * eff_scale
+                step_ok = True
+                for _ in range(n_steps):
+                    self.optimizer.zero_grad(set_to_none=True)
+                    loss = self._loss_batch(xs_t, ys_t, bootstrap_weights=boot)
+                    if not bool(torch.isfinite(loss).all()):
+                        step_ok = False
+                        break
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=3.0)
+                    self.optimizer.step()
+                    loss_val = float(loss.item())
+
+                if step_ok:
+                    with torch.no_grad():
+                        all_fin = all(bool(torch.isfinite(p).all()) for p in self.parameters())
+                        if not all_fin:
+                            step_ok = False
+                        else:
+                            disp_sq = sum(
+                                float(torch.sum((p.detach() - snap_params[k]) ** 2).item())
+                                for k, p in self.named_parameters()
+                            )
+                            rel_disp = math.sqrt(max(0.0, disp_sq)) / (base_norm + 1e-8)
+                            if rel_disp > float(max_rel_displacement):
+                                step_ok = False
+
+                if step_ok:
+                    applied_scale = eff_scale
+                    break
+
+                # Restore exact parameters AND AdamW moments/step counters, then halve gain.
+                self.load_state_dict(snap_params)
+                self.optimizer.load_state_dict(snap_opt)
+                eff_scale = max(0.05, eff_scale * 0.5)
+                applied_scale = 0.0
+                loss_val = float(raw_mse)
         finally:
             for pg in self.optimizer.param_groups:
                 pg["lr"] = self.lr
@@ -386,6 +432,7 @@ class PlasticBodyBrain(nn.Module):
             surprise=surprise,
             online_loss=loss_val,
             physiology=self.physiology,
+            applied_lr_scale=applied_scale,
         )
 
     def consolidate(self, *, steps: int = 24, batch_size: int = 32) -> ConsolidationReport:
@@ -480,7 +527,7 @@ class PlasticBodyBrain(nn.Module):
         the latest felt body shift.
         """
         preds = [self.predict(body, a) for a in candidate_actions]
-        c_scale = float(max(0.5, min(2.0, curiosity_scale if math.isfinite(curiosity_scale) else 1.0)))
+        c_scale = float(max(0.1, min(8.0, curiosity_scale if math.isfinite(curiosity_scale) else 1.0)))
         eff_explore = explore_weight * c_scale * (2.5 if self._body_shift_felt else 1.0)
 
         best_idx = 0
