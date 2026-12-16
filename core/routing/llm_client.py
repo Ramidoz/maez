@@ -1189,6 +1189,7 @@ def _start_llamacpp_stream(
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    wake_frame=None,
     stream_progress=None,
     request_deadline=None,
 ):
@@ -1201,6 +1202,15 @@ def _start_llamacpp_stream(
     if followup and model != investigation.model_requested:
         raise BackendError("investigation requested model changed")
     ordinary_ticket = history_ticket is None or getattr(history_ticket, "lease", None) is None
+    # Historical observations cannot prove that a source is present NOW.
+    # Exclude replay from notebook source checks and remeasure the actual
+    # wire if a live observation was inserted. Never transform a lease.
+    reframe = (wake_frame is not None and ordinary_ticket and investigation is None
+               and (experience is not None or ambient_feedback is not None))
+    if reframe:
+        original_frame = messages
+        messages = [messages[0], messages[-1]]
+    delivered_plan = None
     feedback_prefix = None
     feedback_status = "ineligible"
     if (ambient_feedback is not None and ordinary_ticket and investigation is None
@@ -1241,10 +1251,22 @@ def _start_llamacpp_stream(
             planned = experience.prepare(messages, max_tokens)
             if planned is not None and sanitize_prompt_text(planned.packet)==planned.packet:
                 messages = planned.messages(messages)
+                delivered_plan = planned
                 if planned.settles:
                     offer = planned
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, StopIteration):
             pass  # Optional history cannot change the normal call on failure.
+    if reframe:
+        if delivered_plan is None and feedback_prefix is None:
+            messages = original_frame
+        else:
+            fitted = wake_frame.final_frame(messages, delivered_plan)
+            if fitted is None:
+                # No delivery receipt for an optional addition that did not fit.
+                messages, offer, feedback_prefix = original_frame, None, None
+                feedback_status = "capacity"
+            else:
+                messages = fitted
     if followup:
         wanted = getattr(investigation.step, "output_tokens", None)
         if wanted is not None:
@@ -1306,6 +1328,8 @@ def _start_llamacpp_stream(
         from core.routing.generation_boundary import thinking_prefilled
 
         prefilled = thinking_prefilled(json.loads(body), roles_only=not ordinary_ticket or book is not None)
+    if wake_frame is not None:
+        wake_frame.check()
     information_wire = information_flow.prepare_wire(target_url, body, inspection_token=inspection_token)
     idle_s = timeout_s if timeout_s is not None else 90
     sock = _connect_llamacpp_socket(
@@ -1445,6 +1469,7 @@ def start_cancellable_chat(
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    wake_frame=None,
     stream_progress=None,
     request_deadline=None,
 ):
@@ -1500,6 +1525,7 @@ def start_cancellable_chat(
             max_tokens=max_tokens,
             extra_body=extra_body,
             history_ticket=history_ticket,
+            **({"wake_frame":wake_frame} if wake_frame is not None else {}),
             **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
                and _workbench is None and _trial_current() is None else {}),
             **({"experience":experience} if experience is not None and _workbench is None
@@ -1607,6 +1633,7 @@ def chat(
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    wake_frame=None,
     stream_progress=None,
     timeout_s: float | None = None,
 ) -> Any:
@@ -1678,6 +1705,7 @@ def chat(
             think=think,
             options=options,
             history_ticket=history_ticket,
+            **({"wake_frame":wake_frame} if wake_frame is not None else {}),
             **({"stream_progress":stream_progress} if stream_progress is not None else {}),
             **({"request_deadline":deadline} if deadline is not None else {}),
             **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
@@ -1722,6 +1750,14 @@ def chat(
     server_prompt_ms = getattr(_call, "server_prompt_ms", None)
     _before_experience = reply
     raw_stream = getattr(_call,"_raw_stream",None)
+    if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
+        parser = raw_stream._parser
+        confirmed = (parser.sse_done and not parser.cancelled and not parser.content_after_finish
+                     and parser.terminal_reasons in (["stop"], ["length"]))
+        # An uncertain length signal still suppresses execution and supplies
+        # repair feedback. Only a confirmed terminal can teach the policy.
+        if not confirmed and _extract_stream_finish_reason(raw_stream) != "length":
+            raise BackendError("incomplete background generation")
     offer = getattr(raw_stream,"ordinary_experience_offer",None)
     # Record the actual occurrence even when optional output cannot settle.
     continuation_error = None
@@ -1868,6 +1904,8 @@ def chat(
         model_served=(getattr(_rec, "model_served", None) or None)
         if _rec is not None else None,
     )
+    if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
+        response._terminal_confirmed = confirmed
     if quiet_archived:
         # Only a complete, unchanged response can supply an explicit quiet
         # pair. In particular, removing a notebook control cannot create one.

@@ -58,6 +58,7 @@ article:last-child {padding-right:0}
 h2 {margin:0 0 19px;gap:10px;font-weight:500;font-size:16px;letter-spacing:-.012em}
 h2 svg {width:20px;height:20px;fill:none;stroke:var(--aqua);stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
 .metric {justify-content:space-between; gap:9px; font-size:13px; min-height:29px;color:var(--muted)}
+.metric[hidden] {display:none}
 .metric b {font-weight:450;color:#d2dfdf;text-align:right}
 details {padding:12px 0 14px}
 summary {cursor:pointer;gap:8px;width:fit-content; margin:auto;color:var(--muted);font-size:13px;list-style:none;padding:6px 12px}
@@ -174,6 +175,8 @@ code {font-size:12px}
     <div class="metric">Absence surprise<b id="absence">—</b></div>
     <div class="metric">Ring bytes used / capacity<b id="bytes">—</b></div>
     <div class="metric">Dropped / unattended<b id="drops">—</b></div>
+    <div class="metric" hidden>Stream turns<b id="turns"></b></div>
+    <div class="metric" hidden>Stream epoch<b id="epoch"></b></div>
   </div>
   <div>
     <div class="metric">Regulator<b id="mode">—</b></div>
@@ -182,6 +185,8 @@ code {font-size:12px}
     <div class="metric">Plastic threads<b id="threads">—</b></div>
     <div class="metric">Quiet probe duty<b id="duty">—</b></div>
     <div class="metric">Consolidation pressure<b id="pressure">—</b></div>
+    <div class="metric" hidden>Reasoning drive<b id="drive"></b></div>
+    <div class="metric" hidden>Thinking mode<b id="thinking"></b></div>
   </div>
   <div id="jobs"></div>
 </div>
@@ -191,6 +196,11 @@ code {font-size:12px}
 "use strict";
 const byId = id => document.getElementById(id);
 const put = (id,value) => { byId(id).textContent = value ?? "—"; };
+const optional = (id,value) => {
+  const field = byId(id);
+  field.parentElement.hidden = value === "—";
+  field.textContent = value === "—" ? "" : value;
+};
 const number = (v,unit="",precision=0) => Number.isFinite(v) ?
     v.toLocaleString(undefined,{maximumFractionDigits:precision})+unit : "—";
 const pct = v => Number.isFinite(v) ? number(v*100,"%") : "—";
@@ -264,6 +274,9 @@ function render(d){
   put("quota",cores(r.workshop_cpu_quota_pct)+" / "+cores(r.workshop_capacity_pct));
   put("steps",number(s.total_steps));
   put("attention",number(l.attention_updates));put("recall",number(l.recall_updates));
+  optional("turns",number(l.stream_turns));optional("epoch",number(l.stream_epoch));
+  optional("drive",pct(l.reasoning_drive));
+  optional("thinking",typeof l.think_enabled === "boolean" ? (l.think_enabled ? "On" : "Off") : "—");
   put("elapsed",number(s.elapsed_since_last_s," s",1));put("absence",pct(s.absence_surprise_pct));
   put("bytes",pair(ring.current_bytes,ring.max_bytes));put("drops",pair(ring.dropped_total,ring.dropped_unattended));
   put("mode",({policy:"Policy",neutral:"Neutral",fallback:"Fallback"})[r.mode]);

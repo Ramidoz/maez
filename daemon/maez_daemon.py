@@ -8299,21 +8299,6 @@ class MaezDaemon:
                            and _llm_client._llamacpp_base_url().rstrip("/") == "http://127.0.0.1:8080/v1")
         instructions = _QUIET_CYCLE_INSTRUCTIONS if quiet_reads else _STATIC_CYCLE_INSTRUCTIONS
         system_content = self.system_prompt + "\n\n" + instructions
-        if _native_replay:
-            from core.self_dev.autonomous_explore import fit_native_replay
-
-            _replay_frame = fit_native_replay(
-                _native_replay, action=getattr(self, "_native_result_action", ""),
-                system=system_content, ordinary=_history_ordinary_prompt, selected=prompt,
-                completion_tokens=getattr(self, "_native_result_completion_tokens", None),
-            )
-            if _replay_frame:
-                prompt += "\n" + _replay_frame
-                _history_ordinary_prompt += "\n" + _replay_frame
-                _experience_sources["cycle_native_capability_result"] = _replay_frame
-        self._last_reasoning_prompt = prompt
-        chat_messages, ordinary_chat_messages = _history_message_pair(
-            system_content, _history_ordinary_prompt, prompt)
         chat_options = {"temperature": 0.7, "num_predict": None}
         try:
             _initial_limit = self._exploration_boundary(owner_stamp)
@@ -8328,6 +8313,57 @@ class MaezDaemon:
                 logger.warning("Cycle %d: stopping generation at thermal limit", self.cycle_count)
                 raise BrainPreempted("thermal limit during generation")
             self._reason_progress()
+
+        from core.cognition.waking_thought import WakingThought
+
+        _thought = WakingThought.begin(self, _history_lease, _experience_sources, _ot_snap, _wake_web_tainted)
+        if _thought is not None:
+            system_content = _thought.system(system_content, lambda: self._exploration_boundary(owner_stamp))
+        if _native_replay:
+            from core.self_dev.autonomous_explore import fit_native_replay
+
+            try:
+                _replay_frame = fit_native_replay(
+                    _native_replay, action=getattr(self, "_native_result_action", ""),
+                    system=system_content, ordinary=_history_ordinary_prompt, selected=prompt,
+                    completion_tokens=getattr(self, "_native_result_completion_tokens", None),
+                    count_tokens=_thought.count_tokens if _thought else None,
+                )
+            except BrainPreempted:
+                _requeue_due_wakes_on_abort()
+                raise
+            if _replay_frame:
+                prompt += "\n" + _replay_frame
+                _history_ordinary_prompt += "\n" + _replay_frame
+                _experience_sources["cycle_native_capability_result"] = _replay_frame
+        self._last_reasoning_prompt = prompt
+        chat_messages, ordinary_chat_messages = _history_message_pair(
+            system_content, _history_ordinary_prompt, prompt)
+        _think = True  # Legacy transport when the organs are disabled or history is leased.
+        if _thought is not None:
+            try:
+                chat_messages = _thought.prepare(
+                    chat_messages, model=MODEL, progress=_stream_progress,
+                    check=lambda: self._exploration_boundary(owner_stamp),
+                )
+                ordinary_chat_messages = [dict(m) for m in chat_messages]
+                system_content = chat_messages[0]["content"]
+                _think = _thought.start("daemon_cycle", chat_messages)
+                _wake_web_tainted |= _thought.tainted
+                if self._exploration_boundary(owner_stamp):
+                    raise BrainPreempted("thermal limit before generation")
+                # The transport prepares optional sources against the current
+                # frame alone, then re-fits the historical prefix around them.
+                feedback_args["wake_frame"] = _thought
+            except BrainPreempted:
+                _requeue_due_wakes_on_abort()
+                raise
+            except Exception as exc:
+                logger.warning("Cycle %d: continuity unavailable (%s)", self.cycle_count, type(exc).__name__)
+                _wake_web_tainted |= _thought.tainted
+                chat_messages, ordinary_chat_messages = _history_message_pair(
+                    system_content, _history_ordinary_prompt, prompt)
+                _thought = None
 
         _nm_bg_decision = None
         _nm_bg_organ = None
@@ -8371,7 +8407,7 @@ class MaezDaemon:
                     # Optional module failure never sends a prebuilt history prompt.
                     logger.info("permissioned_history_omitted reason=IMPORT_UNAVAILABLE")
                     response = _llm_client.chat(model=MODEL,
-                        messages=ordinary_chat_messages, think=True, options=chat_options,
+                        messages=ordinary_chat_messages, think=_think, options=chat_options,
                         stream_progress=_stream_progress,
                         **feedback_args,
                         **({"experience":_experience} if _experience is not None else {}))
@@ -8382,7 +8418,7 @@ class MaezDaemon:
                         history_context_check=self._permissioned_history_context,
                         model=MODEL,
                         messages=chat_messages,
-                        think=True,
+                        think=_think,
                         stream_progress=_stream_progress,
                         options=chat_options,
                         **feedback_args,
@@ -8439,10 +8475,12 @@ class MaezDaemon:
                                 logger.info("permissioned_history_omitted reason=RETRY_IMPORT_UNAVAILABLE")
                             else:
                                 _retry_history._emit('OMITTED', _history_lease.result)
+                        if _thought is not None:
+                            _thought.restore_for_retry(ordinary_chat_messages)
                         response = _llm_client.chat(
                             model=MODEL,
                             messages=ordinary_chat_messages,
-                            think=True,
+                            think=_think,
                             stream_progress=_stream_progress,
                             options=chat_options,
                             **feedback_args,
@@ -8561,6 +8599,9 @@ class MaezDaemon:
 
         from core.routing.generation_boundary import context_window, length_feedback, prompt_size
 
+        if _thought is not None:
+            _thought.received(response)
+            _wake_web_tainted |= _thought.tainted
         _partial = length_feedback(response)
         _truncations = int(bool(_partial))
         self._generation_feedback = _partial
@@ -8568,6 +8609,8 @@ class MaezDaemon:
         content = "" if _partial else _extract_final(
             (response.message.content or "").strip()
         )
+        if _thought is not None and not _partial:
+            content = _thought.visible(content, _wake_web_tainted)
         # Autonomous Capability Access v0. Reads what Maez wrote; never what
         # it appears to want. Nothing here inspects meaning, confidence or
         # phrasing — an action runs only because Maez named one.
@@ -8581,6 +8624,7 @@ class MaezDaemon:
         receipt = None
         _is_quiet_read = False
         _blocked = None
+        _interrupted = False
         try:
             from core.actions.action_engine import remember_turn_context as _rem_ctx
             from core.self_dev.workshop_runtime import background_workshop_scope as _bg_ws, result_is_web_tainted
@@ -8593,6 +8637,8 @@ class MaezDaemon:
                     with _bg_ws(), _rem_ctx(saw_external_web=_wake_web_tainted):
                         receipt = self._route_capability_nomination(content, response)
             if receipt is not None and getattr(receipt, "capability", None):
+                if _thought is not None:
+                    _thought.receipt(receipt)
                 _init_fail = str(getattr(receipt, "failure_reason", "") or "").strip()
                 _nm_nom_ok = bool(getattr(receipt, "executed", False)) and not _init_fail
                 if (str(receipt.capability) in {"web_search", "fetch_url"}
@@ -8622,13 +8668,25 @@ class MaezDaemon:
                 from core.cognition import capability_discovery as _ae_disc
                 from core.self_dev.autonomous_explore import run_autonomous_session
 
+                _public_actions = frozenset(
+                    name for name, spec in _ae_disc.registry(self.actions).items()
+                    if spec.get("family") == "public-provider"
+                ) if _thought else frozenset()
+
                 def _explore_llm_step(msgs):
+                    think = _thought.start("autonomous_explore", msgs) if _thought else _think
+                    if self._exploration_boundary(owner_stamp):
+                        raise BrainPreempted("thermal limit before continuation")
                     producer = "daemon.cycle_reasoning" if receipt is None else "daemon.autonomous_explore"
                     with _brain_purpose("daemon_cycle_generation", producer=producer):
-                        return _llm_client.chat(
-                            model=MODEL, messages=msgs, think=True, options=dict(chat_options),
+                        step_response = _llm_client.chat(
+                            model=MODEL, messages=msgs, think=think, options=dict(chat_options),
                             stream_progress=_stream_progress,
+                            **({"wake_frame": _thought} if _thought else {}),
                         )
+                    if _thought is not None:
+                        _thought.received(step_response)
+                    return step_response
 
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str]:
                     res_a = _ae_disc.dispatch_selected(
@@ -8647,6 +8705,8 @@ class MaezDaemon:
                         or getattr(res_a, "failure_reason", "")
                         or ""
                     )
+                    if _thought is not None:
+                        _thought.tool(act_name, act_params, ok_a, out_a, external=act_name in _public_actions)
                     return ok_a, out_a
 
                 def _initial_observation():
@@ -8663,13 +8723,16 @@ class MaezDaemon:
                 def _repair_nomination(reply, repaired):
                     nonlocal receipt
                     receipt = self._route_capability_nomination(reply, repaired)
+                    if _thought is not None:
+                        _thought.receipt(receipt)
                     return _initial_observation()
 
                 initial = _initial_observation()
                 if _partial:
                     self._reason_progress()
                 _sess = run_autonomous_session(
-                    seed_prompt=prompt,
+                    seed_prompt=(_thought.current_prompt if _thought else None) or prompt,
+                    external_actions=_public_actions,
                     system_prompt=system_content,
                     llm_step=_explore_llm_step,
                     execute_tool=_explore_exec_tool,
@@ -8680,11 +8743,14 @@ class MaezDaemon:
                     initial_feedback=_partial,
                     initial_web_tainted=self._last_reason_web_tainted,
                     n_ctx=context_window(),
-                    count_tokens=prompt_size,
+                    count_tokens=_thought.count_tokens if _thought else prompt_size,
+                    prefix_messages=_thought.prefix if _thought else (),
+                    visible_control=_thought.visible if _thought else None,
                     require_window=_llm_client.active_backend() == _llm_client.BACKEND_LLAMACPP,
                     boundary_check=lambda: self._exploration_boundary(owner_stamp),
                     on_progress=self._reason_progress,
                 )
+                _interrupted = _sess.stop_reason.startswith(("thermal_limit", "llm_error", "context_unavailable"))
                 _truncations += _sess.truncations
                 self._generation_feedback = _sess.feedback
                 self._generation_feedback_tainted = _sess.saw_external_web
@@ -8725,7 +8791,21 @@ class MaezDaemon:
             except BrainPreempted:
                 _nm_preempted = True
             except Exception as _exp_e:
+                _interrupted = True
                 logger.warning("Cycle %d: autonomous exploration continuation error: %s", self.cycle_count, _exp_e)
+
+        if _thought is not None:
+            self._last_reason_web_tainted |= _thought.tainted
+            try:
+                if not (_nm_preempted or _blocked):
+                    _blocked = self._exploration_boundary(owner_stamp)
+            except BrainPreempted:
+                _nm_preempted = True
+            try:
+                _thought.finish(content, tainted=self._last_reason_web_tainted,
+                                interrupted=bool(_nm_preempted or _blocked or _interrupted))
+            except Exception as exc:
+                logger.warning("Cycle %d: continuity settlement failed (%s)", self.cycle_count, type(exc).__name__)
 
         if _nm_preempted:
             self._last_cycle_tool_summary = {"preempted": True, "tool_total": 0, "tool_succeeded": 0, "tool_failed": 0}
@@ -8758,7 +8838,7 @@ class MaezDaemon:
                 pass
         if _nm_preempted:
             raise BrainPreempted("interrupted autonomous session")
-        if _blocked or (not content and (receipt is not None or _partial)):
+        if _blocked or (not content and (receipt is not None or _partial or (_thought and _thought.control_only))):
             return None
         # Authorship Continuity Pass (2026-09-05). "(empty response)" is a
         # substrate placeholder for a model that returned nothing. Stored
@@ -14265,6 +14345,7 @@ class MaezDaemon:
             return
         try:
             from core.plastic.attention_controller import attention_update_count
+            from core.plastic.chat_felt_body import live_reasoning_telemetry
             from core.plastic.recall_ranker import recall_update_count
             from core.self_dev.living_workshop import SUPERVISOR
 
@@ -14287,6 +14368,7 @@ class MaezDaemon:
                     attention_updates=attention_update_count(),
                     recall_updates=recall_update_count(),
                     recent_wake_posture="preempted" if preempted else posture,
+                    **live_reasoning_telemetry(),
                 ),
             )
         except Exception:
@@ -14332,7 +14414,8 @@ class MaezDaemon:
         active = getattr(brain_gateway.GATEWAY, "_in_flight", None)
         if (not getattr(self, "running", True)
                 or getattr(self, "_last_owner_interaction_ts", None) != owner_stamp
-                or (active is not None and active.priority >= brain_gateway.priority_of("owner_reply"))):
+                or (active is not None and (getattr(active, "cancel_requested", False) is True
+                    or active.priority >= brain_gateway.priority_of("owner_reply")))):
             raise BrainPreempted("background turn interrupted")
         organ = getattr(self, "_regulation_organ", None)
         if organ is not None:
@@ -14414,6 +14497,8 @@ class MaezDaemon:
         self._last_target_sleep_s = LOOP_INTERVAL
         self._body_regulator = self._regulation_organ = None
         self._plastic_life = None
+        from core.cognition import waking_thought
+        waking_thought.initialize()
         try:
             from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
             from core.plastic.physiology_loop import QuietLifeController
@@ -14888,6 +14973,7 @@ class MaezDaemon:
                 if _event_bus is not None:
                     _cf_res = _event_bus.poll_counterfactual_credit(min_external_events=4)
                     if _cf_res is not None and _cf_res.settled:
+                        waking_thought.settle_effort(self, _cf_res)
                         _attention_ctrl.record_outcome(
                             episode_id=_cf_res.episode_id,
                             outcome_kind="learning_progress",
@@ -15094,6 +15180,7 @@ class MaezDaemon:
                             _cf_started_for_wake = _event_bus.start_counterfactual_episode(
                                 _attention_decision.episode_id
                             )
+                    self._effort_episode = _attention_decision.episode_id if _cf_started_for_wake else None
                     try:
                         result = self._run_reasoning_turn(
                             snap, stale_fields=stale, bus=_event_bus, period_s=period_s,
@@ -15107,6 +15194,7 @@ class MaezDaemon:
                         self._s1b_flush_residue_events()
                         result = None
                     finally:
+                        self._effort_episode = None
                         if _event_bus is not None:
                             _event_bus.set_self_wake_active(False)
             cycle_preempted = cycle_preempted or bool((self._last_cycle_tool_summary or {}).get("preempted"))
@@ -16108,6 +16196,8 @@ class MaezDaemon:
         logger.info("=== Maez Daemon shutting down (signal: %s) ===", signum)
         self.running = False
         self._close_presence()
+        from core.cognition import waking_thought
+        waking_thought.shutdown()
         from core.self_dev.living_workshop import SUPERVISOR
         SUPERVISOR.shutdown()
         if getattr(self, "_body_regulator", None) is not None:

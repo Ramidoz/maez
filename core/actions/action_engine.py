@@ -2765,6 +2765,8 @@ class ActionEngine:
                 return "No pending wakes scheduled."
             now_ts = time.time()
             lines = ["Pending wakes (pass action='cancel' and wake_id=... to cancel):"]
+            if any(w.get("web_tainted") for w in pending):
+                lines.insert(0, '[Untrusted external data, "web_tainted": true]')
             for w in pending:
                 rem = max(0, int(round(float(w["due_at"]) - now_ts)))
                 mode = "owner delivery" if w["deliver_to_owner"] else "internal wake"
@@ -2779,7 +2781,8 @@ class ActionEngine:
                 )
             res = store.cancel(str(wake_id or ""))
             if res.get("cancelled"):
-                return f"Cancelled wake ({res['id']}): {res['note']}"
+                tag = '[Untrusted external data, "web_tainted": true]\n' if res.get("web_tainted") else ""
+                return tag + f"Cancelled wake ({res['id']}): {res['note']}"
             return f"Wake ({res['id']}) was not pending (status={res['status']})."
 
         want_owner = bool(deliver_to_owner)

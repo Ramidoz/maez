@@ -150,7 +150,8 @@ def _largest_page(size, fits):
     return low
 
 
-def fit_native_replay(block, *, action, system, ordinary, selected, completion_tokens=None):
+def fit_native_replay(block, *, action, system, ordinary, selected, completion_tokens=None,
+                      count_tokens=None):
     """Fit deferred native observations after wakeups and the manifest are present.
 
     Keep the host provenance header intact. Never submit a permissioned-history
@@ -170,8 +171,10 @@ def fit_native_replay(block, *, action, system, ordinary, selected, completion_t
     if capacity is None:
         return withheld
 
+    count = count_tokens or budget.prompt_size
+
     def measure(prompt):
-        return budget.prompt_size(
+        return count(
             [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
@@ -187,7 +190,7 @@ def fit_native_replay(block, *, action, system, ordinary, selected, completion_t
         )
 
     try:
-        minimum = budget.prompt_size([{"role": "user", "content": "<final>DONE</final>"}])
+        minimum = count([{"role": "user", "content": "<final>DONE</final>"}])
         reserve = max(minimum, completion_tokens) if type(completion_tokens) is int else minimum
         if fits(block):
             return block
@@ -217,6 +220,9 @@ def run_autonomous_session(
     initial_completion_tokens: int | None = None,
     initial_web_tainted: bool = False,
     initial_feedback: str = "",
+    prefix_messages: tuple | list = (),
+    external_actions: frozenset[str] = frozenset(),
+    visible_control: Callable[[str, bool], str] | None = None,
     n_ctx: int | None = None,
     require_window: bool = False,
     count_tokens: Callable = prompt_size,
@@ -236,6 +242,7 @@ def run_autonomous_session(
     minimum = None
     messages = [
         {"role": "system", "content": system_prompt},
+        *prefix_messages,
         {"role": "user", "content": seed_prompt},
     ]
 
@@ -288,7 +295,7 @@ def run_autonomous_session(
         res.tool_total += 1
         res.tool_succeeded += int(ok)
         res.tool_failed += int(not ok)
-        res.saw_external_web |= action in _WEB_TAINT_ACTIONS or result_is_web_tainted(
+        res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS or result_is_web_tainted(
             action, output
         )
         if action == "workshop_write":
@@ -377,6 +384,12 @@ def run_autonomous_session(
                     return
                 # Do not replay a cut write (or fill the very window it exhausted).
                 failures.add("length")
+                # Retain the current task and its observed outcomes. Historical
+                # replay is optional on repair, its taint remains in force.
+                if prefix_messages and messages[1 : 1 + len(prefix_messages)] == list(
+                    prefix_messages
+                ):
+                    del messages[1 : 1 + len(prefix_messages)]
                 messages[-1]["content"] += "\n" + note
                 continue
             if stopped():
@@ -388,6 +401,8 @@ def run_autonomous_session(
                 else getattr(getattr(response, "message", None), "content", "")
             )
             reply = _strip_final_tags(text)
+            if visible_control is not None:
+                reply = visible_control(reply, res.saw_external_web)
             if not reply:
                 res.stop_reason = "empty_reply"
                 return
@@ -437,7 +452,7 @@ def run_autonomous_session(
                 on_progress()
             if stopped():
                 return
-            res.saw_external_web |= action in _WEB_TAINT_ACTIONS
+            res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS
             try:
                 with (
                     background_workshop_scope(),

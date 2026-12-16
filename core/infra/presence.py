@@ -55,6 +55,21 @@ def _label(value, allowed, default="unknown"):
     return value if type(value) is str and value in allowed else default
 
 
+def reasoning_telemetry(*, stream, posture):
+    """Keep only observed controller measurements, including zero and False."""
+    out = {}
+    if isinstance(stream, dict):
+        for key in ("stream_turns", "stream_epoch"):
+            if (value := _count(stream.get(key))) is not None:
+                out[key] = value
+    if isinstance(posture, dict):
+        if (drive := _number(posture.get("reasoning_drive"), 0, 1)) is not None:
+            out["reasoning_drive"] = drive
+        if type(enabled := posture.get("think_enabled")) is bool:
+            out["think_enabled"] = enabled
+    return out
+
+
 def workshop_identity(job):
     """Closed job identity shared by the web and chat projections."""
     key = job.get("process_id")
@@ -125,6 +140,7 @@ def _project(
             recent_wake_posture=_label(
                 learning.get("recent_wake_posture"), {"quiet", "wake", "preempted"}
             ),
+            **reasoning_telemetry(stream=learning, posture=learning),
         ),
     )
 

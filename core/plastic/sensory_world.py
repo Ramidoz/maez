@@ -698,7 +698,7 @@ class SensoryWorldModel:
             sh_pre_loss = float(sh_loss_t.item())
 
         # Record prospective PRE-UPDATE losses strictly AFTER the wake has finished!
-        if score and sh.wake_finished and mono_ts > sh.wake_finished_mono:
+        if score and sh.wake_finished and sh.wake_finished_mono < mono_ts <= sh.deadline_mono:
             sh.losses_withheld.append(sh_pre_loss)
             sh.losses_experienced.append(exp_pre_loss)
 

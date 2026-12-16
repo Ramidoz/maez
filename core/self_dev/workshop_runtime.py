@@ -83,7 +83,7 @@ _TAINT_LOCK = threading.RLock()
 
 def result_is_web_tainted(action: str, output: str) -> bool:
     """The host puts provenance before potentially truncated guest text."""
-    return action in ("workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
+    return action in ("schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
         '"web_tainted": true' in str(output)
     )
 
@@ -1310,7 +1310,7 @@ class WakeScheduleStore:
             try:
                 con.execute("BEGIN IMMEDIATE")
                 row = con.execute(
-                    "SELECT id, status, note FROM wakes WHERE id = ?",
+                    "SELECT id, status, note, web_tainted FROM wakes WHERE id = ?",
                     (wid,),
                 ).fetchone()
                 if row is None:
@@ -1333,6 +1333,7 @@ class WakeScheduleStore:
                     "id": wid,
                     "cancelled": True,
                     "status": "cancelled",
+                    "web_tainted": bool(row[3]),
                     "note": str(row[2]),
                 }
             finally:

@@ -3091,11 +3091,15 @@ def run_brain_loop(
                 if _nm_min_p is not None:
                     _planner_opts["min_p"] = float(_nm_min_p)
                 from core.health.shared_executor import LLM_CALL_TIMEOUT_S
+                from core.cognition.waking_thought import planner_thinking
+
+                _plan_think = (experience_owner is True and _trial is None and recovery_seed is None
+                               and planner_thinking(_planner_messages, _nm_organ))
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,
                     timeout_s=LLM_CALL_TIMEOUT_S,
-                    stream=False, think=False,
+                    stream=False, think=_plan_think,
                     options=_planner_opts,
                     **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )

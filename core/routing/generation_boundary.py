@@ -100,12 +100,12 @@ def thinking_prefilled(payload: dict, *, roles_only: bool = False) -> bool | Non
     return rendered.rstrip().endswith("<|im_start|>assistant\n<think>")
 
 
-def prompt_size(messages: list[dict[str, str]]) -> int:
+def prompt_size(messages: list[dict[str, str]], *, think: bool = True) -> int:
     """Count the rendered request, including the actual thinking template."""
     payload = {
         "messages": llm_client._sanitize_messages_for_llamacpp(messages),
         "model": llm_client.LLAMACPP_MODEL,
-        "chat_template_kwargs": llm_client._chat_template_kwargs(think=True, options=None),
+        "chat_template_kwargs": llm_client._chat_template_kwargs(think=think, options=None),
     }
     rendered = _local_json("/apply-template", payload).get("prompt")
     if not isinstance(rendered, str):

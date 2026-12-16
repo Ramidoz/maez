@@ -11,7 +11,7 @@ import logging
 import math
 import time
 
-from core.infra.presence import SENSORY_CHANNELS, workshop_identity
+from core.infra.presence import SENSORY_CHANNELS, reasoning_telemetry, workshop_identity
 
 logger = logging.getLogger("maez.plastic.chat_felt_body")
 MAX_CHARS = 1500
@@ -97,6 +97,28 @@ def _num(value):
 
 def _count(value):
     return str(value) if type(value) is int and 0 <= value < 2**64 else "unknown"
+
+
+def live_reasoning_telemetry() -> dict[str, int | float | bool]:
+    """Sample existing controllers independently for chat and daemon presence."""
+    stream = posture = None
+    try:
+        from core.cognition.continuous_stream import get_live_continuous_stream
+
+        controller = get_live_continuous_stream()
+        if controller is not None:
+            stream = controller.snapshot()
+    except Exception:
+        logger.debug("Stream snapshot unavailable")
+    try:
+        from core.plastic.reasoning_posture import get_live_reasoning_posture
+
+        controller = get_live_reasoning_posture()
+        if controller is not None:
+            posture = controller.snapshot()
+    except Exception:
+        logger.debug("Reasoning posture unavailable")
+    return reasoning_telemetry(stream=stream, posture=posture)
 
 
 def _sensory(snap, events):
@@ -202,6 +224,8 @@ def chat_felt_body(daemon, recalled, *, delivered_ids=None) -> tuple[str, str]:
             parts.append(regulation)
     except Exception:
         logger.debug("Chat regulation unavailable")
+    if telemetry := live_reasoning_telemetry():
+        parts.append("COGNITION " + " ".join(f"{k}={str(v).lower()}" for k, v in telemetry.items()))
     try:
         # Reserve space for one whole preview before filling with recent exits.
         reserve = len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16 if query is not None else 0
