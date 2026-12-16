@@ -4355,6 +4355,7 @@ class MaezDaemon:
 
         self._dream_worker = BoundedSingletonWorker(name="dream-cycle")
         self._owner_timing_worker = BoundedSingletonWorker(name="owner-timing")
+        self.actions._belief_worker = BoundedSingletonWorker(name="belief-check")
         from core.health.metacognitive_watchdog import MetacognitiveWatchdog
 
         self._metacognitive_watchdog = MetacognitiveWatchdog()
@@ -7620,7 +7621,10 @@ class MaezDaemon:
 
             _delivered_set = set(_cycle_recall_receipt.get("delivered_ids") or [])
             _meta_by_id = {
-                str(m.get("id")): (m.get("metadata") or {})
+                str(m.get("id")): (
+                    {**(m.get("metadata") or {}), "web_tainted": True}
+                    if m.get("web_tainted") else (m.get("metadata") or {})
+                )
                 for tier in ("core", "daily", "raw")
                 for m in (recalled.get(tier) or [])
                 if m.get("id")
@@ -15512,6 +15516,13 @@ class MaezDaemon:
 
         log_activation_startup_state()
         log_recall_stack_posture()
+        # Prime the read-only recall snapshot before inbound surfaces start.
+        try:
+            from core.plastic.recall_ranker import initialize_live_recall_ranker
+
+            initialize_live_recall_ranker()
+        except Exception:
+            logger.exception("Plastic recall unavailable, using legacy recall")
         # Single serialized ledger owner (U5 council ruling, 2026-08-23):
         # the daemon is THE process that holds the ledger's one long-lived
         # writer; in-process try_write_turn callers route through it.
@@ -15991,6 +16002,11 @@ class MaezDaemon:
                 logger.warning("Owner timing worker did not finish within shutdown timeout")
         except Exception as e:
             logger.debug("Owner timing worker shutdown failed: %s", e)
+        try:
+            if not self.actions._belief_worker.shutdown(timeout=5.0):
+                logger.warning("Belief worker did not finish within shutdown timeout")
+        except Exception as e:
+            logger.debug("Belief worker shutdown failed: %s", e)
         try:
             if not self._presence_worker.shutdown(timeout=1.0):
                 logger.warning("Presence worker did not finish within shutdown timeout")

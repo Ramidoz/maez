@@ -3,16 +3,10 @@
 Replaces hardcoded human memory priority rules (fixed keyword wings and flat
 buckets) with three honest developmental signals:
 
-1. **Strict epistemic provenance hierarchy:**
-   - Direct owner / verified identity (`1.00`)
-   - Witnessed lived observations (`0.70`)
-   - Maez's own self-notes / reflections (`0.35`)
-   - Untrusted external web material (`0.00`)
-   Total learned adjustment (`utility_ema + neural_residual`) is bounded inside
-   `[-0.12, +0.12]` (max swing `0.24 < 0.30` tier gap), and untrusted rows are
-   frozen from receiving positive utility credit (`utility <= 0.0`). Consequently,
-   neither untrusted web pages nor Maez's own guesses can climb above higher-tier
-   owner or lived evidence at equal semantic fit.
+1. **Evidence standing (ADR 0012, ADR 0024):** legacy provenance is the fallback.
+   Personal anchors stay protected. For world claims, an independent verdict
+   and prequential source accuracy govern recall. Untrusted data always ranks
+   last, even if an identical proposition has been independently established.
 2. **Consequence-trained memory utility (`utility_ema` + real-feature `8 -> 16 -> 1` MLP):**
    Memories actually delivered in background/tool prompts earn utility updates
    from independently verified downstream outcomes (`productive_tool`,
@@ -42,6 +36,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -50,6 +45,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+from core.plastic.belief_ledger import BeliefLedger
 
 logger = logging.getLogger("maez.plastic.recall_ranker")
 
@@ -99,7 +96,16 @@ def is_untrusted_meta(meta: dict[str, Any] | None) -> bool:
     m = meta or {}
     trust = str(m.get("trust_tier") or "").strip().lower()
     psrc = str(m.get("provenance_source") or "").strip().lower()
-    return trust == "untrusted" or psrc == "external_web"
+    source = str(m.get("source") or "").strip().lower()
+    return bool(
+        trust == "untrusted"
+        or psrc in {"external_web", "self_web_claim", "claude_tier_response"}
+        or m.get("web_tainted")
+        or source.startswith("reddit/r/")
+        or source in {"external_web", "web_fetch", "web_search", "fetch_url"}
+        or m.get("type") == "reddit_post"
+        or m.get("egress_origin_class") == "untrusted_external_output"
+    )
 
 
 def is_owner_verified_meta(meta: dict[str, Any] | None) -> bool:
@@ -115,15 +121,40 @@ def is_owner_verified_meta(meta: dict[str, Any] | None) -> bool:
     )
 
 
-def provenance_priority(meta: dict[str, Any] | None) -> float:
-    """Return strict epistemic tier priority with >= 0.30 spacing between tiers."""
-    if is_untrusted_meta(meta):
+def _anchor(meta):
+    source = str((meta or {}).get("source") or "").strip().lower()
+    return source in _OWNER_VERIFIED_SOURCES - {"owner_chat_fact"} or source.startswith(
+        "owner_preference_"
+    )
+
+
+def _self_origin(meta, claim):
+    return (claim is not None and claim.source_kind == "maez_self") or is_self_note(meta)
+
+
+def provenance_priority(meta: dict[str, Any] | None, claim=None) -> float:
+    """Status comes exclusively from the host ledger. Prose cannot certify itself."""
+    if is_untrusted_meta(meta) or (claim is not None and claim.source_kind == "external_web"):
         return 0.00
-    if is_owner_verified_meta(meta):
+    if _anchor(meta):
         return 1.00
-    if is_self_note(meta):
-        return 0.35
-    return 0.70
+    # Source accuracy can discount a prediction. Only evidence about that
+    # particular prediction can raise it above its original provenance.
+    if _self_origin(meta, claim):
+        tier = 0.35
+    elif is_owner_verified_meta(meta):
+        tier = 1.00
+    else:
+        tier = 0.70
+    if claim is not None and claim.domain == "verifiable_world":
+        if claim.status == "refuted":
+            return 0.0
+        if claim.status == "confirmed":
+            return 1.0
+        return min(claim.source_accuracy, tier)
+    if (meta or {}).get("claim_domain") == "verifiable_world":
+        return min(0.50, tier)
+    return tier
 
 
 def is_self_note(meta: dict[str, Any] | None) -> bool:
@@ -206,6 +237,16 @@ class _RecallMLP(nn.Module):
         return self.fc2(torch.tanh(self.fc1(x)))
 
 
+@dataclass(frozen=True)
+class RecallForecast:
+    """One prospective prediction made by retrieving an attributed claim."""
+
+    memory_id: str
+    claim_id: int
+    probability: float
+    features: tuple[float, ...]
+
+
 class ConsequenceRecallRanker:
     """Consequence-trained memory ranker bridging Organ #3 Hippocampus and MemoryManager."""
 
@@ -216,6 +257,7 @@ class ConsequenceRecallRanker:
         checkpoint_path: Path | None = None,
         seed: int = 2026,
         lr: float = 0.02,
+        belief_ledger: BeliefLedger | None = None,
     ) -> None:
         self.db_path = Path(db_path or DEFAULT_RECALL_DB)
         self.checkpoint_path = Path(checkpoint_path or DEFAULT_RECALL_CKPT)
@@ -224,6 +266,8 @@ class ConsequenceRecallRanker:
         self._lr = float(lr)
         self._lock = threading.RLock()
         self._file_lock_local = threading.local()
+        self.belief_ledger = belief_ledger
+        self._forecasts: OrderedDict[str, RecallForecast] = OrderedDict()
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
@@ -237,7 +281,7 @@ class ConsequenceRecallRanker:
         self._utility_cache: dict[str, tuple[float, int]] = {}
         # Bounded LRU of real ranking-time features & untrusted flags observed per memory_id
         self._feat_lock = threading.Lock()
-        self._last_features: OrderedDict[str, tuple[list[float], bool]] = OrderedDict()
+        self._last_features: OrderedDict[str, tuple[list[float], bool, int | None]] = OrderedDict()
 
         self._init_db()
         self._load_or_rebuild_locked(save_if_caught_up=False)
@@ -313,6 +357,11 @@ class ConsequenceRecallRanker:
                     con.execute("ALTER TABLE recall_outcomes ADD COLUMN features_json TEXT NOT NULL DEFAULT '{}'")
                 if "untrusted_ids_json" not in cols:
                     con.execute("ALTER TABLE recall_outcomes ADD COLUMN untrusted_ids_json TEXT NOT NULL DEFAULT '[]'")
+                # Keep old outcome rows and v2 replay byte compatible.
+                con.execute("""CREATE TABLE IF NOT EXISTS verified_recall (
+                    memory_id TEXT PRIMARY KEY, claim_id INTEGER NOT NULL,
+                    verification_seq INTEGER NOT NULL, probability REAL NOT NULL,
+                    truth INTEGER NOT NULL, outcome_seq INTEGER NOT NULL UNIQUE)""")
                 con.execute("COMMIT")
             finally:
                 con.close()
@@ -462,22 +511,70 @@ class ConsequenceRecallRanker:
         entry = self._utility_cache.get(str(memory_id))
         return float(entry[0]) if entry is not None else 0.0
 
-    def _maybe_refresh_from_disk_nonblocking(self) -> None:
-        """Let read-only processes (web/telegram) see fresher daemon checkpoints without stalling."""
-        if not self.checkpoint_path.exists():
-            return
+    def forecast_recall(self, memory_id: str) -> RecallForecast | None:
+        """Predict 'this proposition is true' from its source before any check.
+
+        The no-recall model is blind to the proposition and source (p=1/2).
+        This measures the source predictor, not the effect on generated prose.
+        """
+        if self.belief_ledger is None or not self._feat_lock.acquire(blocking=False):
+            return None
         try:
-            mtime = self.checkpoint_path.stat().st_mtime
-        except OSError:
-            return
-        if mtime <= self._ckpt_mtime:
-            return
-        if not self._lock.acquire(blocking=False):
-            return
-        try:
-            self._load_or_rebuild_locked(save_if_caught_up=False)
+            c = self.belief_ledger.get_memory_epistemic(memory_id)
+            saved = self._last_features.get(memory_id)
+            if (
+                not c
+                or not c.forecast_open
+                or c.status != "unverified"
+                or not saved
+                or saved[1]
+                or saved[2] != c.claim_id
+            ):
+                return None
+            if memory_id not in self._forecasts:
+                self._forecasts[memory_id] = RecallForecast(
+                    memory_id, c.claim_id, c.source_accuracy, tuple(saved[0])
+                )
+                if len(self._forecasts) > MAX_CACHED_FEATURES:
+                    self._forecasts.popitem(last=False)
+            return self._forecasts[memory_id]
         finally:
-            self._lock.release()
+            self._feat_lock.release()
+
+    def record_verified_recall_outcome(self, forecast, *, outcome_kind="verified_recall"):
+        """No caller-supplied reward, truth, feature vector, or verifier."""
+        skipped = {"recorded": False, "reason": "no_independent_result"}
+        if (
+            outcome_kind != "verified_recall"
+            or self.belief_ledger is None
+            or not isinstance(forecast, RecallForecast)
+        ):
+            return skipped
+        mid = forecast.memory_id
+        with self._feat_lock:
+            if self._forecasts.get(mid) is not forecast:
+                return skipped
+            claim = self.belief_ledger.get_memory_epistemic(mid)
+            if (
+                not claim
+                or claim.claim_id != forecast.claim_id
+                or not claim.eligible
+                or claim.status not in {"confirmed", "refuted"}
+            ):
+                return skipped
+            self._forecasts.pop(mid)
+        truth = int(claim.status == "confirmed")
+        reward = 0.25 - (forecast.probability - truth) ** 2
+        return self._persist_outcome(
+            [mid],
+            outcome_kind,
+            False,
+            reward,
+            {mid: list(forecast.features)},
+            set(),
+            time.time(),
+            attribution=(mid, claim.claim_id, claim.verification_seq, forecast.probability, truth),
+        )
 
     def record_outcome(
         self,
@@ -494,7 +591,13 @@ class ConsequenceRecallRanker:
             outcome_kind=outcome_kind,
             tool_succeeded=tool_succeeded,
         )
-        clean_ids = list(dict.fromkeys(str(m).strip() for m in delivered_ids if str(m).strip()))[:32]
+        clean_ids = list(dict.fromkeys(str(m).strip() for m in delivered_ids if str(m).strip()))[
+            :32
+        ]
+        if self.belief_ledger is not None:
+            # Generic tool success cannot stand in for factual accuracy.
+            bound = self.belief_ledger.snapshot_memory_epistemic()
+            clean_ids = [mid for mid in clean_ids if mid not in bound]
         if reward is None or not clean_ids:
             return {"recorded": False, "reason": "disqualified_or_empty"}
 
@@ -502,18 +605,41 @@ class ConsequenceRecallRanker:
         resolved_feats: dict[str, list[float]] = {}
         resolved_untrusted: set[str] = {str(u) for u in untrusted_ids if str(u).strip()}
         with self._feat_lock:
+            if self.belief_ledger is not None and reward > 0:
+                # Live credit requires provenance from actual retrieval. Neither
+                # an evicted row nor a caller's feature vector establishes trust.
+                # Legacy v2 callers without a ledger retain ID-only training.
+                clean_ids = [mid for mid in clean_ids if mid in self._last_features]
+                if not clean_ids:
+                    return {"recorded": False, "reason": "no_retrieval_provenance"}
             for mid in clean_ids:
+                if mid in self._last_features and self._last_features[mid][1]:
+                    resolved_untrusted.add(mid)
                 if features_by_id and mid in features_by_id:
                     fv = [round(float(v), 6) for v in features_by_id[mid]]
                     if len(fv) == RECALL_FEATURE_DIM:
                         resolved_feats[mid] = fv
                 elif mid in self._last_features:
-                    fv, is_unt = self._last_features[mid]
+                    fv, _, _ = self._last_features[mid]
                     resolved_feats[mid] = [round(float(v), 6) for v in fv]
-                    if is_unt:
-                        resolved_untrusted.add(mid)
 
         ts = time.time() if now_ts is None else float(now_ts)
+        return self._persist_outcome(
+            clean_ids, outcome_kind, tool_succeeded, reward, resolved_feats, resolved_untrusted, ts
+        )
+
+    def _persist_outcome(
+        self,
+        clean_ids,
+        outcome_kind,
+        tool_succeeded,
+        reward,
+        resolved_feats,
+        resolved_untrusted,
+        ts,
+        *,
+        attribution=None,
+    ):
         with self._lock:
             with self._file_lock():
                 if self.checkpoint_path.exists():
@@ -526,6 +652,13 @@ class ConsequenceRecallRanker:
                 con = self._connect()
                 try:
                     con.execute("BEGIN IMMEDIATE")
+                    if (
+                        attribution
+                        and con.execute(
+                            "SELECT 1 FROM verified_recall WHERE memory_id=?", (attribution[0],)
+                        ).fetchone()
+                    ):
+                        return {"recorded": False, "reason": "already_attributed"}
                     cur = con.execute(
                         """
                         INSERT INTO recall_outcomes (
@@ -546,6 +679,10 @@ class ConsequenceRecallRanker:
                         ),
                     )
                     seq = int(cur.lastrowid)
+                    if attribution:
+                        con.execute(
+                            "INSERT INTO verified_recall VALUES (?,?,?,?,?,?)", (*attribution, seq)
+                        )
                     con.execute("COMMIT")
                 finally:
                     con.close()
@@ -566,11 +703,11 @@ class ConsequenceRecallRanker:
     ) -> dict[str, float]:
         """Query Organ #3 Hippocampus non-blockingly; never stalls live recall."""
         try:
-            from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+            from core.plastic.bridge import _LIVE_ORGAN, live_plastic_active
 
-            if not live_plastic_active():
+            if not live_plastic_active() or _LIVE_ORGAN is None:
                 return {}
-            organ = get_live_plastic_organ()
+            organ = _LIVE_ORGAN
             q_vec = text_to_sketch_12(query)
             packed = [
                 (
@@ -580,7 +717,7 @@ class ConsequenceRecallRanker:
                 )
                 for i, c in enumerate(candidates)
             ]
-            ranked = organ.rank_memory_candidates_nonblocking(q_vec, packed)
+            ranked = organ.rank_memory_candidates_nonblocking(q_vec, packed, cached_body=True)
             if not ranked:
                 return {}
             return {str(cid): float(w) for cid, w in ranked}
@@ -597,17 +734,23 @@ class ConsequenceRecallRanker:
     ) -> list[dict[str, Any]]:
         """Lock-free candidate ranking by semantic fit, strict provenance, learned utility, and Organ #3."""
         items = list(candidates)
-        if len(items) <= 1:
+        if not items:
             return items
-        self._maybe_refresh_from_disk_nonblocking()
+        epistemic = self.belief_ledger.snapshot_memory_epistemic() if self.belief_ledger else {}
         ts = time.time() if now_ts is None else float(now_ts)
-        hipp_map = self._hippocampus_weights(query, items, now_ts=ts) if use_hippocampus else {}
+        hipp_map = (
+            self._hippocampus_weights(query, items, now_ts=ts)
+            if use_hippocampus and len(items) > 1
+            else {}
+        )
         util_snap = self._utility_cache  # atomic reference read
 
         feats_list: list[list[float]] = []
         base_scores: list[float] = []
         is_untrusted_flags: list[bool] = []
         ids_list: list[str] = []
+        claims = []
+        partitions = []
 
         for idx, mem in enumerate(items):
             mid = str(mem.get("id", f"idx-{idx}"))
@@ -617,16 +760,46 @@ class ConsequenceRecallRanker:
             mem_ts = _parse_timestamp(meta, ts)
             age_hours = max(0.0, (ts - mem_ts) / 3600.0)
             age_norm = _clip(math.log1p(age_hours) / 8.0)
-            prov = provenance_priority(meta)
-            unt = is_untrusted_meta(meta)
-            u_ema, exposures = util_snap.get(mid, (0.0, 0))
+            c = epistemic.get(mid)
+            unt = (
+                is_untrusted_meta(meta)
+                or bool(mem.get("web_tainted"))
+                or (c is not None and c.source_kind == "external_web")
+            )
+            mismatch = c is not None and not c.matches(mem.get("content"))
+            if mismatch:
+                c = None  # an ID copied onto different prose conveys no evidence
+            domain = c.domain if c else meta.get("claim_domain")
+            anchor = _anchor(meta)
+            world = c is not None and domain == "verifiable_world" and not anchor
+            protected = anchor or (domain == "personal_testimony" and is_owner_verified_meta(meta))
+            prov = 0.0 if unt else provenance_priority(meta, c)
+            # Security first, then relevance within each class. Neither an
+            # embedding distance nor a learned residual may cross these lines.
+            if unt:
+                partitions.append(4)
+            elif protected:
+                partitions.append(0)
+            elif world and c.status == "refuted":
+                partitions.append(3)
+            elif (
+                domain == "verifiable_world"
+                and (c is None or c.status == "unverified")
+                and _self_origin(meta, c)
+            ):
+                # A close text match must not undo the unchecked self-note cap.
+                partitions.append(2)
+            else:
+                partitions.append(1)
+            claims.append(c if world and not unt else None)
+            u_ema, exposures = (0.0, 0) if mismatch else util_snap.get(mid, (0.0, 0))
             if unt:
                 u_ema = min(0.0, u_ema)
             u_norm = _clip((math.tanh(u_ema) + 1.0) * 0.5)
             exp_norm = _clip(math.log1p(exposures) / 4.0)
             hipp_w = _clip(hipp_map.get(mid, 0.0) * len(items) * 0.5)
             clen_norm = _clip(len(str(mem.get("content", ""))) / 1000.0)
-            self_flag = 1.0 if is_self_note(meta) else 0.0
+            self_flag = 1.0 if not world and is_self_note(meta) else 0.0
 
             feats = [
                 sem_sim,
@@ -642,22 +815,26 @@ class ConsequenceRecallRanker:
             is_untrusted_flags.append(unt)
             ids_list.append(mid)
 
-            # Bounded utility + Hippocampus adjustment:
-            # Provenance weight = 1.00 * prov (tier gaps >= 0.30).
-            # Learned utility adjustment in [-0.08, +0.08] + neural in [-0.04, +0.04]
-            # => max total learned swing is 0.24 (< 0.30 tier gap), guaranteeing higher
-            # epistemic provenance tiers cannot be inverted by utility accumulation.
             util_adj = 0.08 * math.tanh(u_ema * 2.0)
-            base = 0.60 * sem_sim + 1.00 * prov + util_adj + 0.04 * hipp_w
+            base = 0.60 * sem_sim + prov + util_adj + 0.04 * hipp_w
+            if world and not unt and c.status == "confirmed":
+                base += 0.04 * c.source_accuracy
             base_scores.append(base)
 
-        # Record real ranking-time features for subsequent verified outcome training.
-        with self._feat_lock:
-            for mid, fv, unt in zip(ids_list, feats_list, is_untrusted_flags, strict=True):
-                self._last_features[mid] = (fv, unt)
-                self._last_features.move_to_end(mid)
-            while len(self._last_features) > MAX_CACHED_FEATURES:
-                self._last_features.popitem(last=False)
+        # A busy writer costs a training opportunity, never a stalled foreground turn.
+        if self._feat_lock.acquire(blocking=False):
+            try:
+                for mid, fv, unt, c in zip(
+                    ids_list, feats_list, is_untrusted_flags, claims, strict=True
+                ):
+                    if unt or c is None:
+                        self._forecasts.pop(mid, None)
+                    self._last_features[mid] = (fv, unt, c.claim_id if c else None)
+                    self._last_features.move_to_end(mid)
+                while len(self._last_features) > MAX_CACHED_FEATURES:
+                    self._last_features.popitem(last=False)
+            finally:
+                self._feat_lock.release()
 
         # Non-blocking neural residual inference: NEVER stalls live chat on record_outcome().
         neural_adj = [0.0] * len(items)
@@ -677,12 +854,22 @@ class ConsequenceRecallRanker:
             finally:
                 self._lock.release()
 
-        scored = [
-            (base_scores[i] + neural_adj[i], i, items[i])
-            for i in range(len(items))
-        ]
-        scored.sort(key=lambda tup: (-tup[0], tup[1]))
-        return [tup[2] for tup in scored]
+        order = sorted(
+            range(len(items)), key=lambda i: (partitions[i], -base_scores[i] - neural_adj[i])
+        )
+        # Within a question, a checked answer beats an estimate even at worse
+        # semantic distance. Leave other topics' relevance slots alone.
+        slots = {}
+        for pos, i in enumerate(order):
+            if claims[i] and partitions[i] == 1:
+                slots.setdefault(claims[i].topic, []).append(pos)
+        for positions in slots.values():
+            indices = sorted(
+                (order[p] for p in positions), key=lambda i: claims[i].status != "confirmed"
+            )
+            for p, i in zip(positions, indices, strict=True):
+                order[p] = i
+        return [items[i] for i in order]
 
 
 _LIVE_RANKER_LOCK = threading.Lock()
@@ -696,11 +883,14 @@ def recall_update_count() -> int | None:
 
 
 def get_live_recall_ranker() -> ConsequenceRecallRanker | None:
-    """Return the live ConsequenceRecallRanker when live plastic runtime is active.
+    """Passive hot-path lookup. Construction and replay belong to daemon startup."""
+    from core.plastic.bridge import live_plastic_active
 
-    Returns ``None`` during unit tests / scratch scripts so tests never touch
-    live ``memory/plastic/recall_utility.db`` unless explicitly opted in.
-    """
+    return _LIVE_RANKER if live_plastic_active() else None
+
+
+def initialize_live_recall_ranker() -> ConsequenceRecallRanker | None:
+    """Prime the daemon's reader before entering the background cycle."""
     from core.plastic.bridge import live_plastic_active
 
     if not live_plastic_active():
@@ -708,5 +898,13 @@ def get_live_recall_ranker() -> ConsequenceRecallRanker | None:
     global _LIVE_RANKER
     with _LIVE_RANKER_LOCK:
         if _LIVE_RANKER is None:
-            _LIVE_RANKER = ConsequenceRecallRanker()
+            try:
+                ledger = BeliefLedger()
+            except Exception as exc:
+                logger.warning(
+                    "Belief ledger unavailable (%s), continuing with legacy recall",
+                    type(exc).__name__,
+                )
+                ledger = None
+            _LIVE_RANKER = ConsequenceRecallRanker(belief_ledger=ledger)
         return _LIVE_RANKER

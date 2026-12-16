@@ -885,14 +885,17 @@ _REMEMBER_TURN_STATE = threading.local()
 
 
 @contextmanager
-def remember_turn_context(*, saw_external_web: bool = False):
+def remember_turn_context(*, saw_external_web: bool = False, owner_input: str = ""):
     """Host-scoped turn provenance context for remember_fact (never model-controlled)."""
     prev = getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
-    _REMEMBER_TURN_STATE.saw_external_web = bool(saw_external_web)
+    previous_input = getattr(_REMEMBER_TURN_STATE, "owner_input", "")
+    _REMEMBER_TURN_STATE.owner_input = owner_input
+    _REMEMBER_TURN_STATE.saw_external_web = bool(prev or saw_external_web)
     try:
         yield
     finally:
         _REMEMBER_TURN_STATE.saw_external_web = prev
+        _REMEMBER_TURN_STATE.owner_input = previous_input
 
 
 class ActionEngine:
@@ -1970,20 +1973,38 @@ class ActionEngine:
             raise ValueError("No memory manager attached")
 
         act = str(action or "remember").strip().lower()
+        if act == "check":
+            if (getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
+                    or supersedes_id or _ignored or category != "owner_fact"):
+                raise ForbiddenActionError("Checks require an untainted turn and only a structured prediction.")
+            from core.plastic.belief_check import enqueue_check
+
+            return enqueue_check(self, fact, getattr(_REMEMBER_TURN_STATE, "owner_input", ""))
         if act == "list":
+            from core.plastic.belief_ledger import get_live_belief_ledger
+            from core.plastic.recall_ranker import is_untrusted_meta
+
+            ledger = get_live_belief_ledger()
+            snapshot = ledger.snapshot_memory_epistemic() if ledger else {}
             rows = self.memory.get_all_core() or []
             active_notes = [
                 r for r in rows
                 if (r.get("metadata") or {}).get("source") == "maez_remember"
                 and not (r.get("metadata") or {}).get("superseded_by")
+                and not r.get("web_tainted") and not is_untrusted_meta(r.get("metadata"))
+                and getattr(snapshot.get(r.get("id")), "source_kind", None) != "external_web"
             ]
             if not active_notes:
                 return "No active remembered self-notes in core memory."
-            lines = ["Active remembered self-notes (use supersedes_id to revise without deleting):"]
+            lines = ["Active notes and measurements (only self-notes can be revised):"]
             for row in active_notes[-30:]:
                 rid = str(row.get("id", "unknown"))
                 content = " ".join(str(row.get("content", "")).split())[:220]
-                lines.append(f"  - {rid}: {content}")
+                observed = row["metadata"].get("provenance_source") == "tool_observation"
+                label = "tool observation" if observed else "self-note"
+                claim = snapshot.get(rid)
+                status = f" [{claim.status}]" if claim and claim.matches(row.get("content")) else ""
+                lines.append(f"  - {rid} [{label}]{status}: {content}")
             return "\n".join(lines)
 
         cleaned = " ".join(str(fact or "").split()).strip()
@@ -1994,6 +2015,8 @@ class ActionEngine:
         cat = re.sub(r"[^a-z0-9_.-]+", "_", str(category or "owner_fact").strip().lower()).strip("_")
         if not cat:
             cat = "owner_fact"
+        if cat == "zoneinfo":
+            raise ForbiddenActionError("Reserved measurement category")
         entry = f"[{cat}] {cleaned}"
         norm_new = cleaned.lower()
         # Honest provenance: Maez is recording its summary of a fact, never a
@@ -2011,6 +2034,12 @@ class ActionEngine:
                         "Refused: remember_fact(supersedes_id=...) is not permitted in a turn "
                         "that read untrusted external web content."
                     )
+                # Protect even a measurement stored just before a ledger failure.
+                if any(
+                    r.get("id") == sup_id and (r.get("metadata") or {}).get("provenance_source") == "tool_observation"
+                    for r in self.memory.get_all_core() or ()
+                ):
+                    return "Refused: a self-note cannot supersede a tool measurement."
                 new_id = self.memory.supersede_core(
                     sup_id,
                     entry,
