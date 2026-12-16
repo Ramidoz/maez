@@ -408,13 +408,23 @@ class BodyEventBus:
 
     def presence_snapshot(self) -> dict[str, Any]:
         """Count the actual sensor set, without registering channels or evaluating time."""
-        now = time.monotonic()
+        return self._with_poll_receipt(self._sampling, self.world.snapshot())
+
+    def chat_snapshot(self):
+        # Read the poll first. A newer event can invalidate an older absence
+        # score, but a newer poll must never be attached to an older tail.
         sampled = self._sampling
+        snap, events, query = self.world.cached_felt()
+        fresh = self._with_poll_receipt(sampled, snap)
+        return (fresh, events, query) if fresh else ({}, (), None)
+
+    @staticmethod
+    def _with_poll_receipt(sampled, snap):
+        now = time.monotonic()
         if not sampled["polls"] or not 0 <= now - sampled["mono_s"] < 30:
             return {}
         # The immutable-by-replacement poll receipt avoids the evaluation lock
         # on the daemon's pre-model path.
-        snap = self.world.snapshot()
         snap["observable_channels"] = sampled["observable_channels"]
         snap["absence_surprise_pct"] = sampled["absence_surprise_pct"]
         last = snap.get("last_mono_ts")
@@ -441,6 +451,12 @@ class BodyEventBus:
 
 _LIVE_BUS_LOCK = threading.Lock()
 _LIVE_BUS: BodyEventBus | None = None
+
+
+def peek_live_event_bus() -> BodyEventBus | None:
+    """Read an existing bus without taking its lifecycle lock or starting one."""
+    bus = _LIVE_BUS
+    return bus if bus is not None and not bus._stop_evt.is_set() else None
 
 
 def get_live_event_bus(*, start_if_live: bool = True) -> BodyEventBus | None:

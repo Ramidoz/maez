@@ -41,8 +41,8 @@ biased high: undercounting would let an oversized request through, which
 is the failure this module exists to prevent. If the endpoint is
 unavailable the fallback is conservative for the same reason.
 
-Nothing here changes n_ctx, the server, or MTP. The limit is READ from
-the running server, never written.
+The server context limit is READ ONLY. Owner prompts, including body
+observations, must fit the existing slot. Nothing here changes n_ctx or MTP.
 """
 from __future__ import annotations
 

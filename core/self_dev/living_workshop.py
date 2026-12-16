@@ -46,6 +46,8 @@ class _Job:
     surfaced: bool = False
     monitor_pid: int = 0
     applied_pct: float | None = None
+    started_mono: float | None = None
+    finished_mono: float | None = None
 
     def info(self, *, shared: bool) -> dict:
         return dict(
@@ -189,8 +191,11 @@ class LivingWorkshop:
         if not self._lock.acquire(blocking=False):
             return None  # Contention is not evidence of an empty garden.
         try:
+            now = time.monotonic()
             return [
-                dict(process_id=j.key, status=j.status, bytes=j.total)
+                dict(process_id=j.key, status=j.status, bytes=j.total,
+                     elapsed_s=round((j.finished_mono or now) - j.started_mono, 1)
+                     if j.started_mono is not None else None)
                 for j in (*self._active.values(), *self._recent)
             ]
         finally:
@@ -380,6 +385,7 @@ class LivingWorkshop:
                 os.set_blocking(proc.stdout.fileno(), False)
                 with self._lock:
                     job.status = "running"
+                    job.started_mono = time.monotonic()
                     job.monitor_pid = proc.pid
                     self._schedule_quota_locked()
                     self._events.append(("running", 0, 0))
@@ -419,6 +425,7 @@ class LivingWorkshop:
             with self._lock:
                 self._flush_delta(job)
                 job.status = status
+                job.finished_mono = time.monotonic()
                 job.returncode = proc.returncode if proc else None
                 job.web_tainted = wr.shared_taint(root)
                 self._release(job)

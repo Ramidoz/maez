@@ -2095,9 +2095,13 @@ def _owner_measurement_attempt(experience_owner, source):
 
 def _owner_focused_reply(synthesize, working_set, source, *, experience_owner, body_block, between_block,
                          temporal, screen, photo, frontier_feedback, body_events, checkpoint_outcome,
-                         measurement_attempt=None, **synthesis_kwargs):
+                         measurement_attempt=None, felt_block="", **synthesis_kwargs):
     """The ordinary owner focused-reply composition (moved verbatim from the call site)."""
     body_evidence = f"{between_block}\n\n{body_block}".strip() if between_block else body_block
+    if felt_block:
+        # Same placement as legacy. Never file associations as an executed action.
+        body_evidence = f"{felt_block}\n\n{body_evidence}".strip()
+        synthesis_kwargs["expected_felt_block"] = felt_block
     measurement = ""
     if experience_owner is True and source == "telegram_surface":   # never on non-owner or other routes
         body_evidence, measurement = _measurement_reply_inputs(body_evidence, measurement_attempt)
@@ -4349,6 +4353,7 @@ class MaezDaemon:
         from core.health.bounded_worker import BoundedSingletonWorker
 
         self._dream_worker = BoundedSingletonWorker(name="dream-cycle")
+        self._owner_timing_worker = BoundedSingletonWorker(name="owner-timing")
         from core.health.metacognitive_watchdog import MetacognitiveWatchdog
 
         self._metacognitive_watchdog = MetacognitiveWatchdog()
@@ -8052,59 +8057,20 @@ class MaezDaemon:
                         provenance_source="own_program_measurement",
                     )
                     _bus_reason.world.ring.mark_attended_events(_rendered_ts)
-                # Unbidden association: project trained continuous h_t into Organ #3
-                # non-blockingly over trusted recalled rows only (never re-label web content!).
-                try:
-                    from core.plastic.bridge import get_live_plastic_organ as _get_po_assoc
-                    from core.plastic.recall_ranker import (
-                        _parse_timestamp as _parse_mem_ts,
-                        is_untrusted_meta as _is_unt_assoc,
-                        text_to_sketch_12 as _sketch12,
-                    )
+                from core.plastic.chat_felt_body import unbidden_associations
 
-                    _hipp_q = _bus_reason.world.project_to_hippocampus_query()
-                    _now_assoc = time.time()
-                    _assoc_pool = [
-                        m for tier in ("raw", "daily") for m in (recalled.get(tier) or [])
-                        if m.get("id") and m.get("content") and not _is_unt_assoc(m.get("metadata"))
-                    ]
-                    if _assoc_pool:
-                        _packed = [
-                            (
-                                str(m["id"]),
-                                _sketch12(str(m["content"])),
-                                _parse_mem_ts(m.get("metadata"), _now_assoc),
-                            )
-                            for m in _assoc_pool
-                        ]
-                        _ranked_assoc = _get_po_assoc().rank_memory_candidates_nonblocking(
-                            _hipp_q, _packed
-                        )
-                        if _ranked_assoc:
-                            _by_id = {str(m["id"]): str(m["content"]) for m in _assoc_pool}
-                            _assoc_lines = ["UNBIDDEN ASSOCIATIONS (from current sensory state):"]
-                            _used_a = len(_assoc_lines[0])
-                            for _cid, _aw in _ranked_assoc:
-                                if _cid not in _by_id:
-                                    continue
-                                _snip = " ".join(_by_id[_cid].split())[:140]
-                                _ln = f"  - ({_aw:.2f}) {_snip}"
-                                if _used_a + len(_ln) + 1 > 500:
-                                    break
-                                _assoc_lines.append(_ln)
-                                _used_a += len(_ln) + 1
-                            if len(_assoc_lines) > 1:
-                                _assoc_block = "\n".join(_assoc_lines)
-                                prompt += f"\n{_assoc_block}\n"
-                                _extend_cycle_candidates(
-                                    "fresh_evidence",
-                                    _assoc_block,
-                                    durable_prefix="unbidden_associations",
-                                    salience=56,
-                                    provenance_source="introspection",
-                                )
-                except Exception:
-                    pass
+                _assoc_block = unbidden_associations(
+                    get_live_plastic_organ(), _bus_reason.world.project_to_hippocampus_query(), recalled
+                )
+                if _assoc_block:
+                    prompt += f"\n{_assoc_block}\n"
+                    _extend_cycle_candidates(
+                        "fresh_evidence",
+                        _assoc_block,
+                        durable_prefix="unbidden_associations",
+                        salience=56,
+                        provenance_source="introspection",
+                    )
         except Exception:
             pass
 
@@ -10398,6 +10364,23 @@ class MaezDaemon:
             )
         except Exception:
             logger.debug("between-turn card events skipped", exc_info=True)
+        # Owner-only, after continuity resolution, before both capacity checks.
+        # Only ordinary chat gets the association preview. A receipt is earned
+        # by the selected synthesis frame, never by preparing this observation.
+        _felt_block = _felt_measurements = _felt_delivered = ""
+        if experience_owner is True and _truly_empty_continuity_reply is None:
+            try:
+                from core.plastic.chat_felt_body import chat_felt_body
+
+                _felt_measurements, _associations = chat_felt_body(
+                    self, recalled, delivered_ids=(_recall_receipt or {}).get("delivered_ids", ()),
+                )
+                _felt_block = "\n\n".join(filter(None, (_associations, _felt_measurements)))
+            except Exception:
+                logger.debug("Owner body observation unavailable")
+        if _felt_block:
+            prompt = f"{prompt}\n\n{_felt_block}"
+            _legacy_felt_prefix = prompt.removesuffix(_felt_measurements)
         if _between_turn_block:
             prompt = f"{prompt}\n\n{_between_turn_block}"
         if _body_evidence_block:
@@ -10886,8 +10869,11 @@ class MaezDaemon:
                 query=text,
                 source=(_routing_obs_tool or "web"),
                 surface=source,
+                felt_measurements=_felt_measurements,
             )
             reply = _hr.reply
+            if _felt_measurements and _hr.mode == "focused":
+                _felt_delivered = _felt_measurements[:getattr(_hr.result, "delivered_felt_chars", 0)]
             # `mode` is the producer's own account of which branch ran —
             # deterministic substrate text vs a model-generated answer.
             # Do not infer this later from the sentence.
@@ -10947,6 +10933,7 @@ class MaezDaemon:
                         analysis_text=photo_analysis,
                         caption=text,
                         surface=source,
+                        felt_measurements=_felt_measurements,
                         fresh_context=(
                             web_context
                             if _photo_freshness_query and web_context
@@ -10959,6 +10946,8 @@ class MaezDaemon:
                     _photo_reply = ""
                 if _photo_reply:
                     reply = _photo_reply
+                    if _felt_measurements:
+                        _felt_delivered = _felt_measurements[:getattr(_photo_result, "delivered_felt_chars", 0)]
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _focused_used = True
                     _reply_path = ReplyPath.FOCUSED
@@ -11080,6 +11069,7 @@ class MaezDaemon:
                             _focused_result = _owner_focused_reply(
                                 _focused_synthesize, _focused_working_set, source,
                                 experience_owner=experience_owner, body_block=_body_evidence_block,
+                                felt_block=_felt_block,
                                 between_block=_between_turn_block, temporal=_temporal_packet,
                                 screen=screen_perception_block, photo=photo_analysis,
                                 frontier_feedback=frontier_feedback, body_events=_body_evidence_events,
@@ -11155,6 +11145,11 @@ class MaezDaemon:
                         )
                         if _focused_reply or _quiet_choice:
                             reply = _focused_reply
+                            if _felt_measurements:
+                                # Body evidence starts with associations, then measurements.
+                                _offset = len(_felt_block) - len(_felt_measurements)
+                                _sent_chars = getattr(_focused_result, "delivered_felt_chars", 0)
+                                _felt_delivered = _felt_measurements[:max(0, _sent_chars - _offset)]
                             _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                             _focused_used = True
                             _focused_quiet = _quiet_choice
@@ -11257,43 +11252,54 @@ class MaezDaemon:
                             "owner", source, {}, stage="reply", checkpoint_outcome=checkpoint_outcome,
                             checkpoint_feedback_only=True,
                         )
-                    _nm_owner_dec = None
-                    _nm_owner_organ = None
-                    _nm_owner_started = time.monotonic()
+                    _record_timing = None
                     try:
-                        from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+                        from core.plastic.bridge import live_plastic_active
 
-                        if live_plastic_active():
-                            _nm_owner_organ = get_live_plastic_organ()
-                            # ADR 0024: owner_reply is STRICTLY observation-only (0.70 / 4096 untouched).
-                            _nm_owner_dec = _nm_owner_organ.begin_inference_episode(
+                        _nm_owner_organ = getattr(self, "_regulation_organ", None)
+                        if _nm_owner_organ is not None and live_plastic_active():
+                            # ADR 0024: fixed controls. Only already-cached pre-call telemetry.
+                            _nm_state = _nm_owner_organ.build_neuromod_state(
                                 surface="owner_reply",
                                 input_chars=sum(len(str(m.get("content", ""))) for m in messages),
-                                base_temperature=0.7,
-                                base_max_iters=1,
-                                allow_active=False,
+                            )
+                            _record_timing = _nm_owner_organ.neuromodulator.prepare_owner_observation(
+                                _nm_state, base_temperature=0.7,
                             )
                     except Exception:
-                        _nm_owner_dec = None
-                        _nm_owner_organ = None
+                        logger.debug("Owner timing observation unavailable")
+                    _nm_owner_started = time.monotonic_ns()
                     with _brain_purpose("owner_reply", producer="daemon.legacy_synthesis"):
+                        _legacy_messages = _plain_llm_messages(messages)
                         response = _llm_client.chat(
                             model=MODEL,
-                            messages=_plain_llm_messages(messages),
+                            messages=_legacy_messages,
                             think=False,
                             options={"temperature": 0.7, "num_predict": 4096},
                             **({"experience": _checkpoint_experience} if _checkpoint_experience is not None else {}),
                         )
-                    if _nm_owner_dec is not None and _nm_owner_organ is not None:
+                    if _record_timing is not None:
                         try:
-                            _nm_owner_organ.finish_inference_episode(
-                                episode_id=_nm_owner_dec.episode_id,
-                                truncations=1 if getattr(response, "finish_reason", "") == "length" else 0,
-                                latency_ms=max(0.0, (time.monotonic() - _nm_owner_started) * 1000.0),
-                            )
+                            from functools import partial
+
+                            # Separate worker: the action backlog is a regulator input.
+                            ended_ns = time.monotonic_ns()
+                            self._owner_timing_worker.submit(partial(
+                                _record_timing, ended_mono_ns=ended_ns,
+                                truncations=int(getattr(response, "finish_reason", "") == "length"),
+                                latency_ms=max(0, ended_ns - _nm_owner_started) / 1e6,
+                            ))
                         except Exception:
-                            pass
+                            logger.debug("Owner timing receipt unavailable")
                     reply = (response.message.content or "").strip() or "(no response)"
+                    if _felt_measurements:
+                        from core.routing.focused_cognition import delivered_block_chars
+
+                        _sent_chars = delivered_block_chars(
+                            _legacy_messages[-1], role="user", prefix=_legacy_felt_prefix,
+                            block=_felt_measurements,
+                        )
+                        _felt_delivered = _felt_measurements[:_sent_chars]
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _reply_path = ReplyPath.LEGACY
                     if _focused_candidate and (transcript_context or evidence_directive):
@@ -11519,10 +11525,22 @@ class MaezDaemon:
         # Trace: snapshot the pre-audit text so audit.changed_output
         # is a literal pre/post hash comparison, not a guess.
         _trace_pre_audit_text = reply
+        _audit_envelope = _evidence_envelope
+        if _felt_delivered:
+            # The judge takes signals exclusively from the envelope when present.
+            # Extend the audit copy only, after synthesis, with the exact delivered
+            # numeric receipt. Never promote associations or fabricate tool results.
+            _receipt = "own_program_measurement\n" + _felt_delivered
+            _chat_signals_present = [*_chat_signals_present, _receipt]
+            if _evidence_envelope is not None:
+                _audit_envelope = dict(
+                    _evidence_envelope,
+                    signals_present=[*(_evidence_envelope.get("signals_present") or ()), _receipt],
+                )
         _claim_receipt_outcome = _audit_daemon_reply_for_claim_receipts(
             reply,
             surface=source,
-            evidence_envelope=_evidence_envelope,
+            evidence_envelope=_audit_envelope,
         )
         self._record_fabrication_scars_from_audit_result(
             _claim_receipt_outcome,
@@ -11562,7 +11580,7 @@ class MaezDaemon:
                 _redo_outcome = _audit_daemon_reply_for_claim_receipts(
                     _redo_reply or reply,
                     surface=source,
-                    evidence_envelope=_evidence_envelope,
+                    evidence_envelope=_audit_envelope,
                 )
                 if not _redo_outcome.audit_ran or _redo_outcome.needs_redo:
                     reply = _claim_receipt_floor_notice(
@@ -11614,7 +11632,7 @@ class MaezDaemon:
                 transcript=transcript,
                 signals_present=_chat_signals_present,
                 signals_absent=_chat_signals_absent,
-                evidence_envelope=_evidence_envelope,
+                evidence_envelope=_audit_envelope,
                 semantic_self_claim_skip_reason=(
                     "deterministic_self_status"
                     if _reply_path is ReplyPath.SELF_STATUS
@@ -15960,6 +15978,11 @@ class MaezDaemon:
                 logger.warning("Dream worker did not finish within shutdown timeout")
         except Exception as e:
             logger.debug("Dream worker shutdown failed: %s", e)
+        try:
+            if not self._owner_timing_worker.shutdown(timeout=1.0):
+                logger.warning("Owner timing worker did not finish within shutdown timeout")
+        except Exception as e:
+            logger.debug("Owner timing worker shutdown failed: %s", e)
         try:
             if not self._presence_worker.shutdown(timeout=1.0):
                 logger.warning("Presence worker did not finish within shutdown timeout")

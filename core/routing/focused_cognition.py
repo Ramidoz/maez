@@ -599,6 +599,8 @@ class FocusedResult:
     contradiction_claim_limit_exceeded: bool = False
     explicit_quiet: bool = False
     investigation_interrupted: bool = False
+    # Complete prefix of the expected felt block in the selected call. No recalled text.
+    delivered_felt_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -1930,7 +1932,7 @@ def assemble_working_set(
         _budget_requested = max_working_set_chars or _DEFAULT_WORKING_SET_CHAR_BUDGET
         _pre_alloc_items = list(items)
 
-        from core.routing import web_containment as _wc  # noqa: local import by design
+        from core.routing import web_containment as _wc  # local import by design
 
         # THE containment decision -- made exactly once (code-gate
         # round 6): estimation, every render pass, and the receipt all
@@ -2212,6 +2214,26 @@ def _voice_card(surface: str, *, voice_card_text: str | None = None) -> str:
     return f"{base}\n\n{card}" if card else base
 
 
+def delivered_block_chars(message, *, role: str, prefix: str, block: str) -> int:
+    """Count complete, unchanged lines at the injection site, never echoes elsewhere."""
+    if not block or message.get("role") != role:
+        return 0
+    content = message.get("content")
+    if not isinstance(content, str) or not content.startswith(prefix):
+        return 0
+    start = len(prefix)
+    end = start
+    for line in block.split("\n"):
+        if not content.startswith(line, start):
+            break
+        boundary = start + len(line)
+        if boundary < len(content) and content[boundary] != "\n":
+            break
+        end = boundary
+        start = end + 1
+    return end - len(prefix)
+
+
 def focused_synthesize(
     working_set: WorkingSet,
     *,
@@ -2224,6 +2246,7 @@ def focused_synthesize(
     inner_continuity_block: str | None = None,
     screen_perception_block: str | None = None,
     body_evidence: str | None = None,
+    expected_felt_block: str = "",
     temporal_packet: str = "",
     experience=None,
 ) -> FocusedResult:
@@ -2563,6 +2586,27 @@ def focused_synthesize(
         reply_token_est=len(reply) // 4,
         explicit_quiet=explicit_quiet,
         investigation_interrupted=investigation_interrupted,
+        delivered_felt_chars=delivered_block_chars(
+            messages[-1], role="user", prefix=(working_set.owner_question or "") + "\n\n",
+            block=expected_felt_block,
+        ),
+    )
+
+
+def _measurement_chat(chat_fn, model, *, system, owner_text, measurements, num_predict):
+    """Keep observations separate from the bounded evidence and the owner's words."""
+    prefix = system + "\n\n[OWN PROGRAM MEASUREMENTS]\n"
+    messages = [
+        {"role": "system", "content": prefix + measurements if measurements else system},
+        {"role": "user", "content": owner_text},
+    ]
+    response = chat_fn(
+        model=model, messages=messages, think=False,
+        options={"temperature": 0.7, "num_predict": num_predict},
+    )
+    reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+    return reply, delivered_block_chars(
+        messages[0], role="system", prefix=prefix, block=measurements,
     )
 
 
@@ -2571,6 +2615,7 @@ def build_honest_empty_reply(
     query: str,
     source: str,
     surface: str,
+    felt_measurements: str = "",
     chat_fn=None,
     model=None,
 ) -> HonestEmptyResult:
@@ -2610,25 +2655,17 @@ def build_honest_empty_reply(
         "Want me to try a different source or rephrase the query?"
     )
 
-    raw_reply = ""
+    raw_reply, delivered = "", 0
     try:
         system = (
             f"{_voice_card(surface)}\n\n"
             f"{_HONEST_EMPTY_INSTRUCTION}\n\n"
             f"=== FACT ===\n{empty_fact}"
         )
-        response = chat_fn(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": query},
-            ],
-            think=False,
-            options={"temperature": 0.7, "num_predict": 256},
+        raw_reply, delivered = _measurement_chat(
+            chat_fn, model, system=system, owner_text=query,
+            measurements=felt_measurements, num_predict=256,
         )
-        raw_reply = (
-            getattr(getattr(response, "message", None), "content", None) or ""
-        ).strip()
     except Exception:
         raw_reply = ""
 
@@ -2649,6 +2686,7 @@ def build_honest_empty_reply(
             reply=reply,
             cited_ids=[],
             working_set_chars=working_set_chars,
+            delivered_felt_chars=delivered if mode == "focused" else 0,
         ),
         verdict=GroundednessVerdict(
             verdict="empty_but_honest",
@@ -2767,6 +2805,7 @@ def synthesize_photo_turn(
     caption: str,
     surface: str,
     fresh_context: str | None = None,
+    felt_measurements: str = "",
     chat_fn=None,
     model=None,
 ) -> FocusedResult:
@@ -2862,20 +2901,12 @@ def synthesize_photo_turn(
 
     def _run(system_text):
         try:
-            response = chat_fn(
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_text},
-                    {"role": "user", "content": caption},
-                ],
-                think=False,
-                options={"temperature": 0.7, "num_predict": 1024},
+            return _measurement_chat(
+                chat_fn, model, system=system_text, owner_text=caption,
+                measurements=felt_measurements, num_predict=1024,
             )
-            return (
-                getattr(getattr(response, "message", None), "content", None) or ""
-            ).strip()
         except Exception:
-            return ""
+            return "", 0
 
     def _valid_photo_citation(text: str) -> bool:
         # Valid only if it cites the photo evidence and no labels outside the
@@ -2886,12 +2917,12 @@ def synthesize_photo_turn(
 
     _t0 = _time.monotonic()
     _t1 = _time.monotonic()
-    first_raw = _run(base_system)
+    first_raw, delivered = _run(base_system)
     if first_raw and _valid_photo_citation(first_raw):
         reply, receipt_reason = first_raw, "cited_ok"
     elif first_raw:
         # Brain produced an ungrounded reply. One forced-citation retry.
-        retry_raw = _run(base_system + "\n\n" + _PHOTO_VISION_RETRY_INSTRUCTION)
+        retry_raw, delivered = _run(base_system + "\n\n" + _PHOTO_VISION_RETRY_INSTRUCTION)
         if retry_raw and _valid_photo_citation(retry_raw):
             reply, receipt_reason = retry_raw, "retry_recovered"
         else:
@@ -2925,7 +2956,7 @@ def synthesize_photo_turn(
                 verifier=verifier,
             )
             if contradiction.reason == "trust_demoted" and contradiction.sense_note:
-                revision_raw = _run(
+                revision_raw, revision_delivered = _run(
                     base_system
                     + "\n\n"
                     + contradiction.sense_note
@@ -2941,6 +2972,7 @@ def synthesize_photo_turn(
                         verifier=verifier,
                     )
                     reply = revision_raw
+                    delivered = revision_delivered
                     contradiction = revision_check
                     if revision_check.reason == "clear":
                         contradiction = replace(revision_check, reason="revised_clear")
@@ -2971,6 +3003,7 @@ def synthesize_photo_turn(
         chat_total_ms=int((_t2 - _t1) * 1000),
         reply_token_est=len(reply) // 4,
         receipt_reason=receipt_reason,
+        delivered_felt_chars=delivered if receipt_reason != "deterministic_fallback" else 0,
         contradiction_receipt=contradiction_receipt,
         contradiction_claim_count=contradiction_claim_count,
         contradiction_count=contradiction_count,

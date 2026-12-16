@@ -1162,6 +1162,55 @@ class LiveNeuromodulator:
                 log_probs=lp_np,
             )
 
+    @staticmethod
+    def _owner_decision(ep_id, started_ns, base_temperature, base_max_iters, bcast):
+        return EpisodeDecision(
+            episode_id=ep_id,
+            surface="owner_reply",
+            boot_id=_BOOT_ID,
+            started_mono_ns=started_ns,
+            policy_version=POLICY_VERSION,
+            active_modulation=False,
+            is_control=False,
+            base_temperature=float(base_temperature),
+            transmitted_temperature=float(base_temperature),
+            transmitted_top_p=None,
+            transmitted_min_p=None,
+            base_max_iters=int(base_max_iters),
+            transmitted_max_iters=int(base_max_iters),
+            broadcast=bcast,
+            mu=(0.0, 0.0, 0.0),
+            std=(INIT_ACTOR_STD, INIT_ACTOR_STD, INIT_ACTOR_STD),
+            sampled_u=(0.0, 0.0, 0.0),
+            log_prob=0.0,
+            persisted=False,
+            fallback_reason="observation_only_adr0024",
+        )
+
+    def prepare_owner_observation(self, state: PreCallState, *, base_temperature: float):
+        """Capture the pre-call facts, returning a detached timing recorder.
+
+        ADR 0024: the daemon sends fixed controls. Do not compute a broadcast or
+        touch the learner's pending episodes, even if the call never completes.
+        """
+        if not self.is_writer or state.surface != "owner_reply":
+            return None
+        decision = self._owner_decision(
+            f"nm-{uuid.uuid4().hex[:16]}", time.monotonic_ns(), base_temperature, 1, _NEUTRAL_BROADCAST
+        )
+        created = time.time()
+        vector = _roundtrip_f32(state.vector, NEUROMOD_STATE_DIM)
+
+        def record(*, ended_mono_ns: int, truncations: int, latency_ms: float):
+            # The existing outcome path reads back the decision from the ledger.
+            if self._persist_decision(decision, vector, created, cache=False):
+                return self.finish_episode(
+                    episode_id=decision.episode_id, ended_mono_ns=ended_mono_ns,
+                    truncations=truncations, latency_ms=latency_ms,
+                )
+
+        return record
+
     def begin_episode(
         self,
         *,
@@ -1186,28 +1235,7 @@ class LiveNeuromodulator:
         # Hard ADR 0024 guard: owner_reply is observation-only (NEVER a randomized control!).
         if state.surface == "owner_reply":
             bcast = self.broadcast_signals(state, explore=False)
-            dec = EpisodeDecision(
-                episode_id=ep_id,
-                surface="owner_reply",
-                boot_id=_BOOT_ID,
-                started_mono_ns=started_ns,
-                policy_version=POLICY_VERSION,
-                active_modulation=False,
-                is_control=False,
-                base_temperature=float(base_temperature),
-                transmitted_temperature=float(base_temperature),
-                transmitted_top_p=None,
-                transmitted_min_p=None,
-                base_max_iters=int(base_max_iters),
-                transmitted_max_iters=int(base_max_iters),
-                broadcast=bcast,
-                mu=(0.0, 0.0, 0.0),
-                std=(INIT_ACTOR_STD, INIT_ACTOR_STD, INIT_ACTOR_STD),
-                sampled_u=(0.0, 0.0, 0.0),
-                log_prob=0.0,
-                persisted=False,
-                fallback_reason="observation_only_adr0024",
-            )
+            dec = self._owner_decision(ep_id, started_ns, base_temperature, base_max_iters, bcast)
             with self._lock:
                 self._cache_open_episode_locked(dec, vec_f32, persisted=False, created_ts=created_ts)
             return dec
@@ -1358,6 +1386,8 @@ class LiveNeuromodulator:
         dec: EpisodeDecision,
         state_vec: np.ndarray,
         created_wall_ts: float,
+        *,
+        cache: bool = True,
     ) -> bool:
         persisted = False
         base_ctrl = json.dumps(
@@ -1411,6 +1441,8 @@ class LiveNeuromodulator:
             logger.debug("continuous decision persist skipped: %s", exc)
             persisted = False
 
+        if not cache:
+            return persisted
         with self._lock:
             self._cache_open_episode_locked(
                 dec, state_vec, persisted=persisted, created_ts=created_wall_ts

@@ -21,7 +21,7 @@ from core.infra import paths
 _MAX_BYTES = 16 * 1024
 # Mirror WatchdogConfig.velocity_max_seconds without importing daemon dependencies.
 _WATCHDOG_S = 120.0
-_CHANNELS = {
+SENSORY_CHANNELS = {
     "net_flow",
     "disk_io",
     "repo_fs",
@@ -53,14 +53,22 @@ def _label(value, allowed, default="unknown"):
     return value if type(value) is str and value in allowed else default
 
 
+def workshop_identity(job):
+    """Closed job identity shared by the web and chat projections."""
+    key = job.get("process_id")
+    status = _label(job.get("status"), _TERMINAL | {"starting", "running"})
+    if type(key) is str and re.fullmatch(r"proc-[0-9a-f]{16}", key) and status != "unknown":
+        return key, status
+    return None
+
+
 def _garden(jobs):
     if jobs is None:
         return dict(running_count=None, recent_count=None, jobs=None)
     safe = []
     for job in jobs:
-        key = job.get("process_id")
-        status = _label(job.get("status"), _TERMINAL | {"starting", "running"})
-        if type(key) is str and re.fullmatch(r"proc-[0-9a-f]{16}", key) and status != "unknown":
+        if identity := workshop_identity(job):
+            key, status = identity
             safe.append(dict(process_id=key, status=status, bytes=_count(job.get("bytes"))))
     return dict(
         running_count=sum(j["status"] == "running" for j in safe),
@@ -85,7 +93,7 @@ def _project(
             total_steps=_count(sensory.get("total_steps")),
             observable_channels=_count(sensory.get("observable_channels")),
             registered_channels=_count(sensory.get("registered_channels")),
-            last_channel=_label(sensory.get("last_channel"), _CHANNELS),
+            last_channel=_label(sensory.get("last_channel"), SENSORY_CHANNELS),
             last_surprise_pct=_number(sensory.get("last_surprise_pct"), 0, 1),
             absence_surprise_pct=_number(sensory.get("absence_surprise_pct"), 0, 1),
             elapsed_since_last_s=_number(sensory.get("elapsed_since_last_s")),

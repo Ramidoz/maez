@@ -58,6 +58,7 @@ DEFAULT_STATE_DIR = Path(os.environ.get("MAEZ_HOME") or REPO_ROOT) / "memory" / 
 CORTEX_BODY_DIM = BODY_DIM + LATENT_DIM  # 12-D live host/GPU vitals + 16-D z_body latent bus
 
 _LIVE_LOCK = threading.Lock()
+_TRANSITION_CACHE_MAX_AGE_S = 15.0
 _LIVE_ORGAN: LivePlasticOrgan | None = None
 
 
@@ -544,7 +545,7 @@ class LivePlasticOrgan:
         """Non-blocking cached snapshot of Organ #4 calibration (refreshed <= every 15s)."""
         now_m = time.monotonic()
         ts, cached = self._cached_trans_stats
-        if now_m - ts < 15.0:
+        if now_m - ts < _TRANSITION_CACHE_MAX_AGE_S:
             return cached
         summary = None
         try:
@@ -604,7 +605,11 @@ class LivePlasticOrgan:
         Reads ONLY the atomically published pre-call snapshot — zero lock waits,
         zero PyTorch forward passes on the caller thread, zero post-call backfill.
         """
-        trans_summary = self._cached_transition_summary()
+        if surface == "owner_reply":
+            ts, summary = self._cached_trans_stats
+            trans_summary = summary if time.monotonic() - ts < _TRANSITION_CACHE_MAX_AGE_S else None
+        else:
+            trans_summary = self._cached_transition_summary()
         cached = self._cached_nm_snapshot  # atomic dict reference read (lock-free!)
         if not cached:
             return build_pre_call_state(surface=surface, input_chars=int(input_chars))
@@ -1000,6 +1005,8 @@ class LivePlasticOrgan:
         self,
         query_vec: np.ndarray,
         candidates: list[tuple[str, np.ndarray, float]],
+        *,
+        cached_body: bool = False,
     ) -> list[tuple[str, float]] | None:
         """Non-blocking Hippocampus scoring for hot-path memory recall.
 
@@ -1012,7 +1019,11 @@ class LivePlasticOrgan:
         if not self._lock.acquire(blocking=False):
             return None
         try:
-            z_body = self._body_latent_locked(self._latest_snap)
+            # Passive chat must not run Motor.predict() or change its train/eval mode.
+            z_body = (self._cached_nm_snapshot.get("z_body") if cached_body
+                      else self._body_latent_locked(self._latest_snap))
+            if z_body is None:
+                return None
             return self.memory_brain.rank_external_candidates(query_vec, z_body, candidates)
         finally:
             self._lock.release()

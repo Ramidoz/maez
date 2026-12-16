@@ -938,6 +938,17 @@ class SensoryWorldModel:
             "observable_channels": len(self._observable_indices),
             "registered_channels": len(self._channel_to_idx),
         }
+        # Publish the tail and the learned query from the same completed step.
+        # A foreground reader never evaluates time, takes a lock or attends a tick.
+        self._cached_felt = (
+            self._cached_snapshot,
+            tuple(self.ring.recent_events(limit=4)),
+            self.project_to_hippocampus_query() if last_receipt else None,
+        )
+
+    def cached_felt(self):
+        snap, events, query = self._cached_felt
+        return dict(snap), events, query.copy() if query is not None else None
 
     def snapshot(self) -> dict[str, Any]:
         """Lock-free cached snapshot for hot-path callers."""
