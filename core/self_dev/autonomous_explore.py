@@ -1,24 +1,7 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
 # See LICENSE for full text.
-"""Multi-step autonomous exploration loop for Maez (Pass 4).
-
-Replaces the single-shot "check disk or say HEARTBEAT_OK" cycle with a real
-bounded continuation loop:
-
-    Wake -> Reason -> Act -> Observe -> Reconsider
-                      ^                  |
-                      +------------------+
-
-Properties:
-- Bounded to `max_steps` (default 6) and `max_wall_s` (default 90s).
-- Voluntary stop on `DONE`, `HEARTBEAT_OK`, or any reply without a `TOOL_CALL:`.
-- Yields IMMEDIATELY when `BrainPreempted` fires (owner message arrived) AND
-  cancels any running Workshop subprocess via `cancel_active_workshop_jobs()`.
-- Tracks untrusted web taint (`web_search`, `fetch_url`) across all steps in
-  the session using `remember_turn_context(saw_external_web=...)` so external
-  web pages cannot escalate permissions or trigger `deliver_to_owner=True`.
-"""
+"""Preemptible autonomous exploration over the measured llama.cpp window."""
 
 from __future__ import annotations
 
@@ -31,6 +14,8 @@ import re
 import time
 
 from core.routing.cancellable_brain_call import BrainPreempted
+from core.routing.generation_boundary import length_feedback, prompt_size
+from core.routing.llm_client import visible_content
 from core.self_dev.workshop_runtime import (
     background_workshop_scope,
     cancel_background_workshop_jobs,
@@ -39,11 +24,8 @@ from core.self_dev.workshop_runtime import (
 
 logger = logging.getLogger("maez.autonomous_explore")
 
-DEFAULT_MAX_STEPS: int = 6
-DEFAULT_MAX_WALL_S: float = 90.0
-_MAX_RESULT_CHARS: int = 4000
 _WEB_TAINT_ACTIONS = frozenset({"web_search", "fetch_url", "frontier_investigate"})
-_TOOL_CALL_RE = re.compile(r"TOOL_CALL:\s*(\{.*)", re.DOTALL)
+_TOOL_CALL_RE = re.compile(r"TOOL_CALL:\s*(.*)", re.DOTALL)
 
 
 @dataclass
@@ -53,6 +35,8 @@ class AutonomousSessionResult:
     tool_total: int = 0
     tool_succeeded: int = 0
     tool_failed: int = 0
+    truncations: int = 0
+    feedback: str = ""
     parse_errors: int = 0
     saw_external_web: bool = False
     preempted: bool = False
@@ -63,7 +47,7 @@ class AutonomousSessionResult:
 
 def _strip_final_tags(text: str) -> str:
     raw = (text or "").strip()
-    m = re.search(r"<final>(.*?)</final>", raw, flags=re.DOTALL | re.IGNORECASE)
+    m = re.fullmatch(r"<final>(.*?)</final>", raw, flags=re.DOTALL | re.IGNORECASE)
     return m.group(1).strip() if m else raw
 
 
@@ -75,7 +59,10 @@ def parse_tool_call(text: str) -> tuple[dict[str, object] | None, str | None]:
     - `(None, reason)` when `TOOL_CALL:` appears but cannot be parsed.
     - `({"action": ..., "params": {...}}, None)` on valid tool call.
     """
-    cleaned = _strip_final_tags(text)
+    return _parse_visible_call(_strip_final_tags(visible_content(text)))
+
+
+def _parse_visible_call(cleaned):
     m = _TOOL_CALL_RE.search(cleaned)
     if not m:
         return None, None
@@ -102,214 +89,392 @@ def _call_fingerprint(action: str, params: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _page_result(action, params, output):
+    """Page file contents, never the serialized JSON (escapes aren't file offsets)."""
+    if action == "workshop_read":
+        try:
+            page = json.loads(output)
+        except ValueError:
+            page = None
+        if isinstance(page, dict) and isinstance(page.get("content"), str):
+            text = page["content"]
+            offset = int(page.get("offset", params.get("offset", 0)))
+            byte_mode = page.get("offset_unit") == "bytes"
+
+            def render(n):
+                prefix = text[:n]
+                consumed = len(prefix.encode()) if byte_mode else n
+                return json.dumps(
+                    {
+                        **page,
+                        "content": prefix,
+                        "truncated": True,
+                        "omitted_chars": len(text) - n,
+                        "next_offset": offset + consumed,
+                        "resume": "workshop_read with offset=next_offset",
+                    },
+                    ensure_ascii=False,
+                )
+
+            def receipt(n):
+                prefix = text[:n]
+                consumed = len(prefix.encode()) if byte_mode else n
+                return (
+                    f"workshop_read omitted {len(text) - n} characters. Resume at "
+                    f"offset={offset + consumed} ({'bytes' if byte_mode else 'chars'})."
+                )
+
+            return len(text), render, receipt
+
+    def receipt(n):
+        note = f"{len(output) - n} characters omitted at context boundary"
+        if action == "workshop_read":
+            note += f", workshop_read offset={int(params.get('offset', 0)) + n} chars"
+        return note
+
+    def render(n):
+        return f"{output[:n]}\n[{receipt(n)}]"
+
+    return len(output), render, receipt
+
+
+def _largest_page(size, fits):
+    """Return the length of a measured fitting prefix, including its resume receipt."""
+    low, high = 0, size
+    while low < high:
+        mid = (low + high + 1) // 2
+        if fits(mid):
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def fit_native_replay(block, *, action, system, ordinary, selected, completion_tokens=None):
+    """Fit deferred native observations after wakeups and the manifest are present.
+
+    Keep the host provenance header intact. Never submit a permissioned-history
+    lease to an auxiliary tokenizer. Count the ordinary frame and bound the
+    alternative user text by its UTF-8 byte size on the byte-fallback tokenizer.
+    """
+    from core.routing import generation_boundary as budget
+
+    header, sep, output = block.partition("\n")
+    if not sep or not header.startswith("[YOUR "):
+        header, output = "", block
+    else:
+        header += sep
+    size, render, receipt = _page_result(action, {}, output)
+    withheld = f"[DEFERRED OBSERVATION] {receipt(0)}"
+    capacity = budget.context_window()
+    if capacity is None:
+        return withheld
+
+    def measure(prompt):
+        return budget.prompt_size(
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ]
+        )
+
+    def fits(candidate):
+        addition = "\n" + candidate
+        if measure(ordinary + addition) + reserve > capacity:
+            return False
+        return selected == ordinary or (
+            measure(addition) + len(selected.encode("utf-8")) + reserve <= capacity
+        )
+
+    try:
+        minimum = budget.prompt_size([{"role": "user", "content": "<final>DONE</final>"}])
+        reserve = max(minimum, completion_tokens) if type(completion_tokens) is int else minimum
+        if fits(block):
+            return block
+        if not fits(header + render(0)):
+            reserve = minimum
+            if not fits(header + render(0)):
+                return withheld if fits(withheld) else ""
+        n = _largest_page(size, lambda length: fits(header + render(length)))
+        return header + render(n)
+    except BrainPreempted:
+        raise
+    except Exception:
+        # Keep only the numeric cursor on measurement failure, never the file.
+        logger.warning("Native result measurement unavailable")
+        return withheld
+
+
 def run_autonomous_session(
     *,
     seed_prompt: str,
     system_prompt: str,
-    llm_step: Callable[[list[dict[str, str]]], str],
+    llm_step: Callable[[list[dict[str, str]]], object],
     execute_tool: Callable[[str, dict], tuple[bool, str]],
     allowed_actions: set[str] | frozenset[str],
     initial_tool_call: tuple[str, dict, bool, str] | None = None,
+    first_nomination: Callable[[str, object], tuple[str, dict, bool, str] | None] | None = None,
+    initial_completion_tokens: int | None = None,
     initial_web_tainted: bool = False,
-    max_steps: int = DEFAULT_MAX_STEPS,
-    max_wall_s: float = DEFAULT_MAX_WALL_S,
+    initial_feedback: str = "",
+    n_ctx: int | None = None,
+    require_window: bool = False,
+    count_tokens: Callable = prompt_size,
+    on_progress: Callable[[], None] | None = None,
+    boundary_check: Callable[[], str | None] | None = None,
+    max_steps: int | None = None,
+    max_wall_s: float | None = None,
 ) -> AutonomousSessionResult:
-    """Execute a bounded, preemptible multi-step autonomous exploration session."""
+    """Only explicit legacy callers impose a step or wall budget."""
     from core.actions.action_engine import remember_turn_context
 
     started = time.monotonic()
-    deadline = started + max(5.0, float(max_wall_s))
-    step_cap = max(1, min(12, int(max_steps)))
-    allowed = frozenset(allowed_actions)
-
-    res = AutonomousSessionResult(stop_reason="max_steps", saw_external_web=bool(initial_web_tainted))
-    seen_fps: set[str] = set()
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": str(system_prompt or "")},
-        {"role": "user", "content": str(seed_prompt or "")},
+    res = AutonomousSessionResult(stop_reason="", saw_external_web=initial_web_tainted)
+    seen: set[str] = set()
+    failures: set[str] = set()
+    page_note = ""
+    minimum = None
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": seed_prompt},
     ]
 
-    if initial_tool_call is not None:
-        act0, params0, ok0, out0 = initial_tool_call
-        if act0 in _WEB_TAINT_ACTIONS or result_is_web_tainted(act0, out0):
-            res.saw_external_web = True
-        seen_fps.add(_call_fingerprint(act0, params0))
+    def stopped():
+        if not res.stop_reason and boundary_check:
+            res.stop_reason = boundary_check() or ""
+        if (
+            not res.stop_reason
+            and max_wall_s is not None
+            and time.monotonic() - started >= max_wall_s
+        ):
+            res.stop_reason = "wall_timeout"
+        return bool(res.stop_reason)
+
+    def fits(reserve=None):
+        nonlocal minimum
+        # Keep enough space for a framed DONE even when usage is absent.
+        # Check for owner arrivals between calls to the local tokenizer.
+        if stopped():
+            return False
+        if n_ctx is None:
+            if require_window:
+                res.stop_reason = "context_unavailable"
+                res.feedback += " Loaded n_ctx unavailable. Continuation paused."
+                return False
+            return True
+        try:
+            if minimum is None:
+                minimum = count_tokens([{"role": "user", "content": "<final>DONE</final>"}])
+                if stopped():
+                    return False
+            room = max(minimum, reserve) if type(reserve) is int else minimum
+            return count_tokens(messages) + room <= n_ctx
+        except BrainPreempted:
+            raise
+        except Exception as exc:
+            res.stop_reason = "context_unavailable"
+            res.feedback += f" Could not measure the continuation prompt ({type(exc).__name__})."
+            return False
+
+    def exhausted():
+        if not res.stop_reason:
+            res.stop_reason = "context_exhausted"
+            res.feedback += f" No room for the next request within n_ctx={n_ctx}."
+
+    def observed(action, params, ok, output, reply, reserve):
+        nonlocal page_note
+        page_note = ""
         res.steps_taken += 1
         res.tool_total += 1
-        if ok0:
-            res.tool_succeeded += 1
-        else:
-            res.tool_failed += 1
-        res.transcript.append(
-            {"step": res.steps_taken, "action": act0, "params": params0, "ok": ok0, "output": out0[:1200]}
+        res.tool_succeeded += int(ok)
+        res.tool_failed += int(not ok)
+        res.saw_external_web |= action in _WEB_TAINT_ACTIONS or result_is_web_tainted(
+            action, output
         )
-        messages.append(
-            {
-                "role": "assistant",
-                "content": f"TOOL_CALL: {json.dumps({'action': act0, 'params': params0})}",
-            }
-        )
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    f"RESULT ({act0}, ok={ok0}):\n{out0[:_MAX_RESULT_CHARS]}\n\n"
-                    "Continue exploring with another TOOL_CALL: {...} if helpful, "
-                    "or stop with DONE: <brief summary of what you learned or observed>."
-                ),
-            }
-        )
-
-    for _iter in range(step_cap + 1):
-        if time.monotonic() >= deadline:
-            res.stop_reason = "wall_timeout"
-            break
-
-        try:
-            raw_reply = llm_step(messages)
-        except BrainPreempted:
-            cancel_background_workshop_jobs()
-            res.preempted = True
-            res.stop_reason = "preempted"
-            break
-        except Exception as exc:
-            logger.warning("autonomous exploration LLM step failed: %s", exc)
-            res.stop_reason = f"llm_error:{type(exc).__name__}"
-            break
-
-        reply = _strip_final_tags(str(raw_reply or ""))
-        if not reply:
-            res.stop_reason = "empty_reply"
-            break
-        if reply.upper() == "HEARTBEAT_OK":
-            res.final_text = reply
-            res.stop_reason = "heartbeat_ok"
-            break
-
-        call, parse_err = parse_tool_call(reply)
-        if parse_err is not None:
-            res.parse_errors += 1
-            messages.append({"role": "assistant", "content": reply[:1500]})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your TOOL_CALL could not be parsed ({parse_err}). "
-                        'Emit one valid line `TOOL_CALL: {"action":"<name>","params":{...}}` '
-                        "or finish with `DONE: <summary>`."
-                    ),
-                }
-            )
-            if res.parse_errors >= 2:
-                res.final_text = reply
-                res.stop_reason = "parse_errors"
-                break
-            continue
-
-        if call is None:
-            res.final_text = reply
-            res.stop_reason = "done" if reply.upper().startswith("DONE") else "voluntary_stop"
-            break
-
-        if res.steps_taken >= step_cap:
-            res.final_text = reply
-            res.stop_reason = "max_steps"
-            break
-
-        action = str(call["action"])
-        params = dict(call["params"])
-        if action not in allowed:
-            messages.append({"role": "assistant", "content": reply[:1500]})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Action {action!r} is not available in this session. "
-                        f"Available actions: {', '.join(sorted(allowed))}. "
-                        "Choose an available action or finish with `DONE: <summary>`."
-                    ),
-                }
-            )
-            res.tool_failed += 1
-            res.tool_total += 1
-            res.steps_taken += 1
-            continue
-
-        fp = _call_fingerprint(action, params)
-        dynamic_read = action == "workshop_process" and params.get("action") in ("tail", "list")
-        if fp in seen_fps and not dynamic_read:
-            messages.append({"role": "assistant", "content": reply[:1500]})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Repeat suppressed: you already ran {action} with identical parameters in this session. "
-                        "Try something different or finish with `DONE: <summary>`."
-                    ),
-                }
-            )
-            continue
         if action == "workshop_write":
-            # Mutating workspace invalidates prior exec/read fingerprints so Maez can edit -> re-run!
-            seen_fps.clear()
-        seen_fps.add(fp)
-
-        if action in _WEB_TAINT_ACTIONS:
-            res.saw_external_web = True
-
-        # Enforce remaining wall-clock budget BEFORE invoking a tool (watchdog safety!).
-        rem_wall = deadline - time.monotonic()
-        if rem_wall <= 2.0:
-            res.stop_reason = "wall_timeout"
-            break
-        if action == "workshop_exec":
-            req_to = int(params.get("timeout_s", 30) or 30)
-            params["timeout_s"] = max(1, min(req_to, int(rem_wall - 1.5)))
-
-        res.steps_taken += 1
-        res.tool_total += 1
-        try:
-            with background_workshop_scope(), remember_turn_context(
-                saw_external_web=res.saw_external_web
-            ):
-                ok, output = execute_tool(action, params)
-        except BrainPreempted:
-            cancel_background_workshop_jobs()
-            res.preempted = True
-            res.stop_reason = "preempted"
-            break
-        except Exception as exc:
-            ok = False
-            output = f"ERROR: {type(exc).__name__}: {exc}"
-
-        out_text = str(output or "")
-        if result_is_web_tainted(action, out_text):
-            res.saw_external_web = True
-        if ok:
-            res.tool_succeeded += 1
-        else:
-            res.tool_failed += 1
-
+            seen.clear()
+        seen.add(_call_fingerprint(action, params))
+        failures.clear()
         res.transcript.append(
-            {
-                "step": res.steps_taken,
-                "action": action,
-                "params": params,
-                "ok": bool(ok),
-                "output": out_text[:1200],
-            }
+            dict(step=res.steps_taken, action=action, params=params, ok=ok, output=output)
         )
-        messages.append({"role": "assistant", "content": reply[:1500]})
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    f"RESULT ({action}, ok={ok}):\n{out_text[:_MAX_RESULT_CHARS]}\n\n"
-                    f"Step {res.steps_taken}/{step_cap}. Continue with another TOOL_CALL: {{...}} "
-                    "to follow up, debug, or experiment — or finish with DONE: <concise summary>."
-                ),
-            }
+        if stopped():
+            return
+        if on_progress:
+            on_progress()
+        messages.append({"role": "assistant", "content": reply})
+        prefix = f"RESULT ({action}, ok={ok}). Continue with TOOL_CALL or finish with DONE.\n"
+        messages.append({"role": "user", "content": prefix + output})
+        if fits(reserve) or res.stop_reason:
+            return
+        size, render, receipt = _page_result(action if ok else "", params, output)
+        # Fit only this observation. Never silently discard an older step,
+        # the system prompt, or the model's own write.
+        messages[-1]["content"] = prefix + render(0)
+        # On an overflowing read allow room for the last measured generation
+        # when possible. This is a prompt budget, never a generation cap.
+        if not fits(reserve):
+            reserve = minimum
+            messages[-1]["content"] = prefix + output
+            if fits():
+                return
+            messages[-1]["content"] = prefix + render(0)
+            if not fits():
+                page_note = receipt(0)
+                exhausted()
+                return
+
+        def page_fits(length):
+            messages[-1]["content"] = prefix + render(length)
+            return fits(reserve)
+
+        n = _largest_page(size, page_fits)
+        messages[-1]["content"] = prefix + render(n)
+        page_note = receipt(n)
+
+    def correction(kind, reply, feedback):
+        if kind in failures:
+            res.stop_reason = kind
+            res.feedback = feedback
+            return
+        failures.add(kind)
+        messages.extend(
+            [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
         )
 
-    res.duration_ms = (time.monotonic() - started) * 1000.0
+    def run():
+        nonlocal first_nomination
+        if initial_tool_call is not None:
+            act, params, ok, output = initial_tool_call
+            reply = "TOOL_CALL: " + json.dumps(dict(action=act, params=params), ensure_ascii=False)
+            observed(act, params, ok, output, reply, initial_completion_tokens)
+        if initial_feedback:
+            res.feedback = initial_feedback
+            messages[-1]["content"] += "\n" + initial_feedback
+
+        while not stopped():
+            if not fits():
+                exhausted()
+                return
+            if stopped():
+                return
+            try:
+                response = llm_step(messages)
+            except BrainPreempted:
+                raise
+            except Exception as exc:
+                res.stop_reason = f"llm_error:{type(exc).__name__}"
+                logger.warning("autonomous exploration %s", res.stop_reason)
+                return
+            note = length_feedback(response)
+            if note:
+                res.truncations += 1
+                res.feedback = note
+                if stopped():
+                    return
+                if "length" in failures:
+                    res.stop_reason = "length"
+                    return
+                # Do not replay a cut write (or fill the very window it exhausted).
+                failures.add("length")
+                messages[-1]["content"] += "\n" + note
+                continue
+            if stopped():
+                return
+            res.feedback = ""
+            text = (
+                visible_content(response)
+                if isinstance(response, str)
+                else getattr(getattr(response, "message", None), "content", "")
+            )
+            reply = _strip_final_tags(text)
+            if not reply:
+                res.stop_reason = "empty_reply"
+                return
+            if reply.upper() == "HEARTBEAT_OK":
+                res.final_text, res.stop_reason = reply, "heartbeat_ok"
+                return
+            call, err = _parse_visible_call(reply)
+            if err:
+                res.parse_errors += 1
+                correction(
+                    "parse_errors",
+                    reply,
+                    f"Invalid TOOL_CALL ({err}). Send one complete JSON object or DONE.",
+                )
+                continue
+            if call is None:
+                res.final_text = reply
+                res.stop_reason = "done" if reply.upper().startswith("DONE") else "voluntary_stop"
+                return
+            if max_steps is not None and res.steps_taken >= max_steps:
+                res.stop_reason = "max_steps"
+                return
+            action, params = str(call["action"]), dict(call["params"])
+            if action not in allowed_actions:
+                res.tool_failed += 1
+                res.tool_total += 1
+                res.steps_taken += 1
+                correction(
+                    "unavailable_action",
+                    reply,
+                    f"Action unavailable. Available: {', '.join(sorted(allowed_actions))}.",
+                )
+                continue
+            repeatable = (
+                action == "workshop_process" and params.get("action") in ("tail", "list")
+            ) or (action == "workshop_write" and params.get("mode") == "append")
+            if not repeatable and _call_fingerprint(action, params) in seen:
+                correction(
+                    "repeated_call",
+                    reply,
+                    f"Repeated identical {action} suppressed. Try a different call or DONE.",
+                )
+                continue
+            if stopped():
+                return
+            if on_progress:
+                on_progress()
+            if stopped():
+                return
+            res.saw_external_web |= action in _WEB_TAINT_ACTIONS
+            try:
+                with (
+                    background_workshop_scope(),
+                    remember_turn_context(saw_external_web=res.saw_external_web),
+                ):
+                    if first_nomination is not None:
+                        # A repair of a cut first turn has not yet earned the
+                        # pass-bound receipt required to start a session.
+                        admitted = first_nomination(reply, response)
+                        if admitted is None:
+                            res.stop_reason = "nomination_refused"
+                            return
+                        action, params, ok, output = admitted
+                        first_nomination = None
+                    else:
+                        ok, output = execute_tool(action, params)
+            except BrainPreempted:
+                raise
+            except Exception as exc:
+                ok, output = False, f"ERROR: {type(exc).__name__}: {exc}"
+            reserve = getattr(response, "completion_tokens", None)
+            observed(
+                action,
+                params,
+                bool(ok),
+                str(output or ""),
+                reply,
+                reserve,
+            )
+
+    try:
+        run()
+    except BrainPreempted:
+        cancel_background_workshop_jobs()
+        res.preempted = True
+        res.stop_reason = "preempted"
+    if page_note and res.feedback:
+        res.feedback += " " + page_note
+    res.duration_ms = (time.monotonic() - started) * 1000
     return res

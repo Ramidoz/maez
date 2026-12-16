@@ -40,6 +40,7 @@ Staging-only
 from __future__ import annotations
 
 import logging
+import math
 import datetime as _dt
 import time as _time
 import hashlib
@@ -51,7 +52,7 @@ import socket as _socket
 import threading
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -332,7 +333,7 @@ def _capacity_rejection(buffered: bytearray, receive) -> LlamaCppContextRejected
 @dataclass
 class _LlmMessage:
     content: str
-    thinking: Optional[str] = None
+    thinking: Optional[str] = field(default=None, repr=False)
 
 
 @dataclass
@@ -360,17 +361,100 @@ class _LlmResponse:
     experience_control_removed: bool = False
     experience_step: Any = None
     experience_quiet: bool = False
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+
+
+class _ReasoningSplit:
+    """Recognize a single leading reasoning block, never edit the visible suffix."""
+
+    _opening = "<think>"
+    _closing = "</think>"
+    _close_tag = re.compile(_closing, re.IGNORECASE | re.ASCII)
+
+    def __init__(self, *, allow_prefill=False):
+        self._prefilled = allow_prefill
+        self._state = "start"
+        self._pending = ""
+        self._hidden: list[str] = []
+
+    @property
+    def thinking(self) -> str | None:
+        return "".join(self._hidden) or None
+
+    def feed(self, content: str, reasoning=None, *, final=False) -> str:
+        if isinstance(reasoning, str) and reasoning:
+            self._hidden.append(reasoning)
+            # The server already separated native reasoning.
+            self._prefilled = False
+        if self._state == "visible":
+            return content
+        text, self._pending = self._pending + content, ""
+        if self._state == "start":
+            first = text.lstrip()
+            head = first[:len(self._opening)].lower()
+            if head == self._opening:
+                text = first[len(self._opening):]
+            elif not final and self._opening.startswith(head):
+                self._pending = text
+                return ""
+            elif self._prefilled is None and first:
+                # A bare prefix might belong to an opener in the template.
+                # Never pass ambiguous text to the router or occurrence archive.
+                raise BackendError("thinking prefill unknown for unframed response")
+            elif not self._prefilled:
+                self._state = "visible"
+                return text
+            self._state = "hidden"
+
+        # Hold only a possible split delimiter. No nesting or rescanning
+        # after the first close, even if a script literally begins with a tag.
+        end = self._close_tag.search(text)
+        if end is not None:
+            self._hidden.append(text[:end.start()])
+            self._state = "visible"
+            return text[end.end():]
+        if not final:
+            start = text.rfind("<")
+            if start >= 0 and self._closing.startswith(text[start:].lower()):
+                self._pending, text = text[start:], text[:start]
+        if text:
+            self._hidden.append(text)
+        return ""
+
+
+def visible_content(text: str) -> str:
+    """Split raw legacy text with no template prefill evidence."""
+    return _ReasoningSplit().feed(text, final=True)
+
+
+class _StreamActivity:
+    """No timer thread. Only model text can renew a generation heartbeat."""
+
+    def __init__(self, notify, idle_s):
+        self.notify = notify
+        self.idle_s = idle_s
+        self.last_token = self.last_notice = _time.monotonic()
+
+    def token(self):
+        now = self.last_token = _time.monotonic()
+        if now - self.last_notice >= 15.0:
+            self.last_notice = now
+            self.notify()
 
 
 class _LlamaCppStreamParser:
     """Incremental HTTP/1.1 chunked SSE parser for llama-server streaming."""
 
-    def __init__(self, *, project_rejection: bool = False):
+    def __init__(self, *, project_rejection: bool = False, allow_prefill: bool = False, activity=None):
+        self._activity = activity
         self._buf = bytearray()
         self._project_rejection = project_rejection
         self.context_rejection_pending = False
         self.sse_done = False
         self.terminal_reasons = []
+        self.output_limited = False
+        self.reasoning = _ReasoningSplit(allow_prefill=allow_prefill)
         self.content_after_finish = False
         self._phase = "status"
         self._chunk_left = 0
@@ -380,9 +464,8 @@ class _LlamaCppStreamParser:
         self.server_prompt_ms: int | None = None
         # Ancestry frames. `served_model` is what the SERVER reported in
         # its chunks — never the config label. `raw_chunks` are the
-        # chunk contents BEFORE `_strip_special_tokens`, so the raw
-        # output artifact is hashable; what consumers receive is
-        # unchanged.
+        # visible chunk contents BEFORE `_strip_special_tokens`. Neither
+        # native nor inline private reasoning belongs in the archive.
         self.served_model: str = ""
         self.raw_chunks: list[str] = []
         # Token counts exactly as the server reported them. A count it did not report is absent.
@@ -410,8 +493,16 @@ class _LlamaCppStreamParser:
             elif self._phase == "trailer":
                 advanced = self._parse_chunk_trailer()
             tokens.extend(self._drain_sse())
+        if self.done and not self.cancelled:
+            tail = self.reasoning.feed("", final=True)
+            if tail:
+                self.raw_chunks.append(tail)
+                visible = _strip_special_tokens(tail)
+                if visible:
+                    tokens.append(visible)
+                    self._yielded = True
         if (self.done and not self._yielded and not self.cancelled
-                and not self.context_rejection_pending):
+                and not self.context_rejection_pending and not self.output_limited):
             raise BackendError("llamacpp empty stream")
         return tokens
 
@@ -532,41 +623,54 @@ class _LlamaCppStreamParser:
                                         if previous != block[name]:
                                             self.reported_counts[key] = None
                     already_finished = bool(self.terminal_reasons)
-                    for choice in data.get("choices") or ():
+                    for index, choice in enumerate(data.get("choices") or ()):
                         marker = choice.get("finish_reason") if type(choice) is dict else None
                         if marker is not None:
+                            # Even a server omitting the choice index can signal
+                            # truncation. Never weaken _ordinary_terminal's proof.
+                            if index == 0 and marker == "length" and not self.sse_done:
+                                self.output_limited = True
                             valid = (not self.sse_done and type(choice.get("index")) is int
                                      and choice["index"]==0 and type(marker) is str)
                             if self.terminal_reasons:
                                 self.terminal_reasons[:] = ["unknown"]
                             else:
                                 self.terminal_reasons.append(marker if valid else "unknown")
-                    content = _openai_stream_content(data)
+                    content, reasoning = _openai_stream_parts(data)
+                    visible = self.reasoning.feed(content, reasoning)
+                except BackendError:
+                    raise
                 except Exception as exc:
                     if self.cancelled:
                         return tokens
                     raise BackendError("llamacpp malformed SSE json") from exc
-                if content:
+                if content or reasoning:
+                    if self._activity and not (already_finished or self.sse_done or self.cancelled):
+                        self._activity.token()
                     if already_finished:
                         self.content_after_finish = True
                     if self.sse_done:
                         self.terminal_reasons[:] = ["unknown"]
-                    self.raw_chunks.append(content)
-                content = _strip_special_tokens(content or "")
+                if visible:
+                    self.raw_chunks.append(visible)
+                content = _strip_special_tokens(visible)
                 if content:
                     self._yielded = True
                     tokens.append(content)
         return tokens
 
 
-def _openai_stream_content(data: dict) -> str:
+def _openai_stream_parts(data: dict) -> tuple[str, str]:
     choices = data.get("choices") or ()
     if not choices:
-        return ""
+        return "", ""
     first = choices[0] or {}
     delta = first.get("delta") or {}
     message = first.get("message") or {}
-    return delta.get("content") or message.get("content") or ""
+    return (
+        delta.get("content") or message.get("content") or "",
+        delta.get("reasoning_content") or message.get("reasoning_content") or "",
+    )
 
 
 def _connect_llamacpp_socket(
@@ -574,6 +678,7 @@ def _connect_llamacpp_socket(
     body: bytes,
     *,
     timeout_s: float = 90,
+    request_deadline=None,
     investigation=None,
     information_wire=None,
 ):
@@ -611,6 +716,10 @@ def _connect_llamacpp_socket(
         timeout_s = min(timeout_s, investigation.deadline-_time.monotonic())
         if timeout_s<=0:
             raise BackendError("investigation connect deadline")
+    if request_deadline is not None:
+        timeout_s = min(timeout_s, request_deadline - _time.monotonic())
+        if timeout_s <= 0:
+            raise BackendError("request connect deadline")
     try:
         if information_wire is not None:
             information_wire.connect_entered()
@@ -641,6 +750,11 @@ def _connect_llamacpp_socket(
             if remaining<=0:
                 raise BackendError("investigation send deadline")
             sock.settimeout(remaining)
+        if request_deadline is not None:
+            remaining = request_deadline - _time.monotonic()
+            if remaining <= 0:
+                raise BackendError("request send deadline")
+            sock.settimeout(min(timeout_s, remaining))
         if information_wire is not None:
             information_wire.write_entered()
         sock.sendall(request_head + body)
@@ -674,10 +788,13 @@ def _strip_framing_tokens(text: str) -> str:
 class _LlamaCppSocketStream:
     """Ollama-shaped iterator backed by a raw socket cancellation handle."""
 
-    def __init__(self, *, sock, deadline=None, project_rejection=False):
+    def __init__(self, *, sock, deadline=None, project_rejection=False, allow_prefill=False, activity=None):
+        self._activity = activity
         self._sock = sock
         self._deadline = deadline
-        self._parser = _LlamaCppStreamParser(project_rejection=project_rejection)
+        self._parser = _LlamaCppStreamParser(
+            project_rejection=project_rejection, allow_prefill=allow_prefill, activity=activity
+        )
         self._closed = False
         self._close_lock = threading.Lock()
 
@@ -695,6 +812,23 @@ class _LlamaCppSocketStream:
     @property
     def raw_output(self) -> str:
         return "".join(self._parser.raw_chunks)
+
+    def response_fields(self, content: str) -> dict:
+        counts = self._parser.reported_counts
+        return {
+            "message": _LlmMessage(content, self._parser.reasoning.thinking),
+            "finish_reason": _extract_stream_finish_reason(self),
+            # timings.prompt_n excludes cached input and is not the full prompt.
+            "prompt_tokens": counts.get("usage.prompt_tokens"),
+            "completion_tokens": counts.get("usage.completion_tokens", counts.get("timings.predicted_n")),
+        }
+
+    def iter_public(self):
+        """Expose terminal metadata even when generation ran out during reasoning."""
+        yield from self
+        fields = self.response_fields("")
+        if fields["message"].thinking or fields["finish_reason"] == "length":
+            yield _LlmResponse(**fields)
 
     def _close(self, *, mark_cancelled: bool) -> None:
         with self._close_lock:
@@ -717,12 +851,18 @@ class _LlamaCppSocketStream:
         try:
             while not self._parser.done:
                 try:
-                    if self._deadline is not None:
-                        remaining = self._deadline-_time.monotonic()
-                        if remaining<=0:
-                            raise BackendError("investigation read deadline")
+                    stop = self._deadline
+                    if self._activity is not None:
+                        idle = self._activity.last_token + self._activity.idle_s
+                        stop = idle if stop is None else min(idle, stop)
+                    if stop is not None:
+                        remaining = stop - _time.monotonic()
+                        if remaining <= 0:
+                            raise BackendError("llamacpp token or request deadline")
                         self._sock.settimeout(remaining)
                     data = self._sock.recv(65536)
+                    if stop is not None and _time.monotonic() >= stop:
+                        raise BackendError("llamacpp token or request deadline")
                 except OSError as exc:
                     if self._closed:
                         return
@@ -843,6 +983,8 @@ def _ollama_options(options: Optional[dict]) -> Optional[dict]:
         return None
     cleaned = dict(options)
     cleaned.pop('chat_template_kwargs', None)
+    if cleaned.get('num_predict') is None:
+        cleaned.pop('num_predict', None)
     return cleaned
 
 
@@ -892,6 +1034,18 @@ def _thinking_suppressed(
         return think is False
 
 
+def _generation_limit(options: Optional[dict]) -> int | None:
+    """Only an explicit positive num_predict requests a generation ceiling."""
+    value = (options or {}).get("num_predict")
+    limit = int(value) if value is not None else 0
+    return limit if limit > 0 else None
+
+
+def _reported_usage(usage, field: str) -> int | None:
+    count = getattr(usage, field, None)
+    return count if type(count) is int and count >= 0 else None
+
+
 def _chat_openai_compat(
     *,
     base_url: str,
@@ -912,11 +1066,8 @@ def _chat_openai_compat(
     client = _get_openai_client_for_base(base_url)
     messages = _sanitize_messages_for_llamacpp(messages)
 
-    temperature = 0.7
-    max_tokens = 512
-    if options:
-        temperature = float(options.get('temperature', temperature))
-        max_tokens = int(options.get('num_predict', max_tokens))
+    temperature = float((options or {}).get("temperature", 0.7))
+    max_tokens = _generation_limit(options)
 
     extra_body: dict = {}
     merged = _chat_template_kwargs(think=think, options=options)
@@ -929,7 +1080,7 @@ def _chat_openai_compat(
             model=model,
             messages=messages,
             temperature=temperature,
-            max_tokens=max_tokens,
+            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
             extra_body=extra_body if extra_body else None,
             timeout=timeout_s,
         )
@@ -938,14 +1089,20 @@ def _chat_openai_compat(
 
     try:
         first = completion.choices[0]
-        content = first.message.content or ''
+        reasoning = _ReasoningSplit()
+        content = reasoning.feed(
+            first.message.content or '', getattr(first.message, "reasoning_content", None), final=True
+        )
+        usage = getattr(completion, "usage", None)
         finish_reason = str(getattr(first, 'finish_reason', '') or '')
         content = _strip_special_tokens(content)
     except Exception as e:
         raise BackendError(f'{backend_label} response parse failed: {e!r}') from e
 
     return _LlmResponse(
-        message=_LlmMessage(content=content, thinking=None),
+        message=_LlmMessage(content=content, thinking=reasoning.thinking),
+        prompt_tokens=_reported_usage(usage, "prompt_tokens"),
+        completion_tokens=_reported_usage(usage, "completion_tokens"),
         finish_reason=finish_reason,
         backend=backend_label,
         thinking_suppressed=_thinking_suppressed(think=think, options=options),
@@ -960,14 +1117,15 @@ def _chat_llamacpp(
     think: Optional[bool] = None,
     options: Optional[dict] = None,
     timeout_s: Optional[float] = None,
+    stream_progress=None,
+    request_deadline=None,
 ) -> _LlmResponse:
     """Call llama.cpp's OpenAI-compatible server (source-built with CUDA
     since Session 11p) and adapt the response to the ollama shape that
     consumers expect.
 
-    The `think` kwarg is ollama-style (top-level bool). llama.cpp gemma4
-    templates honor an equivalent via `chat_template_kwargs.enable_thinking`
-    inside the extra_body, which this function forwards when `think=False`.
+    The `think` kwarg is ollama-style (top-level bool). An explicit bool
+    is forwarded as `chat_template_kwargs.enable_thinking`.
     """
     if not stream:
         return _chat_openai_compat(
@@ -982,12 +1140,8 @@ def _chat_llamacpp(
         )
 
     # Map ollama options.temperature/num_predict to OpenAI kwargs.
-    temperature = 0.7
-    max_tokens = 512
-    if options:
-        temperature = float(options.get('temperature', temperature))
-        # Ollama calls it num_predict; OpenAI calls it max_tokens
-        max_tokens = int(options.get('num_predict', max_tokens))
+    temperature = float((options or {}).get("temperature", 0.7))
+    max_tokens = _generation_limit(options)
 
     # The llama-server ignores the 'model' field if only one model is
     # loaded, but OpenAI spec requires it. Use the configured default.
@@ -1010,14 +1164,16 @@ def _chat_llamacpp(
 
     try:
         messages = _sanitize_messages_for_llamacpp(messages)
-        return iter(_start_llamacpp_stream(
+        return _start_llamacpp_stream(
             model=effective_model,
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
             extra_body=extra_body,
             timeout_s=timeout_s,
-        ))
+            stream_progress=stream_progress,
+            request_deadline=request_deadline,
+        ).iter_public()
     except Exception as e:
         raise BackendError(f'llamacpp chat failed: {e!r}') from e
 
@@ -1027,13 +1183,17 @@ def _start_llamacpp_stream(
     model: str,
     messages: list[dict],
     temperature: float,
-    max_tokens: int,
+    max_tokens: int | None,
     extra_body: dict,
     timeout_s: Optional[float] = None,
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    stream_progress=None,
+    request_deadline=None,
 ):
+    if max_tokens is not None and max_tokens <= 0:
+        max_tokens = None
     target_url = _llamacpp_base_url()
     offer = None
     investigation = getattr(experience, "investigation", None)
@@ -1088,7 +1248,8 @@ def _start_llamacpp_stream(
     if followup:
         wanted = getattr(investigation.step, "output_tokens", None)
         if wanted is not None:
-            if type(wanted) is not int or not 0 < wanted <= max_tokens or "max_tokens" in extra_body:
+            if (type(wanted) is not int or wanted <= 0
+                    or (max_tokens is not None and wanted > max_tokens) or "max_tokens" in extra_body):
                 raise BackendError("investigation output choice no longer within the requested limit")
             # Preserve the original notebook fit check above. The choice can
             # only lower the cap for this already-admitted following send.
@@ -1097,7 +1258,7 @@ def _start_llamacpp_stream(
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        **({"max_tokens": max_tokens} if max_tokens is not None else {}),
         "stream": True,
     }
     if extra_body:
@@ -1139,21 +1300,34 @@ def _start_llamacpp_stream(
         from core.routing.brain_gateway import current_producer
 
         outcome_binding = (experience, current_turn_root(), current_producer())
+    prefilled = False
+    if (not followup and _workbench_current() is None and _trial_current() is None
+            and (payload.get("chat_template_kwargs") or {}).get("enable_thinking")):
+        from core.routing.generation_boundary import thinking_prefilled
+
+        prefilled = thinking_prefilled(json.loads(body), roles_only=not ordinary_ticket or book is not None)
     information_wire = information_flow.prepare_wire(target_url, body, inspection_token=inspection_token)
+    idle_s = timeout_s if timeout_s is not None else 90
     sock = _connect_llamacpp_socket(
         target_url,
         body,
-        timeout_s=timeout_s if timeout_s is not None else 90,
+        timeout_s=idle_s,
+        **({"request_deadline": request_deadline} if request_deadline is not None else {}),
         **({"investigation":investigation} if followup else {}),
         **({"information_wire": information_wire} if information_wire is not None else {}),
     )
     if history_ticket is not None:
         history_ticket.after_wire()
+    deadline = request_deadline
+    if followup:
+        deadline = investigation.deadline if deadline is None else min(deadline, investigation.deadline)
     stream = _LlamaCppSocketStream(
-        sock=sock, deadline=investigation.deadline if followup else None,
+        sock=sock, deadline=deadline,
+        activity=_StreamActivity(stream_progress, idle_s) if stream_progress is not None else None,
         # A lease-free observer can accompany an ordinary result.
         # Recognize capacity without opening outcome custody to it.
         project_rejection=project_rejection or feedback_included,
+        allow_prefill=prefilled,
     )
     if information_wire is not None:
         stream.information_wire = information_wire
@@ -1175,7 +1349,8 @@ def _start_llamacpp_stream(
         stream.operation_outcome_binding = outcome_binding
         stream.operation_output_choice = getattr(investigation.step, "output_tokens", None) if followup else None
     stream.resolved_sampling = {
-        "temperature": temperature, "max_tokens": max_tokens,
+        "temperature": temperature,
+        **({"max_tokens": max_tokens} if max_tokens is not None else {}),
         **({"top_p": extra_body["top_p"]} if extra_body and "top_p" in extra_body else {}),
         **({"min_p": extra_body["min_p"]} if extra_body and "min_p" in extra_body else {}),
         **({"chat_template_kwargs": extra_body.get("chat_template_kwargs")}
@@ -1211,6 +1386,8 @@ def _optional_sampling_extra(options: Optional[dict]) -> dict[str, float]:
 def _extract_stream_finish_reason(raw_stream: Any) -> Optional[str]:
     """Extract terminal finish_reason ('stop', 'length', etc.) from llama-server stream."""
     if type(raw_stream) is _LlamaCppSocketStream:
+        if raw_stream._parser.output_limited:
+            return "length"
         reasons = getattr(getattr(raw_stream, "_parser", None), "terminal_reasons", None)
         if isinstance(reasons, list) and reasons:
             val = str(reasons[-1] or "").strip()
@@ -1268,6 +1445,8 @@ def start_cancellable_chat(
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    stream_progress=None,
+    request_deadline=None,
 ):
     """Start a cancellable streaming call for gateway-owned buffered chat."""
     from core.routing.cancellable_brain_call import CancellableBrainCall
@@ -1304,11 +1483,8 @@ def start_cancellable_chat(
             "sanitize_messages_for_llamacpp(strip_special_tokens)+openai_chat_payload"
             if messages != _gateway_messages else "openai_chat_payload"
         )
-        temperature = 0.7
-        max_tokens = 512
-        if options:
-            temperature = float(options.get('temperature', temperature))
-            max_tokens = int(options.get('num_predict', max_tokens))
+        temperature = float((options or {}).get("temperature", 0.7))
+        max_tokens = _generation_limit(options)
         from core.model_config import PRIMARY_CHAT_KWARGS as _cfg_kwargs
 
         extra_body: dict = {}
@@ -1328,6 +1504,8 @@ def start_cancellable_chat(
                and _workbench is None and _trial_current() is None else {}),
             **({"experience":experience} if experience is not None and _workbench is None
                and _trial_current() is None else {}),
+            stream_progress=stream_progress,
+            request_deadline=request_deadline,
             timeout_s=max(0.001, _workbench_ticket['deadline'] - _workbench.clock())
                 if _workbench_ticket is not None else None,
         )
@@ -1400,14 +1578,15 @@ def chat_direct(
 
 
 # ── public API ───────────────────────────────────────────────────────
-def _buffered_gateway_submit(gateway, purpose, factory):
+def _buffered_gateway_submit(gateway, purpose, factory, *, deadline=None):
     """Absent recorder is the exact original call, with no optional IO/import."""
     from core.learning.attended_workbench_trial import current as _workbench_current
     if _workbench_current() is not None:
         return gateway.submit(purpose=purpose, run_streaming_fn=factory)
     recorder = getattr(gateway, 'technical_recorder', None)
     if recorder is None:
-        return gateway.submit(purpose=purpose, run_streaming_fn=factory)
+        return gateway.submit(purpose=purpose, run_streaming_fn=factory,
+                              **({"deadline": deadline} if deadline is not None else {}))
     from core.learning import information_flow
     book = information_flow.current_book()
     if book is not None:
@@ -1428,6 +1607,8 @@ def chat(
     history_ticket=None,
     experience=None,
     ambient_feedback=None,
+    stream_progress=None,
+    timeout_s: float | None = None,
 ) -> Any:
     """Unified chat entry point. Dispatches to the backend chosen by the
     MAEZ_LLM_BACKEND env var at call time.
@@ -1440,6 +1621,11 @@ def chat(
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
     """
+    deadline = None
+    if timeout_s is not None:
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise BackendError("invalid request timeout")
+        deadline = _time.monotonic() + timeout_s
     investigation = getattr(experience,"investigation",None)
     followup = investigation is not None and investigation.step is not None
     from core.learning import attended_workbench_trial as _aw
@@ -1470,6 +1656,8 @@ def chat(
                 stream=True,
                 think=think,
                 options=options,
+                **({"stream_progress":stream_progress} if stream_progress is not None else {}),
+                **({"request_deadline":deadline} if deadline is not None else {}),
             )
         return _chat_ollama(
             model=model,
@@ -1490,6 +1678,8 @@ def chat(
             think=think,
             options=options,
             history_ticket=history_ticket,
+            **({"stream_progress":stream_progress} if stream_progress is not None else {}),
+            **({"request_deadline":deadline} if deadline is not None else {}),
             **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
                and _producer_id in ("daemon.cycle_reasoning", "daemon.cycle_reasoning_retry") else {}),
             **({"experience":experience} if experience is not None else {}),
@@ -1522,7 +1712,7 @@ def chat(
                                               investigation=investigation)
     else:
         reply = _buffered_gateway_submit(
-            brain_gateway.GATEWAY, _purpose, factory,
+            brain_gateway.GATEWAY, _purpose, factory, deadline=deadline,
         )
     _t_mono1 = _time.monotonic()
     _t_wall1 = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -1660,10 +1850,11 @@ def chat(
             logger.debug("cognitive ancestry skipped", exc_info=True)
     if continuation_error is not None:
         raise continuation_error
+    fields = (raw_stream.response_fields(reply) if type(raw_stream) is _LlamaCppSocketStream
+              else {"message": _LlmMessage(content=reply)})
     response = _LlmResponse(
-        message=_LlmMessage(content=reply, thinking=None),
+        **fields,
         server_prompt_ms=server_prompt_ms,
-        finish_reason=_extract_stream_finish_reason(raw_stream),
         experience_step=getattr(offer,"exploration_step",None) if allowed else None,
         experience_quiet=followup and getattr(offer,"confirmed_quiet",False),
         pass_id=_pass_id,
@@ -1714,7 +1905,7 @@ def generate(
     prompt: str,
     model: Optional[str] = None,
     temperature: float = 0.7,
-    max_tokens: int = 512,
+    max_tokens: int | None = None,
     timeout_s: float = 120.0,
     think: Optional[bool] = False,
 ) -> str:
@@ -1764,7 +1955,7 @@ def generate(
             resp = client.generate(
                 model=model,
                 prompt=prompt,
-                options={'temperature': temperature, 'num_predict': max_tokens},
+                options=_ollama_options({'temperature': temperature, 'num_predict': max_tokens}),
                 stream=False,
             )
             # ollama.generate returns an object with .response OR a dict

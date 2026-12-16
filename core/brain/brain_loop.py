@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from core import llm_client as _llm_client
+from core.routing.generation_boundary import length_feedback
 from core.search.sense_flag import page_read_enabled, sense_enabled
 
 
@@ -2317,8 +2318,13 @@ def _run_attended_workbench_loop(user_text, *, action_engine, model, max_iters, 
         history = bounded_history(history)
         messages = [{'role': 'system', 'content': system + '\n\n' + trial.packet()},
                     {'role': 'user', 'content': context}, history_notice] + history
+        # This opt-in trial reserves an authorized token budget in
+        # attended_workbench_trial.begin_model. Ordinary planning is separate.
         response = _llm_client.chat(model=model or aw.MODEL, messages=messages,
             stream=False, think=False, options={'temperature': .15, 'num_predict': 512}, purpose='owner_reply')
+        if boundary := length_feedback(response, workshop=False):
+            transcript.append(boundary)
+            break
         reply = (response.message.content or '').strip()
         step = aw.native_step(action_engine, reply)
         history.append({'role': 'assistant', 'content': reply})
@@ -2557,8 +2563,9 @@ def run_brain_loop(
     if "workshop_exec" in allowed:
         _request_tool_manifest += (
             "\nYour own persistent executable Workshop (sandboxed /workspace with Python 3.14 + PyTorch/NumPy, offline):\n"
-            '  workshop_write {"path":"<relpath>","content":"<text>"} — write/revise scripts or notes (auto-versioned)\n'
-            '  workshop_read {"path":"<relpath>","offset":0,"limit":16000} — read files/results\n'
+            '  workshop_write {"path":"<relpath>","content":"<text>","mode":"append"} — append verbatim or omit mode for "overwrite" (auto-versioned)\n'
+            '  workshop_read {"path":"<relpath>","offset":0} — continue at next_offset in offset_unit only after a complete result. '
+            'If the result is marked TRUNCATED, retry the same offset with a smaller character limit.\n'
             '  workshop_list {"path":""} — list your workshop files/projects\n'
             '  workshop_exec {"argv":["python3","<script.py>"],"timeout_s":30} or {"command":"<bash>"} — run & test code in reality\n'
             '  schedule_wake {"delay_seconds":<N>,"note":"<text>","deliver_to_owner":false} — wake yourself later or deliver a timed note to the owner (deliver_to_owner=true refused on web-tainted turns).\n'
@@ -2979,6 +2986,7 @@ def run_brain_loop(
     _nm_gpu_temp_before = None
     _nm_parse_errors = 0
     _nm_truncations = 0
+    pending_boundary = ""
     _nm_exhausted = False
     _nm_backend_error = False
     if _trial is None and recovery_seed is None:
@@ -3077,19 +3085,22 @@ def run_brain_loop(
             with _declare(_declared), _brain_purpose(
                 "owner_reply", producer="brain_loop.tool_planner"
             ):
-                _planner_opts = {"temperature": _nm_temp, "num_predict": 512}
+                _planner_opts = {"temperature": _nm_temp, "num_predict": None}
                 if _nm_top_p is not None:
                     _planner_opts["top_p"] = float(_nm_top_p)
                 if _nm_min_p is not None:
                     _planner_opts["min_p"] = float(_nm_min_p)
+                from core.health.shared_executor import LLM_CALL_TIMEOUT_S
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,
+                    timeout_s=LLM_CALL_TIMEOUT_S,
                     stream=False, think=False,
                     options=_planner_opts,
                     **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )
-                if getattr(resp, "finish_reason", "") == "length":
+                boundary = length_feedback(resp)
+                if boundary:
                     _nm_truncations += 1
             # G6, 2026-09-05: exposure is defined at the INFERENCE BOUNDARY,
             # not by overall planner success. The frame carrying these
@@ -3110,7 +3121,7 @@ def run_brain_loop(
                     logger.debug("consequence exposure not recorded", exc_info=True)
                 _consequence_exposed_ids = []
             text = (resp.message.content or "").strip()
-            if not text and getattr(resp,"experience_control_removed",False):
+            if not boundary and not text and getattr(resp,"experience_control_removed",False):
                 text = "DONE"  # close this existing planner pass without a recovery inference
         except BrainPreempted:
             if _nm_decision is not None and _nm_organ is not None:
@@ -3135,6 +3146,8 @@ def run_brain_loop(
         # failure — observability never breaks brain_loop.
         try:
             _llm_meta = {"step": step, "max_iters": _nm_effective_max_iters}
+            if boundary:
+                _llm_meta["finish_reason"] = "length"
             if _nm_decision is not None:
                 _llm_meta["neuromod_episode_id"] = _nm_decision.episode_id
                 _llm_meta["neuromod_temp"] = _nm_temp
@@ -3153,6 +3166,16 @@ def run_brain_loop(
             )
         except Exception:
             pass
+
+        if boundary:
+            # Even a syntactically complete prefix of an interrupted response
+            # is neither a tool request nor consent. Give the next pass the
+            # actual cause. If there is no next pass, synthesis still sees it.
+            pending_boundary = boundary
+            history.append(boundary)
+            if _trial is not None or getattr(resp, "experience_control_removed", False):
+                break
+            continue
 
         if _consent_enabled:
             parsed_consent_intent = _parse_consent_intent(text)
@@ -3217,6 +3240,7 @@ def run_brain_loop(
             history.append("PARSE_ERROR: could not extract a TOOL_CALL from your reply. Emit exactly one line in the form TOOL_CALL: {\"action\":\"<name>\",\"params\":{...}} or write DONE.")
             continue
 
+        pending_boundary = ""
         action = call.get("action")
         params = call.get("params", {}) or {}
         if _trial is not None:
@@ -3271,9 +3295,13 @@ def run_brain_loop(
         # identity. The fingerprint stays what it was — the dedup identity —
         # and is recorded beside the root, never in place of it.
         _call_root = _new_root_id()
-        dynamic_read = action == "workshop_process" and params.get("action") in ("tail", "list")
-        _prior = None if dynamic_read else _seen_keys.get(_fingerprint)
-        if _prior is not None:
+        # Identical append chunks are distinct writes to successive offsets.
+        repeatable = isinstance(params, dict) and (
+            (action == "workshop_process" and params.get("action") in ("tail", "list"))
+            or (action == "workshop_write" and params.get("mode") == "append")
+        )
+        _prior = _seen_keys.get(_fingerprint)
+        if _prior is not None and not repeatable:
             # Say only what is structurally known. The earlier request
             # may itself have been refused or errored, in which case
             # there is no result above to point at, and claiming one
@@ -3668,14 +3696,17 @@ def run_brain_loop(
             pass
 
     _trial_exit('UNCLASSIFIED')
-    if not transcript and consent_intent is not None and return_structured:
+    if not transcript and (consent_intent is not None or pending_boundary) and return_structured:
         return BrainLoopResult(
+            transcript=pending_boundary,
             consent_intent=consent_intent,
             recall_items=tuple(_dispatcher_recall_items or ()),
             dispatcher_transcript=_dispatcher_ctx,
             combined_mode=bool(_dispatcher_ctx),
         )
     if not transcript:
+        if pending_boundary:
+            return pending_boundary
         if _dispatcher_ctx and return_structured:
             # Combined turn where jarvis chose no tool: the dispatcher
             # recall still returns as the turn's substance (transcript
@@ -3730,6 +3761,8 @@ def run_brain_loop(
         # 2026-08-30 aperture repair: a slice must say it is a slice. The
         # cap stays 800; the marker carries the counts.
         lines.append(f"  → {_bounded_render(out, 800)}")
+    if pending_boundary:
+        lines.append(pending_boundary)
     transcript_str = "\n".join(lines)
     if return_structured:
         return BrainLoopResult(

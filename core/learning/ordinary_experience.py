@@ -373,7 +373,10 @@ def _fits_frame(messages, max_tokens, packet):
         return False
     size = len(packet.encode())
     frame_size = sum(len(message["content"].encode()) for message in messages)
-    return size <= PROMPT_BYTES_CAP and frame_size + size + max_tokens + 1024 <= 40960
+    # Unbounded generation still needs room to begin. This is only a fit
+    # check, never an advertised or transmitted generation limit.
+    reserve = 1 if max_tokens is None else max_tokens
+    return size <= PROMPT_BYTES_CAP and frame_size + size + reserve + 1024 <= 40960
 
 
 class RuntimeScope:

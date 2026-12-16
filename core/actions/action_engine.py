@@ -2570,18 +2570,20 @@ class ActionEngine:
 
     # ── Pass 4: Maez's self-owned sandboxed Workshop & Wakeup Spine ──
 
-    def workshop_write(self, path: str, content: str, reasoning: str = "") -> ActionResult:
-        """Tier 0: write/update a file strictly inside Maez's self-owned workshop."""
+    def workshop_write(
+        self, path: str, content: str, reasoning: str = "", *, mode: str = "overwrite"
+    ) -> ActionResult:
+        """Tier 0: overwrite or append UTF-8 text inside Maez's workshop."""
         return self._execute_action(
             "workshop_write",
-            {"path": path, "content": content},
+            {"path": path, "content": content, "mode": mode},
             reasoning or f"Write workshop file {path}",
             tier=0,
         )
 
     @discovery.expose(owner='direct', ambient=True, family='workshop')
-    def _do_workshop_write(self, path: str = "", content: str = "") -> str:
-        """Write or update a persistent file inside Maez's workshop (with host-side version archiving)."""
+    def _do_workshop_write(self, path: str = "", content: str = "", mode: str = "overwrite") -> str:
+        """Overwrite a Workshop file with revision archiving or append a UTF-8 chunk."""
         from core.self_dev import workshop_runtime as wr
 
         saw_web = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
@@ -2589,12 +2591,15 @@ class ActionEngine:
             wr.DEFAULT_WORKSHOP_DIR,
             path=str(path),
             content=str(content),
+            mode=mode,
             web_tainted=saw_web,
         )
-        return json.dumps(rec, sort_keys=True)
+        if rec.get("web_tainted"):
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return json.dumps({"web_tainted": rec["web_tainted"], **rec})
 
     def workshop_read(
-        self, path: str, offset: int = 0, limit: int = 16000, reasoning: str = ""
+        self, path: str, offset: int = 0, limit: int | None = None, reasoning: str = ""
     ) -> ActionResult:
         """Tier 0: read a text file inside Maez's workshop."""
         return self._execute_action(
@@ -2605,7 +2610,7 @@ class ActionEngine:
         )
 
     @discovery.expose(owner='direct', ambient=True, family='workshop')
-    def _do_workshop_read(self, path: str = "", offset: int = 0, limit: int = 16000) -> str:
+    def _do_workshop_read(self, path: str = "", offset: int = 0, limit: int | None = None) -> str:
         """Read a UTF-8 file slice inside Maez's workshop (propagates web taint if file is tainted)."""
         from core.self_dev import workshop_runtime as wr
 
@@ -2613,7 +2618,7 @@ class ActionEngine:
             wr.DEFAULT_WORKSHOP_DIR,
             path=str(path),
             offset=int(offset or 0),
-            limit=int(limit or 16000),
+            limit=int(limit) if limit is not None else None,
         )
         if rec.get("web_tainted"):
             _REMEMBER_TURN_STATE.saw_external_web = True

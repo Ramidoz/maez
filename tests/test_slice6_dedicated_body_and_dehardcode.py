@@ -244,7 +244,9 @@ def test_disk_and_inode_reserves_and_large_files(tmp_path, monkeypatch, request)
     track_test_pool(request.addfinalizer, ws)
     result = wr.workshop_exec(ws, argv=["python3", "-c", "open('large','wb').truncate(67108864)"])
     assert result.ok and (ws / "large").stat().st_size == 64 * 1024**2
-    with pytest.raises(wr.WorkshopError):
+    # A revision larger than the available archive space must still be refused.
+    monkeypatch.setattr(hb, "disk_budget", lambda _: hb.DiskBudget((ws/"large").stat().st_size, 100))
+    with pytest.raises(wr.WorkshopError, match="quota"):
         wr.workshop_write(ws, "large", "overwrite and lose history")
     assert (ws / "large").stat().st_size == 64 * 1024**2
     monkeypatch.setattr(hb, "disk_budget", lambda _: hb.DiskBudget(200, 1))

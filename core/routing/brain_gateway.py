@@ -192,7 +192,8 @@ class BrainGateway:
             self._admission_stamp = object()
             self._condition.notify_all()
 
-    def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable], investigation=None) -> str:
+    def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable], investigation=None,
+               deadline: float | None = None) -> str:
         from core.learning.technical_trial import current as _trial_current
         trial = _trial_current()
         if trial is not None:
@@ -244,6 +245,7 @@ class BrainGateway:
                         slot_busy_before=slot_busy_before,
                         preempted_count=preempted_count,
                         preempt_timeout=preempt_timeout,
+                        deadline=deadline,
                         witness=witness,
                     )
                 finally:
@@ -312,6 +314,7 @@ class BrainGateway:
         slot_busy_before: bool,
         preempted_count: int,
         preempt_timeout: bool,
+        deadline: float | None = None,
         witness=None,
     ) -> tuple[_InFlight, bool, int, bool]:
         probe_started = time.monotonic()
@@ -325,6 +328,8 @@ class BrainGateway:
         from core.learning.technical_trial import current as _trial_current
         trial = _trial_current()
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("brain gateway admission deadline")
             if trial is not None:
                 trial.check()
             call_to_cancel = None

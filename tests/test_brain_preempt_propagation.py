@@ -45,7 +45,7 @@ class PreemptPropagationTest(unittest.TestCase):
     def test_daemon_reasoning_model_preempt_yields_cycle_without_optional_brain_work(self):
         """The reasoning call must yield the cycle on preempt.
 
-        Anchored on the AST `try` that wraps ``self._reason(...)``, not
+        Anchored on the AST `try` that wraps ``self._run_reasoning_turn(...)``, not
         on a text slice between two stage markers. The previous form
         sliced from the ``reasoning_model`` marker to the
         ``threshold_alerts`` marker, but those markers appear in the
@@ -62,11 +62,20 @@ class PreemptPropagationTest(unittest.TestCase):
         ).read_text()
         tree = ast.parse(src)
 
+        turn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                    and n.name == "_run_reasoning_turn")
+        self.assertTrue(any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "_reason" for n in ast.walk(turn)
+        ))
+        self.assertFalse(any(isinstance(n, ast.ExceptHandler) for n in ast.walk(turn)),
+                         "the presence wrapper must let preemption reach the loop")
+
         def _wraps_reason(node: "ast.Try") -> bool:
             return any(
                 isinstance(sub, ast.Call)
                 and isinstance(sub.func, ast.Attribute)
-                and sub.func.attr == "_reason"
+                and sub.func.attr == "_run_reasoning_turn"
                 for stmt in node.body
                 for sub in ast.walk(stmt)
             )
@@ -75,7 +84,7 @@ class PreemptPropagationTest(unittest.TestCase):
             n for n in ast.walk(tree) if isinstance(n, ast.Try) and _wraps_reason(n)
         ]
         self.assertEqual(
-            len(guards), 1, "expected exactly one try wrapping self._reason(...)"
+            len(guards), 1, "expected exactly one try wrapping self._run_reasoning_turn(...)"
         )
         guard = guards[0]
 

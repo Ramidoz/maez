@@ -215,12 +215,16 @@ class MetacognitiveWatchdog:
                     window_ref=f"{scalar_name}:last_{len(window)}_samples",
                 )
 
-    def observe_cycle_duration(self, duration_seconds: float) -> None:
+    def observe_cycle_duration(
+        self, duration_seconds: float, *, longest_gap_s: float | None = None
+    ) -> None:
+        """Detect fast cycles and slow stalls, retaining actual cycle durations."""
         duration = float(duration_seconds)
+        gap = duration if longest_gap_s is None else float(longest_gap_s)
         self._durations.append(duration)
         if (
             duration < self.config.velocity_min_seconds
-            or duration > self.config.velocity_max_seconds
+            or gap > self.config.velocity_max_seconds
         ):
             self._velocity_outliers += 1
         else:
@@ -231,6 +235,7 @@ class MetacognitiveWatchdog:
                 reason_code="cycle_duration_out_of_envelope",
                 observed_metrics={
                     "duration_seconds": round(duration, 6),
+                    "longest_gap_s": round(gap, 6),
                     "consecutive_outliers": self._velocity_outliers,
                     "min_seconds": self.config.velocity_min_seconds,
                     "max_seconds": self.config.velocity_max_seconds,

@@ -59,8 +59,8 @@ except Exception:
     DEFAULT_WORKSHOP_DIR = _ROOT_FALLBACK / "memory" / "workshop"
     DEFAULT_WAKES_DB = _ROOT_FALLBACK / "memory" / "workshop_wakes.db"
 
-MAX_WRITE_BYTES: int = 2 * 1024 * 1024              # Inline text transport only
-MAX_READ_CHARS: int = 32_000                        # Max read slice
+# Legacy boundary for byte versus character read offsets. No write-size limit.
+MAX_WRITE_BYTES: int = 2 * 1024 * 1024
 MAX_CAPTURE_BYTES: int = 65_536                     # 64 KiB stdout/stderr capture cap
 _POLL_INTERVAL = 0.05                                # Output / disk / cancellation poll
 _LIST_PAGE = 200
@@ -83,7 +83,7 @@ _TAINT_LOCK = threading.RLock()
 
 def result_is_web_tainted(action: str, output: str) -> bool:
     """The host puts provenance before potentially truncated guest text."""
-    return action in ("workshop_process", "workshop_read", "workshop_list", "workshop_exec") and (
+    return action in ("workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
         '"web_tainted": true' in str(output)
     )
 
@@ -198,7 +198,10 @@ def _save_taint_set(root: Path, tainted: set[str]) -> None:
     try:
         tp.parent.mkdir(parents=True, exist_ok=True)
         tmp = tp.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(sorted(tainted), indent=2), encoding="utf-8")
+        manifest = json.dumps(sorted(tainted), indent=2).encode("utf-8")
+        if len(manifest) > _disk_budget(root).bytes_left:
+            raise WorkshopError("workshop quota insufficient for taint metadata")
+        tmp.write_bytes(manifest)
         tmp.replace(tp)
     except OSError as exc:
         raise WorkshopError("cannot publish workshop taint manifest") from exc
@@ -215,6 +218,8 @@ def is_workshop_path_tainted(root: Path | str, rel_path: str) -> bool:
 def _set_path_taint(root: Path, norm_rel: str, tainted: bool) -> None:
     with _TAINT_LOCK:
         cur = _load_taint_set(root)
+        if (norm_rel in cur) == tainted:
+            return
         if tainted:
             cur.add(norm_rel)
         else:
@@ -366,32 +371,78 @@ def _execution_budget(root: Path):
     return body
 
 
-def _archive_prior_bytes(root: Path, old_bytes: bytes, norm_rel: str) -> str:
-    """Persist prior file content into the HOST-ONLY versions directory outside `/workspace`."""
-    h12 = hashlib.sha256(old_bytes).hexdigest()[:12]
+def _check_revision(prior, current):
+    if (not os.path.samestat(prior, current) or prior.st_size != current.st_size
+            or prior.st_mtime_ns != current.st_mtime_ns or prior.st_ctime_ns != current.st_ctime_ns):
+        raise WorkshopError("workshop file changed during revision")
+
+
+def _archive_prior_file(root: Path, source, prior: os.stat_result, norm_rel: str, new_size: int) -> str:
+    """Stream the pinned inode into a host-only revision before replacing it."""
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", norm_rel.strip("/"))[-80:] or "file"
     vdir = _host_versions_dir(root)
     if vdir.is_symlink():
         raise WorkshopError("host versions directory cannot be a symlink")
     vdir.mkdir(parents=True, exist_ok=True)
-    vname = f"{h12}__{safe_name}"
-    vpath = vdir / vname
-    if not vpath.exists():
-        tmp = vdir / f".{vname}.{uuid.uuid4().hex[:6]}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    tmp = vdir / f".{uuid.uuid4().hex}.tmp"
+    digest = hashlib.sha256()
+    remaining = prior.st_size
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            while remaining:
+                data = source.read(min(remaining, shutil.COPY_BUFSIZE))
+                if not data:
+                    raise WorkshopError("workshop file shortened during revision")
+                if remaining + new_size > _disk_budget(root).bytes_left:
+                    raise WorkshopError("workshop quota insufficient for revision")
+                digest.update(data)
+                fh.write(data)
+                remaining -= len(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _check_revision(prior, os.fstat(source.fileno()))
+        version = f"{digest.hexdigest()}__{safe_name}"
+        os.replace(tmp, vdir / version)
+        directory = os.open(vdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(old_bytes)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, vpath)
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-    return vname
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        return version
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _append_chunk(parent_fd: int, filename: str, data: bytes, prior: os.stat_result | None) -> int:
+    """Preserve the prefix in place. Never read or recopy the growing file."""
+    flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_APPEND
+    if prior is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(filename, flags, 0o600, dir_fd=parent_fd)
+    except OSError as exc:
+        raise WorkshopError(f"cannot safely append workshop file: {exc}") from exc
+    written = 0
+    try:
+        opened = os.fstat(fd)
+        if (
+            not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+            or (prior is not None and not os.path.samestat(prior, opened))
+        ):
+            raise WorkshopError("append requires an unchanged single-link regular file")
+        view = memoryview(data)
+        while written < len(data):
+            n = os.write(fd, view[written:])
+            if not n:
+                raise WorkshopError(f"append stalled after {written} bytes; inspect before retrying")
+            written += n
+        os.fsync(fd)
+        return os.fstat(fd).st_size
+    except OSError as exc:
+        raise WorkshopError(f"append failed after {written} bytes; inspect before retrying: {exc}") from exc
+    finally:
+        os.close(fd)
 
 
 def workshop_write(
@@ -399,17 +450,18 @@ def workshop_write(
     path: str,
     content: str,
     *,
+    mode: str = "overwrite",
     quota_bytes: int | None = None,
     quota_files: int | None = None,
     web_tainted: bool = False,
 ) -> dict[str, object]:
-    """Atomically write/update a UTF-8 file inside Maez's workshop via dir_fd + O_NOFOLLOW."""
+    """Atomically replace a file, or append a UTF-8 chunk without losing the prefix."""
+    if mode not in ("overwrite", "append"):
+        raise WorkshopError("workshop_write mode must be overwrite or append")
     root_p = _ensure_root(root)
     parts = _validate_rel_parts(path, allow_root=False)
     norm_rel = "/".join(parts)
     data = str(content if content is not None else "").encode("utf-8")
-    if len(data) > MAX_WRITE_BYTES:
-        raise WorkshopError(f"inline text payload too large ({len(data)} > {MAX_WRITE_BYTES} bytes)")
 
     new_sha = hashlib.sha256(data).hexdigest()
     prior_version: str | None = None
@@ -432,23 +484,28 @@ def workshop_write(
             except FileNotFoundError:
                 pass
 
-            if existed:
+            if mode == "append" and existed and st.st_nlink != 1:
+                raise WorkshopError("append refuses hard-linked files")
+            if existed and mode == "overwrite":
                 try:
                     rfd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
                 except OSError as exc:
                     raise WorkshopError(f"cannot read existing file safely: {exc}") from exc
                 with os.fdopen(rfd, "rb") as rfh:
-                    if not stat.S_ISREG(os.fstat(rfd).st_mode):
-                        raise WorkshopError("non-regular workshop file")
-                    old_bytes = rfh.read(MAX_WRITE_BYTES + 1)
-                if len(old_bytes) > MAX_WRITE_BYTES:
-                    raise WorkshopError("cannot archive a large experiment file as an inline revision")
-                if hashlib.sha256(old_bytes).hexdigest() != new_sha:
-                    if len(data) + len(old_bytes) > budget.bytes_left or (
-                        budget.entries_left is not None and budget.entries_left < 2 + int(not _host_versions_dir(root_p).exists())
-                    ):
-                        raise WorkshopError("workshop quota insufficient for revision")
-                    prior_version = _archive_prior_bytes(root_p, old_bytes, norm_rel)
+                    _check_revision(st, os.fstat(rfd))
+                    # An identical overwrite needs no archive. Hash a same-sized
+                    # file incrementally, and rewind only if revision is needed.
+                    identical = False
+                    if st.st_size == len(data):
+                        identical = hashlib.file_digest(rfh, "sha256").hexdigest() == new_sha
+                        rfh.seek(0)
+                    if not identical:
+                        if len(data) + st.st_size > budget.bytes_left or (
+                            budget.entries_left is not None
+                            and budget.entries_left < 2 + int(not _host_versions_dir(root_p).exists())
+                        ):
+                            raise WorkshopError("workshop quota insufficient for revision")
+                        prior_version = _archive_prior_file(root_p, rfh, st, norm_rel, len(data))
 
             # Publish provenance before a guest can observe even a temporary file.
             if web_tainted:
@@ -459,6 +516,15 @@ def workshop_write(
             # Parent creation, revisions and taint metadata consume real blocks.
             if len(data) > _disk_budget(root_p).bytes_left:
                 raise WorkshopError("workshop disk quota exceeded")
+            if mode == "append":
+                # Clean suffixes cannot clear the provenance of an existing prefix.
+                tainted = is_workshop_path_tainted(root_p, norm_rel)
+                size = _append_chunk(parent_fd, filename, data, st if existed else None)
+                return {
+                    "ok": True, "mode": mode, "path": norm_rel, "bytes": len(data),
+                    "total_bytes": size, "chunk_sha256": new_sha[:16],
+                    "prior_version": None, "web_tainted": tainted,
+                }
             tmp_name = f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
             wfd = os.open(
                 tmp_name,
@@ -471,6 +537,8 @@ def workshop_write(
                     fh.write(data)
                     fh.flush()
                     os.fsync(fh.fileno())
+                if existed:
+                    _check_revision(st, os.lstat(filename, dir_fd=parent_fd))
                 os.replace(tmp_name, filename, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             except Exception:
                 try:
@@ -496,7 +564,7 @@ def workshop_read(
     path: str,
     *,
     offset: int = 0,
-    limit: int = 16_000,
+    limit: int | None = None,
 ) -> dict[str, object]:
     """Read a UTF-8 text file slice strictly inside Maez's workshop via dir_fd + O_NOFOLLOW."""
     root_p = _ensure_root(root)
@@ -504,7 +572,14 @@ def workshop_read(
     norm_rel = "/".join(parts)
     filename = parts[-1]
     off = max(0, int(offset))
-    lim = max(1, min(MAX_READ_CHARS, int(limit)))
+    window = None
+    if limit is None:
+        from core.plastic.bridge import live_plastic_active
+
+        if live_plastic_active():
+            from core.routing.generation_boundary import context_window
+
+            window = context_window()
 
     with _TAINT_LOCK, _open_dir_chain(root_p, parts[:-1], create=False) as parent_fd:
         try:
@@ -521,12 +596,25 @@ def workshop_read(
             current = os.fstat(rfd)
             if not stat.S_ISREG(current.st_mode):
                 raise WorkshopError("non-regular workshop file")
+            lim = current.st_size if limit is None else max(1, int(limit))
             large = current.st_size > MAX_WRITE_BYTES
             if large:
                 # Seek directly in large artifacts. Keep the original character
                 # API for inline notes. Never scan GBs under the taint lock.
-                fh.seek(min(off, current.st_size))
-                raw = fh.read(4 * (lim + 1))
+                from core.plastic.host_body import discover
+
+                # Bound allocations for hostile offsets or enormous sparse files.
+                # A code point needs up to 4 UTF-8 bytes and 12 JSON escape
+                # bytes. Leave room for decoding and serializing both copies.
+                available = discover(root_p).ram_bytes
+                lim = min(lim, available // (2 * (4 + 12)))
+                if window:
+                    lim = min(lim, window)
+                if not lim:
+                    raise WorkshopError("insufficient memory for a workshop read")
+                start = min(off, current.st_size)
+                fh.seek(start)
+                raw = fh.read(min(current.st_size - start, 4 * (lim + 1)))
             else:
                 raw = fh.read(MAX_WRITE_BYTES + 1)
         tainted = is_workshop_path_tainted(root_p, norm_rel)
@@ -534,11 +622,15 @@ def workshop_read(
     if large:
         part = raw.decode("utf-8", errors="surrogateescape")[:lim]
         consumed = part.encode("utf-8", errors="surrogateescape")
+        try:
+            content = consumed.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise WorkshopError(f"invalid UTF-8 at byte offset {off + exc.start}") from exc
         return {
             "ok": True, "path": norm_rel, "total_chars": None,
             "total_bytes": current.st_size, "offset_unit": "bytes", "offset": off,
             "next_offset": off + len(consumed),
-            "content": consumed.decode("utf-8", errors="replace"),
+            "content": content,
             "truncated": off + len(consumed) < current.st_size, "web_tainted": tainted,
         }
 
@@ -548,7 +640,11 @@ def workshop_read(
         "ok": True,
         "path": norm_rel,
         "total_chars": len(text),
+        "total_bytes": len(raw),
         "offset": off,
+        "offset_unit": "chars",
+        "next_offset": off + len(sliced),
+        "omitted_chars": max(0, len(text) - off - len(sliced)),
         "content": sliced,
         "truncated": (off + len(sliced)) < len(text),
         "web_tainted": tainted,
