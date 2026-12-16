@@ -14,6 +14,7 @@ ADR 0029 compliant:
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import replace
 import logging
 import math
@@ -35,6 +36,11 @@ from core.plastic.sensory_world import (
 logger = logging.getLogger("maez.plastic.event_bus")
 
 _WHOLE_BLOCK_DEV_RE = re.compile(r"^(?:nvme\d+n\d+|sd[a-z]+|vd[a-z]+)$")
+
+# One atomic append per arrival, one consumer. Bound pending RAM and the
+# amount of training that can delay a physical sample under sustained load.
+_DIALOGUE_CAPACITY = 64
+_DIALOGUE_BATCH = 4
 
 try:
     from core import paths as _paths
@@ -233,12 +239,14 @@ class BodyEventBus:
         self._sampling = dict(polls=0, missed_s=0.0, surprise=0.0, mono_s=0.0,
                               delivered_s=0.0, due_s=math.inf)
         self._thread: threading.Thread | None = None
-        self._last_save_steps: int = self.world.total_steps
+        self._last_save_steps: int = self.world.control_world.total_steps
         self._eval_lock = threading.Lock()
         self._last_elapsed_eval = ElapsedEvaluation(0.0, 0.0, 0.0, None)
         self._wake_generation = self._sampled_generation = 0
         self._self_wake_active: bool = False
         self._last_poll = time.monotonic()
+        self._dialogue: deque[tuple[float, int, bool]] = deque(maxlen=_DIALOGUE_CAPACITY)
+        self._previous_inbound: tuple[float, int] | None = None
         if start:
             self.start()
 
@@ -307,6 +315,31 @@ class BodyEventBus:
         except Exception:
             pass
 
+    def _drain_dialogue(self, now: float) -> None:
+        for _ in range(min(len(self._dialogue), _DIALOGUE_BATCH)):
+            ts, size, media = self._dialogue.popleft()
+            prior = self._previous_inbound
+            # Overlapping turns can complete in reverse order. Keep the newest
+            # arrival as the reference, masking unknowable differences.
+            if prior is not None and ts >= prior[0]:
+                gap, change, valid = ts - prior[0], abs(size - prior[1]), 1.0
+            else:
+                gap, change, valid = 0.0, 0, 0.0
+            if prior is None or ts >= prior[0]:
+                self._previous_inbound = (ts, size)
+            self.world.ingest(
+                SensoryEvent(
+                    mono_ts=min(ts, now), channel="dialogue", causal_origin=CausalOrigin.EXTERNAL,
+                    features=(_log_norm(size), _log_norm(gap, 16), float(media), _log_norm(change)),
+                    validity_mask=(1.0, valid, 1.0, valid),
+                ),
+                observable_channels=self._sensor.observable_channels,
+            )
+
+    def _observed(self) -> set[str]:
+        physical = self._sensor.observable_channels
+        return physical | {"dialogue"} if self.world.control_world is not self.world else physical
+
     def tick(self) -> None:
         """Take one bounded sample, including jobs that started and exited between polls."""
         from core.self_dev.living_workshop import SUPERVISOR
@@ -344,36 +377,51 @@ class BodyEventBus:
                 features=(codes[status], _log_norm(size, 16), _log_norm(lines), _log_norm(size / elapsed, 16)),
                 causal_origin=CausalOrigin.SELF_GENERATED if commanded else CausalOrigin.UNKNOWN,
             ))
-        surprise = None
-        for ev in deltas:
-            receipt = self.world.ingest(
-                ev,
-                observable_channels=self._sensor.observable_channels,
-                train=True,
-            )
-            if ev.causal_origin == CausalOrigin.EXTERNAL:
-                surprise = receipt.surprise_percentile
-        ev_eval = self.world.evaluate_elapsed(
-            now_mono=now_m,
-            observable_channels=self._sensor.observable_channels,
-        )
-        # Only delivered OS samples satisfy upkeep. Keep the actual acquisition
-        # timestamp separate for freshness checks, even if processing was slow.
+        # Settle physical acquisition before training. A slow optimizer is
+        # not a late sample. A genuinely late *next* acquisition still counts.
         with self._cadence_lock:
             prev = self._sampling
             delivered = time.monotonic()
             self._sampling = dict(
-                polls=prev["polls"] + 1, missed_s=self._lag_at(prev, delivered),
-                mono_s=now_m, delivered_s=delivered, due_s=delivered + self._poll_interval_s,
+                prev, missed_s=self._lag_at(prev, delivered),
+                delivered_s=delivered, due_s=delivered + self._poll_interval_s,
+            )
+        self._drain_dialogue(now_m)
+        observed = self._observed()
+        surprise = None
+        for ev in deltas:
+            receipt = self.world.ingest(
+                ev,
+                observable_channels=observed,
+                train=True,
+            )
+            if ev.causal_origin == CausalOrigin.EXTERNAL:
+                surprise = receipt.control_surprise
+        # Report mixed silence to the face and chat. The attention gate and
+        # homeostatic learner see only physical silence and physical surprise.
+        ev_eval = self.world.control_world.evaluate_elapsed(
+            now_mono=now_m,
+            observable_channels=self._sensor.observable_channels,
+        )
+        felt_eval = self.world.evaluate_elapsed(
+            now_mono=now_m, observable_channels=observed,
+        ) if self.world.control_world is not self.world else ev_eval
+        # Only completed samples satisfy upkeep. Retain any concurrent retiming.
+        with self._cadence_lock:
+            prev = self._sampling
+            self._sampling = dict(
+                prev, polls=prev["polls"] + 1, mono_s=now_m,
                 surprise=ev_eval.surprise_percentile if surprise is None else surprise,
-                absence_surprise_pct=round(ev_eval.surprise_percentile, 4),
-                observable_channels=len(self._sensor.observable_channels),
+                absence_surprise_pct=round(felt_eval.surprise_percentile, 4),
+                observable_channels=len(observed),
             )
         with self._eval_lock:
             self._last_elapsed_eval = ev_eval
-        if self.world.total_steps - self._last_save_steps >= 25:
+        # No extra disk events from chat bursts. Shutdown still saves both predictors.
+        steps = self.world.control_world.total_steps
+        if steps - self._last_save_steps >= 25:
             self.world.save()
-            self._last_save_steps = self.world.total_steps
+            self._last_save_steps = steps
 
     def _run_loop(self) -> None:
         while not self._stop_evt.is_set():
@@ -391,14 +439,15 @@ class BodyEventBus:
         try:
             self.world.ingest(
                 event,
-                observable_channels=self._sensor.observable_channels or None,
+                observable_channels=self._observed() or None,
                 train=train,
             )
         except Exception as exc:
             logger.debug("BodyEventBus publish failed: %s", exc)
 
     def felt_present_snapshot(self) -> dict[str, Any]:
-        snap = self.world.snapshot()
+        """Autonomous attention input. Never use the mixed chat/presence view here."""
+        snap = self.world.control_snapshot()
         with self._eval_lock:
             ev = self._last_elapsed_eval
         snap["absence_nll"] = round(ev.absence_nll, 4)
@@ -451,6 +500,24 @@ class BodyEventBus:
 
 _LIVE_BUS_LOCK = threading.Lock()
 _LIVE_BUS: BodyEventBus | None = None
+
+
+def enqueue_dialogue(*, char_len: int, has_media: bool, arrival_mono: float | None = None) -> bool:
+    """Producer never starts a bus, wakes a poll, takes a model lock or retains content."""
+    from core.plastic.bridge import live_plastic_active
+
+    bus = peek_live_event_bus()
+    if bus is None or not live_plastic_active() or bus._thread is None or not bus._thread.is_alive():
+        return False
+    if type(char_len) is not int or type(has_media) is not bool or char_len < 0:
+        return False
+    if not char_len and not has_media:
+        return False
+    ts = time.monotonic() if arrival_mono is None else arrival_mono
+    if type(ts) not in (int, float) or not math.isfinite(ts):
+        return False
+    bus._dialogue.append((ts, min(char_len, 2**31 - 1), has_media))
+    return True
 
 
 def peek_live_event_bus() -> BodyEventBus | None:

@@ -28,7 +28,8 @@ with Fable 5.2, Astra 6.3, and audited by Opus 5.5 (ADR 0029 & Decision 12):
 3. **Symmetric Prospective Counterfactual Learning-Progress Credit:**
    - At wake start, spawns a live shadow twin `(shadow_net, shadow_opt, shadow_h)`
      with exact identical parameters & state.
-   - The twin trains on external events and shared Workshop background activity.
+   - The twin trains on external events and shared Workshop and dialogue activity.
+     A dialogue-blind predictor supplies *all* control and credit after first contact.
      Only independent external events can contribute credit.
    - Strictly AFTER the wake finishes, every subsequent `EXTERNAL` event is
      scored PROSPECTIVELY (pre-update loss on BOTH withheld twin and experienced
@@ -48,7 +49,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -259,6 +260,7 @@ class IngestReceipt:
     survival_nll: float
     feature_mse: float
     surprise_percentile: float
+    control_surprise: float | None = None
 
 
 @dataclass(frozen=True)
@@ -424,9 +426,11 @@ class SensoryWorldModel:
         ring_max_bytes: int = DEFAULT_RING_MAX_BYTES,
         seed: int = 2026,
         lr: float = 0.015,
+        _control_only: bool = False,
     ) -> None:
         self.state_dir = Path(state_dir or DEFAULT_SENSORY_DIR)
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        if not _control_only:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoint_path = self.state_dir / "sensory_world.pt"
         self._lock_path = self.checkpoint_path.with_suffix(".lock")
         self.hidden_dim = int(hidden_dim)
@@ -462,8 +466,41 @@ class SensoryWorldModel:
 
         # Lock-free cached snapshot for hot-path callers
         self._cached_snapshot: dict[str, Any] = {}
-        self._load_if_exists_locked()
+        self._control_only = _control_only
+        self._control: SensoryWorldModel | None = None
+        if not _control_only:
+            self._load_if_exists_locked()
         self._refresh_snapshot_locked(last_receipt=None)
+
+    @property
+    def control_world(self) -> SensoryWorldModel:
+        """The predictor for wake, credit and regulation. Identical until first contact."""
+        return self._control or self
+
+    def control_snapshot(self) -> dict[str, Any]:
+        # Sample first, then check the fork. Even a concurrent first arrival
+        # cannot substitute a mixed snapshot after we read the control pointer.
+        before = self.snapshot()
+        control = self._control
+        return control.snapshot() if control is not None else before
+
+    def _fork_control_locked(self) -> SensoryWorldModel:
+        # score=False alone still changes the *next* physical score through dt,
+        # gradients, channel numbering and BPTT. Fork before registering dialogue,
+        # including any in-flight experiment, then evolve on physical inputs only.
+        control = SensoryWorldModel(
+            state_dir=self.state_dir, hidden_dim=self.hidden_dim, seed=self._seed,
+            lr=self._lr, _control_only=True,
+        )
+        control._restore_predictor(copy.deepcopy(self._predictor_state()))
+        control.last_mono_ts = self.last_mono_ts
+        control._seq_anchor_h = self._seq_anchor_h.clone()
+        control._seq_window = self._seq_window.copy()
+        control._channel_err_hist = copy.deepcopy(self._channel_err_hist)
+        control._observable_indices = self._observable_indices.copy()
+        control._shadow = copy.deepcopy(self._shadow)
+        control._cached_snapshot = self.snapshot()
+        return control
 
     def channel_index(self, channel: str) -> int:
         """Collision-free dynamic channel ID assignment (persisted in checkpoint)."""
@@ -472,6 +509,8 @@ class SensoryWorldModel:
             existing = self._channel_to_idx.get(key)
             if existing is not None:
                 return existing
+            if key == "dialogue" and self._control is None and not self._control_only:
+                self._control = self._fork_control_locked()
             if len(self._channel_to_idx) < OVERFLOW_CHANNEL_IDX:
                 idx = len(self._channel_to_idx)
             else:
@@ -513,19 +552,21 @@ class SensoryWorldModel:
                     int(data.get("schema_version", 0)) == SENSORY_WORLD_SCHEMA_VERSION
                     and int(data.get("hidden_dim", 0)) == self.hidden_dim
                 ):
-                    self.net.load_state_dict(data["net"])
-                    self.optimizer.load_state_dict(data["opt"])
-                    self.hidden_state = data["hidden_state"].detach().clone().float()
-                    self._seq_anchor_h = self.hidden_state.detach().clone()
-                    self.total_steps = int(data.get("total_steps", 0))
-                    raw_reg = data.get("channel_registry") or {}
-                    self._channel_to_idx = {str(k): int(v) for k, v in raw_reg.items()}
-                    self._idx_to_channel = {int(v): str(k) for k, v in self._channel_to_idx.items()}
-                    raw_surv = data.get("survival_hist") or []
-                    self._survival_hist = collections.deque(
-                        [float(v) for v in raw_surv[-EMPIRICAL_HISTORY_MAX:]],
-                        maxlen=EMPIRICAL_HISTORY_MAX,
-                    )
+                    # Existing v2 files have only one predictor and no dialogue.
+                    if "control" in data or "dialogue" in (data.get("channel_registry") or {}):
+                        # A rollback to a v2 writer can strip the extra key.
+                        # Preserve lived weights but never seed control from them.
+                        self._control = SensoryWorldModel(
+                            state_dir=self.state_dir, hidden_dim=self.hidden_dim, seed=self._seed,
+                            lr=self._lr, _control_only=True,
+                        )
+                        control = data.get("control")
+                        if control and "dialogue" not in (control.get("channel_registry") or {}):
+                            self._control._restore_predictor(control)
+                        else:
+                            logger.warning("Missing isolated predictor, starting physical control cold")
+                        self._control._refresh_snapshot_locked(last_receipt=None)
+                    self._restore_predictor(data)
                     return
         except Exception as exc:
             logger.warning("SensoryWorld checkpoint unreadable; quarantining: %s", exc)
@@ -535,18 +576,36 @@ class SensoryWorldModel:
             except OSError:
                 pass
 
+    def _restore_predictor(self, data: dict) -> None:
+        self.net.load_state_dict(data["net"])
+        self.optimizer.load_state_dict(data["opt"])
+        self.hidden_state = data["hidden_state"].detach().clone().float()
+        self._seq_anchor_h = self.hidden_state.detach().clone()
+        self.total_steps = int(data.get("total_steps", 0))
+        self._channel_to_idx = {str(k): int(v) for k, v in (data.get("channel_registry") or {}).items()}
+        self._idx_to_channel = {v: k for k, v in self._channel_to_idx.items()}
+        self._survival_hist = collections.deque(
+            (float(v) for v in data.get("survival_hist") or ()), maxlen=EMPIRICAL_HISTORY_MAX,
+        )
+
+    def _predictor_state(self) -> dict:
+        return dict(
+            net=self.net.state_dict(), opt=self.optimizer.state_dict(),
+            hidden_state=self.hidden_state.detach().cpu(), total_steps=self.total_steps,
+            channel_registry=dict(self._channel_to_idx), survival_hist=list(self._survival_hist),
+        )
+
     def save(self) -> None:
+        if self._control_only:
+            raise RuntimeError("The control predictor is persisted only with its parent")
         with self._lock:
             payload = {
                 "schema_version": SENSORY_WORLD_SCHEMA_VERSION,
                 "hidden_dim": self.hidden_dim,
-                "net": self.net.state_dict(),
-                "opt": self.optimizer.state_dict(),
-                "hidden_state": self.hidden_state.detach().cpu(),
-                "total_steps": self.total_steps,
-                "channel_registry": dict(self._channel_to_idx),
-                "survival_hist": list(self._survival_hist),
+                **self._predictor_state(),
             }
+            if self._control is not None:
+                payload["control"] = self._control._predictor_state()
             tmp = self.checkpoint_path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
             try:
                 with self._file_lock():
@@ -680,21 +739,38 @@ class SensoryWorldModel:
         train: bool = True,
     ) -> IngestReceipt:
         """Ingest one real event, score pre-update surprise, advance shadow twin, and train CT-GRU."""
-        chan_idx = self.channel_index(event.channel)
         feats = event.normalized_features()
         mask = event.normalized_mask()
 
         with self._lock:
-            self.ring.push(event)
+            is_dialogue = event.channel.strip().lower() == "dialogue"
+            if self._control_only and is_dialogue:
+                raise ValueError("Dialogue cannot be a control input")
+            chan_idx = self.channel_index(event.channel)
             if observable_channels is not None:
-                obs_indices = frozenset(self.channel_index(c) for c in observable_channels)
-            else:
-                if any(v > 0.0 for v in mask):
-                    self._observable_indices.add(chan_idx)
-                obs_indices = frozenset(self._observable_indices)
+                if is_dialogue:
+                    observable_channels = observable_channels | {"dialogue"}
+                self._observable_indices = {self.channel_index(c) for c in sorted(observable_channels)}
+            elif any(v > 0.0 for v in mask):
+                self._observable_indices.add(chan_idx)
+            obs_indices = frozenset(self._observable_indices)
 
-            dt = 0.0 if self.last_mono_ts is None else max(0.0, float(event.mono_ts) - self.last_mono_ts)
-            self.last_mono_ts = float(event.mono_ts)
+            physical = None
+            if self._control is not None and not is_dialogue:
+                physical = self._control.ingest(
+                    event, train=train,
+                    observable_channels=None if observable_channels is None else observable_channels - {"dialogue"},
+                )
+            # A queued arrival can predate a synchronous regulation event. Never
+            # rewind the point-process clock and then charge the interval twice.
+            mono_ts = float(event.mono_ts)
+            if self.last_mono_ts is not None:
+                mono_ts = max(mono_ts, self.last_mono_ts)
+            if not self._control_only:
+                # events_after() scans the tail until the first older row.
+                self.ring.push(event if mono_ts == event.mono_ts else replace(event, mono_ts=mono_ts))
+            dt = 0.0 if self.last_mono_ts is None else mono_ts - self.last_mono_ts
+            self.last_mono_ts = mono_ts
 
             # 1. Pre-update prospective surprise measurement (zero in-sample leakage!)
             with torch.no_grad():
@@ -711,12 +787,12 @@ class SensoryWorldModel:
 
             # Resource allocation and Workshop traffic are shared context. Simply withholding it would change
             # the elapsed-time loss at the next external observation and manufacture credit.
-            shared = event.channel in {"workshop_proc", "body_regulation"} or event.summary_tag == "workshop_activity"
+            shared = is_dialogue or event.channel in {"workshop_proc", "body_regulation"} or event.summary_tag == "workshop_activity"
             independent = event.causal_origin == CausalOrigin.EXTERNAL and not shared
             if self._shadow is not None and (independent or shared):
                 self._step_shadow_locked(
-                    score=independent,
-                    mono_ts=float(event.mono_ts),
+                    score=independent and self._control is None,
+                    mono_ts=mono_ts,
                     chan_idx=chan_idx,
                     feats=feats,
                     mask=mask,
@@ -779,6 +855,9 @@ class SensoryWorldModel:
                 survival_nll=surv_nll,
                 feature_mse=feat_mse,
                 surprise_percentile=surprise_pct,
+                control_surprise=None if is_dialogue else (
+                    physical.surprise_percentile if physical else surprise_pct
+                ),
             )
             self._refresh_snapshot_locked(last_receipt=receipt)
             return receipt
@@ -787,6 +866,10 @@ class SensoryWorldModel:
         """Spawn a symmetric withheld shadow twin if none is currently unsettled."""
         with self._lock:
             if self._shadow is not None:
+                return False
+            if self._control is not None and not self._control.start_counterfactual_episode(
+                episode_id, now_mono=now_mono
+            ):
                 return False
             sh_net = _CTGRUNet(hidden_dim=self.hidden_dim, seed=self._seed)
             sh_net.load_state_dict({k: v.detach().clone() for k, v in self.net.state_dict().items()})
@@ -817,6 +900,10 @@ class SensoryWorldModel:
         with self._lock:
             if self._shadow is None or self._shadow.episode_id != str(episode_id):
                 return False
+            if self._control is not None:
+                self._control.finish_counterfactual_wake(
+                    episode_id, resource_cost=resource_cost, now_mono=ts, eval_window_s=eval_window_s,
+                )
             self._shadow.wake_finished = True
             self._shadow.wake_finished_mono = ts
             self._shadow.resource_cost = max(0.0, float(resource_cost))
@@ -826,6 +913,8 @@ class SensoryWorldModel:
     def cancel_counterfactual_episode(self, episode_id: str | None = None) -> None:
         with self._lock:
             if self._shadow is not None and (episode_id is None or self._shadow.episode_id == str(episode_id)):
+                if self._control is not None:
+                    self._control.cancel_counterfactual_episode(episode_id)
                 self._shadow = None
 
     def poll_counterfactual_credit(
@@ -840,6 +929,13 @@ class SensoryWorldModel:
             sh = self._shadow
             if sh is None or not sh.wake_finished:
                 return None
+            if self._control is not None:
+                result = self._control.poll_counterfactual_credit(
+                    min_external_events=min_external_events, now_mono=ts,
+                )
+                if result is not None and result.settled:
+                    self._shadow = None
+                return result
             n = len(sh.losses_withheld)
             expired = ts >= sh.deadline_mono
             if n < int(min_external_events) and not expired:
@@ -895,7 +991,7 @@ class SensoryWorldModel:
                 return ElapsedEvaluation(0.0, 0.0, 0.0, None)
             dt = max(0.0, float(now_mono) - self.last_mono_ts)
             if observable_channels is not None:
-                obs_indices = sorted({self.channel_index(c) for c in observable_channels})
+                obs_indices = sorted({self.channel_index(c) for c in sorted(observable_channels)})
             else:
                 obs_indices = sorted(self._observable_indices)
             if not obs_indices or dt <= 0.0:
@@ -938,6 +1034,8 @@ class SensoryWorldModel:
             "observable_channels": len(self._observable_indices),
             "registered_channels": len(self._channel_to_idx),
         }
+        if self._control_only:
+            return
         # Publish the tail and the learned query from the same completed step.
         # A foreground reader never evaluates time, takes a lock or attends a tick.
         self._cached_felt = (

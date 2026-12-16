@@ -29,6 +29,7 @@ SENSORY_CHANNELS = {
     "workshop_proc",
     "host_load",
     "body_regulation",
+    "dialogue",
     "self_cognition",
 }
 _STAGES = {"reasoning", "cycle_sleep", "cycle_error_recovered", "perception_error_recovered"}

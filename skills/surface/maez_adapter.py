@@ -25,6 +25,7 @@ responsible for scheduling `adapter.connect()` on an event loop.
 from __future__ import annotations
 
 import asyncio
+from functools import wraps
 import logging
 import re
 import time
@@ -43,6 +44,7 @@ from core.cognition.parity_flag import (
 )
 from core.infra.env_flags import strict_env_flag
 from core.ledger.recorder import OrganProvenance, ProducedReply
+from daemon.dialogue import inbound_dialogue
 from daemon.inbound_core import _checkpoint_work_boundary, inbound_core_v2_enabled, run_inbound_turn
 from core.search.sense_flag import sense_enabled
 from core.search.search_commitment import is_clear_yes, is_search_offer_worthy
@@ -159,6 +161,24 @@ SURFACE_NAME = "telegram_surface"
 # manifest. Bump only if the model starts missing context from
 # further back; prefer retrieval changes over blind enlargement.
 _CHAT_HISTORY_TURNS = 3
+
+
+def _observe_inbound(handler):
+    @wraps(handler)
+    async def observed(self, event):
+        raw = getattr(event, "raw_message", None)
+        media = bool(
+            getattr(event, "media_urls", None) or getattr(event, "media_types", None)
+            or getattr(event, "message_type", MessageType.TEXT) not in (MessageType.TEXT, MessageType.COMMAND)
+        )
+        # Use the physical caption, never vision output or an injected description.
+        text = getattr(raw, "text", None) or getattr(raw, "caption", None)
+        if not isinstance(text, str):
+            text = "" if media and raw is not None else event.text or ""
+        with inbound_dialogue(char_len=len(text), has_media=media, internal=getattr(event, "internal", False)):
+            return await handler(self, event)
+
+    return observed
 
 
 class MaezMessageHandler:
@@ -818,6 +838,7 @@ class MaezMessageHandler:
             send_progress_receipt=_send_progress_receipt,
         )
 
+    @_observe_inbound
     async def __call__(self, event: MessageEvent) -> Optional[str]:
         text = (event.text or "").strip()
         if not text:

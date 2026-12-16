@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from daemon.dialogue import after_chat_snapshot, inbound_dialogue
 
 if TYPE_CHECKING:
     from core.evolution.subjective_duration import SubjectiveDurationOwnerAuth
@@ -9094,6 +9095,7 @@ class MaezDaemon:
                 keyword overlap (incident: meta-harness at 04:42,
                 "it" at 04:53 lost the referent).
         """
+        _arrival_mono = time.monotonic()
         if brain_failed:
             # Full-body audit 2026-08-14: a brain_loop exception silently
             # substituted the PRE-TRIAD legacy recall for the whole turn --
@@ -10378,6 +10380,12 @@ class MaezDaemon:
                 _felt_block = "\n\n".join(filter(None, (_associations, _felt_measurements)))
             except Exception:
                 logger.debug("Owner body observation unavailable")
+        # Consume the original arrival once, after sampling the previous state.
+        # This is independent of both authentication and the reply's content.
+        after_chat_snapshot(
+            source=source, arrival_mono=_arrival_mono, char_len=len(_record_text),
+            has_media=photo_analysis is not None,
+        )
         if _felt_block:
             prompt = f"{prompt}\n\n{_felt_block}"
             _legacy_felt_prefix = prompt.removesuffix(_felt_measurements)
@@ -16757,7 +16765,8 @@ class MaezDaemon:
                 # JSON error rather than a raw 500 traceback — mirrors the
                 # internal-error handling inside run_inbound_turn.
                 try:
-                    reply = asyncio.run(run_inbound_turn(**descriptor))
+                    with inbound_dialogue(char_len=len(text)):
+                        reply = asyncio.run(run_inbound_turn(**descriptor))
                 except Exception:
                     logger.warning("cockpit inbound core turn failed", exc_info=True)
                     # A3 closure: the cockpit's internal-error mouth. The
@@ -16795,12 +16804,13 @@ class MaezDaemon:
                         )
                     return jsonify({"reply": _err})
                 return jsonify({"reply": reply})
-            reply = self.handle_message(
-                text,
-                source="UI",
-                chat_history=chat_history,
-                experience_owner=request.headers.get(_OWNER_AUTHENTICATED_HEADER) == "1",
-            )
+            with inbound_dialogue(char_len=len(text)):
+                reply = self.handle_message(
+                    text,
+                    source="UI",
+                    chat_history=chat_history,
+                    experience_owner=request.headers.get(_OWNER_AUTHENTICATED_HEADER) == "1",
+                )
             return jsonify({"reply": reply})
 
         @app.route("/internal/brain_loop", methods=["POST"])
