@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 
 from core.self_dev import workshop_runtime as wr
+from tests.workshop_pool_cleanup import track_test_pool
 
 
 @pytest.fixture(autouse=True)
@@ -22,8 +23,9 @@ def isolated_paths(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def ws(tmp_path, monkeypatch):
+def ws(tmp_path, monkeypatch, request):
     root = tmp_path / "workshop"
+    track_test_pool(request.addfinalizer, root)
     root.mkdir()
     monkeypatch.setattr(wr, "DEFAULT_WORKSHOP_DIR", root)
     monkeypatch.setattr(wr, "DEFAULT_WAKES_DB", tmp_path / "wakes.db")
@@ -113,11 +115,14 @@ print(json.dumps([resource.getrlimit(i)[1] for i in (
     r = finished(garden, ws, run(garden, ws, src))
     assert r["returncode"] == 0, r
     import resource
+    from core.plastic.host_body import discover
 
-    assert json.loads(r["tail"]) == [
-        wr.PRLIMIT_AS_BYTES,
-        wr.PRLIMIT_FSIZE_BYTES,
-        wr.PRLIMIT_NOFILE,
+    body = discover(ws)
+    address, file_size, *other = json.loads(r["tail"])
+    assert address == body.address_bytes
+    assert file_size > 0 and abs(file_size - body.disk.bytes_left) < 1024**3
+    assert other == [
+        body.open_files,
         resource.getrlimit(resource.RLIMIT_CPU)[1],
         resource.getrlimit(resource.RLIMIT_NPROC)[1],
     ]
@@ -158,8 +163,12 @@ time.sleep(600)
     assert garden.dispatch(ws, "stop", process_id=pid)["status"] == "stopped"
 
 
-def test_atomic_capacity_and_shutdown_while_flooding(ws, garden):
-    from core.self_dev.living_workshop import MAX_LIVING_PROCESSES
+def test_atomic_capacity_and_shutdown_while_flooding(ws, garden, monkeypatch):
+    from core.self_dev import living_workshop
+    from core.plastic.host_body import living_slots
+
+    assert living_workshop.MAX_LIVING_PROCESSES == living_slots()
+    monkeypatch.setattr(living_workshop, "MAX_LIVING_PROCESSES", 4)
 
     def start(_):
         try:
@@ -169,7 +178,7 @@ def test_atomic_capacity_and_shutdown_while_flooding(ws, garden):
 
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         ids = [key for key in pool.map(start, range(8)) if key]
-    assert len(ids) == MAX_LIVING_PROCESSES == 4
+    assert len(ids) == living_workshop.MAX_LIVING_PROCESSES
     wait_for(lambda: all(tail(garden, ws, pid)["bytes"] > wr.MAX_CAPTURE_BYTES for pid in ids))
     garden.shutdown()
     garden.shutdown()
@@ -227,7 +236,12 @@ def test_fail_closed(ws, garden):
 
 
 def test_sandbox_survives_stdout_closure_and_obeys_workspace_quota(ws, garden, monkeypatch):
-    monkeypatch.setattr(wr, "MAX_WORKSPACE_FILES", 2)
+    from core.plastic import host_body
+
+    real = host_body.disk_budget
+    monkeypatch.setattr(host_body, "disk_budget", lambda root: (
+        host_body.DiskBudget(0, 0) if (root/"overflow").exists() else real(root)
+    ))
     pid = run(
         garden,
         ws,
@@ -485,11 +499,14 @@ time.sleep(600)
     scope = Path("/sys/fs/cgroup") / membership.removeprefix("0::/")
     assert scope.name == f"maez-workshop-{pid}.scope"
     assert scope.is_dir()
-    assert (scope / "memory.max").read_text().strip() == str(2 * 1024**3)
+    from core.plastic.host_body import discover
+
+    body = discover(ws)
+    assert abs(int((scope / "memory.max").read_text()) - body.ram_bytes) < 1024**3
     assert (scope / "memory.swap.max").read_text().strip() == "0"
-    assert (scope / "pids.max").read_text().strip() == "64"
+    assert int((scope / "pids.max").read_text()) == body.tasks
     quota, period = map(int, (scope / "cpu.max").read_text().split())
-    assert quota == period > 0
+    assert 100 * quota == period * body.cpu_pct > 0
     members = (scope / "cgroup.procs").read_text().split()
     assert len(members) >= 4
     result = garden.dispatch(ws, "stop", process_id=pid)
@@ -512,11 +529,12 @@ def test_scope_must_be_verified_before_exec(ws, garden, tmp_path):
     }
     for name, value in limits.items():
         (leaf / name).write_text(value)
-    workshop_scope.verify_limits(leaf)
+    ceilings = (100, int(limits["memory.max"]), int(limits["pids.max"]))
+    workshop_scope.verify_limits(leaf, *ceilings)
     for name, value in limits.items():
         (leaf / name).write_text("max 100000" if name == "cpu.max" else "max")
         with pytest.raises(ValueError):
-            workshop_scope.verify_limits(leaf)
+            workshop_scope.verify_limits(leaf, *ceilings)
         (leaf / name).write_text(value)
     # Simulate a scope manager claiming success without moving the process.
     popen = subprocess.Popen
@@ -531,8 +549,7 @@ def test_scope_must_be_verified_before_exec(ws, garden, tmp_path):
     assert not garden.snapshot(ws)
 
 
-def test_directory_quota_stops_walk_without_enumerating_the_rest(ws, monkeypatch):
-    monkeypatch.setattr(wr, "MAX_WORKSPACE_FILES", 3)
+def test_directory_quota_stops_walk_without_enumerating_the_rest(ws):
     for n in range(30):
         (ws / str(n)).mkdir()
     # The count is an overflow sentinel. No listdir/os.walk of the whole tree.
@@ -555,7 +572,7 @@ def test_directory_quota_stops_walk_without_enumerating_the_rest(ws, monkeypatch
                 yield entry
 
     with mock.patch.object(os, "scandir", CountEntries):
-        assert wr._workspace_usage(ws) == (0, 4)
+        assert wr._workspace_usage(ws,limit=3) == (0, 4)
     assert len(visited) == 4
 
 
@@ -563,7 +580,12 @@ def test_directory_quota_includes_parent_creation_and_running_guests(ws, garden,
     with pytest.raises(wr.WorkshopError, match="limit|quota"):
         wr.workshop_write(ws, "one/two/three", "x", quota_files=2)
     assert not list(ws.iterdir())
-    monkeypatch.setattr(wr, "MAX_WORKSPACE_FILES", 3)
+    from core.plastic import host_body
+
+    real = host_body.disk_budget
+    monkeypatch.setattr(host_body, "disk_budget", lambda root: (
+        host_body.DiskBudget(1024**3, 0) if (root/"a/b/c/d").exists() else real(root)
+    ))
     pid = run(
         garden,
         ws,

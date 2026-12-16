@@ -885,17 +885,14 @@ _REMEMBER_TURN_STATE = threading.local()
 
 
 @contextmanager
-def remember_turn_context(*, saw_external_web: bool = False, owner_input: str = ""):
+def remember_turn_context(*, saw_external_web: bool = False):
     """Host-scoped turn provenance context for remember_fact (never model-controlled)."""
     prev = getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
-    previous_input = getattr(_REMEMBER_TURN_STATE, "owner_input", "")
-    _REMEMBER_TURN_STATE.owner_input = owner_input
     _REMEMBER_TURN_STATE.saw_external_web = bool(prev or saw_external_web)
     try:
         yield
     finally:
         _REMEMBER_TURN_STATE.saw_external_web = prev
-        _REMEMBER_TURN_STATE.owner_input = previous_input
 
 
 class ActionEngine:
@@ -1973,16 +1970,11 @@ class ActionEngine:
             raise ValueError("No memory manager attached")
 
         act = str(action or "remember").strip().lower()
-        if act == "check":
-            if (getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
-                    or supersedes_id or _ignored or category != "owner_fact"):
-                raise ForbiddenActionError("Checks require an untainted turn and only a structured prediction.")
-            from core.plastic.belief_check import enqueue_check
-
-            return enqueue_check(self, fact, getattr(_REMEMBER_TURN_STATE, "owner_input", ""))
+        if act not in {"remember", "list", "revise", "supersede"}:
+            raise ValueError("Unknown remember_fact action")
         if act == "list":
+            from core.memory.recall_provenance import external_untrusted
             from core.plastic.belief_ledger import get_live_belief_ledger
-            from core.plastic.recall_ranker import is_untrusted_meta
 
             ledger = get_live_belief_ledger()
             snapshot = ledger.snapshot_memory_epistemic() if ledger else {}
@@ -1991,8 +1983,11 @@ class ActionEngine:
                 r for r in rows
                 if (r.get("metadata") or {}).get("source") == "maez_remember"
                 and not (r.get("metadata") or {}).get("superseded_by")
-                and not r.get("web_tainted") and not is_untrusted_meta(r.get("metadata"))
-                and getattr(snapshot.get(r.get("id")), "source_kind", None) != "external_web"
+                and not external_untrusted(r)
+                and not external_untrusted(
+                    r.get("metadata"),
+                    source_kind=getattr(snapshot.get(r.get("id")), "source_kind", None),
+                )
             ]
             if not active_notes:
                 return "No active remembered self-notes in core memory."
@@ -2015,8 +2010,6 @@ class ActionEngine:
         cat = re.sub(r"[^a-z0-9_.-]+", "_", str(category or "owner_fact").strip().lower()).strip("_")
         if not cat:
             cat = "owner_fact"
-        if cat == "zoneinfo":
-            raise ForbiddenActionError("Reserved measurement category")
         entry = f"[{cat}] {cleaned}"
         norm_new = cleaned.lower()
         # Honest provenance: Maez is recording its summary of a fact, never a

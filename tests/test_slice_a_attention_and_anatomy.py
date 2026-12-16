@@ -124,6 +124,53 @@ class TestPrivateDreams(unittest.TestCase):
 
 
 class TestOpenThreadsAndAttentionController(unittest.TestCase):
+    def test_large_workshop_and_dream_queue_share_a_bounded_desk(self):
+        from core.plastic.attention_controller import collect_open_threads, format_open_threads_block
+        from core.self_dev import workshop_runtime as wr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workshop = root / "workshop"
+            workshop.mkdir()
+            (workshop / "visible.py").write_text("pass")
+            dreams = root / "dreams.db"
+            with sqlite3.connect(dreams) as con:
+                con.execute(
+                    "CREATE TABLE dream_proposals (id INTEGER PRIMARY KEY, created_at REAL, "
+                    "insight TEXT, status TEXT, proposal_type TEXT)"
+                )
+                con.executemany(
+                    "INSERT INTO dream_proposals VALUES (?, ?, ?, 'pending', 'append')",
+                    [(i, i, "x" * 240) for i in range(1, 20)],
+                )
+            with mock.patch.object(wr, "iter_workspace_entries", wraps=wr.iter_workspace_entries) as scan:
+                snap = collect_open_threads(
+                    workshop_dir=workshop, dream_db_path=dreams,
+                    wonderings_db_path=root / "none1", wakes_db_path=root / "none2",
+                )
+            self.assertEqual(snap.dream_threads, 19)
+            block = format_open_threads_block(snap, max_chars=900)
+            self.assertIn("visible.py", block)
+            self.assertIn("dream#", block)
+            self.assertGreater(scan.call_args.kwargs.get("limit", 0), 0)
+
+    def test_unrecognized_outcomes_never_price_the_next_wake(self):
+        from core.plastic.attention_controller import AttentionController, AttentionState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = AttentionController(db_path=Path(tmp) / "a.db", checkpoint_path=Path(tmp) / "a.pt")
+            state = AttentionState(gpu_temp_c=45)
+            before = ctrl.predict_values(state)
+            for kind in ("owner_reply", "owner_praise", "unrecognized"):
+                decision = ctrl.decide(state, force_action="wake")
+                credit = ctrl.record_outcome(
+                    episode_id=decision.episode_id, outcome_kind=kind,
+                    learning_progress=0.4, resource_cost=0.2,
+                )
+                self.assertIsNone(credit["reward"])
+            self.assertEqual(ctrl.predict_values(state), before)
+            self.assertEqual(ctrl.total_updates, 0)
+
     def test_collect_open_threads_aggregates_own_dreams_wonderings_workshop_and_wakes(self):
         from core.plastic.attention_controller import collect_open_threads, format_open_threads_block
         from core.self_dev.workshop_runtime import WakeScheduleStore
@@ -279,7 +326,7 @@ class TestOpenThreadsAndAttentionController(unittest.TestCase):
 
             pred_rich = ctrl.predict_values(rich_state)
             pred_empty = ctrl.predict_values(empty_state)
-            # Wake Q-value should exceed rest (0.0) for rich threads, and be below rest for empty desk
+            # Value should clear the measured cost on productive threads only.
             self.assertGreater(pred_rich["wake_value"], pred_rich["rest_value"])
             self.assertLess(pred_empty["wake_value"], pred_empty["rest_value"])
 
@@ -448,7 +495,7 @@ class TestNeutralUndoRevisionAnatomy(unittest.TestCase):
         self.assertNotIn(old_id, selected_ids)
         self.assertIn(new_id, selected_ids)
 
-    def test_opus_audit_regressions_empty_desk_taint_dream_rotation_and_semantic_filter(self):
+    def test_opus_audit_regressions_empty_desk_taint_pending_dreams_and_semantic_filter(self):
         from core.actions.action_engine import ActionEngine, remember_turn_context
         from core.plastic.attention_controller import (
             AttentionController,
@@ -479,8 +526,7 @@ class TestNeutralUndoRevisionAnatomy(unittest.TestCase):
             self.assertFalse(dec_stale.wake)
             self.assertEqual(dec_stale.reason, "telemetry_unavailable")
 
-            # 2. Ordinary non-tool prose reflections (+0.05 < 0.20 cost threshold) must NOT
-            #    cause empty-desk wake spam (exact Opus 5.5 simulation check).
+            # 2. Prose alone should not trigger empty-desk wake spam at this load.
             t = 2000.0
             for _ in range(15):
                 t += 100.0
@@ -493,7 +539,7 @@ class TestNeutralUndoRevisionAnatomy(unittest.TestCase):
                     wakes_on_empty += 1
             self.assertLessEqual(wakes_on_empty, 10, f"empty desk woke {wakes_on_empty}/100 times!")
 
-            # 3. Dream surfacing rotation: once surfaced, dream enters cooldown and stops repeating
+            # 3. Unresolved dreams stay visible across successive reads.
             dream_db = tmp_path / "dreams.db"
             con = sqlite3.connect(dream_db)
             con.execute(
@@ -513,20 +559,17 @@ class TestNeutralUndoRevisionAnatomy(unittest.TestCase):
                 wonderings_db_path=tmp_path / "none1.db",
                 workshop_dir=tmp_path / "none_ws",
                 wakes_db_path=tmp_path / "none2.db",
-                surfaced_dreams=ctrl.get_surfaced_dreams(),
                 now=now_ts,
             )
             self.assertEqual(snap1.dream_ids, (7,))
-            ctrl.mark_dreams_surfaced(snap1.dream_ids, now_ts=now_ts)
             snap2 = collect_open_threads(
                 dream_db_path=dream_db,
                 wonderings_db_path=tmp_path / "none1.db",
                 workshop_dir=tmp_path / "none_ws",
                 wakes_db_path=tmp_path / "none2.db",
-                surfaced_dreams=ctrl.get_surfaced_dreams(),
                 now=now_ts + 60.0,
             )
-            self.assertEqual(snap2.dream_ids, (), "Dream must enter cooldown after surfacing")
+            self.assertEqual(snap2.dream_ids, (7,))
 
             # 4. Web-tainted turn cannot supersede core notes, cannot supersede owner_chat_fact,
             #    cannot cancel wakes, and list hides owner deliveries on tainted turns.

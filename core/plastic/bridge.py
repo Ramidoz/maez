@@ -35,7 +35,8 @@ import numpy as np
 import torch
 
 from core.plastic.physiology_loop import AUTONOMIC_CONSOLIDATE_PRESSURE
-from core.plastic.body_regulator import Allocation, THREAD_CAP
+from core.plastic.body_regulator import Allocation, THREAD_CAP, WORKSHOP_CORES
+from core.plastic.host_body import thermal_headroom_c
 
 from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
 from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, execute_workload, run_autonomous_step
@@ -79,6 +80,17 @@ def live_plastic_active() -> bool:
         tag in main_file
         for tag in ("maez_daemon.py", "web_interface.py", "telegram", "core/plastic/cli.py")
     )
+
+
+def bound_plastic_threads() -> None:
+    """Bound the daemon's initial PyTorch pool before starting worker threads."""
+    if not live_plastic_active():
+        return
+    try:
+        if torch.get_num_threads() > THREAD_CAP:
+            torch.set_num_threads(THREAD_CAP)
+    except RuntimeError:
+        logger.warning("Could not limit initial PyTorch threads", exc_info=True)
 
 
 def _encode_cortex_action(
@@ -353,7 +365,7 @@ class LivePlasticOrgan:
         fresh = snap.gpu_fresh()
         return dict(
             gpu_temp_c=snap.gpu_temp_c if fresh else None,
-            gpu_headroom_c=snap.gpu_temp_limit_c - snap.gpu_temp_c if fresh else None,
+            gpu_headroom_c=thermal_headroom_c(snap.gpu_temp_c, snap.gpu_temp_limit_c) if fresh else None,
             strain=snap.strain if fresh else None,
             consolidation_pressure=self._cached_nm_snapshot.get("consolidation_pressure"),
         )
@@ -481,6 +493,7 @@ class LivePlasticOrgan:
             age_s = time.monotonic() - self._latest_snap_mono
             return {
                 "gpu_temp_c": float(snap.gpu_temp_c),
+                "gpu_temp_limit_c": float(snap.gpu_temp_limit_c),
                 "strain": float(snap.strain),
                 "surprise": float(max(ph.surprise, cph.surprise)),
                 "curiosity_pressure": float(max(ph.curiosity_pressure, cph.curiosity_pressure)),
@@ -1167,8 +1180,8 @@ class LivePlasticOrgan:
         a = self._allocation
         regulation = "" if self._regulation_mode == "inactive" else (
             f" Regulation ({self._regulation_mode}) targets: cycle {a.target_cycle_s:.1f}s, "
-            f"Workshop pool {a.workshop_cpu_quota_pct:.1f}% CPU, quiet probe duty {a.background_duty:.2f}, "
-            f"poll {a.bus_poll_s:.1f}s, PyTorch intra-op threads {a.plastic_torch_threads} "
+            f"Workshop pool {a.workshop_cpu_quota_pct/100:.2f}/{WORKSHOP_CORES} cores, quiet probe duty {a.background_duty:.2f}, "
+            f"poll {a.bus_poll_s:.1f}s, PyTorch intra-op threads {a.plastic_torch_threads}/{THREAD_CAP} "
             f"(observed {self._worker_threads or 'unknown'})."
         )
         shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
@@ -1188,5 +1201,6 @@ def get_live_plastic_organ(state_dir: Path | str = DEFAULT_STATE_DIR) -> LivePla
     global _LIVE_ORGAN
     with _LIVE_LOCK:
         if _LIVE_ORGAN is None or _LIVE_ORGAN.state_dir != Path(state_dir):
+            bound_plastic_threads()
             _LIVE_ORGAN = LivePlasticOrgan(state_dir=state_dir, start_worker=True)
         return _LIVE_ORGAN

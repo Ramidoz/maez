@@ -95,31 +95,33 @@ def test_interrupted_interval_has_no_actor_or_critic_update(tmp_path, interrupti
         assert torch.equal(before[k], v)
 
 
-@pytest.mark.parametrize("cap", [1, 2, 3, 4])
-def test_exact_neutral_actor_can_leave_upper_bounds(monkeypatch, cap):
+@pytest.mark.parametrize("pool,cap", [(1, 1), (2, 1), (5, 2), (11, 4), (26, 8)])
+def test_exact_neutral_actor_can_leave_upper_bounds(monkeypatch, pool, cap):
     from core.plastic import body_regulator as br
 
+    monkeypatch.setattr(br, "WORKSHOP_CORES", pool)
     monkeypatch.setattr(br, "THREAD_CAP", cap)
     assert br._decode(torch.zeros(5)) == br.Allocation()
     mu, _ = br._Policy(23)(sample().features(br.Allocation()))
     assert br._decode(mu) == br.Allocation()
     # Continuous even at the boundary. Finite exploration can actually throttle.
     assert br._decode(mu - 1e-7).background_duty == pytest.approx(1)
-    assert br._decode(mu - 2).workshop_cpu_quota_pct < 80
+    assert br._decode(mu - 2).workshop_cpu_quota_pct < 80 * pool
     assert br._decode(mu - 2).background_duty < 0.75
-    assert br._decode(mu + 2).workshop_cpu_quota_pct == 100
+    assert br._decode(mu + 2).workshop_cpu_quota_pct == 100 * pool
 
 
 def test_durable_rebuild_lock_checkpoint_and_restart_no_cross_boot_reward(tmp_path):
-    from core.plastic.body_regulator import BodyRegulator
+    from core.plastic.body_regulator import BodyRegulator, THREAD_CAP, WORKSHOP_CORES
 
     model = BodyRegulator(tmp_path, seed=128)
     with model._file_lock(), model._file_lock():
         for i in range(60):
             a = model.step(sample(i, headroom=(i % 9) / 9, strain=(i % 4) / 4, active_jobs=i % 5))
             assert 8 <= a.target_cycle_s <= 60 and 1 <= a.bus_poll_s <= 8
-            assert 25 <= a.workshop_cpu_quota_pct <= 100 and 0 <= a.background_duty <= 1
-            assert 1 <= a.plastic_torch_threads <= min(4, os.cpu_count() or 1)
+            assert 5 * WORKSHOP_CORES <= a.workshop_cpu_quota_pct <= 100 * WORKSHOP_CORES
+            assert 0 <= a.background_duty <= 1
+            assert 1 <= a.plastic_torch_threads <= THREAD_CAP
     with model._connect() as con:
         assert con.execute("pragma journal_mode").fetchone()[0] == "wal"
         assert con.execute("pragma synchronous").fetchone()[0] == 2
@@ -162,6 +164,69 @@ def test_snapshot_never_waits_for_writer(tmp_path):
         reader.start()
         assert complete.wait(0.5)
     reader.join()
+
+
+def test_v1_first_boot_interrupted_before_identity_insert_can_resume(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from core.plastic.body_regulator import BodyRegulator
+
+    # V1 created the tables and wrote its singleton in separate transactions.
+    with closing(sqlite3.connect(tmp_path / "body_regulator.db")) as db:
+        db.executescript("""
+            CREATE TABLE identity(singleton INTEGER PRIMARY KEY, version INTEGER,
+                                  seed INTEGER, uid TEXT);
+            CREATE TABLE ticks(seq INTEGER PRIMARY KEY, mode TEXT NOT NULL,
+                observation TEXT, features TEXT, latent TEXT, allocation TEXT NOT NULL,
+                scored_seq INTEGER UNIQUE REFERENCES ticks(seq), reward REAL, mask TEXT);
+        """)
+    reg = BodyRegulator(tmp_path)
+    reg.step(sample())
+    reg.step(sample(1))
+    assert reg.rebuild_from_ledger()["steps"] == 1
+
+
+def test_regulator_caps_intra_op_without_losing_guest_cores(tmp_path):
+    from core.plastic import body_regulator as br, host_body
+
+    snapshot = br.BodyRegulator(tmp_path).snapshot()
+    assert snapshot["workshop_capacity_pct"] == 100 * host_body.cpu_pool_cores()
+    assert snapshot["thread_cap"] == max(1, min(8, (os.cpu_count() or 1) // 3))
+    assert br._decode(torch.full((5,), 100.0)).plastic_torch_threads == snapshot["thread_cap"]
+
+
+def test_early_v2_rows_keep_original_joint_scale_on_replay(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+    from core.plastic import body_regulator as br
+
+    monkeypatch.setattr(br, "WORKSHOP_CORES", 26, raising=False)
+    monkeypatch.setattr(br, "THREAD_CAP", 8)
+    target = json.dumps({"workshop_cpu_quota_pct": 1900, "plastic_torch_threads": 26})
+    with closing(sqlite3.connect(tmp_path / "body_regulator.db")) as db, db:
+        db.executescript("""
+            CREATE TABLE identity(singleton INTEGER PRIMARY KEY, version INTEGER,
+                                  seed INTEGER, uid TEXT);
+            INSERT INTO identity VALUES (1,2,3721,'original');
+            CREATE TABLE ticks(seq INTEGER PRIMARY KEY, mode TEXT NOT NULL,
+                observation TEXT, features TEXT, latent TEXT, allocation TEXT NOT NULL,
+                scored_seq INTEGER UNIQUE REFERENCES ticks(seq), reward REAL, mask TEXT,
+                pool_cores INTEGER NOT NULL);
+        """)
+        db.execute("INSERT INTO ticks(seq,mode,allocation,pool_cores) VALUES (1,'policy',?,26)", (target,))
+    reg = br.BodyRegulator(tmp_path)
+    result = reg.rebuild_from_ledger()
+    assert result["workshop_cpu_quota_pct"] == 1900
+    assert result["plastic_torch_threads"] == 8
+    reg.step(sample())
+    with closing(reg._connect()) as db:
+        assert db.execute("SELECT uid FROM identity").fetchone() == ("original",)
+        assert db.execute("SELECT allocation FROM ticks WHERE seq=1").fetchone() == (target,)
+        assert db.execute("SELECT pool_cores,thread_cap FROM ticks ORDER BY seq").fetchall() == [
+            (26, None), (26, 8),
+        ]
+    prior = reg.snapshot()
+    assert reg.rebuild_from_ledger() == prior
 
 
 def test_replay_skips_nonfinite_rows_and_keeps_later_updates(tmp_path, caplog):
@@ -236,7 +301,7 @@ def test_pressure_recovery_and_spare_capacity_are_distinct_from_activity():
     assert score > 0
     assert score > consequence(start, replace(recovered, consolidation_pressure=0.9), neutral)
     slow = replace(neutral, bus_poll_s=8)
-    throttled = replace(neutral, workshop_cpu_quota_pct=25)
+    throttled = replace(neutral, workshop_cpu_quota_pct=neutral.workshop_cpu_quota_pct / 4)
     assert score > consequence(start, recovered, throttled)
     assert score > consequence(start, recovered, slow)
     assert consequence(start, replace(recovered, missed_s=2), slow) < consequence(
@@ -253,7 +318,7 @@ def test_pressure_recovery_and_spare_capacity_are_distinct_from_activity():
 
 
 def simulate_workshop(root, seed, hot, ticks=500):
-    from core.plastic.body_regulator import BodyRegulator
+    from core.plastic.body_regulator import BodyRegulator, WORKSHOP_CORES
 
     reg = BodyRegulator(root, seed=seed)
     t = sample(headroom=0.85, strain=0.1)
@@ -264,7 +329,7 @@ def simulate_workshop(root, seed, hot, ticks=500):
             tail.append(a)
         # In the constrained plant, a larger CPU share and more frequent
         # sensor work consume measurable headroom. No action labels.
-        share = (a.workshop_cpu_quota_pct - 25) / 75
+        share = a.normalized()[1]
         load = 0.38 + 0.38 * share + 0.18 * (8 - a.bus_poll_s) / 7
         t = sample(
             i + 1,
@@ -275,9 +340,10 @@ def simulate_workshop(root, seed, hot, ticks=500):
             strain=load if hot else 0.1,
         )
     assert reg.snapshot()["steps"] == ticks - 1 and reg.snapshot()["controls"] > 0
-    return tuple(
-        fmean(getattr(a, k) for a in tail)
-        for k in ("workshop_cpu_quota_pct", "bus_poll_s", "target_cycle_s")
+    return (
+        fmean(a.workshop_cpu_quota_pct for a in tail) / WORKSHOP_CORES,
+        fmean(a.bus_poll_s for a in tail),
+        fmean(a.target_cycle_s for a in tail),
     )
 
 
@@ -291,7 +357,7 @@ def test_cool_workshop_stays_responsive_and_hot_workshop_throttles(tmp_path, see
 
 
 def test_real_gradient_opposite_action_consequences_learn_different_shares(tmp_path):
-    from core.plastic.body_regulator import BodyRegulator
+    from core.plastic.body_regulator import BodyRegulator, WORKSHOP_CORES
 
     # The same policy and seed see two plants. One overheats with more compute,
     # the other builds up a measured queue when starved. No target action labels.
@@ -301,18 +367,19 @@ def test_real_gradient_opposite_action_consequences_learn_different_shares(tmp_p
         t = sample()
         for i in range(1, 161):
             action = r.step(t)
-            share = (action.workshop_cpu_quota_pct - 25) / 75
+            share = action.normalized()[1]
             t = (
                 sample(i, headroom=1 - share, strain=share)
                 if regime == "heat"
                 else sample(i, pending=round(128 * (1 - share)))
             )
-        learned.append(r.expected_allocation(sample(161)).workshop_cpu_quota_pct)
+        learned.append(r.expected_allocation(sample(161)).workshop_cpu_quota_pct / WORKSHOP_CORES)
         assert r.snapshot()["steps"] == 159 and r.snapshot()["controls"] > 0
     assert learned[0] + 12 < learned[1], learned
 
 
 def test_scope_name_and_number_validation_cannot_touch_foreign_units():
+    from core.plastic.body_regulator import WORKSHOP_CORES
     from core.self_dev import workshop_scope as scope
 
     with mock.patch.object(scope, "subprocess") as sp:
@@ -327,7 +394,7 @@ def test_scope_name_and_number_validation_cannot_touch_foreign_units():
         ):
             with pytest.raises(ValueError):
                 scope.set_cpu_quota(name, 54.0)
-        for bad in (101, 0, float("nan"), float("inf")):
+        for bad in (100 * WORKSHOP_CORES + 1, 0, float("nan"), float("inf")):
             with pytest.raises(ValueError):
                 scope.set_cpu_quota("maez-workshop-proc-0123456789abcdef.scope", bad)
         sp.run.assert_not_called()
@@ -342,12 +409,15 @@ def until(fn, timeout=7.0):
     pytest.fail("physical actuator did not settle")
 
 
-def test_live_quota_async_readback_and_new_scopes(tmp_path, monkeypatch):
+def test_live_quota_async_readback_and_new_scopes(tmp_path, monkeypatch, request):
+    from tests.workshop_pool_cleanup import track_test_pool
+    from core.plastic.body_regulator import WORKSHOP_CORES
     from core.self_dev import living_workshop as lw, workshop_scope
 
     sup = lw.LivingWorkshop()
     try:
         ws = tmp_path / "workshop"
+        track_test_pool(request.addfinalizer, ws)
         jobs = []
 
         def start():
@@ -369,7 +439,8 @@ def test_live_quota_async_readback_and_new_scopes(tmp_path, monkeypatch):
             return actual(*args)
 
         monkeypatch.setattr(workshop_scope, "set_cpu_quota", blocked)
-        sup.apply_cpu_quota_pct(51.5)
+        target = 51.5 * WORKSHOP_CORES
+        sup.apply_cpu_quota_pct(target)
         assert started.wait(3)
         assert sup.snapshot(ws)[0]["status"] == "running"
         release.set()
@@ -378,11 +449,11 @@ def test_live_quota_async_readback_and_new_scopes(tmp_path, monkeypatch):
             quota, period = map(int, (directory / "cpu.max").read_text().split())
             return quota * 100 / period
 
-        until(lambda: abs(pct(leaf) - 51.5) < 0.2 and sup.regulation_snapshot()["quota_applied"])
+        until(lambda: abs(pct(leaf) - target) < 0.2 and sup.regulation_snapshot()["quota_applied"])
         second = start()
-        until(lambda: abs(pct(leaf) + pct(second) - 51.5) < 0.3)
+        until(lambda: abs(pct(leaf) + pct(second) - target) < 0.3)
         sup.dispatch(ws, "stop", process_id=jobs.pop())
-        until(lambda: abs(pct(leaf) - 51.5) < 0.2)
+        until(lambda: abs(pct(leaf) - target) < 0.2)
         assert sup.regulation_snapshot()["crashes"] == 0
         sup.dispatch(ws, "start", argv=["false"])
         until(lambda: sup.regulation_snapshot()["crashes"] == 1)
@@ -392,6 +463,7 @@ def test_live_quota_async_readback_and_new_scopes(tmp_path, monkeypatch):
 
 
 def test_quota_restarts_dead_worker_and_excludes_starting_jobs(tmp_path, monkeypatch):
+    from core.plastic.body_regulator import WORKSHOP_CORES
     from core.self_dev import living_workshop as lw
 
     sup = lw.LivingWorkshop()
@@ -400,16 +472,17 @@ def test_quota_restarts_dead_worker_and_excludes_starting_jobs(tmp_path, monkeyp
     sup._quota_thread = dead = threading.Thread(target=lambda: None)
     dead.start()
     dead.join()
-    (tmp_path / "cpu.max").write_text("50000 100000")
+    target = 50 * WORKSHOP_CORES
+    (tmp_path / "cpu.max").write_text(f"{1000 * target} 100000")
     monkeypatch.setattr(lw.workshop_scope, "scope_leaf", lambda *_: tmp_path)
     apply = mock.Mock()
     monkeypatch.setattr(lw.workshop_scope, "set_cpu_quota", apply)
     try:
-        sup.apply_cpu_quota_pct(50)
+        sup.apply_cpu_quota_pct(target)
         assert sup._quota_thread is not dead and sup._quota_thread.is_alive()
         until(lambda: sup.regulation_snapshot()["quota_applied"])
         assert sup.regulation_snapshot()["active_jobs"] == 1
-        apply.assert_called_once_with(f"maez-workshop-{running.key}.scope", 50)
+        apply.assert_called_once_with(f"maez-workshop-{running.key}.scope", target)
     finally:
         with sup._lock:
             sup._active.clear()
@@ -464,12 +537,27 @@ def test_cached_gpu_failure_is_not_a_fresh_measurement(monkeypatch):
     assert not snap.gpu_fresh()
 
 
+def test_daemon_thread_budget_only_lowers_excess_in_live_process(monkeypatch):
+    from core.plastic import bridge
+
+    with mock.patch.object(torch, "set_num_threads") as set_threads:
+        bridge.bound_plastic_threads()
+        set_threads.assert_not_called()
+        monkeypatch.setattr(bridge, "live_plastic_active", lambda: True)
+        with mock.patch.object(torch, "get_num_threads", return_value=1):
+            bridge.bound_plastic_threads()
+            set_threads.assert_not_called()
+        with mock.patch.object(torch, "get_num_threads", return_value=128):
+            bridge.bound_plastic_threads()
+            set_threads.assert_called_once_with(max(1, min(8, (os.cpu_count() or 1) // 3)))
+
+
 def test_worker_budget_changes_threads_and_preserves_mandatory_learning(tmp_path):
-    from core.plastic.body_regulator import Allocation
+    from core.plastic.body_regulator import Allocation, THREAD_CAP, WORKSHOP_CORES
     from core.plastic.bridge import LivePlasticOrgan
 
     organ = LivePlasticOrgan(tmp_path / "worker")
-    cap = min(4, os.cpu_count() or 1)
+    cap = THREAD_CAP
     observed = []
     old = organ.observe_action
 
@@ -486,7 +574,9 @@ def test_worker_budget_changes_threads_and_preserves_mandatory_learning(tmp_path
                 organ._queue.join()
         assert observed == [("maez-plastic-body-brain", 1), ("maez-plastic-body-brain", cap)]
         assert organ.cortex_brain.total_updates == 2
-        assert "target" in organ.format_body_feel()
+        report = organ.format_body_feel()
+        assert f"/{WORKSHOP_CORES} cores" in report
+        assert f"threads {cap}/{THREAD_CAP}" in report
         organ.apply_regulation(Allocation(background_duty=1.0))
         assert organ.enqueue_quiet_probe()
         organ._queue.join()
@@ -549,7 +639,7 @@ def test_cycle_dispatches_all_actuators_and_elapsed_time_is_not_extra_sleep(tmp_
     assert daemon._body_regulator.snapshot()["reward"] is None
     assert daemon._body_regulator.snapshot()["steps"] == 0
     assert organ.apply_regulation.call_args.args[0] == Allocation()
-    supervisor.apply_cpu_quota_pct.assert_called_with(100.0)
+    supervisor.apply_cpu_quota_pct.assert_called_with(Allocation().workshop_cpu_quota_pct)
     bus.set_poll_interval_s.assert_called_with(2.0)
     monkeypatch.setattr(bg.GATEWAY, "_in_flight", None)
     start = clock[0]

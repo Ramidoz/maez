@@ -89,6 +89,7 @@ from core.memory.cycle_recall_context import (
     make_empty as _crc_empty,
 )
 from core.memory.metabolic import CycleEvents, GlanceBuffer, evaluate_durability
+from core.memory.recall_provenance import label_external_recall, recall_cycle_for_delivery
 from core.egress.provenance import ProvenancedText
 from core.egress.telegram_egress import owner_multispan_envelope
 from core.perception import snapshot as perception_snapshot, format_snapshot
@@ -4355,7 +4356,6 @@ class MaezDaemon:
 
         self._dream_worker = BoundedSingletonWorker(name="dream-cycle")
         self._owner_timing_worker = BoundedSingletonWorker(name="owner-timing")
-        self.actions._belief_worker = BoundedSingletonWorker(name="belief-check")
         from core.health.metacognitive_watchdog import MetacognitiveWatchdog
 
         self._metacognitive_watchdog = MetacognitiveWatchdog()
@@ -7582,7 +7582,7 @@ class MaezDaemon:
             context_query = " ; ".join(t.summary[:100] for t in _ot_query_threads[:2])
         else:
             context_query = system_state[:200]
-        recalled = self.memory.recall_for_cycle(context_query)
+        recalled = recall_cycle_for_delivery(lambda: self.memory.recall_for_cycle(context_query))
         # 5x.F.A — capture the recall scope into the per-cycle bag.
         # No behavior change; F.B reads it. Wrapped in try/except so a
         # malformed `recalled` shape can never break the reasoning
@@ -7612,10 +7612,10 @@ class MaezDaemon:
             max_chars=resolve_recall_cap_chars(),
         )
         # Credit only memories ACTUALLY delivered in the rendered prompt, excluding
-        # owner-verified/identity rows (never deweighted) and tracking untrusted IDs.
+        # identity anchors and tracking untrusted IDs.
         try:
             from core.plastic.recall_ranker import (
-                is_owner_verified_meta as _is_owner_meta,
+                is_identity_anchor as _is_anchor,
                 is_untrusted_meta as _is_unt_meta,
             )
 
@@ -7623,7 +7623,7 @@ class MaezDaemon:
             _meta_by_id = {
                 str(m.get("id")): (
                     {**(m.get("metadata") or {}), "web_tainted": True}
-                    if m.get("web_tainted") else (m.get("metadata") or {})
+                    if m.get("web_tainted") or m.get("external_untrusted") else (m.get("metadata") or {})
                 )
                 for tier in ("core", "daily", "raw")
                 for m in (recalled.get(tier) or [])
@@ -7632,7 +7632,7 @@ class MaezDaemon:
             self._last_cycle_recalled_ids = [
                 mid
                 for mid in (_cycle_recall_receipt.get("delivered_ids") or [])
-                if mid in _delivered_set and not _is_owner_meta(_meta_by_id.get(mid))
+                if mid in _delivered_set and not _is_anchor(_meta_by_id.get(mid))
             ]
             self._last_cycle_untrusted_recalled_ids = [
                 mid
@@ -8087,14 +8087,11 @@ class MaezDaemon:
             from core.plastic.attention_controller import (
                 collect_open_threads as _collect_open_threads,
                 format_open_threads_block as _format_open_threads,
-                get_live_attention_controller as _get_att_ctrl_reason,
             )
 
             _ot_snap = getattr(self, "_last_open_threads_snapshot", None)
             if _ot_snap is None:
-                _ot_snap = _collect_open_threads(
-                    surfaced_dreams=_get_att_ctrl_reason().get_surfaced_dreams()
-                )
+                _ot_snap = _collect_open_threads()
             _ot_block = _format_open_threads(_ot_snap)
             if _ot_block:
                 prompt += f"\n{_ot_block}\n"
@@ -8105,8 +8102,6 @@ class MaezDaemon:
                     salience=65,
                     provenance_source="introspection",
                 )
-                if getattr(_ot_snap, "dream_ids", ()):
-                    _get_att_ctrl_reason().mark_dreams_surfaced(_ot_snap.dream_ids)
         except Exception:
             pass
 
@@ -9443,7 +9438,7 @@ class MaezDaemon:
             except Exception as _inner_continuity_exc:
                 logger.debug("inner continuity facts skipped: %s", _inner_continuity_exc)
         authoritative_tool_reply = _authoritative_tool_reply(tool_calls)
-        recalled = self.memory.recall_for_telegram(text)
+        recalled = label_external_recall(self.memory.recall_for_telegram(text))
         # Trace: capture every memory id surfaced by the recall — across
         # core, daily, raw — so a future harness can verify the model's
         # reply cited evidence the recall actually pulled.
@@ -12814,7 +12809,7 @@ class MaezDaemon:
         else:
             snap = perception_snapshot()
             system_state = format_snapshot(snap)
-            recalled = self.memory.recall_for_telegram(text)
+            recalled = label_external_recall(self.memory.recall_for_telegram(text))
             memory_block = self.memory.format_for_prompt(recalled)
             web_context = ""
             if needs_web_search(text):
@@ -14753,7 +14748,6 @@ class MaezDaemon:
 
                 _ot_snap = _collect_open_threads(
                     recent_failures=_recent_fail_notes,
-                    surfaced_dreams=_attention_ctrl.get_surfaced_dreams(),
                 )
                 self._last_open_threads_snapshot = _ot_snap
                 _att_sum = _attention_ctrl.status_summary()
@@ -14793,6 +14787,7 @@ class MaezDaemon:
                     recent_heartbeat_ok_rate=float(_att_sum.get("recent_heartbeat_ok_rate", 0.0)),
                     recent_productive_rate=float(_att_sum.get("recent_productive_rate", 0.0)),
                     gpu_temp_c=float((_plastic_snap or {}).get("gpu_temp_c", 0.0)),
+                    gpu_temp_limit_c=float((_plastic_snap or {}).get("gpu_temp_limit_c", 0.0)),
                     foreground_busy=_fg_busy_att,
                     telemetry_fresh=_att_telemetry_fresh,
                 )
@@ -16003,11 +15998,6 @@ class MaezDaemon:
         except Exception as e:
             logger.debug("Owner timing worker shutdown failed: %s", e)
         try:
-            if not self.actions._belief_worker.shutdown(timeout=5.0):
-                logger.warning("Belief worker did not finish within shutdown timeout")
-        except Exception as e:
-            logger.debug("Belief worker shutdown failed: %s", e)
-        try:
             if not self._presence_worker.shutdown(timeout=1.0):
                 logger.warning("Presence worker did not finish within shutdown timeout")
                 self._camera_presence_state = self._camera_presence_state.unavailable(
@@ -17195,6 +17185,13 @@ def main():
     except _SecretLoadError as exc:
         raise SystemExit(str(exc)) from exc
 
+    # Set the initial intra-op ceiling before starting the daemon's workers.
+    try:
+        from core.plastic.bridge import bound_plastic_threads
+
+        bound_plastic_threads()
+    except ImportError:
+        logger.warning("Plastic CPU pool unavailable")
     daemon = MaezDaemon()
     # Separate prospective fixture trial; no approval file means default OFF.
     try:

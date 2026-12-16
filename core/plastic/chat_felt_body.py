@@ -20,18 +20,14 @@ _ASSOCIATION_HEADER = "UNBIDDEN ASSOCIATIONS (past recall from current sensory s
 
 
 def _trusted(meta):
-    from core.plastic.recall_ranker import is_untrusted_meta
+    from core.memory.recall_provenance import external_untrusted
     from memory.memory_manager import TrustTier, default_tier_for
 
     # Older external rows can predate the trust annotation. Require positive
     # lineage here, and never turn a separately classified span into plain text.
-    if not isinstance(meta, dict) or is_untrusted_meta(meta) or meta.get("web_tainted"):
+    if not isinstance(meta, dict) or external_untrusted(meta):
         return False
     if meta.get("egress_origin_class") not in (None, "memory"):
-        return False
-    if str(meta.get("type", "")).lower() == "reddit_post" or str(
-        meta.get("source", "")
-    ).lower().startswith("reddit/r/"):
         return False
     try:
         source, tier = meta.get("provenance_source"), meta.get("trust_tier")
@@ -46,6 +42,7 @@ def unbidden_associations(
     organ, query, recalled, *, max_chars=500, cached_body=False, delivered_ids=None
 ):
     """One provenance filter and learned associative read for both reply and wake."""
+    from core.memory.recall_provenance import external_untrusted
     from core.plastic.recall_ranker import _parse_timestamp, text_to_sketch_12
     from core.llm_client import sanitize_prompt_text
 
@@ -62,7 +59,7 @@ def unbidden_associations(
             if (
                 not row.get("id")
                 or not row.get("content")
-                or row.get("web_tainted")
+                or external_untrusted(row)
                 or not _trusted(meta)
             ):
                 continue
@@ -142,8 +139,10 @@ def _regulation(regulator, organ):
     targets = (
         "target_cycle_s",
         "workshop_cpu_quota_pct",
+        "workshop_capacity_pct",
         "bus_poll_s",
         "plastic_torch_threads",
+        "thread_cap",
         "background_duty",
     )
     vitals = ("gpu_temp_c", "gpu_headroom_c", "strain", "consolidation_pressure")

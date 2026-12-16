@@ -21,10 +21,11 @@ import threading
 import time
 import uuid
 
+from core.plastic.host_body import cpu_pool_cores, living_slots
 from core.self_dev import workshop_runtime as wr, workshop_scope
 from core.self_dev.workshop_scope import scope_command
 
-MAX_LIVING_PROCESSES = 4
+MAX_LIVING_PROCESSES = living_slots()
 MAX_RECENT = 8
 logger = logging.getLogger("maez.workshop")
 
@@ -122,8 +123,9 @@ class LivingWorkshop:
 
     def apply_cpu_quota_pct(self, pct: float) -> None:
         """Submit a shared CPU budget. No service calls or waits on the caller."""
-        if not 25.0 <= pct <= 100.0:
-            raise ValueError("Workshop CPU pool must be in [25,100]")
+        capacity = 100 * cpu_pool_cores()
+        if not 0.05 * capacity <= pct <= capacity:
+            raise ValueError("Workshop CPU request outside available pool")
         with self._lock:
             self._budget = pct
             self._schedule_quota_locked()
@@ -178,7 +180,7 @@ class LivingWorkshop:
                     leaf = workshop_scope.scope_leaf(unit, job.monitor_pid)
                     workshop_scope.set_cpu_quota(unit, pct)
                     quota, period = map(int, (leaf / "cpu.max").read_text().split())
-                    if 0 < quota <= period:
+                    if 0 < quota <= period * cpu_pool_cores():
                         actual = 100 * quota / period
                 except (OSError, ValueError, subprocess.SubprocessError):
                     logger.debug("Workshop quota unavailable for %s", job.key)
@@ -294,13 +296,11 @@ class LivingWorkshop:
     def _start(self, root: Path, argv: list[str], web_tainted: bool) -> _Job:
         if not os.access("/usr/bin/systemd-run", os.X_OK):
             raise wr.WorkshopError("living sandbox requires systemd-run")
-        command = wr._build_bwrap_argv(root=root, inner_argv=argv, timeout_s=None)
-        size, files = wr._workspace_usage(root)
-        if size >= wr.MAX_WORKSPACE_BYTES or files >= wr.MAX_WORKSPACE_FILES:
-            raise wr.WorkshopError("workshop quota already full")
+        body = wr._execution_budget(root)
+        command = wr._build_bwrap_argv(root=root, inner_argv=argv, timeout_s=None, body=body)
         job = _Job()
         job.watcher = threading.Thread(
-            target=self._watch, args=(job, root, command), name=job.key, daemon=True
+            target=self._watch, args=(job, root, command, body), name=job.key, daemon=True
         )
         with self._lock:
             if self._closed or self._root not in (None, root):
@@ -352,7 +352,7 @@ class LivingWorkshop:
             job.lines += data.count(b"\n")
         return True
 
-    def _watch(self, job: _Job, root: Path, command: list[str]) -> None:
+    def _watch(self, job: _Job, root: Path, command: list[str], body) -> None:
         status = "crashed"
         proc = handle = None
         try:
@@ -361,7 +361,8 @@ class LivingWorkshop:
                 try:
                     proc = subprocess.Popen(
                         scope_command(
-                            job.key, [command[0], "--json-status-fd", str(wd), *command[1:]]
+                            job.key, [command[0], "--json-status-fd", str(wd), *command[1:]],
+                            root=root, body=body,
                         ),
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
@@ -390,20 +391,22 @@ class LivingWorkshop:
                     self._schedule_quota_locked()
                     self._events.append(("running", 0, 0))
                 job.ready.set()
-                next_check = 0.0
                 opened = True
+                next_check = 0.0
                 while proc.poll() is None:
                     if job.stop.is_set():
                         status = "stopped"
                         _terminate(proc, handle)
                         break
-                    if time.monotonic() >= next_check:
-                        size, files = wr._workspace_usage(root)
-                        if size > wr.MAX_WORKSPACE_BYTES or files > wr.MAX_WORKSPACE_FILES:
+                    now = time.monotonic()
+                    if now >= next_check:
+                        try:
+                            wr._disk_budget(root)
+                        except wr.WorkshopError:
                             status = "quota_exceeded"
                             _terminate(proc, handle)
                             break
-                        next_check = time.monotonic() + 1
+                        next_check = now + wr._POLL_INTERVAL
                     if not opened:
                         job.stop.wait(0.05)
                     elif poller.poll(50):
@@ -411,7 +414,12 @@ class LivingWorkshop:
                 while opened and self._capture(job, proc.stdout):
                     pass
                 if proc.returncode == 0 and status == "crashed":
-                    status = "exited"
+                    try:
+                        wr._disk_budget(root)
+                    except wr.WorkshopError:
+                        status = "quota_exceeded"
+                    else:
+                        status = "exited"
         except Exception as exc:
             if not job.ready.is_set():
                 job.error = f"sandbox startup failed ({type(exc).__name__})"

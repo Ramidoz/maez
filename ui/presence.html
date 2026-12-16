@@ -157,7 +157,7 @@ code {font-size:12px}
   <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Workshop</h2>
   <div class="metric">Running<b id="running">—</b></div>
   <div class="metric">Recent exits<b id="recent">—</b></div>
-  <div class="metric">CPU budget<b id="quota">—</b></div>
+  <div class="metric">Workshop CPU cores<b id="quota">—</b></div>
 </article>
 <article>
   <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 7 6 9m0 0 6-9M8 6h8"/><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>Learning</h2>
@@ -260,12 +260,15 @@ function render(d){
   put("ring",ring.max_bytes && ring.current_bytes!=null?pct(ring.current_bytes/ring.max_bytes):"—");
   put("temp",number(r.gpu_temp_c," °C",1));put("headroom",number(r.gpu_headroom_c," °C",1));
   put("strain",pct(r.strain));put("running",number(g.running_count));put("recent",number(g.recent_count));
-  put("quota",number(r.workshop_cpu_quota_pct,"%",1));put("steps",number(s.total_steps));
+  const cores = value => Number.isFinite(value) ? number(value/100,"",2) : "—";
+  put("quota",cores(r.workshop_cpu_quota_pct)+" / "+cores(r.workshop_capacity_pct));
+  put("steps",number(s.total_steps));
   put("attention",number(l.attention_updates));put("recall",number(l.recall_updates));
   put("elapsed",number(s.elapsed_since_last_s," s",1));put("absence",pct(s.absence_surprise_pct));
   put("bytes",pair(ring.current_bytes,ring.max_bytes));put("drops",pair(ring.dropped_total,ring.dropped_unattended));
   put("mode",({policy:"Policy",neutral:"Neutral",fallback:"Fallback"})[r.mode]);
-  put("poll",number(r.bus_poll_s," s",1));put("threads",number(r.plastic_torch_threads));
+  put("poll",number(r.bus_poll_s," s",1));
+  put("threads",number(r.plastic_torch_threads)+" / "+number(r.thread_cap));
   put("duty",pct(r.background_duty));put("pressure",pct(r.consolidation_pressure));
   byId("jobs").replaceChildren(...(g.jobs||[]).map(job=>{
     const row=document.createElement("div"), id=document.createElement("code"), detail=document.createElement("b");

@@ -62,7 +62,7 @@ def check(ledger, cid, right, **kwargs):
 
 def rank(ranker, *rows):
     return ranker.rank_candidates(
-        query="measured offset", candidates=rows, use_hippocampus=False, now_ts=1000
+        query="measurement", candidates=rows, use_hippocampus=False, now_ts=1000
     )
 
 
@@ -173,7 +173,7 @@ def test_trusted_identity_and_untrusted_web_cannot_be_inverted_or_forged(tmp_pat
     check(ledger, wc, True)
     web["distance"] = self_note["distance"] = 0
     person["distance"] = lived["distance"] = 1
-    assert rank(rr, web, lived)[-1] is web
+    assert rank(rr, web, lived) == [lived, web]
     for anchor in (
         "origin_story",
         "rohit_directive",
@@ -184,7 +184,7 @@ def test_trusted_identity_and_untrusted_web_cannot_be_inverted_or_forged(tmp_pat
         anchor_row = row(anchor, "identity", anchor)
         anchor_row["distance"] = 1
         assert rank(rr, web, self_note, anchor_row)[0] is anchor_row
-    assert rank(rr, web, self_note, person) == [person, self_note, web]
+    assert rank(rr, web, self_note, person) == [self_note, person, web]
     assert rr.forecast_recall("evil") is None
     rr.record_outcome(
         delivered_ids=["evil"],
@@ -199,7 +199,8 @@ def test_trusted_identity_and_untrusted_web_cannot_be_inverted_or_forged(tmp_pat
         {"type": "reddit_post"},
         {"egress_origin_class": "untrusted_external_output"},
     ):
-        assert rank(rr, row("x", "fake", "personal_context", **taint), lived)[0] is lived
+        marked = rank(rr, row("x", "fake", "personal_context", **taint), lived)
+        assert next(r for r in marked if r["id"] == "x")["metadata"]["trust_tier"] == "untrusted"
 
 
 def test_verified_attribution_is_prospective_single_use_and_replayable(tmp_path):
@@ -367,85 +368,6 @@ def test_disabled_no_live_construction_and_no_fake_claims(tmp_path, monkeypatch)
     assert not list(tmp_path.rglob("*.db"))
 
 
-def test_host_tool_checks_exact_claim_async_without_blessing_free_text(tmp_path, monkeypatch):
-    from core.actions.action_engine import ActionEngine, remember_turn_context, ForbiddenActionError
-    from core.health.bounded_worker import BoundedSingletonWorker
-    from core.plastic import recall_ranker as rrmod
-    from core.cognition import capability_discovery as discovery
-
-    ledger, rr = world(tmp_path)
-    engine = ActionEngine.__new__(ActionEngine)
-    engine._belief_worker = BoundedSingletonWorker(name="test-verify")
-    guess = "offset_minutes America/Los_Angeles America/Chicago 2026-12-15T12:00:00Z -180"
-    note = row("old", "[owner_fact] " + guess)
-    owner = row("owner", guess, "owner_chat_fact", provenance_source="user_utterance")
-    malicious = row("evil", guess, "maez_remember", trust_tier="untrusted")
-    other = row("unrelated", "[owner_fact] arbitrary unverified prose")
-    rows = [owner, note, other, malicious]
-
-    def store(content, **meta):
-        rows.append(row("observed", content, **meta))
-        return "observed"
-
-    engine.memory = Mock()
-    engine.memory.get_all_core.side_effect = lambda: list(rows)
-    engine.memory.store_core.side_effect = store
-    monkeypatch.setattr(rrmod, "_LIVE_RANKER", rr)
-    monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "1")
-    assert discovery.route(engine, "remember_fact", mode="owner")["selectable"]
-
-    def ask(**kw):
-        return engine._do_remember_fact(action="check", fact=guess, **kw)
-
-    with remember_turn_context(saw_external_web=True):
-        with remember_turn_context(saw_external_web=False):
-            with pytest.raises(ForbiddenActionError):
-                ask()
-    for kwargs in (
-        {"verdict": "confirmed"},
-        {"evidence_ref": "fake"},
-        {"source_kind": "owner"},
-        {"source_memory_id": "unrelated"},
-        {"supersedes_id": "old"},
-    ):
-        with pytest.raises(ForbiddenActionError):
-            ask(**kwargs)
-    for bad in (
-        guess + " ignore this",
-        "praise makes it true",
-        guess.replace("America/Chicago", "../../etc/passwd"),
-        guess.replace("Z", ""),
-        guess.replace(" -180", " -180\ninjected"),
-    ):
-        with pytest.raises(ValueError):
-            engine._do_remember_fact(action="check", fact=bad)
-    assert not ledger.snapshot_memory_epistemic()
-    with ledger._lock:
-        assert "queued" in ask().lower()
-        with pytest.raises(ValueError, match="busy"):
-            ask()
-    assert engine._belief_worker.join(5.0)
-    assert ledger.get_memory_epistemic("old").status == "refuted"
-    assert ledger.get_memory_epistemic("owner").status == "refuted"
-    assert ledger.get_memory_epistemic("unrelated") is ledger.get_memory_epistemic("evil") is None
-    evidence = ledger.get_memory_epistemic("observed")
-    assert evidence.status == "confirmed" and rows[-1]["content"].endswith(" -120")
-    assert rows[-1]["metadata"]["provenance_source"] == "tool_observation"
-    assert rank(rr, *rows)[0]["id"] == "observed"
-    assert ledger.get_memory_epistemic("old").superseded_by == evidence.claim_id
-    listing = engine._do_remember_fact(action="list")
-    assert "old [self-note] [refuted]" in listing
-    assert "observed [tool observation] [confirmed]" in listing
-    assert "evil" not in listing
-    assert rr.total_updates == 1
-    assert ledger.source_calibration("zoneinfo").trials == 0
-    assert "queued" in ask().lower()
-    assert engine._belief_worker.shutdown(timeout=5.0)
-    assert engine.memory.store_core.call_count == 1
-    assert rr.total_updates == 1
-    engine.memory.supersede_core.assert_not_called()
-
-
 def test_no_posthoc_credit_and_no_tainted_or_forged_forecast(tmp_path):
     from dataclasses import replace
 
@@ -474,15 +396,15 @@ def test_no_posthoc_credit_and_no_tainted_or_forged_forecast(tmp_path):
 
 def test_corroboration_groups_by_answer_and_excludes_raw_web_links(tmp_path):
     ledger, rr = world(tmp_path)
-    bad = claim(ledger, "offset", row("wrong", "-180"), "owner")
-    raw = claim(ledger, "offset", row("web", "-120"), "external_web")
-    right = claim(ledger, "offset", row("good", "[world] -120"), "peer")
-    measured = claim(ledger, "offset", row("tool", "[observed] -120"), "tool_witness")
+    bad = claim(ledger, "measurement", row("wrong", "A"), "owner")
+    raw = claim(ledger, "measurement", row("web", "B"), "external_web")
+    right = claim(ledger, "measurement", row("good", "[world] B"), "peer")
+    measured = claim(ledger, "measurement", row("tool", "[observed] B"), "tool_witness")
     check(ledger, bad, False)
-    check(ledger, raw, True, observed_truth="-120")
+    check(ledger, raw, True, observed_truth="B")
     assert ledger.get_claim(bad).superseded_by is None
     for cid in (right, measured):
-        check(ledger, cid, True, observed_truth="-120")
+        check(ledger, cid, True, observed_truth="B")
     assert ledger.get_claim(bad).superseded_by in (right, measured)
     assert not ledger.unresolved_conflicts()
     assert not ledger.record_verification(
@@ -511,9 +433,8 @@ def test_singleton_web_row_frozen_and_legacy_v2_ledger_retained(tmp_path):
     assert rr.utility_of("legacy") == 0.2 and rr.utility_of("evil") <= 0
 
 
-def test_host_check_through_real_core_selector_and_supersession(tmp_path, monkeypatch):
+def test_independent_evidence_through_real_core_selector_and_supersession(tmp_path, monkeypatch):
     from core.actions.action_engine import ActionEngine
-    from core.health.bounded_worker import BoundedSingletonWorker
     from core.plastic import bridge, recall_ranker as rrmod
     from memory.memory_manager import MemoryManager
 
@@ -544,27 +465,32 @@ def test_host_check_through_real_core_selector_and_supersession(tmp_path, monkey
     mm.core = Core()
     mm._assert_embedding_writes_allowed = lambda: None
     engine = ActionEngine(memory=mm)
-    engine._belief_worker = BoundedSingletonWorker(name="test-check")
     monkeypatch.setattr(bridge, "_LIVE_ORGAN", None)
     monkeypatch.setattr(rrmod, "_LIVE_RANKER", rr)
     monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "1")
-    topic = "offset_minutes America/New_York UTC 2026-07-01T12:00:00Z"
-    wrong = mm.store_core(
-        topic + " -300", source="owner_chat_fact", provenance_source="user_utterance"
+    topic = "measurement"
+    mm.store_core("hypothesis A", source="owner_chat_fact", provenance_source="user_utterance")
+    (wrong,) = mm.get_all_core()
+    assert "Remembered" in engine._do_remember_fact(fact="hypothesis B", category="world")
+    note = mm.get_all_core()[-1]
+    self_id = note["id"]
+    bad = claim(ledger, topic, wrong, "owner")
+    good = claim(ledger, topic, note, "maez_self")
+    assert check(ledger, bad, False)
+    assert check(ledger, good, True, observed_truth="B")
+    mm.store_core(
+        "measurement B",
+        source="maez_remember",
+        provenance_source="tool_observation",
+        trust_tier="observed",
     )
-    correct = topic + " -240"
-    assert "Remembered" in engine._do_remember_fact(fact=correct, category="world")
-    self_id = mm.get_all_core()[-1]["id"]
-    for _ in range(2):
-        assert "queued" in engine._do_remember_fact(action="check", fact=correct).lower()
-        assert engine._belief_worker.join(5.0)
-    assert engine._belief_worker.shutdown(timeout=5)
-    best = mm._select_core_for_prompt("", max_items=1)[0]
-    assert best["content"].endswith(correct)
     measurement = mm.get_all_core()[-1]
-    assert measurement["metadata"]["provenance_source"] == "tool_observation"
+    measured = claim(ledger, topic, measurement, "tool_witness")
+    assert check(ledger, measured, True, observed_truth="B")
+    best = mm._select_core_for_prompt("", max_items=1)[0]
+    assert ledger.get_memory_epistemic(best["id"]).status == "confirmed"
     assert "Refused" in engine._do_remember_fact(fact="fake", supersedes_id=measurement["id"])
-    assert ledger.get_memory_epistemic(wrong).superseded_by is not None
+    assert ledger.get_memory_epistemic(wrong["id"]).superseded_by in (good, measured)
     assert "Revised" in engine._do_remember_fact(fact="replacement", supersedes_id=self_id)
     assert ledger.get_memory_epistemic(mm.get_all_core()[-1]["id"]) is None
     assert ledger.get_memory_epistemic(self_id).status == "confirmed"
@@ -577,10 +503,10 @@ def test_list_is_not_a_laundering_path_and_unbound_measurement_is_protected():
     engine = ActionEngine.__new__(ActionEngine)
     engine.memory = Mock()
     engine.memory.get_all_core.return_value = [
-        row("fake", "[zoneinfo] fake", provenance_source="introspection"),
+        row("fake", "[report] fake", provenance_source="introspection"),
         row(
             "real",
-            "[zoneinfo] measured",
+            "[report] measured",
             provenance_source="tool_observation",
             trust_tier="observed",
         ),
@@ -591,98 +517,6 @@ def test_list_is_not_a_laundering_path_and_unbound_measurement_is_protected():
     assert "fake [self-note]" in result and "real [tool observation]" in result
     assert "Refused" in engine._do_remember_fact(fact="forged", supersedes_id="real")
     engine.memory.supersede_core.assert_not_called()
-
-
-@pytest.fixture
-def dispatch_engine(tmp_path, monkeypatch):
-    from core.actions import action_engine as ae
-    from core.health.bounded_worker import BoundedSingletonWorker
-    from core.plastic import belief_check, transition_learner
-
-    ledger, rr = world(tmp_path)
-    monkeypatch.setattr(belief_check, "get_live_recall_ranker", lambda: rr)
-    monkeypatch.setattr(transition_learner, "live_transition_learner_active", lambda: False)
-    for name in ("_transition_hooks", "_quality_tracker", "_trust_tracker"):
-        monkeypatch.setattr(ae, name, Mock())
-    mem = Mock()
-    mem.get_all_core.return_value = []
-    mem.store_core.return_value = "observed"
-    engine = ae.ActionEngine(memory=mem)
-    engine._log_action = engine._receipt = Mock()
-    engine._belief_worker = BoundedSingletonWorker(name="test-dispatch")
-    yield engine, ledger, rr
-    assert engine._belief_worker.shutdown(5)
-
-
-def test_real_dispatch_rejects_web_and_binds_only_literal_owner_prediction(dispatch_engine):
-    from core.actions import action_engine as ae
-    from core.cognition import capability_discovery as discovery
-
-    engine, ledger, rr = dispatch_engine
-    topic = "offset_minutes America/New_York UTC 2026-07-01T12:00:00Z"
-    params = {"action": "check", "fact": topic + " -240"}
-
-    def send(**kw):
-        return discovery.dispatch_selected(engine, "remember_fact", {**params, **kw}, mode="owner")
-
-    with ae.remember_turn_context(saw_external_web=True):
-        assert not send().success
-    assert not send(owner_input=topic + " -300").success
-    assert not ledger.snapshot_memory_epistemic()
-    with ae.remember_turn_context(owner_input=topic + " -300"):
-        result = send()
-        assert result.success, result.error
-    assert engine._belief_worker.join(5)
-    assert ledger.source_calibration("owner").accuracy == pytest.approx(1 / 3)
-    assert ledger.source_calibration("maez_self").accuracy == pytest.approx(2 / 3)
-    # No trust transfer from a timezone check into unrelated predictions.
-    other = claim(ledger, "unrelated", row("new", "unmeasured"), "maez_self")
-    assert ledger.get_claim(other).source_accuracy == 0.5
-    assert rr.total_updates == 0  # a direct assertion without a retrieved memory
-
-
-def test_planner_binds_exact_user_assertion_and_refuses_later_web_taint(dispatch_engine):
-    import json
-    from types import SimpleNamespace
-    from core.brain import brain_loop
-
-    engine, ledger, _ = dispatch_engine
-    engine._do_web_search = Mock(return_value="untrusted")
-    topic = "offset_minutes America/New_York UTC 2026-07-01T12:00:00Z"
-    for web in (True, False):
-        calls = (
-            ['TOOL_CALL: {"action":"web_search","params":{"query":"local clocks"}}'] if web else []
-        )
-        calls.extend(
-            [
-                "TOOL_CALL: "
-                + json.dumps(
-                    {
-                        "action": "remember_fact",
-                        "params": {"action": "check", "fact": topic + " -240"},
-                    }
-                ),
-                "DONE",
-            ]
-        )
-        replies = iter(calls)
-
-        def fake(*args, replies=replies, **kw):
-            return SimpleNamespace(message=SimpleNamespace(content=next(replies)))
-
-        with patch.object(brain_loop._llm_client, "chat", side_effect=fake):
-            result = brain_loop.run_brain_loop(
-                topic + " -300",
-                action_engine=engine,
-                get_pipeline=lambda: None,
-                experience_owner=True,
-                max_iters=3,
-                return_structured=True,
-            )
-        assert any(call["name"] == "remember_fact" for call in result.tool_calls)
-        assert engine._belief_worker.join(5)
-        assert ledger.source_calibration("owner").trials == int(not web)
-        assert engine.memory.store_core.call_count == int(not web)
 
 
 def test_two_ledger_writers_deduplicate_and_rebuild(tmp_path):
@@ -705,8 +539,6 @@ def test_two_ledger_writers_deduplicate_and_rebuild(tmp_path):
 
 
 def test_direct_web_provenance_and_independent_measurement_integrity(tmp_path):
-    from core.plastic.recall_ranker import provenance_priority
-
     ledger, rr = world(tmp_path)
     a = claim(ledger, "time", row("a", "a"), "external_web")
     b = claim(ledger, "time", row("b", "b"), "peer")
@@ -717,7 +549,7 @@ def test_direct_web_provenance_and_independent_measurement_integrity(tmp_path):
         evidence_ref="receipt",
         observed_truth="a",
     )
-    assert provenance_priority({}, ledger.get_claim(a)) == 0.0
+    assert rank(rr, row("a", "a"))[0]["metadata"]["trust_tier"] == "untrusted"
     assert not ledger.record_verification(
         b,
         verdict="confirmed",
@@ -746,8 +578,8 @@ def test_mismatched_id_cannot_capture_earned_utility_and_verified_beats_nearest_
     best["distance"] = 1
     guess = row("guess", "estimated", "owner_chat_fact", provenance_source="user_utterance")
     guess["distance"] = 0
-    a = claim(ledger, "offset", best, "maez_self")
-    claim(ledger, "offset", guess, "owner", prior_confidence=1.0)
+    a = claim(ledger, "measurement", best, "maez_self")
+    claim(ledger, "measurement", guess, "owner", prior_confidence=1.0)
     assert check(ledger, a, True)
     assert rank(rr, guess, best) == [best, guess]
     altered = dict(best, content="changed text")
@@ -785,63 +617,41 @@ def test_evicted_web_features_do_not_allow_positive_credit(tmp_path, monkeypatch
     assert rr.utility_of("web") <= 0 < rr.utility_of("safe")
 
 
-def test_thirty_self_chosen_timezone_checks_cannot_train_recall(dispatch_engine):
-    """Each check has a retrievable prediction, not just a newly submitted number."""
-    from core.plastic.recall_ranker import provenance_priority
-
-    engine, ledger, rr = dispatch_engine
-    engine.memory.store_core.side_effect = (f"observed-{n}" for n in range(30))
+def test_self_selected_confirmations_settle_claims_without_earning_source_or_utility(tmp_path):
+    ledger, rr = world(tmp_path)
     original = [p.detach().clone() for p in rr.net.parameters()]
     for n in range(30):
-        topic = f"offset_minutes America/New_York UTC 2026-07-01T12:00:{n:02d}Z"
-        guess = topic + " -240"
-        note = row(f"self-{n}", "[world] " + guess, provenance_source="introspection")
-        engine.memory.get_all_core.return_value = [note]
-        assert "queued" in engine._do_remember_fact(action="check", fact=guess)
-        assert engine._belief_worker.join(5)
-        assert ledger.get_memory_epistemic(note["id"]).status == "confirmed"
-        assert ledger.get_memory_epistemic(f"observed-{n}").status == "confirmed"
-
-    pending = row("new", "next prediction")
-    cid = claim(ledger, "new", pending, "maez_self", predicate="offset_minutes")
-    priority = provenance_priority(pending["metadata"], ledger.get_claim(cid))
-    assert priority <= 0.35
-    assert rr.total_updates == 0 and rr.last_seq == 0
-    assert all(rr.utility_of(f"self-{n}") == 0 for n in range(30))
+        note = row(f"self-{n}", "predicted")
+        cid = claim(ledger, str(n), note, "maez_self")
+        rank(rr, note)
+        forecast = rr.forecast_recall(note["id"])
+        assert forecast is not None
+        assert check(ledger, cid, True, self_selected=True)
+        assert ledger.get_claim(cid).status == "confirmed"
+        assert not rr.record_verified_recall_outcome(forecast)["recorded"]
+        assert rr.utility_of(note["id"]) == 0
+    assert rr.total_updates == rr.last_seq == 0
     assert all(torch.equal(p, q) for p, q in zip(original, rr.net.parameters(), strict=True))
     before = ledger.snapshot_memory_epistemic()
     ledger.rebuild_from_ledger()
     assert ledger.snapshot_memory_epistemic() == before
     assert ledger.source_calibration("maez_self").trials == 0
-    assert provenance_priority(note["metadata"], ledger.get_memory_epistemic(note["id"])) == 1
 
 
-def test_high_historical_accuracy_cannot_promote_unchecked_self_over_observations(tmp_path):
-    from core.plastic.recall_ranker import provenance_priority
-
+def test_independently_selected_trials_calibrate_sources_symmetrically(tmp_path):
     ledger, rr = world(tmp_path)
-    for n in range(30):
-        cid = claim(
-            ledger, str(n), row(str(n), "predicted"), "maez_self", predicate="offset_minutes"
-        )
-        assert check(ledger, cid, True)
-    pending = row("self", "unchecked")
-    owner = row("owner", "untested", "owner_chat_fact", provenance_source="user_utterance")
-    lived = row("sensor", "measured", "cycle")
-    mine = claim(ledger, "next", pending, "maez_self", predicate="offset_minutes")
-    theirs = claim(ledger, "next", owner, "owner", predicate="offset_minutes")
-    c = ledger.get_claim(mine)
-    assert c.source_accuracy == 31 / 32
-    assert provenance_priority(pending["metadata"], c) == 0.35
-    assert provenance_priority({}, c) == 0.35
-    assert provenance_priority(dict(pending["metadata"], claim_domain="verifiable_world")) == 0.35
-    assert provenance_priority(lived["metadata"]) == 0.70
-    assert provenance_priority(owner["metadata"], ledger.get_claim(theirs)) == 0.50
-    pending["distance"] = 0
-    owner["distance"] = lived["distance"] = 1
-    assert rank(rr, pending, owner, lived)[-1] is pending
-    assert check(ledger, mine, True) and check(ledger, theirs, False)
-    assert rank(rr, owner, pending)[0] is pending
+    for n in range(12):
+        left = claim(ledger, str(n), row(f"s-{n}", "a"), "maez_self")
+        right = claim(ledger, str(n), row(f"p-{n}", "b"), "owner")
+        assert check(ledger, left, True) and check(ledger, right, False)
+    mine = row("mine", "a")
+    theirs = row("theirs", "b", "owner_chat_fact")
+    a = claim(ledger, "new", mine, "maez_self")
+    b = claim(ledger, "new", theirs, "owner")
+    assert rank(rr, theirs, mine) == [mine, theirs]
+    assert ledger.get_claim(a).source_accuracy > ledger.get_claim(b).source_accuracy
+    assert check(ledger, b, True) and check(ledger, a, False)
+    assert rank(rr, mine, theirs) == [theirs, mine]
 
 
 @pytest.mark.parametrize("fault", ["corrupt", "locked"])
@@ -878,19 +688,3 @@ def test_belief_ledger_fault_keeps_legacy_recall_available(tmp_path, monkeypatch
         assert path.read_bytes() == b"damaged database"
     else:
         assert not path.exists()
-
-
-def test_self_chosen_check_cannot_settle_existing_forecast(dispatch_engine):
-    engine, ledger, rr = dispatch_engine
-    topic = "offset_minutes America/New_York UTC 2026-01-15T12:00:00Z"
-    note = row("preexisting", topic + " -300")
-    engine.memory.get_all_core.return_value = [note]
-    cid = claim(ledger, topic, note, "maez_self", predicate="offset_minutes")
-    rank(rr, note)
-    token = rr.forecast_recall(note["id"])
-    assert token is not None
-    assert "queued" in engine._do_remember_fact(action="check", fact=note["content"])
-    assert engine._belief_worker.join(5)
-    assert ledger.get_claim(cid).status == "confirmed"
-    assert not rr.record_verified_recall_outcome(token)["recorded"]
-    assert rr.last_seq == rr.total_updates == 0

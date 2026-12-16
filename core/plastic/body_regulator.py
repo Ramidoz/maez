@@ -8,7 +8,7 @@ No dialogue, task success, approval or model-generated reward enters this path.
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import fcntl
 import json
 import logging
@@ -24,13 +24,16 @@ import uuid
 import torch
 from torch import nn
 
+from core.plastic.host_body import cpu_pool_cores, plastic_thread_cap
 from core.plastic.physiology_loop import AUTONOMIC_CONSOLIDATE_PRESSURE
 
 logger = logging.getLogger("maez.plastic.regulator")
-VERSION = 1
+VERSION = 2
 SIGMA = 0.8
 CONTROL_PROB = 0.125
-THREAD_CAP = min(4, os.cpu_count() or 1)
+WORKSHOP_CORES = cpu_pool_cores()
+THREAD_CAP = plastic_thread_cap()
+QUOTA_FLOOR = 0.05  # fraction of the Workshop CPU pool
 WATCHDOG_S = 120.0
 DTYPE = torch.float64
 
@@ -39,7 +42,7 @@ DTYPE = torch.float64
 class Allocation:
     # Existing physical defaults for randomized controls and unobserved periods.
     target_cycle_s: float = 30.0
-    workshop_cpu_quota_pct: float = 100.0
+    workshop_cpu_quota_pct: float = field(default_factory=lambda: 100.0 * WORKSHOP_CORES)
     plastic_torch_threads: int = field(default_factory=lambda: min(2, THREAD_CAP))
     background_duty: float = 1.0
     bus_poll_s: float = 2.0
@@ -47,10 +50,37 @@ class Allocation:
     def normalized(self) -> tuple[float, ...]:
         return (
             (self.target_cycle_s - 8) / 52,
-            (self.workshop_cpu_quota_pct - 25) / 75,
+            (self.workshop_cpu_quota_pct / (100 * WORKSHOP_CORES) - QUOTA_FLOOR) / (1 - QUOTA_FLOOR),
             (self.plastic_torch_threads - 1) / max(1, THREAD_CAP - 1),
             self.background_duty,
             (self.bus_poll_s - 1) / 7,
+        )
+
+    @classmethod
+    def from_ledger(cls, allocation: str, pool: int, thread_cap: int | None = None) -> Allocation:
+        """Project historical fractions onto this boot's independent limits."""
+        # Early V2 shared one scale between the guest pool and daemon workers.
+        if thread_cap is None:
+            thread_cap = pool
+        target = cls(**json.loads(allocation))
+        if (
+            type(pool) is not int
+            or pool < 1
+            or type(thread_cap) is not int
+            or thread_cap < 1
+            or not all(math.isfinite(v) for v in asdict(target).values())
+            or not QUOTA_FLOOR * 100 * pool <= target.workshop_cpu_quota_pct <= 100 * pool
+            or type(target.plastic_torch_threads) is not int
+            or not 1 <= target.plastic_torch_threads <= thread_cap
+        ):
+            raise ValueError("invalid allocation")
+        if pool == WORKSHOP_CORES and thread_cap == THREAD_CAP:
+            return target
+        threads = (target.plastic_torch_threads - 1) / max(1, thread_cap - 1)
+        return replace(
+            target,
+            workshop_cpu_quota_pct=target.workshop_cpu_quota_pct * (WORKSHOP_CORES / pool),
+            plastic_torch_threads=1 + round(threads * (THREAD_CAP - 1)),
         )
 
 
@@ -114,7 +144,7 @@ class Telemetry:
 
 
 def consequence(
-    before: Telemetry, after: Telemetry, allocation: Allocation = Allocation()
+    before: Telemetry, after: Telemetry, allocation: Allocation | None = None
 ) -> float | None:
     """Score the preceding interval. ADR 0024 excludes interrupted episodes entirely."""
     if (
@@ -127,6 +157,7 @@ def consequence(
         or after.mono_s <= before.mono_s
     ):
         return None
+    allocation = allocation or Allocation()
     dt = after.mono_s - before.mono_s
     if any(
         getattr(after, k) < getattr(before, k) for k in ("polls", "missed_s", "replayed", "crashes")
@@ -149,7 +180,9 @@ def consequence(
     # cost of withholding capacity by spare headroom across this interval.
     spare = min(before.headroom, after.headroom) * (1 - max(before.strain, after.strain))
     recovery = max(0.0, before.consolidation_pressure - after.consolidation_pressure)
-    withheld = (100 - allocation.workshop_cpu_quota_pct) / 100 if before.active_jobs else 0.0
+    withheld = (
+        1 - allocation.workshop_cpu_quota_pct / (100 * WORKSHOP_CORES) if before.active_jobs else 0.0
+    )
     poll_delay = max(0.0, allocation.bus_poll_s - Allocation.bus_poll_s) / (
         8 - Allocation.bus_poll_s
     )
@@ -208,7 +241,11 @@ def _decode(z: torch.Tensor) -> Allocation:
     p = (base + scale * shift).clamp(0, 1)
     cycle, quota, threads, duty, poll = p.tolist()
     return Allocation(
-        8 + 52 * cycle, 25 + 75 * quota, 1 + round((THREAD_CAP - 1) * threads), duty, 1 + 7 * poll
+        8 + 52 * cycle,
+        (QUOTA_FLOOR + (1 - QUOTA_FLOOR) * quota) * 100 * WORKSHOP_CORES,
+        1 + round((THREAD_CAP - 1) * threads),
+        duty,
+        1 + 7 * poll,
     )
 
 
@@ -231,27 +268,53 @@ class BodyRegulator:
         self._actuator_bus = None
         self._snapshot = {}
         with self._file_lock(), closing(self._connect()) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS identity (
-                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                    version INTEGER, seed INTEGER, uid TEXT);
-                CREATE TABLE IF NOT EXISTS ticks (
-                    seq INTEGER PRIMARY KEY, mode TEXT NOT NULL,
-                    observation TEXT, features TEXT, latent TEXT, allocation TEXT NOT NULL,
-                    scored_seq INTEGER UNIQUE REFERENCES ticks(seq), reward REAL, mask TEXT);
-            """)
-            db.execute(
-                "INSERT OR IGNORE INTO identity VALUES (1,?,?,?)", (VERSION, seed, uuid.uuid4().hex)
-            )
-            version, saved_seed, self._uid = db.execute(
-                "SELECT version,seed,uid FROM identity"
-            ).fetchone()
-            if (version, saved_seed) != (VERSION, seed):
-                raise ValueError("incompatible body regulator ledger")
+            self._prepare_epoch(db)
             self._reset()
             self._restore(db)
             self._catch_up(db)
             self._cache("fallback", Allocation(), None)
+
+    def _prepare_epoch(self, db):
+        # V1 fitted a one-core intervention. Preserve the entire old epoch
+        # (including its score references) in the same durable SQLite file.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            columns = {column[1] for column in db.execute("PRAGMA table_info(ticks)")}
+            if columns and "pool_cores" not in columns:
+                # V1 could stop after creating both tables, before its singleton.
+                version = db.execute("SELECT version FROM identity").fetchone()
+                if version not in (None, (1,)):
+                    raise ValueError("incompatible body regulator ticks")
+                db.execute("ALTER TABLE identity RENAME TO identity_v1")
+                db.execute("ALTER TABLE ticks RENAME TO ticks_v1")
+                if self.checkpoint_path.exists():
+                    archive = f"body_regulator.pt.v1.archive.{uuid.uuid4().hex}"
+                    self.checkpoint_path.rename(self.root / archive)
+            elif columns and "thread_cap" not in columns:
+                # Keep V2 policy weights and recorded training features bit-exact.
+                db.execute("ALTER TABLE ticks ADD COLUMN thread_cap INTEGER CHECK(thread_cap > 0)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS identity (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    version INTEGER, seed INTEGER, uid TEXT)
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS ticks (
+                    seq INTEGER PRIMARY KEY, mode TEXT NOT NULL,
+                    observation TEXT, features TEXT, latent TEXT, allocation TEXT NOT NULL,
+                    scored_seq INTEGER UNIQUE REFERENCES ticks(seq), reward REAL, mask TEXT,
+                    pool_cores INTEGER NOT NULL CHECK(pool_cores > 0),
+                    thread_cap INTEGER CHECK(thread_cap > 0))
+            """)
+            db.execute(
+                "INSERT OR IGNORE INTO identity VALUES (1,?,?,?)",
+                (VERSION, self._seed, uuid.uuid4().hex),
+            )
+            version, saved_seed, self._uid = db.execute(
+                "SELECT version,seed,uid FROM identity"
+            ).fetchone()
+            if (version, saved_seed) != (VERSION, self._seed):
+                raise ValueError("incompatible body regulator ledger")
 
     @contextmanager
     def _file_lock(self):
@@ -402,6 +465,8 @@ class BodyRegulator:
             seq=self._seq,
             steps=self._steps,
             controls=self._controls,
+            workshop_capacity_pct=100 * WORKSHOP_CORES,
+            thread_cap=THREAD_CAP,
             mode=mode,
             reward=reward,
             **asdict(action),
@@ -418,15 +483,13 @@ class BodyRegulator:
             # Rebuild the latest reported target too. This never reissues a
             # physical command or resurrects a pending episode across boots.
             row = db.execute(
-                "SELECT mode,allocation FROM ticks WHERE seq=?", (self._seq,)
+                "SELECT mode,allocation,pool_cores,thread_cap FROM ticks WHERE seq=?", (self._seq,)
             ).fetchone()
             if row is None:
                 self._cache("fallback", Allocation(), None)
             else:
                 try:
-                    target = Allocation(**json.loads(row[1]))
-                    if not all(math.isfinite(v) for v in asdict(target).values()):
-                        raise ValueError("nonfinite allocation")
+                    target = Allocation.from_ledger(row[1], row[2], row[3])
                 except (ValueError, TypeError, OverflowError):
                     logger.warning("Invalid regulator target seq=%d", self._seq)
                     self._cache("fallback", Allocation(), last_reward)
@@ -434,11 +497,11 @@ class BodyRegulator:
                     self._cache(row[0], target, last_reward)
             return self.snapshot()
 
-    def expected_allocation(self, t: Telemetry, previous=Allocation()):
+    def expected_allocation(self, t: Telemetry, previous=None):
         if not t.valid() or t.foreground_busy or t.preempted:
             return Allocation()
         with self._lock, torch.no_grad():
-            mu, _ = self.net(t.features(previous))
+            mu, _ = self.net(t.features(previous or Allocation()))
             return _decode(mu)
 
     @contextmanager
@@ -509,7 +572,7 @@ class BodyRegulator:
                         action = _decode(sample)
             # Commit the consequence and the next decision in one WAL transaction.
             db.execute(
-                "INSERT INTO ticks VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO ticks VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     seq,
                     mode,
@@ -520,6 +583,8 @@ class BodyRegulator:
                     scored,
                     reward,
                     json.dumps(mask) if mask else None,
+                    WORKSHOP_CORES,
+                    THREAD_CAP,
                 ),
             )
         self._seq = seq

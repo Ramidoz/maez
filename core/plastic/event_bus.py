@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import replace
+from itertools import islice
 import logging
 import math
 import os
@@ -41,6 +42,7 @@ _WHOLE_BLOCK_DEV_RE = re.compile(r"^(?:nvme\d+n\d+|sd[a-z]+|vd[a-z]+)$")
 # amount of training that can delay a physical sample under sustained load.
 _DIALOGUE_CAPACITY = 64
 _DIALOGUE_BATCH = 4
+_WORKSHOP_SAMPLE_ENTRIES = 256  # Bounds sensor syscalls, never workspace size.
 
 try:
     from core import paths as _paths
@@ -65,7 +67,7 @@ class _OSDeltaSensor:
         self.repo_root = repo_root
         self._prev_net: tuple[int, int] | None = None
         self._prev_disk: tuple[int, int] | None = None
-        self._prev_ws_sig: tuple[int, float] | None = None
+        self._prev_ws_sig: tuple[int, float, int] | None = None
         self._prev_git_mtime: float | None = None
         self._prev_cpu: float | None = None
         self.observable_channels: set[str] = set()
@@ -138,23 +140,23 @@ class _OSDeltaSensor:
         except OSError:
             pass
 
-        # 3. Workshop directory physical signature (file count + latest mtime, no file contents)
+        # 3. Directory churn plus a bounded sample of in-place file changes.
         try:
             if self.workshop_dir.exists():
                 obs.add("workshop_fs")
                 cnt = 0
                 max_m = 0.0
-                for entry in os.scandir(self.workshop_dir):
-                    if entry.name.startswith("."):
-                        continue
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                        cnt += 1
-                        if st.st_mtime > max_m:
-                            max_m = st.st_mtime
-                    except OSError:
-                        continue
-                sig = (cnt, round(max_m, 2))
+                with os.scandir(self.workshop_dir) as entries:
+                    for entry in islice(entries, _WORKSHOP_SAMPLE_ENTRIES):
+                        if entry.name.startswith("."):
+                            continue
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            cnt += 1
+                            max_m = max(max_m, st.st_mtime)
+                        except OSError:
+                            continue
+                sig = (cnt, round(max_m, 2), self.workshop_dir.stat().st_mtime_ns)
                 if self._prev_ws_sig is not None and sig != self._prev_ws_sig:
                     events.append(
                         SensoryEvent(

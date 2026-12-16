@@ -17,6 +17,8 @@ import time
 import unittest
 from unittest import mock
 
+from tests.workshop_pool_cleanup import track_test_pool
+
 
 class TestWorkshopFilesystemAndSandbox(unittest.TestCase):
     def test_write_read_list_versioning_and_symlink_traversal_guards(self) -> None:
@@ -89,6 +91,7 @@ class TestWorkshopFilesystemAndSandbox(unittest.TestCase):
             root.mkdir()
 
             # 1. Isolation proof: NO /home/rohit, NO host env secrets, NO network / host loopback!
+            track_test_pool(self.addCleanup, root)
             workshop_write(
                 root,
                 "probe.py",
@@ -310,6 +313,7 @@ class TestMultiStepAutonomousRecovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td) / "workshop"
             ws.mkdir()
+            track_test_pool(self.addCleanup, ws)
             wakes = Path(td) / "wakes.db"
 
             # Real lightweight ActionEngine dispatching our 5 real workshop handlers!

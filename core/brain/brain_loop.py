@@ -2546,9 +2546,7 @@ def run_brain_loop(
     if "remember_fact" in allowed:
         _request_tool_manifest += (
             '\nOptional remember_fact {"fact":"<concise durable fact>","category":"owner_fact"} '
-            "persists a durable fact directly to permanent core memory. "
-            'remember_fact {"action":"check","fact":"offset_minutes ZONE_A ZONE_B YYYY-MM-DDTHH:MM:SSZ INTEGER"} '
-            "checks a predicted IANA offset in minutes (A minus B) asynchronously. action=list reads results.\n"
+            "persists a self-note in core memory. action=list reads active notes.\n"
         )
     if "workshop_process" in allowed:
         _request_tool_manifest += (
@@ -3533,10 +3531,6 @@ def run_brain_loop(
             _remember_scope = (
                 _ae_mod.remember_turn_context(
                     saw_external_web=any(_item_web_tainted(item) for item in transcript),
-                    owner_input=(
-                        user_text if action == "remember_fact" and experience_owner is True
-                        and recovery_seed is None and _trial is None and _technical_context is None else ""
-                    ),
                 )
                 if action in {
                     "remember_fact",

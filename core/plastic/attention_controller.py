@@ -4,17 +4,16 @@ Replaces hardcoded sysadmin-dashboard wake gating ("did CPU or disk change?")
 with two minimal developmental primitives:
 
 1. **Open-Threads Desk** (`collect_open_threads`, `format_open_threads_block`):
-   Aggregates Maez's *own* unresolved threads — private audited dreams (bounded
-   by a surfacing cooldown/cap so pending dreams never repeat endlessly), open
+   Aggregates Maez's *own* unresolved threads — pending private dreams, open
    wonderings (respecting the G2 digestion quarantine), sanitized Workshop
    filenames, non-web-tainted pending wakes, and recent action failures.
 
 2. **AttentionController** (CPU-only `12 -> 24 -> 1` contextual bandit):
    Predicts the expected developmental value of waking `V_wake(s)` and compares
-   it against an explicit thinking-cost threshold (`WAKE_COST_THRESHOLD = 0.20`).
-   - Verified productive tool/exploration steps earn +0.75..+1.50 (clears threshold).
-   - Unverified plain prose (`grounded_reflection`) earns +0.05 (below threshold,
-     preventing self-reinforcing empty-desk wake loops).
+   it against the current physical cost of waking. The cost uses live
+   temperature, strain and consolidation pressure plus measured wake costs.
+   - Verified productive tool/exploration steps earn +0.75..+1.50.
+   - Unverified plain prose (`grounded_reflection`) earns zero.
    - `heartbeat_ok` earns -0.25; errors/failed tools earn -0.30.
    - Preempted cycles are disqualified (no penalty when the owner arrives).
    - Never rewards chatter or owner engagement (ADR 0024 compliant).
@@ -40,6 +39,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -51,12 +51,10 @@ logger = logging.getLogger("maez.plastic.attention")
 
 ATTENTION_SCHEMA_VERSION: int = 2
 ATTENTION_FEATURE_DIM: int = 12
-WAKE_COST_THRESHOLD: float = 0.20
 MIN_ATTENTION_COOLDOWN_S: float = 45.0
 MAX_SAFE_GPU_TEMP_C: float = 80.0
 MAX_SAFE_STRAIN: float = 0.75
-MAX_DREAM_SURFACES: int = 2
-DREAM_RESURFACE_COOLDOWN_S: float = 6.0 * 3600.0
+OPEN_THREADS_CHARS: int = 2200
 
 _SAFE_WORKSHOP_RELPATH_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
 
@@ -129,14 +127,11 @@ def _read_pending_dreams(
     dream_db_path: Path,
     *,
     now: float,
-    limit: int = 3,
-    surfaced_info: dict[int, tuple[int, float]] | None = None,
 ) -> list[OpenThread]:
     if not dream_db_path.exists():
         return []
     out: list[OpenThread] = []
     con = None
-    surf = surfaced_info or {}
     try:
         con = sqlite3.connect(f"file:{dream_db_path}?mode=ro", uri=True, timeout=0.5)
         rows = con.execute(
@@ -144,18 +139,11 @@ def _read_pending_dreams(
             SELECT id, created_at, insight
             FROM dream_proposals
             WHERE status = 'pending' AND COALESCE(proposal_type, 'append') != 'training_run'
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (max(12, int(limit) * 4),),
-        ).fetchall()
+            ORDER BY created_at DESC, id DESC
+            """
+        )
         for rid, created_at, insight in rows:
             did = int(rid)
-            cnt, last_ts = surf.get(did, (0, 0.0))
-            if cnt >= MAX_DREAM_SURFACES:
-                continue
-            if cnt > 0 and (now - last_ts) < DREAM_RESURFACE_COOLDOWN_S:
-                continue
             text = " ".join(str(insight or "").split()).strip()
             if not text:
                 continue
@@ -168,8 +156,6 @@ def _read_pending_dreams(
                     age_seconds=age,
                 )
             )
-            if len(out) >= int(limit):
-                break
     except Exception:
         return []
     finally:
@@ -231,7 +217,8 @@ def _read_workshop_files(workshop_dir: Path, *, now: float, limit: int = 5) -> l
 
     entries: list[tuple[float, str]] = []
     try:
-        for parts, st in iter_workspace_entries(workshop_dir):
+        # Keep the prompt preview bounded independently of storage capacity.
+        for parts, st in iter_workspace_entries(workshop_dir, limit=OPEN_THREADS_CHARS):
             if st is None or not stat.S_ISREG(st.st_mode):
                 continue
             if any(part.startswith(".") or part == "__pycache__" for part in parts):
@@ -308,15 +295,15 @@ def collect_open_threads(
     surfaced_dreams: dict[int, tuple[int, float]] | None = None,
     now: float | None = None,
 ) -> OpenThreadsSnapshot:
-    """Collect local threads, including process metadata without guest output."""
+    """Collect local threads, including process metadata without guest output.
+
+    Legacy callers may supply surfaced_dreams. Only the actual proposal status
+    determines eligibility. The shared prompt budget applies when rendering.
+    """
     from core.self_dev import living_workshop, workshop_runtime
 
     now_ts = time.time() if now is None else float(now)
-    dreams = _read_pending_dreams(
-        dream_db_path or DEFAULT_DREAM_DB,
-        now=now_ts,
-        surfaced_info=surfaced_dreams,
-    )
+    dreams = _read_pending_dreams(dream_db_path or DEFAULT_DREAM_DB, now=now_ts)
     wonderings = _read_open_wonderings(wonderings_db_path or DEFAULT_WONDERINGS_DB, now=now_ts)
     root = workshop_dir or DEFAULT_WORKSHOP_DIR
     processes = [
@@ -347,7 +334,14 @@ def collect_open_threads(
                 )
             )
 
-    all_threads = tuple(processes + dreams + wonderings + workshop + wakes + failures)
+    # A long queue of processes or dreams should not consume the entire
+    # shared prompt budget before any other source can be represented.
+    all_threads = tuple(
+        item
+        for batch in zip_longest(processes, dreams, wonderings, workshop, wakes, failures)
+        for item in batch
+        if item is not None
+    )
     oldest = max((t.age_seconds for t in all_threads), default=0.0)
     return OpenThreadsSnapshot(
         threads=all_threads,
@@ -374,7 +368,7 @@ def mark_processes_surfaced(snapshot: OpenThreadsSnapshot, prompt: str, *alterna
     return bool(ids)
 
 
-def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int = 2200) -> str:
+def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int = OPEN_THREADS_CHARS) -> str:
     """Render Maez's own open threads neutrally with honest per-item provenance labels."""
     if not snapshot.threads:
         return ""
@@ -417,6 +411,26 @@ class AttentionState:
     gpu_temp_c: float = 0.0
     foreground_busy: bool = False
     telemetry_fresh: bool = True
+    gpu_temp_limit_c: float = MAX_SAFE_GPU_TEMP_C
+
+
+def _wake_cost(state: AttentionState, recent_cost: float) -> float | None:
+    """Mean squared fraction of each available margin consumed.
+
+    Historical rewards already include resource use. Use recent measured
+    cost only to scale the marginal pressure of another wake, so there is
+    no fixed second charge for time spent reasoning.
+    """
+    temp, limit = state.gpu_temp_c, state.gpu_temp_limit_c
+    strain, pressure = state.plastic_strain, state.consolidation_pressure
+    if not state.telemetry_fresh or not all(
+        isinstance(v, (int, float)) and math.isfinite(v) for v in (temp, limit, strain, pressure)
+    ):
+        return None
+    if temp <= 0 or limit <= 0 or strain < 0 or pressure < 0:
+        return None
+    burdens = (_clip(temp / limit), _clip(strain / MAX_SAFE_STRAIN), _clip(pressure))
+    return sum(v * v for v in burdens) / len(burdens) * (1.0 + _clip(recent_cost))
 
 
 def build_attention_features(state: AttentionState) -> list[float]:
@@ -429,8 +443,8 @@ def build_attention_features(state: AttentionState) -> list[float]:
         _clip(float(state.workshop_files) / 6.0),
         _clip(float(state.plastic_surprise) / 3.0),
         _clip(float(state.plastic_curiosity)),
-        _clip(float(state.plastic_strain)),
-        _clip(float(state.consolidation_pressure)),
+        _clip(state.plastic_strain),
+        _clip(state.consolidation_pressure),
         _clip(float(state.seconds_since_last_wake) / 1800.0),
         _clip(float(state.recent_heartbeat_ok_rate)),
         _clip(float(state.recent_productive_rate)),
@@ -456,7 +470,7 @@ def compute_attention_reward(
     learning_progress: float | None = None,
     resource_cost: float = 0.0,
 ) -> float | None:
-    """Consequence-only developmental reward compared against WAKE_COST_THRESHOLD (0.20).
+    """Consequence-only developmental reward. Physical wake cost is evaluated at decision time.
 
     - When counterfactual `learning_progress` is supplied (withheld vs. experienced
       loss delta on subsequent independent external observations), credit is purely
@@ -465,12 +479,17 @@ def compute_attention_reward(
     - When `outcome_kind == "learning_progress"` and `learning_progress is None`,
       returns `None` (preserves unknown credit when external evidence is insufficient).
     - Legacy fallback when counterfactual `learning_progress` is not supplied:
-      verified tool/exploration success clears threshold; plain prose (+0.05) stays
-      below threshold; `heartbeat_ok` (-0.25) and errors (-0.30) carry negative cost.
+      verified tool/exploration success can earn credit. Prose alone cannot.
+      `heartbeat_ok` (-0.25) and errors (-0.30) carry negative cost.
     - Preempted cycles are disqualified; never reads owner approval (ADR 0024).
     """
     kind = str(outcome_kind or "").strip().lower()
-    if kind in {"preempted", "skipped", "invalid"}:
+    # Only recognized background outcomes may train or price another wake.
+    # Unknown kinds (including foreground feedback) have no credit.
+    if kind not in {
+        "learning_progress", "productive_tool", "grounded_reflection",
+        "heartbeat_ok", "tool_failed", "error",
+    }:
         return None
     if kind == "learning_progress":
         if learning_progress is None or not math.isfinite(float(learning_progress)):
@@ -485,12 +504,10 @@ def compute_attention_reward(
             return round(min(1.5, 0.75 + 0.75 * _clip(uncertainty_delta, 0.0, 1.0)), 6)
         return -0.25
     if kind == "grounded_reflection":
-        return 0.05
+        return 0.0
     if kind == "heartbeat_ok":
         return -0.25
-    if kind in {"tool_failed", "error"}:
-        return -0.30
-    return 0.0
+    return -0.30  # tool_failed or error
 
 
 class _AttentionMLP(nn.Module):
@@ -517,7 +534,6 @@ class AttentionController:
         seed: int = 1337,
         lr: float = 0.03,
         min_cooldown_s: float = MIN_ATTENTION_COOLDOWN_S,
-        wake_cost_threshold: float = WAKE_COST_THRESHOLD,
     ) -> None:
         self.db_path = Path(db_path or DEFAULT_ATTENTION_DB)
         self.checkpoint_path = Path(checkpoint_path or DEFAULT_ATTENTION_CKPT)
@@ -525,7 +541,7 @@ class AttentionController:
         self._seed = int(seed)
         self._lr = float(lr)
         self._min_cooldown_s = float(min_cooldown_s)
-        self._wake_cost_threshold = float(wake_cost_threshold)
+        self._recent_resource_cost = 0.0
         self._lock = threading.RLock()
         self._file_lock_local = threading.local()
         self._rng = random.Random(self._seed)
@@ -623,52 +639,11 @@ class AttentionController:
                     )
                     """
                 )
-                con.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS surfaced_dreams (
-                        dream_id INTEGER PRIMARY KEY,
-                        surface_count INTEGER NOT NULL DEFAULT 0,
-                        last_surfaced_at REAL NOT NULL DEFAULT 0.0
-                    )
-                    """
-                )
-                con.execute("COMMIT")
-            finally:
-                con.close()
-
-    def get_surfaced_dreams(self) -> dict[int, tuple[int, float]]:
-        """Return `{dream_id: (surface_count, last_surfaced_at)}` for cooldown filtering."""
-        with self._lock:
-            con = self._connect()
-            try:
-                rows = con.execute(
-                    "SELECT dream_id, surface_count, last_surfaced_at FROM surfaced_dreams"
-                ).fetchall()
-            finally:
-                con.close()
-        return {int(r[0]): (int(r[1]), float(r[2])) for r in rows}
-
-    def mark_dreams_surfaced(self, dream_ids: Sequence[int], *, now_ts: float | None = None) -> None:
-        """Increment surface counters so pending dreams rotate off the active desk."""
-        ids = [int(d) for d in dream_ids if int(d) > 0]
-        if not ids:
-            return
-        ts = time.time() if now_ts is None else float(now_ts)
-        with self._lock:
-            con = self._connect()
-            try:
-                con.execute("BEGIN IMMEDIATE")
-                for did in ids:
-                    con.execute(
-                        """
-                        INSERT INTO surfaced_dreams (dream_id, surface_count, last_surfaced_at)
-                        VALUES (?, 1, ?)
-                        ON CONFLICT(dream_id) DO UPDATE SET
-                            surface_count = surface_count + 1,
-                            last_surfaced_at = excluded.last_surfaced_at
-                        """,
-                        (did, ts),
-                    )
+                # Additive v2 extension. Preserve historical rewards, the
+                # 12-feature checkpoint and any old surfaced_dreams table.
+                columns = {row[1] for row in con.execute("PRAGMA table_info(attention_outcomes)")}
+                if "resource_cost" not in columns:
+                    con.execute("ALTER TABLE attention_outcomes ADD COLUMN resource_cost REAL")
                 con.execute("COMMIT")
             finally:
                 con.close()
@@ -743,9 +718,12 @@ class AttentionController:
                 (int(self.last_outcome_seq), ATTENTION_SCHEMA_VERSION),
             ).fetchall()
             recent_rows = con.execute(
-                "SELECT outcome_kind FROM attention_outcomes ORDER BY seq DESC LIMIT 20"
+                "SELECT outcome_kind, resource_cost FROM attention_outcomes "
+                "WHERE reward IS NOT NULL ORDER BY seq DESC LIMIT 20"
             ).fetchall()
             self._recent_outcomes = [str(r[0]) for r in reversed(recent_rows)]
+            measured = [r[1] for r in recent_rows if r[1] is not None]
+            self._recent_resource_cost = sum(measured) / len(measured) if measured else 0.0
         finally:
             con.close()
         for seq, feats_json, _kind, reward in rows:
@@ -784,7 +762,7 @@ class AttentionController:
             "schema_version": ATTENTION_SCHEMA_VERSION,
             "total_updates": self.total_updates,
             "last_outcome_seq": self.last_outcome_seq,
-            "wake_cost_threshold": self._wake_cost_threshold,
+            "recent_resource_cost": self._recent_resource_cost,
             "recent_heartbeat_ok_rate": round(hb_rate, 4),
             "recent_productive_rate": round(prod_rate, 4),
             "recent_count": n_rec,
@@ -797,10 +775,11 @@ class AttentionController:
     def predict_values(self, state: AttentionState) -> dict[str, float]:
         feats = build_attention_features(state)
         with self._lock:
+            cost = _wake_cost(state, self._recent_resource_cost)
             with torch.no_grad():
                 wake_val = float(self.net(torch.tensor([feats], dtype=torch.float32))[0, 0].item())
                 return {
-                    "rest_value": self._wake_cost_threshold,
+                    "rest_value": 1.0 if cost is None else cost,
                     "wake_value": wake_val,
                 }
 
@@ -820,9 +799,9 @@ class AttentionController:
         ts = time.time() if now_ts is None else float(now_ts)
         feats = build_attention_features(state)
         ep_id = f"att-{uuid.uuid4().hex[:12]}"
-        rest_val = self._wake_cost_threshold
-
         with self._lock:
+            cost = _wake_cost(state, self._recent_resource_cost)
+            rest_val = 1.0 if cost is None else cost
             with torch.no_grad():
                 wake_val = float(self.net(torch.tensor([feats], dtype=torch.float32))[0, 0].item())
 
@@ -830,9 +809,9 @@ class AttentionController:
             if force_action is None:
                 if state.foreground_busy:
                     return AttentionDecision(ep_id, False, "foreground_busy", wake_val, rest_val, False, tuple(feats))
-                if not state.telemetry_fresh:
+                if cost is None:
                     return AttentionDecision(ep_id, False, "telemetry_unavailable", wake_val, rest_val, False, tuple(feats))
-                if float(state.gpu_temp_c) >= MAX_SAFE_GPU_TEMP_C:
+                if state.gpu_temp_c >= min(MAX_SAFE_GPU_TEMP_C, state.gpu_temp_limit_c):
                     return AttentionDecision(ep_id, False, "thermal_guard", wake_val, rest_val, False, tuple(feats))
                 if float(state.plastic_strain) >= MAX_SAFE_STRAIN:
                     return AttentionDecision(ep_id, False, "strain_guard", wake_val, rest_val, False, tuple(feats))
@@ -844,12 +823,13 @@ class AttentionController:
                 wake = force_action == "wake"
                 reason = f"forced_{force_action}"
             else:
-                has_threads = int(state.open_thread_count) > 0
+                # A parked thread is a value feature, not fresh sensory evidence
+                # for an additional exploration bonus on every tick.
                 curious = float(state.plastic_curiosity) >= 0.35 or float(state.plastic_surprise) >= 0.75
-                eps = 0.15 if (has_threads or curious) else 0.02
+                eps = 0.15 if curious else 0.02
                 if explore and self._rng.random() < eps:
                     explored = True
-                    wake = bool(has_threads or curious or (self._rng.random() < 0.25))
+                    wake = curious or self._rng.random() < 0.25
                     reason = "explore_wake" if wake else "explore_rest"
                 else:
                     wake = wake_val > rest_val
@@ -902,7 +882,7 @@ class AttentionController:
         tool_succeeded: bool = False,
         uncertainty_delta: float = 0.0,
         learning_progress: float | None = None,
-        resource_cost: float = 0.0,
+        resource_cost: float | None = None,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         """Durably record an observed wake consequence and apply one serialized gradient step."""
@@ -912,9 +892,12 @@ class AttentionController:
             tool_succeeded=tool_succeeded,
             uncertainty_delta=uncertainty_delta,
             learning_progress=learning_progress,
-            resource_cost=resource_cost,
+            resource_cost=0.0 if resource_cost is None else resource_cost,
         )
         disqualified = "" if reward is not None else str(outcome_kind or "disqualified")
+        measured = None
+        if reward is not None and resource_cost is not None and math.isfinite(resource_cost):
+            measured = max(0.0, float(resource_cost))
 
         with self._lock:
             with self._file_lock():
@@ -946,8 +929,8 @@ class AttentionController:
                         """
                         INSERT OR IGNORE INTO attention_outcomes (
                             episode_id, recorded_at, outcome_kind, tool_succeeded,
-                            uncertainty_delta, reward, disqualified_reason
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            uncertainty_delta, reward, disqualified_reason, resource_cost
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(episode_id),
@@ -957,6 +940,7 @@ class AttentionController:
                             float(uncertainty_delta),
                             reward,
                             disqualified,
+                            measured,
                         ),
                     )
                     if cur.rowcount == 0:

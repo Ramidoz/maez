@@ -92,7 +92,7 @@ class TestConsequenceRecallRanker(unittest.TestCase):
             for p_live, p_reb in zip(live_params, rebuilt.net.parameters(), strict=True):
                 self.assertTrue(torch.allclose(p_live, p_reb, atol=1e-6))
 
-    def test_provenance_hierarchy_ranks_owner_above_self_note_above_untrusted(self):
+    def test_no_cold_start_source_preference_and_external_rows_stay_labeled(self):
         from core.plastic.recall_ranker import ConsequenceRecallRanker
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,7 +123,8 @@ class TestConsequenceRecallRanker(unittest.TestCase):
                 query="LA timezone",
                 candidates=[web_row, self_note, owner_row],
             )
-            self.assertEqual([r["id"] for r in ranked], ["core-owner", "core-self", "core-web"])
+            self.assertEqual(ranked, [self_note, owner_row, web_row])
+            self.assertEqual(ranked[-1]["metadata"]["trust_tier"], "untrusted")
 
 
 class TestNonBlockingHippocampusBridge(unittest.TestCase):
@@ -248,7 +249,7 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
             # Real Chroma distance MUST NOT be overwritten with fake 0.0 rank index!
             self.assertAlmostEqual(out["raw"][0]["distance"], 0.28, places=4)
 
-    def test_opus_audit_regressions_untrusted_freeze_provenance_ceiling_and_nonblocking_rank(self):
+    def test_untrusted_freeze_honest_learning_and_nonblocking_rank(self):
         from core.plastic.recall_ranker import ConsequenceRecallRanker
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -298,15 +299,14 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
 
             # Untrusted web utility must remain <= 0.0 (frozen from positive credit)
             self.assertLessEqual(ranker.utility_of("raw-web"), 0.0)
-            # Strict epistemic order MUST hold at equal semantic distance
+            # The same verified result trains self-notes, never raw outside text.
             ranked = ranker.rank_candidates(
                 query="clock",
                 candidates=[web_row, self_note, lived_row, owner_row],
             )
-            self.assertEqual(
-                [r["id"] for r in ranked],
-                ["core-owner", "raw-lived", "core-self", "raw-web"],
-            )
+            self.assertEqual(ranked[0]["id"], "core-self")
+            self.assertGreater(ranker.utility_of("core-self"), 0)
+            self.assertEqual(ranker.utility_of("raw-web"), 0)
 
             # Lock-free hot path: holding ranker._lock must NOT stall rank_candidates
             held = threading.Event()
@@ -324,7 +324,7 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
                 t0 = time.monotonic()
                 res = ranker.rank_candidates(query="clock", candidates=[web_row, owner_row])
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
-                self.assertEqual(res[0]["id"], "core-owner")
+                self.assertEqual(res, [owner_row, web_row])
                 self.assertLess(elapsed_ms, 50.0, f"rank_candidates stalled for {elapsed_ms:.1f}ms")
             finally:
                 release.set()

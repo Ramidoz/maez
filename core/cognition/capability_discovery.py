@@ -107,9 +107,7 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                'card metadata.'],
  'remember_fact': ['fact: required concise durable fact to persist in permanent core memory (max 1200 chars); '
                    'category defaults to owner_fact. Deduplicates exact repeats automatically.',
-                   'action=check queues an independent time-zone check. fact must be exactly '
-                   'offset_minutes ZONE_A ZONE_B YYYY-MM-DDTHH:MM:SSZ INTEGER (A minus B, IANA zones). '
-                   'Use action=list for results. No web-tainted checks.'],
+                   'Use action=list to inspect active notes, supersedes_id to revise a self-note.'],
  'workshop_write': ['path: relative file path inside /workspace (Maez own persistent workshop; no .. or symlinks); '
                     'content: UTF-8 text/code to save. Automatically archives prior versions in .versions/.'],
  'workshop_read': ['path: relative file path inside /workspace; offset defaults 0; limit defaults 16000 chars.'],

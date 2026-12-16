@@ -18,7 +18,8 @@ import time
 
 from core.infra import paths
 
-_MAX_BYTES = 16 * 1024
+# Fixed projection plus space for one bounded job descriptor per CPU slot.
+_BASE_BYTES = 16 * 1024
 # Mirror WatchdogConfig.velocity_max_seconds without importing daemon dependencies.
 _WATCHDOG_S = 120.0
 SENSORY_CHANNELS = {
@@ -106,8 +107,10 @@ def _project(
         regulator=dict(
             mode="neutral" if mode == "control" else mode,
             target_cycle_s=_number(regulator.get("target_cycle_s"), 8, 60),
-            workshop_cpu_quota_pct=_number(regulator.get("workshop_cpu_quota_pct"), 25, 100),
-            plastic_torch_threads=_number(_count(regulator.get("plastic_torch_threads")), 1, 4),
+            workshop_cpu_quota_pct=_number(regulator.get("workshop_cpu_quota_pct")),
+            workshop_capacity_pct=_number(regulator.get("workshop_capacity_pct"), 1),
+            thread_cap=_number(_count(regulator.get("thread_cap")), 1),
+            plastic_torch_threads=_number(_count(regulator.get("plastic_torch_threads")), 1),
             background_duty=_number(regulator.get("background_duty"), 0, 1),
             bus_poll_s=_number(regulator.get("bus_poll_s"), 1, 8),
             gpu_temp_c=_number(regulator.get("gpu_temp_c"), 0, 200),
@@ -213,9 +216,10 @@ def read_presence(*, now=None) -> dict:
         fd = os.open(snapshot_path(), flags)
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= _MAX_BYTES:
+            capacity = _BASE_BYTES + 128 * (os.cpu_count() or 1)
+            if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= capacity:
                 return _offline()
-            raw = json.loads(os.read(fd, _MAX_BYTES))
+            raw = json.loads(os.read(fd, capacity))
         finally:
             os.close(fd)
         ts = _number(raw["heartbeat_ts"])
