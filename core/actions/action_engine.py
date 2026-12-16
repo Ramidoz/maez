@@ -345,6 +345,7 @@ ACTION_TIERS = {
     'workshop_read': 0,
     'workshop_list': 0,
     'workshop_exec': 0,
+    'workshop_process': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0,
@@ -2594,7 +2595,7 @@ class ActionEngine:
         )
         if rec.get("web_tainted"):
             _REMEMBER_TURN_STATE.saw_external_web = True
-        return json.dumps(rec, sort_keys=True)
+        return json.dumps({"web_tainted": rec["web_tainted"], **rec})
 
     def workshop_list(self, path: str = "", reasoning: str = "") -> ActionResult:
         """Tier 0: list files/projects inside Maez's workshop."""
@@ -2611,7 +2612,12 @@ class ActionEngine:
         from core.self_dev import workshop_runtime as wr
 
         rec = wr.workshop_list(wr.DEFAULT_WORKSHOP_DIR, path=str(path or ""))
-        return json.dumps(rec, sort_keys=True)
+        tainted = wr.shared_taint(wr.DEFAULT_WORKSHOP_DIR) or any(
+            entry["web_tainted"] for entry in rec["entries"]
+        )
+        if tainted:
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return json.dumps({"web_tainted": tainted, **rec})
 
     def workshop_exec(
         self,
@@ -2646,14 +2652,44 @@ class ActionEngine:
             timeout_s=int(timeout_s or 30),
             web_tainted=saw_web,
         )
+        tainted = wr.shared_taint(wr.DEFAULT_WORKSHOP_DIR)
+        if tainted:
+            _REMEMBER_TURN_STATE.saw_external_web = True
         if not res.ok:
             reason_err = res.stderr.strip() or (
                 "timed_out" if res.timed_out else ("cancelled" if res.cancelled else f"exit={res.returncode}")
             )
             raise RuntimeError(
-                f"workshop_exec exit={res.returncode}\nstderr: {reason_err[:2000]}\nstdout: {res.stdout[:4000]}"
+                ('"web_tainted": true ' if tainted else "")
+                + f"workshop_exec exit={res.returncode}\nstderr: {reason_err[:2000]}\nstdout: {res.stdout[:4000]}"
             )
-        return json.dumps(res.to_dict(), sort_keys=True)
+        return json.dumps({"web_tainted": tainted, **res.to_dict()})
+
+    def workshop_process(
+        self, action: str, argv: list[str] | None = None, process_id: str = "", reasoning: str = ""
+    ) -> ActionResult:
+        """Manage an offline Workshop process across reasoning turns."""
+        return self._execute_action(
+            "workshop_process",
+            {"action": action, "argv": argv, "process_id": process_id},
+            reasoning or "Manage a living Workshop process",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='workshop')
+    def _do_workshop_process(
+        self, action: str, argv: list[str] | None = None, process_id: str = ""
+    ) -> str:
+        """Start with argv, list statuses, or tail/stop by opaque process_id."""
+        from core.self_dev import living_workshop, workshop_runtime as wr
+
+        result = living_workshop.SUPERVISOR.dispatch(
+            wr.DEFAULT_WORKSHOP_DIR, action, argv=argv, process_id=process_id,
+            web_tainted=bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)),
+        )
+        if result.get("web_tainted"):
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return json.dumps(result)
 
     def schedule_wake(
         self,

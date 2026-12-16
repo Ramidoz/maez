@@ -34,6 +34,7 @@ import os
 import random
 import re
 import sqlite3
+import stat
 import threading
 import time
 import uuid
@@ -95,6 +96,7 @@ class OpenThread:
     ref_id: str
     summary: str
     age_seconds: float = 0.0
+    terminal: bool = False
 
 
 @dataclass(frozen=True)
@@ -225,25 +227,19 @@ def _read_open_wonderings(wonderings_db_path: Path, *, now: float, limit: int = 
 def _read_workshop_files(workshop_dir: Path, *, now: float, limit: int = 5) -> list[OpenThread]:
     if not workshop_dir.exists() or not workshop_dir.is_dir():
         return []
+    from core.self_dev.workshop_runtime import WorkshopError, iter_workspace_entries
+
     entries: list[tuple[float, str]] = []
     try:
-        for root, dirs, files in os.walk(workshop_dir, followlinks=False):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
-            for fname in files:
-                if fname.startswith("."):
-                    continue
-                fpath = Path(root) / fname
-                try:
-                    if fpath.is_symlink():
-                        continue
-                    rel = fpath.relative_to(workshop_dir).as_posix()
-                    if not _SAFE_WORKSHOP_RELPATH_RE.fullmatch(rel):
-                        continue
-                    st = fpath.stat()
-                    entries.append((float(st.st_mtime), rel))
-                except (OSError, ValueError):
-                    continue
-    except OSError:
+        for parts, st in iter_workspace_entries(workshop_dir):
+            if st is None or not stat.S_ISREG(st.st_mode):
+                continue
+            if any(part.startswith(".") or part == "__pycache__" for part in parts):
+                continue
+            rel = "/".join(parts)
+            if _SAFE_WORKSHOP_RELPATH_RE.fullmatch(rel):
+                entries.append((float(st.st_mtime), rel))
+    except (OSError, WorkshopError):
         return []
     entries.sort(key=lambda item: item[0], reverse=True)
     out: list[OpenThread] = []
@@ -312,7 +308,9 @@ def collect_open_threads(
     surfaced_dreams: dict[int, tuple[int, float]] | None = None,
     now: float | None = None,
 ) -> OpenThreadsSnapshot:
-    """Collect Maez's own unresolved threads strictly from persisted local state."""
+    """Collect local threads, including process metadata without guest output."""
+    from core.self_dev import living_workshop, workshop_runtime
+
     now_ts = time.time() if now is None else float(now)
     dreams = _read_pending_dreams(
         dream_db_path or DEFAULT_DREAM_DB,
@@ -320,7 +318,19 @@ def collect_open_threads(
         surfaced_info=surfaced_dreams,
     )
     wonderings = _read_open_wonderings(wonderings_db_path or DEFAULT_WONDERINGS_DB, now=now_ts)
-    workshop = _read_workshop_files(workshop_dir or DEFAULT_WORKSHOP_DIR, now=now_ts)
+    root = workshop_dir or DEFAULT_WORKSHOP_DIR
+    processes = [
+        OpenThread(
+            kind="workshop_process", ref_id=row["process_id"],
+            summary=f'{row["status"]} ({row["bytes"]} bytes)',
+            terminal=row["status"] not in {"starting", "running"},
+        )
+        for row in living_workshop.SUPERVISOR.snapshot(root, desk=True)
+    ]
+    workshop = _read_workshop_files(root, now=now_ts)
+    if workshop_runtime.shared_taint(root):
+        # Guest-selected filenames can themselves contain untrusted instructions.
+        workshop = []
     wakes = _read_pending_wakes(wakes_db_path or DEFAULT_WAKES_DB, now=now_ts)
 
     failures: list[OpenThread] = []
@@ -337,7 +347,7 @@ def collect_open_threads(
                 )
             )
 
-    all_threads = tuple(dreams + wonderings + workshop + wakes + failures)
+    all_threads = tuple(processes + dreams + wonderings + workshop + wakes + failures)
     oldest = max((t.age_seconds for t in all_threads), default=0.0)
     return OpenThreadsSnapshot(
         threads=all_threads,
@@ -348,6 +358,20 @@ def collect_open_threads(
         failure_threads=len(failures),
         oldest_thread_age_s=oldest,
     )
+
+
+def mark_processes_surfaced(snapshot: OpenThreadsSnapshot, prompt: str, *alternates: str) -> bool:
+    """Acknowledge only completed jobs whose exact terminal row survived prompt selection."""
+    from core.self_dev.living_workshop import SUPERVISOR
+
+    ids = {
+        row.ref_id for row in snapshot.threads
+        if row.kind == "workshop_process" and row.terminal
+        and all(f"[Workshop process | {row.ref_id}] {row.summary}" in text for text in (prompt, *alternates))
+    }
+    if ids:
+        SUPERVISOR.mark_surfaced(ids)
+    return bool(ids)
 
 
 def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int = 2200) -> str:
@@ -361,6 +385,7 @@ def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int =
         "dream": "Prior reflection (unverified self-note)",
         "wondering": "Open question (self-authored)",
         "workshop": "Workshop file",
+        "workshop_process": "Workshop process",
         "wake": "Pending wake",
         "failure": "Recent action error",
     }

@@ -14,6 +14,7 @@ ADR 0029 compliant:
 
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 import math
 import os
@@ -39,7 +40,7 @@ try:
     from core import paths as _paths
 
     DEFAULT_WORKSHOP_PATH: Path = _paths.memory_dir() / "workshop"
-    DEFAULT_REPO_ROOT: Path = _paths.maez_home()
+    DEFAULT_REPO_ROOT: Path = _paths.home()
 except Exception:
     DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
     DEFAULT_WORKSHOP_PATH = DEFAULT_REPO_ROOT / "memory" / "workshop"
@@ -232,6 +233,7 @@ class BodyEventBus:
         self._eval_lock = threading.Lock()
         self._last_elapsed_eval = ElapsedEvaluation(0.0, 0.0, 0.0, None)
         self._self_wake_active: bool = False
+        self._last_poll = time.monotonic()
         if start:
             self.start()
 
@@ -258,26 +260,53 @@ class BodyEventBus:
         except Exception:
             pass
 
+    def tick(self) -> None:
+        """Take one bounded sample, including jobs that started and exited between polls."""
+        from core.self_dev.living_workshop import SUPERVISOR
+
+        now_m = time.monotonic()
+        elapsed = max(1e-6, now_m - self._last_poll)
+        self._last_poll = now_m
+        active, batch = SUPERVISOR.drain(self._sensor.workshop_dir)
+        deltas = self._sensor.poll_deltas(now_m, self_wake_active=self._self_wake_active)
+        self._sensor.observable_channels.add("workshop_proc")
+        # A job can start while /proc is being sampled. Leave its deltas for next poll.
+        if active or SUPERVISOR.has_activity(self._sensor.workshop_dir):
+            deltas = [
+                replace(ev, causal_origin=CausalOrigin.UNKNOWN, summary_tag="workshop_activity")
+                if ev.channel in {"disk_io", "workshop_fs", "host_load"} else ev
+                for ev in deltas
+            ]
+        codes = {"output": 0.0, "running": 0.2, "stopped": 0.4,
+                 "exited": 0.6, "crashed": 0.8, "quota_exceeded": 1.0}
+        for status, size, lines in batch:
+            commanded = status in ("running", "stopped")
+            deltas.append(SensoryEvent(
+                mono_ts=now_m,
+                channel="workshop_proc",
+                features=(codes[status], _log_norm(size, 16), _log_norm(lines), _log_norm(size / elapsed, 16)),
+                causal_origin=CausalOrigin.SELF_GENERATED if commanded else CausalOrigin.UNKNOWN,
+            ))
+        for ev in deltas:
+            self.world.ingest(
+                ev,
+                observable_channels=self._sensor.observable_channels,
+                train=True,
+            )
+        ev_eval = self.world.evaluate_elapsed(
+            now_mono=now_m,
+            observable_channels=self._sensor.observable_channels,
+        )
+        with self._eval_lock:
+            self._last_elapsed_eval = ev_eval
+        if self.world.total_steps - self._last_save_steps >= 25:
+            self.world.save()
+            self._last_save_steps = self.world.total_steps
+
     def _run_loop(self) -> None:
         while not self._stop_evt.is_set():
             try:
-                now_m = time.monotonic()
-                deltas = self._sensor.poll_deltas(now_m, self_wake_active=self._self_wake_active)
-                for ev in deltas:
-                    self.world.ingest(
-                        ev,
-                        observable_channels=self._sensor.observable_channels,
-                        train=True,
-                    )
-                ev_eval = self.world.evaluate_elapsed(
-                    now_mono=now_m,
-                    observable_channels=self._sensor.observable_channels,
-                )
-                with self._eval_lock:
-                    self._last_elapsed_eval = ev_eval
-                if self.world.total_steps - self._last_save_steps >= 25:
-                    self.world.save()
-                    self._last_save_steps = self.world.total_steps
+                self.tick()
             except Exception as exc:
                 logger.debug("BodyEventBus tick error: %s", exc)
             self._stop_evt.wait(self._poll_interval_s)

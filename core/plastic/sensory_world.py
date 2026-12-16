@@ -28,8 +28,8 @@ with Fable 5.2, Astra 6.3, and audited by Opus 5.5 (ADR 0029 & Decision 12):
 3. **Symmetric Prospective Counterfactual Learning-Progress Credit:**
    - At wake start, spawns a live shadow twin `(shadow_net, shadow_opt, shadow_h)`
      with exact identical parameters & state.
-   - During the wake, the shadow twin continues training ONLY on `EXTERNAL`
-     events (withholding the wake's exploratory/self-generated experience).
+   - The twin trains on external events and shared Workshop background activity.
+     Only independent external events can contribute credit.
    - Strictly AFTER the wake finishes, every subsequent `EXTERNAL` event is
      scored PROSPECTIVELY (pre-update loss on BOTH withheld twin and experienced
      model, each with its own true `dt`), BEFORE either trains on that event!
@@ -283,7 +283,7 @@ class CounterfactualCredit:
 
 
 class _ActiveCounterfactualShadow:
-    """Live symmetric shadow twin that trains ONLY on EXTERNAL events and scores prospectively."""
+    """Live symmetric twin, scored prospectively on independent events only."""
 
     def __init__(
         self,
@@ -607,7 +607,7 @@ class SensoryWorldModel:
             float(feat_mse.item()),
         )
 
-    def _step_shadow_on_external_locked(
+    def _step_shadow_locked(
         self,
         *,
         mono_ts: float,
@@ -616,9 +616,10 @@ class SensoryWorldModel:
         mask: tuple[float, ...],
         obs_indices: frozenset[int],
         exp_pre_loss: float,
+        score: bool,
         train: bool,
     ) -> None:
-        """Advance symmetric shadow twin on EXTERNAL events ONLY and score prospectively."""
+        """Advance the twin on shared observations, optionally scoring before training."""
         sh = self._shadow
         if sh is None:
             return
@@ -638,11 +639,11 @@ class SensoryWorldModel:
             sh_pre_loss = float(sh_loss_t.item())
 
         # Record prospective PRE-UPDATE losses strictly AFTER the wake has finished!
-        if sh.wake_finished and mono_ts > sh.wake_finished_mono:
+        if score and sh.wake_finished and mono_ts > sh.wake_finished_mono:
             sh.losses_withheld.append(sh_pre_loss)
             sh.losses_experienced.append(exp_pre_loss)
 
-        # Keep shadow twin training identically on EXTERNAL events so the comparison
+        # Keep shadow twin training identically on shared events so the comparison
         # isolates ONLY the wake's additional experience (zero frozen-vs-live bias!).
         if len(sh.seq_window) == BPTT_WINDOW:
             o_dt, o_c, o_f, o_m, _ = sh.seq_window[0]
@@ -708,10 +709,13 @@ class SensoryWorldModel:
                 )
                 pre_loss_val = float(pre_loss.item())
 
-            # 2. If a counterfactual shadow is active AND this is an EXTERNAL event,
-            #    score prospectively BEFORE either model updates, then train shadow identically!
-            if self._shadow is not None and event.causal_origin == CausalOrigin.EXTERNAL:
-                self._step_shadow_on_external_locked(
+            # Workshop traffic is shared context. Simply withholding it would change
+            # the elapsed-time loss at the next external observation and manufacture credit.
+            workshop = event.channel == "workshop_proc" or event.summary_tag == "workshop_activity"
+            independent = event.causal_origin == CausalOrigin.EXTERNAL and not workshop
+            if self._shadow is not None and (independent or workshop):
+                self._step_shadow_locked(
+                    score=independent,
                     mono_ts=float(event.mono_ts),
                     chan_idx=chan_idx,
                     feats=feats,

@@ -34,6 +34,7 @@ from core.routing.cancellable_brain_call import BrainPreempted
 from core.self_dev.workshop_runtime import (
     background_workshop_scope,
     cancel_background_workshop_jobs,
+    result_is_web_tainted,
 )
 
 logger = logging.getLogger("maez.autonomous_explore")
@@ -130,9 +131,7 @@ def run_autonomous_session(
 
     if initial_tool_call is not None:
         act0, params0, ok0, out0 = initial_tool_call
-        if act0 in _WEB_TAINT_ACTIONS or (
-            act0 == "workshop_read" and '"web_tainted": true' in str(out0)
-        ):
+        if act0 in _WEB_TAINT_ACTIONS or result_is_web_tainted(act0, out0):
             res.saw_external_web = True
         seen_fps.add(_call_fingerprint(act0, params0))
         res.steps_taken += 1
@@ -237,7 +236,8 @@ def run_autonomous_session(
             continue
 
         fp = _call_fingerprint(action, params)
-        if fp in seen_fps:
+        dynamic_read = action == "workshop_process" and params.get("action") in ("tail", "list")
+        if fp in seen_fps and not dynamic_read:
             messages.append({"role": "assistant", "content": reply[:1500]})
             messages.append(
                 {
@@ -283,7 +283,7 @@ def run_autonomous_session(
             output = f"ERROR: {type(exc).__name__}: {exc}"
 
         out_text = str(output or "")
-        if action == "workshop_read" and '"web_tainted": true' in out_text:
+        if result_is_web_tainted(action, out_text):
             res.saw_external_web = True
         if ok:
             res.tool_succeeded += 1

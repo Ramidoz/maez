@@ -26,7 +26,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import errno
+import fcntl
 import hashlib
+from itertools import islice
 import json
 import logging
 import os
@@ -78,7 +80,14 @@ _ACTIVE_CANCEL_LOCK = threading.Lock()
 _ACTIVE_CANCEL_EVENTS: set[threading.Event] = set()
 _BG_CANCEL_EVENTS: set[threading.Event] = set()
 _BG_THREAD_STATE = threading.local()
-_TAINT_LOCK = threading.Lock()
+_TAINT_LOCK = threading.RLock()
+
+
+def result_is_web_tainted(action: str, output: str) -> bool:
+    """The host puts provenance before potentially truncated guest text."""
+    return action in ("workshop_process", "workshop_read", "workshop_list", "workshop_exec") and (
+        '"web_tainted": true' in str(output)
+    )
 
 
 class WorkshopError(ValueError):
@@ -135,17 +144,55 @@ def _host_taint_path(root: Path) -> Path:
     return root.parent / f".{root.name}_taint.json"
 
 
+def _living_lock(root: Path) -> Path:
+    return root.parent / f".{root.name}_living.lock"
+
+
+def _guest_can_read(root: Path) -> bool:
+    # A stale supervisor lock file alone is no evidence of an active sandbox.
+    with _ACTIVE_CANCEL_LOCK:
+        if _ACTIVE_CANCEL_EVENTS:
+            return True
+    try:
+        with _living_lock(root).open("rb") as fd:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def shared_taint(root: Path) -> bool:
+    """Arbitrary code can copy, rename, import or rewrite any file in the mount."""
+    return os.path.lexists(root.parent / f".{root.name}_shared_taint")
+
+
+def _mark_shared(root: Path) -> None:
+    # Sticky, host-only, independent of the guest-controlled filenames and mtimes.
+    path = root.parent / f".{root.name}_shared_taint"
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    os.close(fd)
+
+
+def taint_before_execution(root: Path, web_tainted: bool) -> None:
+    """Publish provenance before an arbitrary program can expose derived files."""
+    with _TAINT_LOCK:
+        if web_tainted or _load_taint_set(root):
+            _mark_shared(root)
+
+
 def _load_taint_set(root: Path) -> set[str]:
     tp = _host_taint_path(root)
     if not tp.exists():
         return set()
     try:
         data = json.loads(tp.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return {str(x) for x in data if isinstance(x, str)}
-    except Exception:
+        if isinstance(data, list) and all(isinstance(x, str) for x in data):
+            return set(data)
+    except (OSError, ValueError):
         pass
-    return set()
+    raise WorkshopError("unreadable workshop taint manifest")
 
 
 def _save_taint_set(root: Path, tainted: set[str]) -> None:
@@ -155,8 +202,8 @@ def _save_taint_set(root: Path, tainted: set[str]) -> None:
         tmp = tp.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(sorted(tainted), indent=2), encoding="utf-8")
         tmp.replace(tp)
-    except Exception as exc:
-        logger.debug("workshop taint manifest save skipped: %s", exc)
+    except OSError as exc:
+        raise WorkshopError("cannot publish workshop taint manifest") from exc
 
 
 def is_workshop_path_tainted(root: Path | str, rel_path: str) -> bool:
@@ -164,7 +211,7 @@ def is_workshop_path_tainted(root: Path | str, rel_path: str) -> bool:
     parts = _validate_rel_parts(rel_path, allow_root=False)
     norm = "/".join(parts)
     with _TAINT_LOCK:
-        return norm in _load_taint_set(root_p)
+        return shared_taint(root_p) or norm in _load_taint_set(root_p)
 
 
 def _set_path_taint(root: Path, norm_rel: str, tainted: bool) -> None:
@@ -206,17 +253,22 @@ def _validate_rel_parts(rel_path: str, *, allow_root: bool = False) -> tuple[str
 
 
 @contextmanager
-def _open_dir_chain(root: Path, dir_parts: tuple[str, ...], *, create: bool = False):
+def _open_dir_chain(
+    root: Path, dir_parts: tuple[str, ...], *, create: bool = False, free_entries: int = 0,
+):
     """Open `root / dir_parts` strictly via dir_fd + O_NOFOLLOW (zero TOCTOU symlink escape)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     cur_fd = os.open(root, flags)
     try:
-        for part in dir_parts:
+        for index, part in enumerate(dir_parts):
             try:
                 nxt = os.open(part, flags, dir_fd=cur_fd)
             except FileNotFoundError:
                 if not create:
                     raise WorkshopError(f"directory not found in workshop: {'/'.join(dir_parts)!r}")
+                # The missing subtree needs every remaining parent plus the file.
+                if len(dir_parts) - index + 1 > free_entries:
+                    raise WorkshopError("workshop entry limit exceeded")
                 try:
                     os.mkdir(part, 0o700, dir_fd=cur_fd)
                 except FileExistsError:
@@ -236,36 +288,45 @@ def _open_dir_chain(root: Path, dir_parts: tuple[str, ...], *, create: bool = Fa
         os.close(cur_fd)
 
 
-def _workspace_usage(root: Path) -> tuple[int, int]:
-    """Return `(total_bytes, total_files)` without ever following symlinks."""
-    total_bytes = 0
-    total_files = 0
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
-        for fn in filenames:
-            fp = Path(dirpath) / fn
-            try:
-                st = os.lstat(fp)
-                if stat.S_ISREG(st.st_mode):
-                    total_bytes += int(st.st_size)
-                    total_files += 1
-            except OSError:
-                pass
-    return total_bytes, total_files
+def iter_workspace_entries(root: Path, *, limit: int | None = None):
+    """Stream at most limit + 1 entries, including directories and symlinks.
+
+    Reopen each queued subtree relative to the trusted root without following
+    links. Count even disappearing entries so churn cannot extend the scan.
+    """
+    remaining = MAX_WORKSPACE_FILES if limit is None else limit
+    pending = [()]
+    while pending:
+        parts = pending.pop()
+        try:
+            with _open_dir_chain(root, parts) as fd, os.scandir(fd) as entries:
+                for entry in entries:
+                    path = (*parts, entry.name)
+                    remaining -= 1
+                    if remaining < 0:
+                        yield path, None  # one overflow sentinel, no stat or descent
+                        return
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        yield path, None
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        pending.append(path)
+                    yield path, st
+        except WorkshopError as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                raise
 
 
-def _snapshot_regular_files(root: Path) -> dict[str, tuple[int, int]]:
-    snap: dict[str, tuple[int, int]] = {}
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
-        for fn in filenames:
-            fp = Path(dirpath) / fn
-            try:
-                st = os.lstat(fp)
-                if stat.S_ISREG(st.st_mode):
-                    rel = str(fp.relative_to(root)).replace("\\", "/")
-                    snap[rel] = (int(st.st_mtime_ns), int(st.st_size))
-            except OSError:
-                pass
-    return snap
+def _workspace_usage(root: Path, *, limit: int | None = None) -> tuple[int, int]:
+    """Count logical bytes and all entries. An over-quota count is a lower bound."""
+    total_bytes = entries = 0
+    for _, st in iter_workspace_entries(root, limit=limit):
+        entries += 1
+        if st is not None and stat.S_ISREG(st.st_mode):
+            total_bytes += st.st_size
+    return total_bytes, entries
 
 
 def _archive_prior_bytes(root: Path, old_bytes: bytes, norm_rel: str) -> str:
@@ -313,7 +374,10 @@ def workshop_write(
     if len(data) > MAX_WRITE_BYTES:
         raise WorkshopError(f"write exceeds single-file cap ({len(data)} > {MAX_WRITE_BYTES} bytes)")
 
-    used_bytes, used_files = _workspace_usage(root_p)
+    quota_files = min(int(quota_files), MAX_WORKSPACE_FILES)
+    used_bytes, used_files = _workspace_usage(root_p, limit=quota_files)
+    if used_files > quota_files:
+        raise WorkshopError("workshop entry limit exceeded")
     if used_bytes + len(data) > int(quota_bytes):
         raise WorkshopError(
             f"workshop disk quota exceeded ({used_bytes + len(data)} > {int(quota_bytes)} bytes)"
@@ -323,7 +387,9 @@ def workshop_write(
     prior_version: str | None = None
     filename = parts[-1]
 
-    with _open_dir_chain(root_p, parts[:-1], create=True) as parent_fd:
+    with _TAINT_LOCK, _open_dir_chain(
+        root_p, parts[:-1], create=True, free_entries=quota_files - used_files
+    ) as parent_fd:
         existed = False
         try:
             st = os.lstat(filename, dir_fd=parent_fd)
@@ -340,13 +406,21 @@ def workshop_write(
 
         if existed:
             try:
-                rfd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                rfd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
             except OSError as exc:
                 raise WorkshopError(f"cannot read existing file safely: {exc}") from exc
             with os.fdopen(rfd, "rb") as rfh:
+                if not stat.S_ISREG(os.fstat(rfd).st_mode):
+                    raise WorkshopError("non-regular workshop file")
                 old_bytes = rfh.read(MAX_WRITE_BYTES + 1)
             if hashlib.sha256(old_bytes).hexdigest() != new_sha:
                 prior_version = _archive_prior_bytes(root_p, old_bytes, norm_rel)
+
+        # Publish provenance before a guest can observe even a temporary file.
+        if web_tainted:
+            _set_path_taint(root_p, norm_rel, True)
+            if _guest_can_read(root_p):
+                _mark_shared(root_p)
 
         tmp_name = f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
         wfd = os.open(
@@ -368,7 +442,8 @@ def workshop_write(
                 pass
             raise
 
-    _set_path_taint(root_p, norm_rel, bool(web_tainted))
+        if not web_tainted:
+            _set_path_taint(root_p, norm_rel, False)
     return {
         "ok": True,
         "path": norm_rel,
@@ -394,7 +469,7 @@ def workshop_read(
     off = max(0, int(offset))
     lim = max(1, min(MAX_READ_CHARS, int(limit)))
 
-    with _open_dir_chain(root_p, parts[:-1], create=False) as parent_fd:
+    with _TAINT_LOCK, _open_dir_chain(root_p, parts[:-1], create=False) as parent_fd:
         try:
             st = os.lstat(filename, dir_fd=parent_fd)
         except FileNotFoundError as exc:
@@ -402,15 +477,17 @@ def workshop_read(
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise WorkshopError(f"not a regular file in workshop: {norm_rel!r}")
         try:
-            rfd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            rfd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         except OSError as exc:
             raise WorkshopError(f"cannot open workshop file safely: {exc}") from exc
         with os.fdopen(rfd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(rfd).st_mode):
+                raise WorkshopError("non-regular workshop file")
             raw = fh.read(MAX_WRITE_BYTES + 1)
+        tainted = is_workshop_path_tainted(root_p, norm_rel)
 
     text = raw.decode("utf-8", errors="replace")
     sliced = text[off : off + lim]
-    tainted = is_workshop_path_tainted(root_p, norm_rel)
     return {
         "ok": True,
         "path": norm_rel,
@@ -429,10 +506,13 @@ def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
     norm_rel = "/".join(parts)
     with _TAINT_LOCK:
         taint_set = _load_taint_set(root_p)
+        shared = shared_taint(root_p)
 
     entries: list[dict[str, object]] = []
     with _open_dir_chain(root_p, parts, create=False) as dir_fd:
-        for name in sorted(os.listdir(dir_fd)):
+        with os.scandir(dir_fd) as children:
+            names = sorted(entry.name for entry in islice(children, MAX_WORKSPACE_FILES + 1))
+        for name in names:
             if name.startswith(".") and name.endswith(".tmp"):
                 continue
             try:
@@ -451,7 +531,7 @@ def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
                     "kind": "dir" if is_dir else "file",
                     "bytes": 0 if is_dir else int(st.st_size),
                     "mtime": round(float(st.st_mtime), 1),
-                    "web_tainted": (child_rel in taint_set) if not is_dir else False,
+                    "web_tainted": shared or child_rel in taint_set,
                 }
             )
 
@@ -512,7 +592,7 @@ def _build_bwrap_argv(
     *,
     root: Path,
     inner_argv: list[str],
-    timeout_s: int,
+    timeout_s: int | None,
     bwrap_bin: str = "/usr/bin/bwrap",
 ) -> list[str]:
     bwrap_path = shutil.which(bwrap_bin) if "/" not in bwrap_bin else bwrap_bin
@@ -544,6 +624,10 @@ def _build_bwrap_argv(
             cmd.extend(["--ro-bind", etc_path, etc_path])
 
     venv_dir = _detect_venv_dir()
+    if timeout_s is None:
+        if venv_dir is None or not os.access("/usr/bin/nice", os.X_OK):
+            raise WorkshopError("living sandbox needs the read-only venv and nice")
+        cmd.extend(["--unshare-user", "--disable-userns"])
     if venv_dir is not None:
         cmd.extend(["--ro-bind", str(venv_dir), "/opt/venv"])
 
@@ -595,16 +679,14 @@ def _build_bwrap_argv(
     # Enforce per-process 4 GiB AS, 50 MiB file-size, 256 FDs, and CPU ceiling
     # (omit RLIMIT_NPROC because Linux enforces it per host UID across all ~950 host threads).
     prlimit_bin = "/usr/bin/prlimit"
-    if os.access(prlimit_bin, os.X_OK):
-        cmd.extend(
-            [
-                prlimit_bin,
-                f"--as={PRLIMIT_AS_BYTES}",
-                f"--fsize={PRLIMIT_FSIZE_BYTES}",
-                f"--nofile={PRLIMIT_NOFILE}",
-                f"--cpu={int(timeout_s) + 5}",
-            ]
-        )
+    if not os.access(prlimit_bin, os.X_OK):
+        raise WorkshopError("prlimit unavailable")
+    if timeout_s is None:
+        cmd.extend(["/usr/bin/nice", "-n", "10"])
+    cmd.extend([prlimit_bin, f"--as={PRLIMIT_AS_BYTES}", f"--fsize={PRLIMIT_FSIZE_BYTES}",
+                f"--nofile={PRLIMIT_NOFILE}", "--core=0"])
+    if timeout_s is not None:
+        cmd.append(f"--cpu={int(timeout_s) + 5}")
 
     cmd.append("--")
     cmd.extend(inner_argv)
@@ -637,7 +719,8 @@ def workshop_exec(
 ) -> ExecResult:
     """Execute a program or script strictly inside Maez's offline allowlisted bwrap sandbox."""
     root_p = _ensure_root(root)
-    used_bytes, used_files = _workspace_usage(root_p)
+    quota_files = min(int(quota_files), MAX_WORKSPACE_FILES)
+    used_bytes, used_files = _workspace_usage(root_p, limit=quota_files)
     if used_bytes >= int(quota_bytes) or used_files >= int(quota_files):
         raise WorkshopError(
             f"workshop quota already full (bytes={used_bytes}/{quota_bytes}, files={used_files}/{quota_files})"
@@ -661,13 +744,14 @@ def workshop_exec(
         bwrap_bin=bwrap_bin,
     )
 
-    pre_snap = _snapshot_regular_files(root_p) if web_tainted else None
     ev = cancel_event if cancel_event is not None else threading.Event()
     is_bg = bool(getattr(_BG_THREAD_STATE, "is_background", False))
-    with _ACTIVE_CANCEL_LOCK:
-        _ACTIVE_CANCEL_EVENTS.add(ev)
-        if is_bg:
-            _BG_CANCEL_EVENTS.add(ev)
+    with _TAINT_LOCK:
+        taint_before_execution(root_p, web_tainted)
+        with _ACTIVE_CANCEL_LOCK:
+            _ACTIVE_CANCEL_EVENTS.add(ev)
+            if is_bg:
+                _BG_CANCEL_EVENTS.add(ev)
 
     started = time.monotonic()
     deadline = started + float(t_clamped)
@@ -758,20 +842,6 @@ def workshop_exec(
         with _ACTIVE_CANCEL_LOCK:
             _ACTIVE_CANCEL_EVENTS.discard(ev)
             _BG_CANCEL_EVENTS.discard(ev)
-        # If this exec ran during a web-tainted session, mark every created/modified
-        # file as web_tainted in the host-side manifest so future reads carry taint!
-        if pre_snap is not None:
-            post_snap = _snapshot_regular_files(root_p)
-            dirty = {
-                rel
-                for rel, sig in post_snap.items()
-                if pre_snap.get(rel) != sig
-            }
-            if dirty:
-                with _TAINT_LOCK:
-                    cur = _load_taint_set(root_p)
-                    cur.update(dirty)
-                    _save_taint_set(root_p, cur)
 
     dur_ms = (time.monotonic() - started) * 1000.0
     rc = int(proc.returncode if proc.returncode is not None else -9)
@@ -1058,7 +1128,6 @@ class WakeScheduleStore:
         wid = str(wake_id or "").strip()
         if not wid:
             raise WorkshopError("wake_id is required to cancel a wake")
-        now_ts = time.time()
         with self._lock:
             con = self._connect()
             try:
