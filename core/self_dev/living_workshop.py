@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 
-from core.self_dev import workshop_runtime as wr
+from core.self_dev import workshop_runtime as wr, workshop_scope
 from core.self_dev.workshop_scope import scope_command
 
 MAX_LIVING_PROCESSES = 4
@@ -44,6 +44,8 @@ class _Job:
     lines: int = 0
     web_tainted: bool = False
     surfaced: bool = False
+    monitor_pid: int = 0
+    applied_pct: float | None = None
 
     def info(self, *, shared: bool) -> dict:
         return dict(
@@ -111,6 +113,76 @@ class LivingWorkshop:
         self._root: Path | None = None
         self._lease: int | None = None
         self._closed = False
+        self._crashes = 0
+        self._budget: float | None = None
+        self._quota_changed = threading.Event()
+        self._quota_thread: threading.Thread | None = None
+
+    def apply_cpu_quota_pct(self, pct: float) -> None:
+        """Submit a shared CPU budget. No service calls or waits on the caller."""
+        if not 25.0 <= pct <= 100.0:
+            raise ValueError("Workshop CPU pool must be in [25,100]")
+        with self._lock:
+            self._budget = pct
+            self._schedule_quota_locked()
+
+    def _schedule_quota_locked(self):
+        if self._closed or self._budget is None or not self._active:
+            return
+        self._quota_changed.set()
+        if self._quota_thread is None or not self._quota_thread.is_alive():
+            self._quota_thread = threading.Thread(
+                target=self._quota_loop, daemon=True, name="maez-workshop-quota"
+            )
+            self._quota_thread.start()
+
+    def _running_locked(self):
+        return [j for j in self._active.values() if j.status == "running"]
+
+    def regulation_snapshot(self):
+        with self._lock:
+            jobs = self._running_locked()
+            count = len(jobs)
+            verified = bool(
+                count
+                and self._budget is not None
+                and all(
+                    job.applied_pct is not None
+                    and abs(job.applied_pct - self._budget / count) < 0.1
+                    for job in jobs
+                )
+            )
+            return dict(active_jobs=count, crashes=self._crashes, quota_applied=verified)
+
+    def _quota_loop(self):
+        """Coalesce requests and report verified cpu.max separately from the target."""
+        while self._quota_changed.wait():
+            with self._lock:
+                if self._closed:
+                    return
+                self._quota_changed.clear()
+                jobs = self._running_locked()
+                pct = self._budget / max(1, len(jobs))
+            for job in jobs:
+                if self._quota_changed.is_set():
+                    break
+                if job.stop.is_set() or (
+                    job.applied_pct is not None and abs(job.applied_pct - pct) < 0.1
+                ):
+                    continue
+                unit = f"maez-workshop-{job.key}.scope"
+                actual = None
+                try:
+                    leaf = workshop_scope.scope_leaf(unit, job.monitor_pid)
+                    workshop_scope.set_cpu_quota(unit, pct)
+                    quota, period = map(int, (leaf / "cpu.max").read_text().split())
+                    if 0 < quota <= period:
+                        actual = 100 * quota / period
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    logger.debug("Workshop quota unavailable for %s", job.key)
+                with self._lock:
+                    if self._active.get(job.key) is job:
+                        job.applied_pct = actual
 
     def snapshot(self, root: Path, *, desk: bool = False) -> list[dict]:
         """Passive desk view. Never creates a directory or starts a worker."""
@@ -243,6 +315,7 @@ class LivingWorkshop:
 
     def _release(self, job: _Job) -> None:
         self._active.pop(job.key)
+        self._schedule_quota_locked()
         if not self._active and self._lease is not None:
             os.close(self._lease)
             self._lease = None
@@ -295,6 +368,8 @@ class LivingWorkshop:
                 os.set_blocking(proc.stdout.fileno(), False)
                 with self._lock:
                     job.status = "running"
+                    job.monitor_pid = proc.pid
+                    self._schedule_quota_locked()
                     self._events.append(("running", 0, 0))
                 job.ready.set()
                 next_check = 0.0
@@ -336,6 +411,8 @@ class LivingWorkshop:
                 job.web_tainted = wr.shared_taint(root)
                 self._release(job)
                 if not job.error:
+                    if status in {"crashed", "quota_exceeded"}:
+                        self._crashes += 1
                     self._events.append((status, 0, 0))
                     self._recent.appendleft(job)
                     while len(self._recent) > MAX_RECENT:
@@ -345,6 +422,7 @@ class LivingWorkshop:
     def shutdown(self) -> None:
         with self._lock:
             self._closed = True
+            self._quota_changed.set()
             jobs = list(self._active.values())
             for job in jobs:
                 job.stop.set()
@@ -353,6 +431,8 @@ class LivingWorkshop:
             job.watcher.join(timeout=max(0.0, deadline - time.monotonic()))
             if job.watcher.is_alive():
                 logger.error("Workshop watcher still draining during shutdown: %s", job.key)
+        if self._quota_thread is not None:
+            self._quota_thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
 SUPERVISOR = LivingWorkshop()

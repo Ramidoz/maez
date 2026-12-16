@@ -14118,31 +14118,67 @@ class MaezDaemon:
             pass
         return packet
 
+    def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False):
+        """Sleep only the unused part of the chosen start-to-start interval."""
+        target = float(LOOP_INTERVAL)
+        regulator = getattr(self, "_body_regulator", None)
+        if regulator is not None and self.running:
+            try:
+                from core.routing import brain_gateway
+                from core.self_dev.living_workshop import SUPERVISOR
+
+                flight = getattr(brain_gateway.GATEWAY, "_in_flight", None)
+                foreground = flight is not None and flight.priority >= 100
+                now = time.monotonic()
+                action = regulator.regulate(
+                    self._regulation_organ, bus, SUPERVISOR,
+                    mono_s=now, elapsed_s=now-started_mono, period_s=period_s,
+                    foreground_busy=foreground, preempted=preempted,
+                )
+                target = max(8.0, min(60.0, action.target_cycle_s))
+            except Exception:
+                regulator.reset_episode()
+                logger.exception("Homeostatic pacing failed, using base interval")
+        self._last_target_sleep_s = target
+        while self.running:
+            remaining = started_mono + target - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(1.0, remaining))
+
     def _loop(self):
-        """Main reasoning loop — runs every LOOP_INTERVAL seconds."""
+        """Main reasoning loop with bounded, start-to-start physiological pacing."""
         from core.routing.cancellable_brain_call import BrainPreempted
 
         logger.info("Reasoning loop started (base interval: %ds, adaptive physiology enabled)", LOOP_INTERVAL)
         self._last_target_sleep_s = LOOP_INTERVAL
+        self._body_regulator = self._regulation_organ = None
         self._plastic_life = None
         try:
             from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
             from core.plastic.physiology_loop import QuietLifeController
 
             if live_plastic_active():
-                _init_snap = get_live_plastic_organ().physiology_snapshot()
+                self._regulation_organ = get_live_plastic_organ()
+                _init_snap = self._regulation_organ.physiology_snapshot()
                 self._plastic_life = QuietLifeController(initial_body_epoch=_init_snap["body_epoch"])
+                from core.plastic.body_regulator import get_live_body_regulator
+                self._body_regulator = get_live_body_regulator()
+                if self._body_regulator is not None:
+                    self._body_regulator.reset_episode()
         except Exception:
-            self._plastic_life = None
+            logger.exception("Body regulation unavailable, using base interval")
 
+        previous_start = None
         while self.running:
+            started_mono = time.monotonic()
+            period_s = started_mono - previous_start if previous_start is not None else 0.0
             cycle_start = time.time()
             self._gateway_recorder_service()
             try:
-                self._metacognitive_watchdog.observe_cycle_duration(
-                    cycle_start - getattr(self, "_watchdog_last_cycle_start", cycle_start)
-                )
-                self._watchdog_last_cycle_start = cycle_start
+                if previous_start is not None:
+                    self._metacognitive_watchdog.observe_cycle_duration(period_s)
+                previous_start = started_mono
                 try:
                     _rp_handle = getattr(self, "_runtime_handle", None)
                     if _rp_handle is not None:
@@ -14177,6 +14213,8 @@ class MaezDaemon:
             self.last_cycle_time = datetime.now(timezone.utc).isoformat()
             self._mark_cycle_stage("cycle_start")
             cycle_preempted = False
+            self._last_cycle_tool_summary = None
+            self._last_cycle_recalled_ids = []
 
             logger.info("--- Cycle %d ---", self.cycle_count)
             self._mark_cycle_stage("m1_flush_due_windows")
@@ -14274,10 +14312,7 @@ class MaezDaemon:
                     _perc_exc,
                 )
                 self._mark_cycle_stage("perception_error_recovered")
-                for _ in range(LOOP_INTERVAL):
-                    if not self.running:
-                        break
-                    time.sleep(1)
+                self._pace_body_cycle(started_mono, period_s, None)
                 continue
             logger.info(
                 "Perception: CPU %.1f%%, RAM %.1f%%, GPU %s%%, %s°C",
@@ -14553,7 +14588,7 @@ class MaezDaemon:
                     _plastic_organ = get_live_plastic_organ()
                     _plastic_snap = _plastic_organ.physiology_snapshot()
                     _fg_busy = getattr(_bgw.GATEWAY, "_in_flight", None) is not None
-                    _plastic_shift_wake = self._plastic_life.should_wake_cortex(
+                    _plastic_shift_wake = _plastic_snap["telemetry_fresh"] and self._plastic_life.should_wake_cortex(
                         now_mono=time.monotonic(),
                         body_epoch=_plastic_snap["body_epoch"],
                         total_updates=_plastic_snap["total_updates"],
@@ -14618,7 +14653,8 @@ class MaezDaemon:
                 if _event_bus is not None:
                     _bsnap = _event_bus.felt_present_snapshot()
                     _max_pct = max(
-                        float(_bsnap.get("last_surprise_pct", 0.0)),
+                        0.0 if _bsnap.get("last_channel") == "body_regulation"
+                        else float(_bsnap.get("last_surprise_pct", 0.0)),
                         float(_bsnap.get("absence_surprise_pct", 0.0)),
                     )
                     if _max_pct >= 0.90:
@@ -14747,18 +14783,24 @@ class MaezDaemon:
                 # Cleared per cycle: a stale verdict from the previous
                 # cycle must never describe this cycle's text.
                 self._last_reason_text_origin = _ORIGIN_UNKNOWN
-                _lean_idle_result = (
-                    None
-                    if (
-                        getattr(self, "_pending_internal_wakes", None)
-                        or _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
+                try:
+                    _lean_idle_result = (
+                        None
+                        if (
+                            getattr(self, "_pending_internal_wakes", None)
+                            or _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
+                        )
+                        else self._maybe_run_lean_idle_heartbeat(
+                            snap,
+                            _cycle_doorman_gate,
+                        )
                     )
-                    else self._maybe_run_lean_idle_heartbeat(
-                        snap,
-                        _cycle_doorman_gate,
-                    )
-                )
-                if _lean_idle_result is not None:
+                except BrainPreempted:
+                    cycle_preempted = True
+                    _lean_idle_result = None
+                if cycle_preempted:
+                    result = None
+                elif _lean_idle_result is not None:
                     result = _lean_idle_result
                 else:
                     self._mark_cycle_stage("reasoning_model")
@@ -14805,6 +14847,7 @@ class MaezDaemon:
                     finally:
                         if _event_bus is not None:
                             _event_bus.set_self_wake_active(False)
+            cycle_preempted = cycle_preempted or bool((self._last_cycle_tool_summary or {}).get("preempted"))
             if _event_bus is not None and _cycle_doorman_gate.wake and not cycle_preempted:
                 try:
                     from core.plastic.sensory_world import (
@@ -15119,7 +15162,7 @@ class MaezDaemon:
             # wondering step skips this pass so the primary loop never degrades.
             try:
                 self._mark_cycle_stage("wondering")
-                cycle_deadline = cycle_start + LOOP_INTERVAL - 2.0
+                cycle_deadline = cycle_start + min(LOOP_INTERVAL, self._last_target_sleep_s) - 2.0
                 if not cycle_preempted and time.time() < cycle_deadline - 10:
                     from daemon.wondering_cycle import advance_one
 
@@ -15343,37 +15386,7 @@ class MaezDaemon:
             # (strictly bounded inside metacognitive watchdog's 5-120s start-to-start envelope).
             self._reset_cycle_failure_counter()
             self._mark_cycle_stage("cycle_sleep")
-            _target_cycle_s = LOOP_INTERVAL
-            if getattr(self, "_plastic_life", None) is not None:
-                try:
-                    from core.plastic.bridge import get_live_plastic_organ
-                    from core.plastic.physiology_loop import compute_interval
-
-                    _ps = get_live_plastic_organ().physiology_snapshot()
-                    _target_cycle_s = compute_interval(
-                        gpu_temp_c=_ps["gpu_temp_c"],
-                        strain=_ps["strain"],
-                        surprise=_ps["surprise"],
-                        curiosity_pressure=_ps["curiosity_pressure"],
-                        consolidation_pressure=_ps["consolidation_pressure"],
-                        body_shift_felt=_ps["body_shift_felt"],
-                        telemetry_fresh=_ps["telemetry_fresh"],
-                        min_s=12,
-                        max_s=60,
-                        fallback_s=LOOP_INTERVAL,
-                    )
-                except Exception:
-                    _target_cycle_s = LOOP_INTERVAL
-            self._last_target_sleep_s = _target_cycle_s
-            _elapsed_s = max(0.0, time.time() - cycle_start)
-            # Keep total start-to-start in [max(8, target), 110] seconds
-            _sleep_s = max(1, int(round(min(_target_cycle_s, 110) - _elapsed_s)))
-            if _elapsed_s + _sleep_s < 8.0:
-                _sleep_s = max(1, int(round(8.0 - _elapsed_s)))
-            for _ in range(_sleep_s):
-                if not self.running:
-                    break
-                time.sleep(1)
+            self._pace_body_cycle(started_mono, period_s, _event_bus, preempted=cycle_preempted)
 
         logger.info("Reasoning loop stopped.")
 
@@ -15825,6 +15838,11 @@ class MaezDaemon:
         self.running = False
         from core.self_dev.living_workshop import SUPERVISOR
         SUPERVISOR.shutdown()
+        if getattr(self, "_body_regulator", None) is not None:
+            try:
+                self._body_regulator.close()
+            except Exception:
+                logger.exception("Regulator shutdown checkpoint failed")
         self._close_gateway_recorder()
         try:
             from core.plastic.event_bus import stop_live_event_bus as _stop_event_bus

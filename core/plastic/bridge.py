@@ -11,7 +11,7 @@ continuous latent bus (Phase 3a proto-neuralese — zero English words between t
 Engineering properties:
 - Stored under <repo_root>/memory/plastic/ (worktree-safe, never inside core/).
 - Non-blocking hot paths: daemon/actions enqueue to a quiet background PyTorch
-  worker thread (capped at 2 CPU threads, async NVML/nvidia-smi polling).
+  worker thread (bounded intra-op threads, async GPU polling).
 - Advisory flock + corrupt-checkpoint quarantine: multi-process safe (daemon + CLI).
 - Autonomic homeostatic sleep consolidation when pressure saturates (>= 0.85).
 """
@@ -34,6 +34,9 @@ import time
 import numpy as np
 import torch
 
+from core.plastic.physiology_loop import AUTONOMIC_CONSOLIDATE_PRESSURE
+from core.plastic.body_regulator import Allocation, THREAD_CAP
+
 from core.plastic.memory_brain import DEFAULT_RAW_DIM, PlasticHippocampus
 from core.plastic.motor import STRATEGIES, WORKLOADS, encode_action, execute_workload, run_autonomous_step
 from core.plastic.neuromodulator import (
@@ -52,7 +55,6 @@ logger = logging.getLogger("maez.plastic")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATE_DIR = Path(os.environ.get("MAEZ_HOME") or REPO_ROOT) / "memory" / "plastic"
-AUTONOMIC_CONSOLIDATE_PRESSURE = 0.85
 CORTEX_BODY_DIM = BODY_DIM + LATENT_DIM  # 12-D live host/GPU vitals + 16-D z_body latent bus
 
 _LIVE_LOCK = threading.Lock()
@@ -126,6 +128,11 @@ class LivePlasticOrgan:
         self._queue: queue.Queue[dict] = queue.Queue(maxsize=256)
         self._worker: threading.Thread | None = None
         self._worker_busy = False
+        self._allocation = Allocation()
+        self._regulation_mode = "inactive"
+        self._worker_threads = 0
+        self._replayed = 0
+        self._probe_credit = 0.0
         self._stop = threading.Event()
 
         # Non-blocking cached hardware/GPU snapshot refreshed by the background worker
@@ -320,7 +327,46 @@ class LivePlasticOrgan:
         tmp.replace(self.meta_path)
         self._unsaved = 0
 
+    def apply_regulation(self, allocation: Allocation, *, mode: str = "policy") -> None:
+        """Publish targets only. The worker applies them between jobs."""
+        self._allocation = allocation
+        self._regulation_mode = mode
+
+    def regulation_snapshot(self) -> dict:
+        snap = self._latest_snap
+        return dict(
+            headroom=1.0 - snap.gpu_thermal_ratio,
+            strain=snap.strain,
+            cpu_load=snap.cpu_pct / 100.0,
+            ram_pressure=snap.ram_pct / 100.0,
+            consolidation_pressure=self._cached_nm_snapshot["consolidation_pressure"],
+            telemetry_fresh=snap.gpu_fresh(),
+            replayed=self._replayed,
+            pending=self._queue.qsize(),
+            worker_ready=self._worker_threads == self._allocation.plastic_torch_threads,
+        )
+
+    def _admit_quiet_probe(self) -> bool:
+        # Fractional admission only at real quiet-probe opportunities.
+        duty = self._allocation.background_duty
+        credit = self._probe_credit + min(1.0, max(0.0, duty))
+        self._probe_credit = credit % 1.0
+        return credit >= 1.0
+
+    def _sync_worker_threads(self):
+        # Treat PyTorch's intra-op setting as process-wide. Applying it from
+        # the worker does not guarantee a private pool on every backend.
+        target = max(1, min(THREAD_CAP, int(self._allocation.plastic_torch_threads)))
+        try:
+            if torch.get_num_threads() != target:
+                torch.set_num_threads(target)
+            self._worker_threads = torch.get_num_threads()
+        except RuntimeError:
+            self._worker_threads = 0
+
     def _ensure_worker(self) -> None:
+        if self._worker and self._worker.is_alive():
+            return
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
                 return
@@ -331,11 +377,24 @@ class LivePlasticOrgan:
             )
             self._worker.start()
 
+    def _consolidate_if_due(self) -> None:
+        # Check between jobs too. A busy queue or zero probe duty must never
+        # veto saturated Motor or Cortex replay.
+        with self._lock:
+            pressure = max(
+                self.brain.physiology.consolidation_pressure,
+                self.cortex_brain.physiology.consolidation_pressure,
+            )
+        if pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE:
+            self._worker_busy = True
+            try:
+                report = self.consolidate(steps=24)
+                self._replayed += report.samples_replayed
+            finally:
+                self._worker_busy = False
+
     def _worker_loop(self) -> None:
-        try:
-            torch.set_num_threads(2)
-        except Exception:
-            pass
+        self._sync_worker_threads()
         # Prime live GPU vitals immediately in the background (never blocking daemon startup!)
         try:
             snap = sense_body(include_gpu=True)
@@ -347,10 +406,15 @@ class LivePlasticOrgan:
             pass
 
         while not self._stop.is_set():
+            self._sync_worker_threads()
+            try:
+                self._consolidate_if_due()
+            except Exception:
+                logger.debug("autonomic consolidation failed", exc_info=True)
             try:
                 item = self._queue.get(timeout=2.0)
             except queue.Empty:
-                # Refresh GPU vitals periodically (~every 5s) + autonomic sleep if saturated
+                # Refresh GPU vitals periodically (~every 5s).
                 try:
                     now_m = time.monotonic()
                     if now_m - self._latest_snap_mono >= 5.0:
@@ -359,19 +423,17 @@ class LivePlasticOrgan:
                             self._latest_snap = snap
                             self._latest_snap_mono = now_m
                             self._refresh_cached_nm_snapshot_locked()
-                    with self._lock:
-                        need_motor_sleep = self.brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
-                        need_cortex_sleep = self.cortex_brain.physiology.consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
-                    if need_motor_sleep or need_cortex_sleep:
-                        self.consolidate(steps=24)
                 except Exception:
                     logger.debug("plastic worker idle tick skipped", exc_info=True)
                 continue
 
             self._worker_busy = True
             try:
+                self._sync_worker_threads()
                 kind = item.get("kind", "action")
                 if kind == "quiet_probe":
+                    if self._allocation.background_duty <= 0:
+                        continue
                     self.probe_body(
                         workload=item["workload"],
                         size_scale=item["size_scale"],
@@ -417,13 +479,13 @@ class LivePlasticOrgan:
                 "motor_updates": int(ph.total_updates),
                 "cortex_updates": int(cph.total_updates),
                 "worker_idle": self.worker_idle,
-                "telemetry_fresh": age_s < 30.0,
+                "telemetry_fresh": age_s < 30.0 and snap.gpu_fresh(),
             }
 
     def enqueue_quiet_probe(self, *, workload: str = "hash_scan", size_scale: float = 0.08) -> bool:
         """Non-blocking submission of a lightweight non-LLM silicon body probe during quiet skips."""
         self._ensure_worker()
-        if not self.worker_idle:
+        if not self.worker_idle or not self._admit_quiet_probe():
             return False
         try:
             self._queue.put_nowait(
@@ -1080,6 +1142,13 @@ class LivePlasticOrgan:
             total_consolidations=self.brain.total_consolidations + self.cortex_brain.total_consolidations,
             total_updates=s["motor_updates"] + s["cortex_updates"],
         )
+        a = self._allocation
+        regulation = "" if self._regulation_mode == "inactive" else (
+            f" Regulation ({self._regulation_mode}) targets: cycle {a.target_cycle_s:.1f}s, "
+            f"Workshop pool {a.workshop_cpu_quota_pct:.1f}% CPU, quiet probe duty {a.background_duty:.2f}, "
+            f"poll {a.bus_poll_s:.1f}s, PyTorch intra-op threads {a.plastic_torch_threads} "
+            f"(observed {self._worker_threads or 'unknown'})."
+        )
         shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
         gap_note = f" | STUBBORN RESIDUAL GAP ({gap.organ_target}, sustained_surprise={gap.sustained_surprise:.2f})" if gap else ""
         return (
@@ -1089,7 +1158,7 @@ class LivePlasticOrgan:
             f"{fstats['active_count']} self-grown senses, 16-D latent bus active): "
             f"surprise={s['surprise']:.2f}, curiosity={s['curiosity_pressure']:.2f}, "
             f"consolidation pressure={s['consolidation_pressure']:.2f}, "
-            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}{gap_note}."
+            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}{gap_note}.{regulation}"
         )
 
 

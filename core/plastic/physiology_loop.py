@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 
+AUTONOMIC_CONSOLIDATE_PRESSURE = 0.85
 QUIET_PROBE_WORKLOADS = ("hash_scan", "compress", "fft")
 QUIET_PROBE_SCALES = (0.06, 0.10, 0.14)
 
@@ -103,7 +104,7 @@ class QuietLifeController:
             or foreground_busy
             or strain >= 0.40
             or gpu_temp_c >= 65.0
-            or consolidation_pressure >= 0.85
+            or consolidation_pressure >= AUTONOMIC_CONSOLIDATE_PRESSURE
         ):
             return None
 

@@ -228,16 +228,62 @@ class BodyEventBus:
         )
         self._poll_interval_s = max(0.25, float(poll_interval_s))
         self._stop_evt = threading.Event()
+        self._poll_changed = threading.Event()
+        self._cadence_lock = threading.Lock()
+        self._sampling = dict(polls=0, missed_s=0.0, surprise=0.0, mono_s=0.0,
+                              delivered_s=0.0, due_s=math.inf)
         self._thread: threading.Thread | None = None
         self._last_save_steps: int = self.world.total_steps
         self._eval_lock = threading.Lock()
         self._last_elapsed_eval = ElapsedEvaluation(0.0, 0.0, 0.0, None)
+        self._wake_generation = self._sampled_generation = 0
         self._self_wake_active: bool = False
         self._last_poll = time.monotonic()
         if start:
             self.start()
 
+    def set_poll_interval_s(self, seconds: float) -> None:
+        if not math.isfinite(seconds):
+            raise ValueError("nonfinite sensing cadence")
+        interval = min(8.0, max(1.0, float(seconds)))
+        with self._cadence_lock:
+            if interval == self._poll_interval_s:
+                return
+            prev = self._sampling
+            if prev["polls"]:
+                # Settle lateness under the old cadence first. A faster new
+                # schedule cannot be overdue before it was requested.
+                now = time.monotonic()
+                self._sampling = dict(
+                    prev, missed_s=self._lag_at(prev, now),
+                    due_s=max(now, prev["delivered_s"] + interval),
+                )
+            self._poll_interval_s = interval
+        self._poll_changed.set()
+
+    @staticmethod
+    def _lag_at(sample, now):
+        return sample["missed_s"] + max(0.0, now - sample["due_s"])
+
+    def regulation_snapshot(self) -> dict:
+        # Immutable-by-replacement. An in-flight overrun accrues across
+        # decisions without being counted again when the poll completes.
+        s = self._sampling
+        return dict(polls=s["polls"], missed_s=self._lag_at(s, time.monotonic()),
+                    surprise=s["surprise"], mono_s=s["mono_s"])
+
+    def publish_regulation(self, allocation, *, now_mono: float | None = None) -> None:
+        # The first four targets fit one sensory frame. The fifth is the physical
+        # sampling interval itself, observed through inter-arrival times.
+        self.publish(SensoryEvent(
+            mono_ts=time.monotonic() if now_mono is None else now_mono,
+            channel="body_regulation", features=allocation.normalized()[:4],
+            causal_origin=CausalOrigin.SELF_GENERATED,
+        ))
+
     def set_self_wake_active(self, active: bool) -> None:
+        if self._self_wake_active != bool(active):
+            self._wake_generation += 1
         self._self_wake_active = bool(active)
 
     def start(self) -> None:
@@ -253,6 +299,7 @@ class BodyEventBus:
 
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_evt.set()
+        self._poll_changed.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         try:
@@ -268,7 +315,17 @@ class BodyEventBus:
         elapsed = max(1e-6, now_m - self._last_poll)
         self._last_poll = now_m
         active, batch = SUPERVISOR.drain(self._sensor.workshop_dir)
-        deltas = self._sensor.poll_deltas(now_m, self_wake_active=self._self_wake_active)
+        # A wake can begin and end between samples. Its traffic is still endogenous.
+        generation = self._wake_generation
+        during_wake = self._self_wake_active or self._sampled_generation != generation
+        deltas = self._sensor.poll_deltas(now_m, self_wake_active=during_wake)
+        self._sampled_generation = generation
+        if self._wake_generation != generation:
+            deltas = [
+                replace(ev, causal_origin=CausalOrigin.UNKNOWN)
+                if ev.channel in {"net_flow", "disk_io", "host_load", "workshop_fs"} else ev
+                for ev in deltas
+            ]
         self._sensor.observable_channels.add("workshop_proc")
         # A job can start while /proc is being sampled. Leave its deltas for next poll.
         if active or SUPERVISOR.has_activity(self._sensor.workshop_dir):
@@ -287,16 +344,29 @@ class BodyEventBus:
                 features=(codes[status], _log_norm(size, 16), _log_norm(lines), _log_norm(size / elapsed, 16)),
                 causal_origin=CausalOrigin.SELF_GENERATED if commanded else CausalOrigin.UNKNOWN,
             ))
+        surprise = None
         for ev in deltas:
-            self.world.ingest(
+            receipt = self.world.ingest(
                 ev,
                 observable_channels=self._sensor.observable_channels,
                 train=True,
             )
+            if ev.causal_origin == CausalOrigin.EXTERNAL:
+                surprise = receipt.surprise_percentile
         ev_eval = self.world.evaluate_elapsed(
             now_mono=now_m,
             observable_channels=self._sensor.observable_channels,
         )
+        # Only delivered OS samples satisfy upkeep. Keep the actual acquisition
+        # timestamp separate for freshness checks, even if processing was slow.
+        with self._cadence_lock:
+            prev = self._sampling
+            delivered = time.monotonic()
+            self._sampling = dict(
+                polls=prev["polls"] + 1, missed_s=self._lag_at(prev, delivered),
+                mono_s=now_m, delivered_s=delivered, due_s=delivered + self._poll_interval_s,
+                surprise=ev_eval.surprise_percentile if surprise is None else surprise,
+            )
         with self._eval_lock:
             self._last_elapsed_eval = ev_eval
         if self.world.total_steps - self._last_save_steps >= 25:
@@ -309,7 +379,11 @@ class BodyEventBus:
                 self.tick()
             except Exception as exc:
                 logger.debug("BodyEventBus tick error: %s", exc)
-            self._stop_evt.wait(self._poll_interval_s)
+            while not self._stop_evt.is_set():
+                self._poll_changed.clear()
+                remaining = self._last_poll + self._poll_interval_s - time.monotonic()
+                if remaining <= 0 or self._stop_evt.is_set() or not self._poll_changed.wait(remaining):
+                    break
 
     def publish(self, event: SensoryEvent, *, train: bool = True) -> None:
         try:

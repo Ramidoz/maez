@@ -709,11 +709,11 @@ class SensoryWorldModel:
                 )
                 pre_loss_val = float(pre_loss.item())
 
-            # Workshop traffic is shared context. Simply withholding it would change
+            # Resource allocation and Workshop traffic are shared context. Simply withholding it would change
             # the elapsed-time loss at the next external observation and manufacture credit.
-            workshop = event.channel == "workshop_proc" or event.summary_tag == "workshop_activity"
-            independent = event.causal_origin == CausalOrigin.EXTERNAL and not workshop
-            if self._shadow is not None and (independent or workshop):
+            shared = event.channel in {"workshop_proc", "body_regulation"} or event.summary_tag == "workshop_activity"
+            independent = event.causal_origin == CausalOrigin.EXTERNAL and not shared
+            if self._shadow is not None and (independent or shared):
                 self._step_shadow_locked(
                     score=independent,
                     mono_ts=float(event.mono_ts),

@@ -76,6 +76,12 @@ def _read_gpu_cached(
             vals = _parse_csv_floats(proc.stdout.strip().splitlines()[0], 9)
             g_util, g_used, g_total, g_temp, g_tlimit, g_power, g_plim, g_sm, g_sm_max = vals
             # `temperature.gpu.tlimit` is remaining °C headroom until max operating temp.
+            # Unsupported tlimit fields are parsed as zero by the generic CSV parser.
+            # Only a genuinely numeric zero is evidence of exhausted headroom.
+            try:
+                g_tlimit = float(proc.stdout.splitlines()[0].split(",")[4])
+            except (ValueError, IndexError):
+                g_tlimit = float("nan")
             g_temp_limit = (g_temp + g_tlimit) if (g_temp > 0.0 and (g_temp + g_tlimit) > 25.0) else 0.0
             result = (g_util, g_used, g_total, g_temp, g_temp_limit, g_power, g_plim, g_sm, g_sm_max)
             with _GPU_CACHE_LOCK:
@@ -139,6 +145,13 @@ class BodySnapshot:
     gpu_power_limit_w: float = 0.0
     gpu_sm_max_mhz: float = 0.0
     gpu_temp_limit_c: float = 0.0
+    gpu_sample_mono: float = 0.0
+
+    def gpu_fresh(self) -> bool:
+        """A cache hit after a sensor failure must not renew the measurement."""
+        return (self.gpu_sample_mono > 0 and 0 <= time.monotonic() - self.gpu_sample_mono < 30
+                and math.isfinite(self.gpu_temp_c) and self.gpu_temp_c > 0
+                and math.isfinite(self.gpu_temp_limit_c) and self.gpu_temp_limit_c > 25)
 
     @property
     def vram_ratio(self) -> float:
@@ -254,8 +267,13 @@ def sense_body(*, include_gpu: bool = True) -> BodySnapshot:
     vm = psutil.virtual_memory()
     ram_pct = float(vm.percent)
     ram_total_gb = float(vm.total) / (1024.0**3)
+    gpu_sample_mono = 0.0
     if include_gpu:
-        g_util, g_used, g_total, g_temp, g_tlim, g_power, g_plim, g_sm, g_sm_max = _read_gpu_cached()
+        gpu = _read_gpu_cached()
+        with _GPU_CACHE_LOCK:
+            if gpu is _GPU_CACHE_VAL:
+                gpu_sample_mono = _GPU_CACHE_TS
+        g_util, g_used, g_total, g_temp, g_tlim, g_power, g_plim, g_sm, g_sm_max = gpu
     else:
         g_util = g_used = g_total = g_temp = g_tlim = g_power = g_plim = g_sm = g_sm_max = 0.0
 
@@ -276,4 +294,5 @@ def sense_body(*, include_gpu: bool = True) -> BodySnapshot:
         gpu_power_limit_w=g_plim,
         gpu_sm_max_mhz=g_sm_max,
         gpu_temp_limit_c=g_tlim,
+        gpu_sample_mono=gpu_sample_mono,
     )

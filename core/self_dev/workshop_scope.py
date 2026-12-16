@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 
@@ -52,16 +54,45 @@ def scope_command(key: str, argv: list[str]) -> list[str]:
     ]
 
 
+def _validate_unit(unit: str) -> None:
+    if not re.fullmatch(r"maez-workshop-proc-[0-9a-f]{16}\.scope", unit):
+        raise ValueError("invalid Workshop scope")
+
+
+def scope_leaf(unit: str, pid: int) -> Path:
+    _validate_unit(unit)
+    membership = Path(f"/proc/{pid}/cgroup").read_text().strip()
+    if not membership.startswith("0::/") or "\n" in membership:
+        raise ValueError("expected unified cgroup v2")
+    leaf = Path("/sys/fs/cgroup") / membership.removeprefix("0::/")
+    if leaf.name != unit or ".." in leaf.parts:
+        raise ValueError("unexpected Workshop scope")
+    return leaf
+
+
+def set_cpu_quota(unit: str, pct: float) -> None:
+    """Worker only. Four scopes can split the 25% minimum total equally."""
+    _validate_unit(unit)
+    if not 6.25 <= pct <= 100.0:
+        raise ValueError("invalid Workshop share")
+    subprocess.run(
+        ["/usr/bin/systemctl", "--user", "--runtime", "set-property", unit, f"CPUQuota={pct:.2f}%"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"},
+        timeout=1.0,
+        check=True,
+    )
+
+
 def _launch() -> None:
     unit, parent, *argv = sys.argv[1:]
     if os.getppid() != int(parent) or os.getpgrp() != os.getpid():
         raise ValueError("scope launcher did not preserve supervisor parentage")
-    membership = Path("/proc/self/cgroup").read_text().strip()
-    if not membership.startswith("0::/") or "\n" in membership:
-        raise ValueError("expected unified cgroup v2")
-    leaf = Path("/sys/fs/cgroup") / membership.removeprefix("0::/")
-    if leaf.name != unit or ".." in leaf.parts or argv[0] != "/usr/bin/bwrap":
-        raise ValueError("unexpected Workshop scope or launcher")
+    if argv[0] != "/usr/bin/bwrap":
+        raise ValueError("unexpected launcher")
+    leaf = scope_leaf(unit, os.getpid())
     verify_limits(leaf)
     os.execve(argv[0], argv, {})
 
