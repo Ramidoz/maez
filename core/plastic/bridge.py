@@ -346,6 +346,17 @@ class LivePlasticOrgan:
             worker_ready=self._worker_threads == self._allocation.plastic_torch_threads,
         )
 
+    def presence_vitals(self) -> dict:
+        """Cached measurements only. An expired temperature has no known margin."""
+        snap = self._latest_snap
+        fresh = snap.gpu_fresh()
+        return dict(
+            gpu_temp_c=snap.gpu_temp_c if fresh else None,
+            gpu_headroom_c=snap.gpu_temp_limit_c - snap.gpu_temp_c if fresh else None,
+            strain=snap.strain if fresh else None,
+            consolidation_pressure=self._cached_nm_snapshot.get("consolidation_pressure"),
+        )
+
     def _admit_quiet_probe(self) -> bool:
         # Fractional admission only at real quiet-probe opportunities.
         duty = self._allocation.background_duty

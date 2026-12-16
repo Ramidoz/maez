@@ -5500,6 +5500,7 @@ class MaezDaemon:
             },
         }
         self.running = False
+        self._close_presence()
         logger.error(
             "Cycle exception circuit breaker entered safe_standby: stage=%s error_class=%s count=%d",
             stage,
@@ -5539,6 +5540,7 @@ class MaezDaemon:
         except Exception:
             self._cycle_stage = "cycle_error_recovered"
             self._cycle_stage_started_at = datetime.now(timezone.utc).isoformat()
+        self._publish_presence()
         return False
 
     def _trip_process_for_liveness_failure(
@@ -5642,6 +5644,7 @@ class MaezDaemon:
             "observed_metrics": dict(summary.get("observed_metrics") or {}),
         }
         self.running = False
+        self._close_presence()
         logger.error(
             "Metacognitive watchdog safe_standby: detector=%s reason=%s signal=%s",
             self._watchdog_halt_summary.get("halt_detector"),
@@ -14118,9 +14121,87 @@ class MaezDaemon:
             pass
         return packet
 
-    def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False):
+    def _start_presence(self):
+        # One publisher per daemon lifetime, including supervised loop retries.
+        self._presence = None
+        try:
+            from core.infra.presence import PresencePublisher
+            from core.plastic.bridge import live_plastic_active
+
+            if live_plastic_active():
+                self._presence = PresencePublisher()
+                self._presence.start()
+        except Exception:
+            logger.warning("Presence startup snapshot unavailable")
+
+    def _close_presence(self):
+        publisher = getattr(self, "_presence", None)
+        if publisher is not None:
+            try:
+                publisher.close()
+            except OSError:
+                logger.warning("Presence shutdown snapshot unavailable")
+
+    def _presence_sensory(self, bus):
+        if getattr(self, "_presence", None) is not None and bus is not None:
+            try:
+                return bus.presence_snapshot()
+            except Exception:
+                logger.debug("Sensory snapshot unavailable", exc_info=True)
+        return None
+
+    def _publish_presence(self, *, sensory=None, wake=None, preempted=False, regulated=False,
+                          observed_cycle_s=None, stage=None):
+        publisher = getattr(self, "_presence", None)
+        if publisher is None or not self.running:
+            return
+        try:
+            from core.plastic.attention_controller import attention_update_count
+            from core.plastic.recall_ranker import recall_update_count
+            from core.self_dev.living_workshop import SUPERVISOR
+
+            targets = self._body_regulator.snapshot() if regulated else {
+                "target_cycle_s": LOOP_INTERVAL, "mode": "fallback",
+            }
+            organ = getattr(self, "_regulation_organ", None)
+            if organ is not None:
+                targets.update(organ.presence_vitals())
+            # Only the most recent gate disposition, never the reason or any prompt.
+            posture = {True: "wake", False: "quiet", None: "unknown"}[wake]
+            publisher.publish(
+                cycle_count=self.cycle_count,
+                observed_cycle_s=observed_cycle_s,
+                stage=stage or self._cycle_stage,
+                sensory=sensory or {},
+                regulator=targets,
+                jobs=SUPERVISOR.presence_jobs(),
+                learning=dict(
+                    attention_updates=attention_update_count(),
+                    recall_updates=recall_update_count(),
+                    recent_wake_posture="preempted" if preempted else posture,
+                ),
+            )
+        except Exception:
+            # A failed projection may age out, never restart or steer cognition.
+            logger.debug("Presence snapshot unavailable", exc_info=True)
+
+    def _run_reasoning_turn(self, snap, *, stale_fields, bus, period_s):
+        """Announce a deep turn before inference using the existing allocation."""
+        self._publish_presence(
+            stage="reasoning",
+            sensory=self._presence_sensory(bus),
+            observed_cycle_s=period_s,
+            regulated=getattr(self, "_body_regulator", None) is not None,
+            wake=True,
+        )
+        return self._reason(snap, stale_fields=stale_fields)
+
+    def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False, wake=None):
         """Sleep only the unused part of the chosen start-to-start interval."""
         target = float(LOOP_INTERVAL)
+        # Capture before regulate() emits the tick's own body_regulation event.
+        sensory = self._presence_sensory(bus)
+        regulated = False
         regulator = getattr(self, "_body_regulator", None)
         if regulator is not None and self.running:
             try:
@@ -14136,10 +14217,15 @@ class MaezDaemon:
                     foreground_busy=foreground, preempted=preempted,
                 )
                 target = max(8.0, min(60.0, action.target_cycle_s))
+                regulated = True
             except Exception:
                 regulator.reset_episode()
                 logger.exception("Homeostatic pacing failed, using base interval")
         self._last_target_sleep_s = target
+        self._publish_presence(
+            sensory=sensory, wake=wake, preempted=preempted, regulated=regulated,
+            observed_cycle_s=period_s,
+        )
         while self.running:
             remaining = started_mono + target - time.monotonic()
             if remaining <= 0:
@@ -14835,7 +14921,9 @@ class MaezDaemon:
                                 _attention_decision.episode_id
                             )
                     try:
-                        result = self._reason(snap, stale_fields=stale)
+                        result = self._run_reasoning_turn(
+                            snap, stale_fields=stale, bus=_event_bus, period_s=period_s,
+                        )
                     except BrainPreempted:
                         cycle_preempted = True
                         logger.info(
@@ -15386,7 +15474,8 @@ class MaezDaemon:
             # (strictly bounded inside metacognitive watchdog's 5-120s start-to-start envelope).
             self._reset_cycle_failure_counter()
             self._mark_cycle_stage("cycle_sleep")
-            self._pace_body_cycle(started_mono, period_s, _event_bus, preempted=cycle_preempted)
+            self._pace_body_cycle(started_mono, period_s, _event_bus,
+                                  preempted=cycle_preempted, wake=_cycle_doorman_gate.wake)
 
         logger.info("Reasoning loop stopped.")
 
@@ -15450,6 +15539,7 @@ class MaezDaemon:
             logger.error("ledger spool drainer failed to start", exc_info=True)
         self.boot_time = datetime.now(timezone.utc).isoformat()
         self._write_pid()
+        self._start_presence()
 
         # Verify LLM backend connectivity
         if not self._check_ollama():
@@ -15836,6 +15926,7 @@ class MaezDaemon:
         self._shutdown_started.set()
         logger.info("=== Maez Daemon shutting down (signal: %s) ===", signum)
         self.running = False
+        self._close_presence()
         from core.self_dev.living_workshop import SUPERVISOR
         SUPERVISOR.shutdown()
         if getattr(self, "_body_regulator", None) is not None:

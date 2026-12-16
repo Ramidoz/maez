@@ -689,6 +689,12 @@ _LIVE_RANKER_LOCK = threading.Lock()
 _LIVE_RANKER: ConsequenceRecallRanker | None = None
 
 
+def recall_update_count() -> int | None:
+    """Return the daemon's in-memory update count without refreshing the ledger."""
+    ranker = _LIVE_RANKER
+    return ranker.status_summary()["total_updates"] if ranker is not None else None
+
+
 def get_live_recall_ranker() -> ConsequenceRecallRanker | None:
     """Return the live ConsequenceRecallRanker when live plastic runtime is active.
 

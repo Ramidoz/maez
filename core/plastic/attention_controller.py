@@ -983,6 +983,12 @@ _LIVE_CONTROLLER_LOCK = threading.Lock()
 _LIVE_CONTROLLER: AttentionController | None = None
 
 
+def attention_update_count() -> int | None:
+    """Observe only an existing controller. A cold ledger stays cold."""
+    controller = _LIVE_CONTROLLER
+    return controller.status_summary()["total_updates"] if controller is not None else None
+
+
 def get_live_attention_controller() -> AttentionController:
     global _LIVE_CONTROLLER
     with _LIVE_CONTROLLER_LOCK:

@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="data:,">
+<title>Maez · Presence</title>
+<style nonce="__PRESENCE_NONCE__">
+:root {
+  --ink:#e5edea; --muted:#91a5ab; --line:rgba(182,218,219,.14);
+  --aqua:#90d9c7; --period:30s; --swell:1.04;
+  font: 15px/1.5 "Inter", "Avenir Next", system-ui, sans-serif;
+  color:var(--ink); background:#080f15; font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box}
+body {margin:0; min-height:100vh; background:radial-gradient(ellipse 62% 64% at 50% 30%, #12303666,transparent 90%)}
+main {max-width:1320px; padding:0 5%; margin:auto}
+header,.brand,.live,.metric,summary,.caption,h2 {display:flex;align-items:center}
+header {justify-content:space-between; min-height:84px; border-bottom:1px solid var(--line)}
+.brand {gap:12px}
+.brand svg {width:34px; color:var(--aqua)}
+.word {font: 30px/1 Georgia,"Times New Roman",serif; letter-spacing:-1.2px}
+.page {border-left:1px solid #405157; margin-left:7px; padding-left:19px; color:#b2c2c5; font-size:14px; letter-spacing:.04em}
+.live {gap:10px; color:var(--muted);font-size:13px}
+.live i {width:7px;height:7px;border-radius:50%;background:currentColor}
+#status {color:inherit; font-weight:500}
+#when {border-left:1px solid var(--line); margin-left:6px; padding-left:17px; color:var(--muted)}
+[data-state="live"] .live {color:var(--aqua)}
+[data-state="live"] .live i {box-shadow:0 0 10px #7dfad180}
+[data-state="stale"] .live {color:#e5c590}
+.hero {position:relative; display:grid; grid-template-columns:1fr auto 1fr; align-items:center;
+  padding:clamp(16px,3vh,40px) 0 0; isolation:isolate}
+.orbit {width:clamp(340px, min(45vw,48vh),560px); aspect-ratio:1; display:grid; place-items:center;position:relative}
+.orbit:before,.orbit:after {content:""; position:absolute; width:93%; aspect-ratio:1; border:1px dashed #8bbdb925; border-radius:50%; z-index:-1}
+.orbit:after {width:78%;border:1px solid #b0e9dc14}
+canvas {display:block; width:100%; height:100%; filter:grayscale(1); opacity:.3}
+[data-state="live"] canvas {opacity:1; filter:none; animation:breathe var(--period) ease-in-out infinite}
+[data-state="stale"] canvas {opacity:.48; filter:saturate(.45)}
+@keyframes breathe {0%,100% {transform:scale(.956); opacity:.84} 50% {transform:scale(var(--swell));opacity:1}}
+@media (prefers-reduced-motion:reduce) { [data-state="live"] canvas {animation:none} }
+.reading {text-align:center; position:relative; color:#b0c5c7}
+.reading:after {content:""; position:absolute; width:26%; top:50%; right:0; height:1px; background:linear-gradient(90deg,transparent,#73928d66)}
+.reading:last-child:after {left:0;transform:rotate(180deg)}
+.reading:before {position:absolute; content:""; top:calc(50% - 2px); right:-2px; width:5px; height:5px; border-radius:50%; background:#72958e}
+.reading:last-child:before {right:auto; left:-2px}
+.reading strong {display:block;font: 400 clamp(32px,3vw,45px)/1.3 Georgia,serif; letter-spacing:-.035em; color:var(--ink)}
+.reading small {font:400 21px Georgia,serif; color:#abc1c1; margin-left:4px}
+.eyebrow {font-size:11px;letter-spacing:.15em;text-transform:uppercase;font-weight:500}
+h1 {text-align:center;margin:0;font:400 clamp(32px,3vw,44px)/1.22 Georgia,serif;letter-spacing:-.035em}
+.caption {justify-content:center;color:var(--muted);gap:12px;font-size:14px;margin:9px 0 clamp(32px,5vh,62px)}
+.caption span+span:not(:empty):before {content:""; display:inline-block; vertical-align:middle; width:3px; height:3px; background:#6e888d; border-radius:100%; margin-right:12px}
+.sections {border-top:1px solid var(--line);border-bottom:1px solid var(--line);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:30px 0}
+article {padding:0 clamp(16px,2.1vw,36px); border-left:1px solid var(--line)}
+article:first-child {padding-left:0; border:0}
+article:last-child {padding-right:0}
+h2 {margin:0 0 19px;gap:10px;font-weight:500;font-size:16px;letter-spacing:-.012em}
+h2 svg {width:20px;height:20px;fill:none;stroke:var(--aqua);stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
+.metric {justify-content:space-between; gap:9px; font-size:13px; min-height:29px;color:var(--muted)}
+.metric b {font-weight:450;color:#d2dfdf;text-align:right}
+details {padding:12px 0 14px}
+summary {cursor:pointer;gap:8px;width:fit-content; margin:auto;color:var(--muted);font-size:13px;list-style:none;padding:6px 12px}
+summary::-webkit-details-marker {display:none}
+summary:after {content:"";width:6px;height:6px;border:1px solid currentColor;border-top:0;border-left:0;transform:rotate(45deg) translateY(-2px)}
+details[open] summary:after {transform:rotate(225deg) translate(-2px,-1px)}
+.more {display:grid;grid-template-columns:1fr 1fr;gap:10%;margin:14px auto;max-width:810px}
+#jobs {grid-column:1/-1}
+code {font-size:12px}
+@media (min-width:961px) {
+ .orbit {width:clamp(278px,min(45vw,calc(100svh - 500px)),560px)}
+}
+@media (min-width:961px) and (max-height:830px) {
+ header {min-height:68px}
+ .hero {padding-top:8px}
+ .orbit {width:clamp(250px,min(45vw,calc(100svh - 409px)),420px)}
+ h1 {font-size:34px}
+ .caption {margin:5px 0 24px}
+ .sections {padding:20px 0}
+ h2 {margin-bottom:10px}
+ details {padding:7px 0}
+}
+@media (max-width:960px) {
+ .sections {grid-template-columns:1fr 1fr;row-gap:25px}
+ article:nth-child(odd) {padding-left:0; border:0}
+ article:nth-child(even) {padding-right:0}
+ .reading:after {width:12%}
+ .orbit {width:40vw}
+ h2 {margin-bottom:8px}
+}
+@media (max-width:660px) {
+ header {min-height:68px}
+ .brand {gap:7px}
+ .brand svg {width:29px}
+ .word {font-size:26px}
+ .page {font-size:13px; padding-left:12px;margin-left:5px}
+ .live {display:grid;grid-template-columns:auto auto;gap:0 6px;justify-items:end}
+ #when {font-size:11px;grid-column:1/-1;margin:0;border:0;padding:0}
+ .hero {display:flex;flex-wrap:wrap;justify-content:center; padding-top:7px}
+ .orbit {--size:clamp(198px,min(82vw,calc(100svh - 558px)),355px);order:-1;flex-basis:100%;margin:auto;aspect-ratio:auto}
+ canvas {width:var(--size);height:auto}
+ .orbit:before {width:calc(var(--size)*.93)}
+ .orbit:after {width:calc(var(--size)*.78)}
+ .reading {width:50%;margin:6px 0 19px}
+ .reading:first-child {border-right:1px solid var(--line)}
+ .reading:before,.reading:after {display:none}
+ .reading strong {font-size:29px}
+ .reading small {font-size:17px}
+ .eyebrow {font-size:10px}
+ .caption {font-size:13px;margin:6px 0 17px}
+ .sections {padding:16px 0;row-gap:16px}
+ article {padding:0 12px}
+ h2 {gap:6px;font-size:14px}
+ h2 svg {width:17px}
+ .metric {min-height:26px;font-size:12px;gap:5px}
+ details {padding:8px 0}
+ .more {display:block}
+ #jobs .metric {flex-wrap:wrap}
+}
+@media (max-width:355px) { .sections {display:block} article,article:nth-child(even){padding:9px 0;border:none} }
+</style>
+</head>
+<body data-state="offline">
+<main>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+      <ellipse cx="18" cy="18" rx="8" ry="16" transform="rotate(-44 18 18)"/>
+      <ellipse cx="18" cy="18" rx="8" ry="16" transform="rotate(44 18 18)"/>
+      <circle cx="18" cy="18" r="2.4" fill="currentColor" stroke="none"/>
+    </svg>
+    <span class="word">Maez</span><span class="page">Presence</span>
+  </div>
+  <div class="live"><i></i><span id="status" role="status">Connecting</span><time id="when" title="Last heartbeat">—</time></div>
+</header>
+<div class="hero">
+  <div class="reading"><span class="eyebrow">Cycle interval</span><strong><span id="interval">—</span><small>s</small></strong></div>
+  <div class="orbit"><canvas id="face" width="1000" height="1000" aria-hidden="true"></canvas></div>
+  <div class="reading"><span class="eyebrow">Last surprise</span><strong><span id="surprise">—</span><small>%</small></strong></div>
+</div>
+<h1 id="stage">Waiting for a heartbeat</h1>
+<div class="caption"><span id="cycle">—</span><span id="posture"></span></div>
+<section class="sections" aria-label="Latest measurements">
+<article>
+  <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg>Sensory world</h2>
+  <div class="metric">Last signal<b id="signal">—</b></div>
+  <div class="metric">Observable<b id="channels">—</b></div>
+  <div class="metric">Ring fill<b id="ring">—</b></div>
+</article>
+<article>
+  <h2><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7 15a6 6 0 0 1 10-6M12 13l4-5"/><circle cx="12" cy="13" r="1"/></svg>Body</h2>
+  <div class="metric">GPU<b id="temp">—</b></div>
+  <div class="metric">Headroom<b id="headroom">—</b></div>
+  <div class="metric">Strain<b id="strain">—</b></div>
+</article>
+<article>
+  <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Workshop</h2>
+  <div class="metric">Running<b id="running">—</b></div>
+  <div class="metric">Recent exits<b id="recent">—</b></div>
+  <div class="metric">CPU budget<b id="quota">—</b></div>
+</article>
+<article>
+  <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 7 6 9m0 0 6-9M8 6h8"/><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>Learning</h2>
+  <div class="metric">Sensory steps<b id="steps">—</b></div>
+  <div class="metric">Attention updates<b id="attention">—</b></div>
+  <div class="metric">Recall updates<b id="recall">—</b></div>
+</article>
+</section>
+<details>
+<summary>Snapshot details</summary>
+<div class="more">
+  <div>
+    <div class="metric">Time since signal at capture<b id="elapsed">—</b></div>
+    <div class="metric">Absence surprise<b id="absence">—</b></div>
+    <div class="metric">Ring bytes used / capacity<b id="bytes">—</b></div>
+    <div class="metric">Dropped / unattended<b id="drops">—</b></div>
+  </div>
+  <div>
+    <div class="metric">Regulator<b id="mode">—</b></div>
+    <div class="metric">Last cycle interval<b id="observed">—</b></div>
+    <div class="metric">Sensor interval<b id="poll">—</b></div>
+    <div class="metric">Plastic threads<b id="threads">—</b></div>
+    <div class="metric">Quiet probe duty<b id="duty">—</b></div>
+    <div class="metric">Consolidation pressure<b id="pressure">—</b></div>
+  </div>
+  <div id="jobs"></div>
+</div>
+</details>
+</main>
+<script nonce="__PRESENCE_NONCE__">
+"use strict";
+const byId = id => document.getElementById(id);
+const put = (id,value) => { byId(id).textContent = value ?? "—"; };
+const number = (v,unit="",precision=0) => Number.isFinite(v) ?
+    v.toLocaleString(undefined,{maximumFractionDigits:precision})+unit : "—";
+const pct = v => Number.isFinite(v) ? number(v*100,"%") : "—";
+const pair = (a,b,sep=" / ") => Number.isFinite(a) && Number.isFinite(b) ? number(a)+sep+number(b) : "—";
+
+// A static field of fine closed curves, rendered once. Only the composited layer breathes.
+function drawFace() {
+  const ctx = byId("face").getContext("2d");
+  if (!ctx) return;
+  const tau = Math.PI * 2, sin=Math.sin, cos=Math.cos;
+  ctx.translate(500,500);
+  const halo=ctx.createRadialGradient(0,0,3,0,0,490);
+  ["#6bdbbd16","#51c8b421","#56d9bc37","#52ccbd10","#4edad300"].forEach((color,i)=>halo.addColorStop(i/4,color));
+  ctx.fillStyle=halo; ctx.fillRect(-500,-500,1000,1000);
+  ctx.globalCompositeOperation="lighter";
+  for(let i=0; i<145; i++){
+    const t=i/144, shift=t*tau;
+    ctx.beginPath();
+    for(let j=0; j<=400; j++){
+      const a=j*tau/400;
+      const wave=sin(3*a+shift*.83) * (30+34*sin(shift+a)) + 18*cos(5*a-shift);
+      const r=244+82*cos(shift)+wave;
+      const x=r*cos(a)+26*sin(2*a+shift), y=r*sin(a)+18*cos(3*a-shift);
+      ctx.lineTo(x,y);
+    }
+    ctx.closePath();
+    const ink=ctx.createLinearGradient(-340,300,220,-330);
+    ink.addColorStop(0,"rgba(74,151,226,.21)");
+    ink.addColorStop(.45,"rgba(81,228,199,.29)");
+    ink.addColorStop(1,"rgba(222,239,180,.33)");
+    ctx.strokeStyle=ink;ctx.lineWidth=1.35;ctx.stroke();
+  }
+  // Seeded points keep the texture identical across refreshes.
+  let seed=146;
+  const next=()=> (seed=seed*16807%2147483647)/2147483647;
+  for(let i=0;i<1050;i++){
+    const a=next()*tau, r=100+next()*346, size=.4+next()*1.9;
+    ctx.beginPath();ctx.arc(r*cos(a),r*sin(a),size,0,tau);
+    ctx.fillStyle="rgba(188,247,219,"+(next()*.57)+")";ctx.fill();
+  }
+}
+drawFace();
+
+const channels={net_flow:"Network",disk_io:"Disk",repo_fs:"Repository",workshop_fs:"Workshop",
+  workshop_proc:"Process",host_load:"Host load",body_regulation:"Regulation",self_cognition:"Cognition"};
+const stages={reasoning:"Reasoning",cycle_sleep:"Between cycles",perception_error_recovered:"Perception recovered",
+              cycle_error_recovered:"Cycle recovered"};
+function render(d){
+  const state=d.state, active=state==="live", stale=state==="stale";
+  document.body.dataset.state=state;
+  const s=d.sensory||{}, r=d.regulator||{}, g=d.workshop||{}, l=d.learning||{}, ring=s.ring||{};
+  put("status",active?"Live":stale?"Stale":d.unreachable?"Disconnected":"Offline");
+  put("when",d.heartbeat_ts ? new Date(d.heartbeat_ts*1000).toLocaleTimeString() : "—");
+  put("stage",active ? stages[d.stage]||"Cycle recorded" : stale ? "Heartbeat overdue" :
+      d.unreachable?"Connection lost":d.stage==="starting"?"Starting up":"No live heartbeat");
+  put("cycle",d.cycle_count!=null ? "Cycle "+number(d.cycle_count) : "Waiting for a snapshot");
+  put("posture",stale?"Last known state":({quiet:"Quiet",wake:"Wake requested",preempted:"Preempted"})[l.recent_wake_posture]||"");
+  if(active) {
+    document.body.style.setProperty("--period",r.target_cycle_s+"s");
+    document.body.style.setProperty("--swell",String(1.015+.08*(s.last_surprise_pct||0)));
+  }
+  put("interval",number(r.target_cycle_s,"",1));
+  put("observed",number(d.observed_cycle_s," s",1));
+  put("surprise",Number.isFinite(s.last_surprise_pct)?number(100*s.last_surprise_pct):"—");
+  put("signal",channels[s.last_channel]);put("channels",pair(s.observable_channels,s.registered_channels," of "));
+  put("ring",ring.max_bytes && ring.current_bytes!=null?pct(ring.current_bytes/ring.max_bytes):"—");
+  put("temp",number(r.gpu_temp_c," °C",1));put("headroom",number(r.gpu_headroom_c," °C",1));
+  put("strain",pct(r.strain));put("running",number(g.running_count));put("recent",number(g.recent_count));
+  put("quota",number(r.workshop_cpu_quota_pct,"%",1));put("steps",number(s.total_steps));
+  put("attention",number(l.attention_updates));put("recall",number(l.recall_updates));
+  put("elapsed",number(s.elapsed_since_last_s," s",1));put("absence",pct(s.absence_surprise_pct));
+  put("bytes",pair(ring.current_bytes,ring.max_bytes));put("drops",pair(ring.dropped_total,ring.dropped_unattended));
+  put("mode",({policy:"Policy",neutral:"Neutral",fallback:"Fallback"})[r.mode]);
+  put("poll",number(r.bus_poll_s," s",1));put("threads",number(r.plastic_torch_threads));
+  put("duty",pct(r.background_duty));put("pressure",pct(r.consolidation_pressure));
+  byId("jobs").replaceChildren(...(g.jobs||[]).map(job=>{
+    const row=document.createElement("div"), id=document.createElement("code"), detail=document.createElement("b");
+    row.className="metric"; id.textContent=job.process_id;
+    detail.textContent=job.status.replaceAll("_"," ")+" · "+number(job.bytes," B");
+    row.append(id,detail);return row;
+  }));
+}
+async function refresh(){
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),5000);
+  try {
+    const response=await fetch("/api/presence",{cache:"no-store",credentials:"same-origin",signal:controller.signal});
+    if(!response.ok) throw Error();
+    render(await response.json());
+  } catch {render({state:"offline",unreachable:true});}
+  finally { clearTimeout(timer);setTimeout(refresh,4000); }
+}
+refresh();
+</script>
+</body>
+</html>

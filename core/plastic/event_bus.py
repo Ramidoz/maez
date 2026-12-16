@@ -366,6 +366,8 @@ class BodyEventBus:
                 polls=prev["polls"] + 1, missed_s=self._lag_at(prev, delivered),
                 mono_s=now_m, delivered_s=delivered, due_s=delivered + self._poll_interval_s,
                 surprise=ev_eval.surprise_percentile if surprise is None else surprise,
+                absence_surprise_pct=round(ev_eval.surprise_percentile, 4),
+                observable_channels=len(self._sensor.observable_channels),
             )
         with self._eval_lock:
             self._last_elapsed_eval = ev_eval
@@ -402,6 +404,26 @@ class BodyEventBus:
         snap["absence_nll"] = round(ev.absence_nll, 4)
         snap["absence_surprise_pct"] = round(ev.surprise_percentile, 4)
         snap["elapsed_since_last_s"] = round(ev.dt_seconds, 2)
+        return snap
+
+    def presence_snapshot(self) -> dict[str, Any]:
+        """Count the actual sensor set, without registering channels or evaluating time."""
+        now = time.monotonic()
+        sampled = self._sampling
+        if not sampled["polls"] or not 0 <= now - sampled["mono_s"] < 30:
+            return {}
+        # The immutable-by-replacement poll receipt avoids the evaluation lock
+        # on the daemon's pre-model path.
+        snap = self.world.snapshot()
+        snap["observable_channels"] = sampled["observable_channels"]
+        snap["absence_surprise_pct"] = sampled["absence_surprise_pct"]
+        last = snap.get("last_mono_ts")
+        snap["elapsed_since_last_s"] = round(max(0.0, now - last), 2) if last else None
+        if not last:
+            snap["last_surprise_pct"] = None
+        # A newer internal signal invalidates the previous absence measurement.
+        if not last or last > sampled["mono_s"]:
+            snap["absence_surprise_pct"] = None
         return snap
 
     def start_counterfactual_episode(self, episode_id: str) -> bool:

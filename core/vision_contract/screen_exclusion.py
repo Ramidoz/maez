@@ -11,6 +11,7 @@ from urllib.parse import unquote
 from collections.abc import Mapping, Sequence
 
 DEFAULT_EXCLUDE = (
+    "maez · presence", "maez — presence",
     "keepassxc", "bitwarden", "1password", "gnome-keyring", "signal",
     "whatsapp", "telegram", "slack", "gmail", "email", "mail", "inbox",
     "zoom", "meet.google", "google meet", "teams", "webex", "bank",

@@ -12,6 +12,7 @@ import logging
 import json
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 from uuid import uuid4
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -46,7 +47,8 @@ load_secrets_for_process(
     populate_environ=True,
 )
 
-from flask import Flask, jsonify, request, redirect, send_file, send_from_directory
+from flask import Flask, g as flask_context, jsonify, request, redirect, send_file, send_from_directory
+from werkzeug.serving import WSGIRequestHandler
 
 from skills.user_accounts import UserAccounts
 from memory.memory_manager import MemoryManager
@@ -799,8 +801,38 @@ def local_origin_write_guard():
     return reject_untrusted_browser_write(request)
 
 
+_PRESENCE_PATHS = {"/presence", "/api/presence"}
+
+
+class MaezRequestHandler(WSGIRequestHandler):
+    """Keep passive polling out of the service journal, including query strings."""
+
+    def log_request(self, code="-", size="-"):
+        try:
+            path = unquote(urlsplit(getattr(self, "path", "")).path)
+        except ValueError:
+            path = ""
+        if path not in _PRESENCE_PATHS:
+            super().log_request(code, size)
+
+
 @app.after_request
 def cors(response):
+    if request.path in _PRESENCE_PATHS:
+        # Same-origin only, including errors. No shared cache or third-party assets.
+        nonce = getattr(flask_context, "presence_nonce", None)
+        source = f"'nonce-{nonce}'" if nonce else "'none'"
+        response.headers.update({
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": (
+                "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; "
+                f"connect-src 'self'; img-src data:; script-src {source}; style-src {source}"
+            ),
+        })
+        return response
     return apply_local_cors_headers(response, request)
 
 
@@ -10839,12 +10871,16 @@ else:
 # wondering-core and cards/shells/fabrication panes come in slices B + C.
 
 
-def _owner_private_auth_ok() -> bool:
+def _owner_private_auth_ok(*, passive=False) -> bool:
     """Owner-private gate. Activation is owner_claimed() only (no feature flag).
     unclaimed+loopback -> allow (local recovery); unclaimed+remote -> deny (no owner data);
     claimed -> require the COOKIE-resolved owner identity (no ?test_t=/?web_token= bypass).
     On account-store failure: loopback (physical body) keeps recovery, remote fails closed."""
     try:
+        if passive:
+            token = (request.cookies.get(AUTH_COOKIE, "") or "").strip()
+            claimed, identity = accounts.passive_owner_status(token)
+            return identity if claimed and identity is not None else _request_is_loopback()
         if not accounts.owner_claimed():
             return _request_is_loopback()
         # Claimed owner: resolve any cookie identity FIRST — an explicit identity WINS over loopback, so a
@@ -10862,7 +10898,8 @@ def _owner_private_auth_ok() -> bool:
             return True
         return False
     except Exception as exc:
-        logger.warning("owner gate degraded (%s); loopback-only recovery", exc, exc_info=True)
+        if not passive:
+            logger.warning("owner gate degraded (%s); loopback-only recovery", exc, exc_info=True)
         return _request_is_loopback()
 
 
@@ -10914,6 +10951,25 @@ def _request_has_web_owner_cookie() -> bool:
 
 def _owner_private_auth_required_response():
     return jsonify({"ok": False, "error": "owner_auth_required"}), 401
+
+
+@app.get("/presence")
+def presence_page():
+    if not _owner_private_auth_ok(passive=True):
+        return _owner_private_auth_required_response()
+    flask_context.presence_nonce = secrets.token_urlsafe(18)
+    return (_REPO_ROOT / "ui" / "presence.html").read_text(encoding="utf-8").replace(
+        "__PRESENCE_NONCE__", flask_context.presence_nonce
+    )
+
+
+@app.get("/api/presence")
+def api_presence():
+    if not _owner_private_auth_ok(passive=True):
+        return _owner_private_auth_required_response()
+    from core.infra.presence import read_presence
+
+    return jsonify(read_presence())
 
 
 def _api_v1_owner_gate_required():
@@ -11783,4 +11839,4 @@ if __name__ == "__main__":
     from core.memory.recall_activation_config import log_activation_startup_state
 
     log_activation_startup_state()
-    app.run(host="127.0.0.1", port=11437, debug=False)
+    app.run(host="127.0.0.1", port=11437, debug=False, request_handler=MaezRequestHandler)

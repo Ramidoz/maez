@@ -184,6 +184,18 @@ class LivingWorkshop:
                     if self._active.get(job.key) is job:
                         job.applied_pct = actual
 
+    def presence_jobs(self) -> list[dict] | None:
+        """No workspace traversal, taint reads, output, or desk acknowledgement."""
+        if not self._lock.acquire(blocking=False):
+            return None  # Contention is not evidence of an empty garden.
+        try:
+            return [
+                dict(process_id=j.key, status=j.status, bytes=j.total)
+                for j in (*self._active.values(), *self._recent)
+            ]
+        finally:
+            self._lock.release()
+
     def snapshot(self, root: Path, *, desk: bool = False) -> list[dict]:
         """Passive desk view. Never creates a directory or starts a worker."""
         with self._lock:

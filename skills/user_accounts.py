@@ -14,7 +14,8 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger("maez")
@@ -170,6 +171,17 @@ class UserAccounts:
             return None
         self.update_last_seen(uid)
         return {"uuid": uid, "web_token": token, "display_name": display}
+
+    def passive_owner_status(self, token: str) -> tuple[bool, bool | None]:
+        """Resolve claim and cookie together without touching last_seen or reading a profile."""
+        uri = Path(self.db_path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            claimed, owner = db.execute(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE web_owner=1), "
+                "(SELECT coalesce(web_owner,0) FROM users WHERE web_token=?)",
+                (token or None,),
+            ).fetchone()
+        return bool(claimed), None if owner is None else bool(owner)
 
     def get_by_token(self, token: str) -> Optional[dict]:
         with self._conn() as conn:
