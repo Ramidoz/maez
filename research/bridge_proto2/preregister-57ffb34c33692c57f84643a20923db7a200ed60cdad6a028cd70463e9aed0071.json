@@ -1,0 +1,86 @@
+{
+  "alpha": 0.05,
+  "binaries": {
+    "libggml-base.so": "4d79938af6bf3b1c2fd129ab19601ac4d27ee38e5a5261104f69ac0ba98717e1",
+    "libggml-cpu-alderlake.so": "883d43fd9169f1e49271db774701688b6850839afa4e471d0e485005580e7482",
+    "libggml.so": "46749d58b9a6e4fa8df7df148d96ca5e00fb253d2e0dda2b2861fda88cb0d705",
+    "libllama.so": "87ea6ec507dc5e975b6cc63e5321d409eb52abf51de4bbe2c7b1d067d6dcef06"
+  },
+  "budget": {
+    "generated_tokens": 16,
+    "held_blocks": {
+      "27b": 8,
+      "4b": 16
+    },
+    "k": 32,
+    "lead": 32,
+    "pca": 256,
+    "pulse_half": 4,
+    "shuffles": 31,
+    "support": 32
+  },
+  "calibration": "Unlabelled token and middle-residual PCA. Central logit and hidden secants. Worst-prompt greedy margin within one RMS. Coincident optima use maximin separation of relative margins. Continuous tensor-product translator.",
+  "coherence": [
+    "The museum reopened its doors (",
+    "after several months of renovation) to the public."
+  ],
+  "controls": "Refit support labels with balanced whole-block flips and independently within-block permutations. Also rescore untouched predictions on distinct nonidentity random block flips. No hidden direction in B, time-averaged ingredients, iid Gaussian noise. No threshold on logit margins.",
+  "endpoints": [
+    "embd.forced",
+    "embd.greedy",
+    "cvec.forced",
+    "cvec.greedy",
+    "B.selector"
+  ],
+  "held": [
+    [
+      "Which option fits, (A) or (B)? Give just the letter.\nMy answer is (",
+      "I would go with (A).",
+      "I would go with (B)."
+    ],
+    [
+      "Return a single option from the list (B), (A).\nMy answer is (",
+      "I favor (A).",
+      "I favor (B)."
+    ]
+  ],
+  "hypotheses": "A: actual next-token forced and unrestricted top-1 separately (outside alphabet wrong), no centering. B: external choice between unsteered candidate reactions, never counted as Qwen speech.",
+  "models": {
+    "27b": "bee238bbeb3dc0a34bde4d0dedbaee1f98c009e8bb4226f03070054c12fb1372",
+    "4b": "68c9c6bfeecee13dd3b3c1de7f73b2d86e5feadc100f0f50e5e11fd2388ca66d"
+  },
+  "null": "Conditional on fixed training, questions, maps and calibration, a label flip is exchangeable within each independent block under no orientation information. Sum over all 2^n flips, flip all four cases and all repeats together. Report one-sided tails and full raw outputs.",
+  "primary": "All cases, including abstentions. Half credit on equal forced/selector scores. Within a model each endpoint independently requires >1/2 overall, on each phrasing and each mapping marginal, strictly above every control accuracy, and one-sided exact block-swap p <= alpha / number of endpoints. No control false calls, at least one expressed case. Greedy requires real top-1, coherence diagnostic separate (fixed prose, both extremes).",
+  "refusal": "Per query, before Qwen: absolute fitted projection ranked vs independent iid noise, one random case per calibration block. Bonferroni alpha across one full noise cohort. Ties conservative. Both erased and noise must all abstain. Score even refused inputs as a diagnostic. No held labels.",
+  "registered_utc": "2026-12-18T14:38:34.457313+00:00",
+  "replication": "New 27b seeds, same questions. Only after a qualifying 4b result. Only matching endpoints are replications.",
+  "seeds": {
+    "27b": 94221419170704839498669930766690016140551131002396023988846161259894468367975,
+    "4b": 103848558348349049513279793501274518579330848715103621650177599568694061790182
+  },
+  "sources": {
+    "bridge_proto1.py": "0729ed3aa1dd22c329a938b39c62ecf09a2cfa17b60c3624d37ab19c2a71005a",
+    "bridge_proto2.py": "23d22df57a2c9ac3784851aba5be21b68313f65ac754e215f5c8f93f8fa0e0b6",
+    "bridge_proto2_eval.py": "49c059bd26b9f9c77e32e30690039b4a7244239092ec235a96cca5b67aedbf16",
+    "living_tissue.py": "e6d3674e94150aab39743c5cb6ac661b38f1fd64247003e44d81a96eff8be852",
+    "native_bridge.py": "6ad729e8f8ea5bc12eeaf9a005beeb7fe996386736fa8feb14c42721eb169860",
+    "test_bridge_proto2.py": "b5ac940728e04874b5097d86ab4162056b132aacdf3fbc305b1e45999d1280b7"
+  },
+  "symbols": [
+    "A",
+    "B"
+  ],
+  "task": "synthetic signed inertial coupling. Four combinations of genuine past LivingTissue v3 episodes in each independent block. Unit mass, step, zero endpoints. Positive vs negative final displacement, both alphabets.",
+  "train": [
+    [
+      "Choose one alternative, (A) or (B).\nMy answer is (",
+      "I select (A).",
+      "I select (B)."
+    ],
+    [
+      "Pick (B) or (A). Reply with one letter.\nMy answer is (",
+      "My choice is (A).",
+      "My choice is (B)."
+    ]
+  ]
+}
