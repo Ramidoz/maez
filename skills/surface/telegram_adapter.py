@@ -39,9 +39,15 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from contextvars import ContextVar
 from typing import Dict, List, Optional, Any
 
 logger = logging.getLogger(__name__)
+
+# The inbound update whose handler is running, so a debounce buffer can say
+# "this one is waiting with me, it has not reached Maez". None outside a
+# watermarked handler (and always None when no watermark is configured).
+_INBOUND_UPDATE: ContextVar[Optional[dict]] = ContextVar("maez_telegram_inbound_update", default=None)
 
 PHOTO_VISION_PROMPT = (
     "Describe the owner-sent photo plainly and factually. Mention visible text "
@@ -162,6 +168,7 @@ from skills.surface.platform_base import (
     utf16_len,
     _prefix_within_utf16_limit,
 )
+from skills.surface.telegram_update_watermark import TelegramUpdateWatermark
 from skills.surface.telegram_network import (
     TelegramFallbackTransport,
     discover_fallback_ips,
@@ -344,8 +351,18 @@ class TelegramAdapter(BasePlatformAdapter):
         self._pending_text_batches: Dict[str, MessageEvent] = {}
         self._pending_text_batch_tasks: Dict[str, asyncio.Task] = {}
         self._polling_error_task: Optional[asyncio.Task] = None
+        # Persisted only when the composition root names a path. Without one the
+        # adapter keeps no watermark and writes nothing, so a unit test can never
+        # touch live state.
+        _watermark_path = self.config.extra.get("update_watermark_path")
+        self._update_watermark: Optional[TelegramUpdateWatermark] = (
+            TelegramUpdateWatermark(_watermark_path) if _watermark_path else None
+        )
         self._polling_conflict_count: int = 0
         self._polling_network_error_count: int = 0
+        # Update ids sitting in a debounce buffer, by (buffer kind, batch key).
+        # They are held in the watermark until their batch reaches Maez.
+        self._buffered_update_ids: Dict[tuple, List[int]] = {}
         self._polling_error_callback_ref = None
         # DM Topics: map of topic_name -> message_thread_id (populated at startup)
         self._dm_topics: Dict[str, int] = {}
@@ -496,6 +513,80 @@ class TelegramAdapter(BasePlatformAdapter):
             return {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         return {"disable_web_page_preview": True}
 
+    def _watermarked(self, handler):
+        """Wrap an inbound update handler so a re-delivered update is inert.
+
+        Pending updates are no longer dropped at startup (messages sent while
+        Maez was offline must arrive), so Telegram may hand over an update this
+        process, or the one before a power cut, already took. An update at or
+        below the persisted watermark is ignored. The watermark moves only after
+        the handler returned: one that raised is delivered again, not skipped.
+
+        "Handed to Maez" means dispatched into Maez's own pipeline, not that
+        the turn finished. That is deliberate: a turn can run actions, and
+        starting it twice is worse than once.
+
+        Two updates are received without reaching Maez, and both are HELD
+        rather than marked, so a later update that does get through cannot
+        make them look like repeats:
+
+        * one whose handler raised;
+        * one that went into a debounce buffer (split text, photo burst,
+          album). It is settled by ``_settle_carried_updates`` when its
+          batch is actually handed over. A batch that is cancelled by a
+          disconnect or evicted is never settled.
+        """
+        watermark = getattr(self, "_update_watermark", None)
+        if watermark is None:
+            return handler
+
+        async def guarded(update, context):
+            update_id = getattr(update, "update_id", None)
+            if watermark.already_handled(update_id):
+                logger.info(
+                    "[%s] Ignoring re-delivered Telegram update %s (already handed over; watermark %s)",
+                    self.name, update_id, watermark.last_update_id,
+                )
+                return None
+            inbound = {"update_id": update_id, "buffered": False}
+            token = _INBOUND_UPDATE.set(inbound)
+            try:
+                result = await handler(update, context)
+            except BaseException:
+                watermark.hold(update_id)
+                raise
+            finally:
+                _INBOUND_UPDATE.reset(token)
+            if not inbound["buffered"]:
+                watermark.advance(update_id)
+            return result
+
+        return guarded
+
+    def _hold_buffered_update(self, kind: str, key: str) -> None:
+        """The update being handled just went into a debounce buffer, not to Maez."""
+        watermark = getattr(self, "_update_watermark", None)
+        inbound = _INBOUND_UPDATE.get()
+        if watermark is None or inbound is None:
+            return
+        inbound["buffered"] = True
+        # Held before the flush timer can possibly fire, so settling always comes second.
+        watermark.hold(inbound["update_id"])
+        self._buffered_update_ids.setdefault((kind, key), []).append(inbound["update_id"])
+
+    def _settle_carried_updates(self, update_ids) -> None:
+        """A batch has been handed to Maez: the updates it carried are now repeats.
+
+        The flush takes the ids out of ``_buffered_update_ids`` in the same
+        step as it takes the batch, so an update that starts the next batch
+        under the same key is never settled by this one.
+        """
+        watermark = getattr(self, "_update_watermark", None)
+        if watermark is None or not update_ids:
+            return
+        for update_id in update_ids:
+            watermark.advance(update_id)
+
     async def _handle_polling_network_error(self, error: Exception) -> None:
         """Reconnect polling after a transient network interruption.
 
@@ -599,8 +690,21 @@ class TelegramAdapter(BasePlatformAdapter):
                 return
             except Exception as retry_err:
                 logger.warning("[%s] Telegram polling retry failed: %s", self.name, retry_err)
-                # Don't fall through to fatal yet — wait for the next conflict
-                # to trigger another retry attempt (up to MAX_CONFLICT_RETRIES).
+                # The updater is stopped and start_polling did not come back, so
+                # no further error callback will ever fire: returning here would
+                # leave Telegram dead with has_fatal_error False and nothing
+                # scheduled, which the supervisor reads as healthy. Schedule the
+                # next step ourselves. A network failure goes to the network
+                # path (back-off, then a retryable fatal the supervisor answers
+                # by rebuilding). Anything else is another conflict attempt,
+                # which resumes polling or runs out of attempts and goes fatal.
+                if self._looks_like_network_error(retry_err) and not self._looks_like_polling_conflict(retry_err):
+                    recovery = self._handle_polling_network_error(retry_err)
+                else:
+                    recovery = self._handle_polling_conflict(retry_err)
+                task = asyncio.ensure_future(recovery)
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
                 return
 
         # Exhausted retries — fatal
@@ -907,24 +1011,25 @@ class TelegramAdapter(BasePlatformAdapter):
             self._bot = self._app.bot
 
             # Register handlers
+            # Every handler goes through the update watermark: see _watermarked.
             self._app.add_handler(TelegramMessageHandler(
                 filters.TEXT & ~filters.COMMAND,
-                self._handle_text_message
+                self._watermarked(self._handle_text_message)
             ))
             self._app.add_handler(TelegramMessageHandler(
                 filters.COMMAND,
-                self._handle_command
+                self._watermarked(self._handle_command)
             ))
             self._app.add_handler(TelegramMessageHandler(
                 filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION),
-                self._handle_location_message
+                self._watermarked(self._handle_location_message)
             ))
             self._app.add_handler(TelegramMessageHandler(
                 filters.PHOTO | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL,
-                self._handle_media_message
+                self._watermarked(self._handle_media_message)
             ))
             # Handle inline keyboard button callbacks (update prompts)
-            self._app.add_handler(CallbackQueryHandler(self._handle_callback_query))
+            self._app.add_handler(CallbackQueryHandler(self._watermarked(self._handle_callback_query)))
 
             # Start polling — retry initialize() indefinitely on transient
             # network failures. Bounded retry (the previous 8-attempt cap)
@@ -977,7 +1082,9 @@ class TelegramAdapter(BasePlatformAdapter):
                     webhook_url=webhook_url,
                     secret_token=webhook_secret,
                     allowed_updates=Update.ALL_TYPES,
-                    drop_pending_updates=True,
+                    # Keep what was sent while Maez was unreachable (2026-12-17).
+                    # Re-deliveries are made inert by _watermarked.
+                    drop_pending_updates=False,
                 )
                 self._webhook_mode = True
                 logger.info(
@@ -1008,9 +1115,14 @@ class TelegramAdapter(BasePlatformAdapter):
                 # Store reference for retry use in _handle_polling_conflict
                 self._polling_error_callback_ref = _polling_error_callback
 
+                # drop_pending_updates=False: messages the owner sent while Maez
+                # was powered down or offline are delivered at reconnect instead
+                # of being thrown away (2026-12-17). Telegram itself keeps an
+                # undelivered update for at most 24 hours. Re-deliveries are
+                # made inert by _watermarked.
                 await self._app.updater.start_polling(
                     allowed_updates=Update.ALL_TYPES,
-                    drop_pending_updates=True,
+                    drop_pending_updates=False,
                     error_callback=_polling_error_callback,
                 )
 
@@ -1171,6 +1283,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 ev_dict.pop(key, None)
                 task_dict.pop(key, None)
                 touched_map.pop(key, None)
+                # The evicted batch never reached Maez: forget its ids here so the
+                # next batch under this key cannot settle them. They stay held.
+                self._buffered_update_ids.pop((kind, key), None)
                 # Yield once so a just-cancelled task transitions to its
                 # final state before the caller probes it.
                 if cancelled_task is not None:
@@ -1220,6 +1335,11 @@ class TelegramAdapter(BasePlatformAdapter):
                 task.cancel()
         self._pending_photo_batch_tasks.clear()
         self._pending_photo_batches.clear()
+        # The photo and album buffers dropped above never reached Maez. Their
+        # ids stay held in the watermark, so Telegram handing them over again
+        # is not a repeat. Text flushes are not cancelled here and keep theirs.
+        for buffered in [k for k in self._buffered_update_ids if k[0] in ("photo", "media_group")]:
+            self._buffered_update_ids.pop(buffered, None)
         # Slice 1.5 follow-up: clear matching touched map.
         self._batch_last_touched["photo"].clear()
         # Slice 1.5 follow-up: text-batch tasks aren't currently
@@ -3071,12 +3191,19 @@ class TelegramAdapter(BasePlatformAdapter):
             # Append text from the follow-up chunk
             if event.text:
                 existing.text = f"{existing.text}\n{event.text}" if existing.text else event.text
+            # A backlog delivered at reconnect merges texts sent hours apart.
+            # ``timestamp`` stays the first one's send time; keep the last one's too.
+            try:
+                existing.latest_timestamp = max(existing.latest_timestamp or existing.timestamp, event.timestamp)
+            except TypeError:
+                pass  # mixed naive/aware or missing times: leave it unknown
             existing._last_chunk_len = chunk_len  # type: ignore[attr-defined]
             # Merge any media that might be attached
             if event.media_urls:
                 existing.media_urls.extend(event.media_urls)
                 existing.media_types.extend(event.media_types)
         self._batch_last_touched["text"][key] = time.time()
+        self._hold_buffered_update("text", key)
 
         # Cancel any pending flush and restart the timer
         prior_task = self._pending_text_batch_tasks.get(key)
@@ -3110,7 +3237,9 @@ class TelegramAdapter(BasePlatformAdapter):
                 "[Telegram] Flushing text batch %s (%d chars)",
                 key, len(event.text or ""),
             )
+            carried = self._buffered_update_ids.pop(("text", key), None)
             await self.handle_message(event)
+            self._settle_carried_updates(carried)
         finally:
             if self._pending_text_batch_tasks.get(key) is current_task:
                 self._pending_text_batch_tasks.pop(key, None)
@@ -3142,8 +3271,10 @@ class TelegramAdapter(BasePlatformAdapter):
             if not event:
                 return
             logger.info("[Telegram] Flushing photo batch %s with %d image(s)", batch_key, len(event.media_urls))
+            carried = self._buffered_update_ids.pop(("photo", batch_key), None)
             await self._analyze_photo_event(event)
             await self.handle_message(event)
+            self._settle_carried_updates(carried)
         finally:
             if self._pending_photo_batch_tasks.get(batch_key) is current_task:
                 self._pending_photo_batch_tasks.pop(batch_key, None)
@@ -3248,6 +3379,7 @@ class TelegramAdapter(BasePlatformAdapter):
             if event.text:
                 existing.text = self._merge_caption(existing.text, event.text)
         self._batch_last_touched["photo"][batch_key] = time.time()
+        self._hold_buffered_update("photo", batch_key)
 
         prior_task = self._pending_photo_batch_tasks.get(batch_key)
         if prior_task and not prior_task.done():
@@ -3474,6 +3606,7 @@ class TelegramAdapter(BasePlatformAdapter):
             if event.text:
                 existing.text = self._merge_caption(existing.text, event.text)
         self._batch_last_touched["media_group"][media_group_id] = time.time()
+        self._hold_buffered_update("media_group", media_group_id)
 
         prior_task = self._media_group_tasks.get(media_group_id)
         if prior_task:
@@ -3488,9 +3621,11 @@ class TelegramAdapter(BasePlatformAdapter):
             await asyncio.sleep(self.MEDIA_GROUP_WAIT_SECONDS)
             event = self._media_group_events.pop(media_group_id, None)
             if event is not None:
+                carried = self._buffered_update_ids.pop(("media_group", media_group_id), None)
                 if event.message_type == MessageType.PHOTO:
                     await self._analyze_photo_event(event)
                 await self.handle_message(event)
+                self._settle_carried_updates(carried)
         except asyncio.CancelledError:
             return
         finally:
@@ -3755,6 +3890,7 @@ class TelegramAdapter(BasePlatformAdapter):
             auto_skill=topic_skill,
             channel_prompt=_channel_prompt,
             timestamp=message.date,
+            received_at=datetime.now(timezone.utc),
         )
 
     # ── Message reactions (processing lifecycle) ──────────────────────────

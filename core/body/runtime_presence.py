@@ -779,7 +779,83 @@ def begin_runtime_instance(
         return None
 
 
-def temporal_packet(since=None) -> tuple[str, dict]:
+# A message that reaches this runtime this long after it was sent did not
+# arrive "now". Ordinary Telegram transit plus the adapter's text batching is
+# a few seconds; two minutes is far outside that and far inside any outage.
+MESSAGE_DELAY_THRESHOLD_SECONDS = 120.0
+# Texts merged into one event count as a span only when they were sent at
+# least this far apart (a client-split long message is one message).
+_MESSAGE_SPAN_SECONDS = 60.0
+
+
+def message_arrival_fact(event_at, received_at, *, latest_event_at=None) -> dict | None:
+    """When a message was sent versus when it reached this runtime, if they differ.
+
+    2026-12-17. Messages sent while Maez is unreachable are now delivered at
+    reconnect, hours late. The platform's send time was already on the event
+    and nothing read it, so a five-hour-old text looked freshly typed.
+
+    Field names follow ADR 0034 (Temporal Spine): ``event_at`` is when the
+    owner sent it, ``received_at`` when the surface was handed it.
+
+    Returns None unless both are timezone-aware datetimes and the gap is at
+    least ``MESSAGE_DELAY_THRESHOLD_SECONDS``. A naive time, a missing time or
+    a negative gap (clock skew) is unknown, and unknown is not rendered.
+    """
+    if not isinstance(event_at, datetime) or not isinstance(received_at, datetime):
+        return None
+    if event_at.tzinfo is None or received_at.tzinfo is None:
+        return None
+    delay = (received_at - event_at).total_seconds()
+    if delay < MESSAGE_DELAY_THRESHOLD_SECONDS:
+        return None
+    latest = None
+    if (
+        isinstance(latest_event_at, datetime) and latest_event_at.tzinfo is not None
+        and _MESSAGE_SPAN_SECONDS <= (latest_event_at - event_at).total_seconds()
+        and latest_event_at <= received_at
+    ):
+        latest = latest_event_at.astimezone(timezone.utc).isoformat()
+    return {
+        "event_at": event_at.astimezone(timezone.utc).isoformat(),
+        "received_at": received_at.astimezone(timezone.utc).isoformat(),
+        "delay_seconds": round(delay, 3),
+        "latest_event_at": latest,
+    }
+
+
+def describe_message_arrival(fact: dict | None) -> str:
+    """Fixed-size, cause-free rendering of ``message_arrival_fact``.
+
+    Times and a duration, nothing else. It does not say why the message was
+    late and it does not say what to do about it: that is Maez's.
+    """
+    if not fact:
+        return ""
+    sent, received = _parse(fact.get("event_at")), _parse(fact.get("received_at"))
+    if sent is None or received is None:
+        return ""
+
+    def local(moment: datetime) -> str:
+        return moment.astimezone().strftime("%Y-%m-%d %H:%M %Z").strip()
+
+    delay = (received - sent).total_seconds()
+    latest = _parse(fact.get("latest_event_at")) if fact.get("latest_event_at") else None
+    lines = ["MESSAGE ARRIVAL (transport timing; not a claim about why)"]
+    if latest is None:
+        lines.append(f"- this message was sent: {local(sent)}")
+        lines.append(f"- it reached this runtime: {local(received)}")
+        lines.append(f"- time in transit: ~{_human(delay)}")
+    else:
+        lines.append(f"- this message joins texts sent between: {local(sent)} and {local(latest)}")
+        lines.append(f"- they reached this runtime together: {local(received)}")
+        lines.append(
+            f"- time in transit: ~{_human((received - latest).total_seconds())} to ~{_human(delay)}"
+        )
+    return "\n".join(lines)
+
+
+def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple[str, dict]:
     """The one turn-scoped temporal artifact: now, plus own continuity.
 
     ONE clock read and ONE runtime summary per turn, rendered once into an
@@ -816,6 +892,14 @@ def temporal_packet(since=None) -> tuple[str, dict]:
             parts.append("\n".join(x for x in (block, gap) if x))
     except Exception:  # pragma: no cover
         logger.debug("temporal packet: runtime continuity unavailable", exc_info=True)
+    try:
+        # Present only when this turn's message arrived noticeably late.
+        arrival = describe_message_arrival(message_arrival)
+        if arrival:
+            parts.append(arrival)
+            receipt["message_arrival"] = dict(message_arrival)
+    except Exception:  # pragma: no cover
+        logger.debug("temporal packet: message arrival unavailable", exc_info=True)
     if len(parts) == 1:
         return "", receipt
     text = "\n\n".join(parts)

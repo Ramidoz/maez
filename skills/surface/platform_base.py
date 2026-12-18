@@ -784,6 +784,13 @@ class MessageEvent:
 
     # Timestamps
     timestamp: datetime = field(default_factory=datetime.now)
+    # ADR 0034 names. ``timestamp`` is the platform's own send time (event_at).
+    # ``received_at`` is when the adapter was handed the message; the two differ
+    # by hours when it was sent while Maez was unreachable. ``latest_timestamp``
+    # is set only when several messages were merged into this event: the send
+    # time of the last one (``timestamp`` stays the first).
+    received_at: Optional[datetime] = None
+    latest_timestamp: Optional[datetime] = None
     # Set by the Telegram text-update ingress only. Any assembly loses it.
     attention_single_message: bool = False
     native_inspection_single: bool = False

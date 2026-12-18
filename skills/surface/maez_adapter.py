@@ -661,6 +661,26 @@ class MaezMessageHandler:
             )
         return None
 
+    @staticmethod
+    def _message_arrival(event: MessageEvent) -> "dict | None":
+        """Sent-versus-received timing, only when the message arrived late.
+
+        A fact for the turn's temporal packet, never an instruction. None for
+        an ordinary message, so an ordinary turn is called exactly as before.
+        """
+        try:
+            from core.body.runtime_presence import message_arrival_fact
+
+            fact = message_arrival_fact(
+                getattr(event, "timestamp", None),
+                getattr(event, "received_at", None),
+                latest_event_at=getattr(event, "latest_timestamp", None),
+            )
+            return fact
+        except Exception:
+            logger.debug("message arrival timing unavailable", exc_info=True)
+            return None
+
     def _build_inbound_descriptor(self, event: MessageEvent) -> dict:
         """Assemble the keyword descriptor for daemon.inbound_core.run_inbound_turn.
 
@@ -802,7 +822,9 @@ class MaezMessageHandler:
             f"update:{_upd}" if _upd is not None
             else (f"message:{_mid}" if _mid is not None else "")
         )
+        _arrival = self._message_arrival(event)
         return dict(
+            **({"message_arrival": _arrival} if _arrival else {}),
             daemon=self.daemon,
             text=event.text or "",
             raw_platform_metadata=getattr(event, "raw_message", None),
@@ -1370,6 +1392,8 @@ class MaezMessageHandler:
                         "subjective duration auth construction failed",
                         exc_info=True,
                     )
+            _arrival = self._message_arrival(event)
+            _arrival_kwargs = {"message_arrival": _arrival} if _arrival else {}
             try:
                 from core.learning.ordinary_experience import direct_owner as _experience_owner
                 _experience_direct = _experience_owner(self.daemon, getattr(event, "raw_message", None))
@@ -1397,6 +1421,7 @@ class MaezMessageHandler:
                                 held_now_history=held_now_history,
                                 dispatcher_transcript=dispatcher_transcript,
                                 combined_mode=combined_mode,
+                                **_arrival_kwargs,
                             )
                         ),
                     )
@@ -1444,6 +1469,7 @@ def build_telegram_adapter(
     attention_custody: bool = False,
     attention_frontier: bool = False,
     attention_feedback: bool = False,
+    update_watermark_path: Any = None,
 ) -> TelegramAdapter:
     """Instantiate the vendored TelegramAdapter wired to Maez's brain.
 
@@ -1462,6 +1488,10 @@ def build_telegram_adapter(
     merged_extra: dict = {"allowed_users": list(authorized_users)}
     if extra:
         merged_extra.update(extra)
+    # Only the daemon's own start-up passes a path. Without one the adapter
+    # keeps no update watermark and writes nothing (tests, probes, tools).
+    if update_watermark_path is not None:
+        merged_extra["update_watermark_path"] = str(update_watermark_path)
 
     cfg = PlatformConfig(
         enabled=True,

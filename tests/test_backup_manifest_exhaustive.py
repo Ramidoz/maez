@@ -96,6 +96,27 @@ class ExhaustiveBackupCoverage(unittest.TestCase):
             f"not:\n  " + "\n  ".join(uncovered),
         )
 
+    def test_the_manifest_resolves_against_the_live_tree(self):
+        """2026-12-17. The guard that was missing on 2026-12-14.
+
+        Three stores marked required=True were moved into the birth archive.
+        Every test stayed green — they check the manifest against itself or
+        against a synthetic tree — while every real backup aborted on the
+        first missing required path for four days. This asks the one question
+        those tests could not: would the backup of THIS tree start at all?
+
+        Existence checks only; nothing is opened, copied or written.
+        """
+        if not (REPO / "memory" / "db").exists():
+            self.skipTest("no live state tree here (fresh checkout)")
+        from scripts.backup.inventory import BackupInventoryError, resolve_inventory
+
+        try:
+            resolved = resolve_inventory(_load(), REPO, include_secrets=False)
+        except BackupInventoryError as exc:
+            self.fail(f"the next real backup would abort before copying anything: {exc}")
+        self.assertTrue(resolved)
+
     def test_every_skip_carries_a_reason(self):
         for skip in _load()["intentionally_skipped"]:
             self.assertTrue(

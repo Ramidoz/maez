@@ -449,6 +449,9 @@ async def run_inbound_turn(
     #     True to SKIP D20 when pipe is None (no orphaned card to a default store).
     gate_d20_on_pipe: bool = False,
     raw_platform_metadata: Any = None,
+    # Factual transport timing when this message arrived long after it was
+    # sent (core.body.runtime_presence.message_arrival_fact); None otherwise.
+    message_arrival: "dict | None" = None,
     native_inspection_single: bool = False,
     consent_binding_registry: Any = None,
     consent_spine_store: Any = None,
@@ -1145,7 +1148,9 @@ async def run_inbound_turn(
                             _tp_anchor is None or _ts > _tp_anchor
                         ):
                             _tp_anchor = _ts
-                    _temporal_packet, _temporal_receipt = _tp(_tp_anchor)
+                    _temporal_packet, _temporal_receipt = _tp(
+                        _tp_anchor, message_arrival=message_arrival
+                    )
                 except Exception:
                     logger.debug("temporal packet unavailable", exc_info=True)
 

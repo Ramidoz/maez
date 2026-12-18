@@ -55,10 +55,13 @@ def _make_synthetic_state(root: Path) -> dict[str, Path]:
     con.close()
     paths["sqlite"] = db
 
-    # Required welfare DBs from the production manifest. They are not
-    # part of the synthetic backup manifest used by most tests, but
-    # estimate_state_size reads the production manifest and therefore
-    # needs these required paths to exist.
+    # Welfare DBs from the production manifest. They are not part of the
+    # synthetic backup manifest used by most tests, but estimate_state_size
+    # reads the production manifest and therefore needs every path it marks
+    # required to exist. (gestation_claims, novelty_harbor and veto_ledger
+    # are required=false since 2026-12-17 — see
+    # tests/test_backup_manifest_coverage.py — and stay in this fixture so
+    # the drill still exercises them when present.)
     for name in (
         "canaries.db",
         "private_thoughts.db",

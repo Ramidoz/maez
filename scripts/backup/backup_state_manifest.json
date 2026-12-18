@@ -1,5 +1,5 @@
 {
-  "_comment": "Source of truth for what gets backed up by Decision 22 v1. Edit this list when stateful files are added or removed; the backup script reads it directly. Types: sqlite_db (use SQLite .backup() API), directory (rsync-style copy), file (single-file copy), glob (pattern expansion under repo root), secret_file (excluded by default; included only with --include-secrets flag). Paths are repo-relative.",
+  "_comment": "Source of truth for what gets backed up by Decision 22 v1. Edit this list when stateful files are added or removed; the backup script reads it directly. Types: sqlite_db (use SQLite .backup() API), directory (rsync-style copy), file (single-file copy), glob (pattern expansion under repo root), secret_file (excluded by default; included only with --include-secrets flag). Paths are repo-relative. An entry may carry provenance_of: <path of a directory entry>; such a file records where that directory's contents came from and is captured after the directory, as it is at that moment, not in list order. A provenance_of entry may also carry whole_directory_marker: true (see memory/.workshop_shared_taint); without one, a directory that never settles fails the backup.",
   "version": 1,
   "secret_warning": "Entries marked 'secret_file' contain credentials, tokens, or sensitive operational state. They are excluded by default. If included via --include-secrets, the backup destination MUST be encrypted at rest by the owner (LUKS / encrypted ZFS / age / gpg). The backup script does not implement encryption itself.",
   "entries": [
@@ -132,6 +132,30 @@
       "required": false,
       "class": "optional_observability",
       "comment": "Per-call trajectory logs"
+    },
+    {
+      "type": "file",
+      "path": "memory/.workshop_shared_taint",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Workshop shared-taint marker. Provenance: without it a restored workshop would read as untainted. required=false: skipped while absent rather than aborting the snapshot. provenance_of: captured after memory/workshop and as it is at that moment (not from the up-front inventory), so a web-tainted workshop file is never backed up ahead of the record that says so. whole_directory_marker: its existence alone taints everything in memory/workshop, so if the workshop keeps changing and cannot be captured as a settled pair, the backup writes this file empty into the SNAPSHOT (never into memory/) and the workshop restores as wholly tainted.",
+      "provenance_of": "memory/workshop",
+      "whole_directory_marker": true
+    },
+    {
+      "type": "file",
+      "path": "memory/.workshop_taint.json",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Workshop taint record. Provenance: without it a restored workshop would read as untainted. required=false: skipped while absent rather than aborting the snapshot. provenance_of: captured after memory/workshop and as it is at that moment (not from the up-front inventory), so a web-tainted workshop file is never backed up ahead of the record that says so.",
+      "provenance_of": "memory/workshop"
+    },
+    {
+      "type": "directory",
+      "path": "memory/.workshop_versions",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Workshop version history kept beside the living workshop (core/self_dev/workshop_runtime.py). Provenance of what Maez changed in its own workshop. required=false: skipped while absent rather than aborting the snapshot."
     },
     {
       "type": "sqlite_db",
@@ -294,11 +318,18 @@
       "comment": "Content-light sidecar receipts for Maez-internal fresh moments; no raw private thought text."
     },
     {
+      "type": "directory",
+      "path": "memory/gestation_archive_2026-12-14",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Sealed, read-only archive of pre-birth memory taken on 2026-12-14. It exists on one disk only. Copied without being opened for writing; databases in it that were sealed with a -wal are snapshotted whole. required=false: skipped while absent rather than aborting the snapshot."
+    },
+    {
       "type": "sqlite_db",
       "path": "memory/gestation_claims.db",
-      "required": true,
+      "required": false,
       "class": "required_welfare",
-      "comment": "Gestation claim ledger; welfare-relevant self-claim state."
+      "comment": "Gestation claim ledger; welfare-relevant self-claim state. required=false since 2026-12-17: the 2026-12-14 birth archive moved this store into memory/gestation_archive_2026-12-14 and its organ only creates it again on its next write. While it was required, its absence aborted every backup after the 2026-12-14 18:00 snapshot. Still class=required_welfare: once it reappears it is backed up and drilled as before."
     },
     {
       "type": "sqlite_db",
@@ -398,9 +429,16 @@
     {
       "type": "sqlite_db",
       "path": "memory/novelty_harbor.db",
-      "required": true,
+      "required": false,
       "class": "required_welfare",
-      "comment": "Novelty harbor welfare/gestation signal store."
+      "comment": "Novelty harbor welfare/gestation signal store. required=false since 2026-12-17: the 2026-12-14 birth archive moved this store into memory/gestation_archive_2026-12-14 and its organ only creates it again on its next write. While it was required, its absence aborted every backup after the 2026-12-14 18:00 snapshot. Still class=required_welfare: once it reappears it is backed up and drilled as before."
+    },
+    {
+      "type": "file",
+      "path": "memory/organic_rhythm.json",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Organic rhythm state (core/cognition/organic_rhythm.py). required=false: skipped while absent rather than aborting the snapshot."
     },
     {
       "type": "file",
@@ -429,6 +467,13 @@
       "required": false,
       "class": "required_continuity",
       "comment": "Perception state envelope"
+    },
+    {
+      "type": "directory",
+      "path": "memory/plastic",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Plastic state: weight files and their SQLite ledgers. Databases found here are snapshotted through SQLite's backup API from a read-only connection; lock files are copied as plain files and carry no state. required=false: skipped while absent rather than aborting the snapshot."
     },
     {
       "type": "sqlite_db",
@@ -585,11 +630,25 @@
       "comment": "Decision 33 / ADR 0038 S6 lineage capsule contract events; operator backup destination must be protected at rest"
     },
     {
+      "type": "file",
+      "path": "memory/telegram_update_watermark.json",
+      "required": false,
+      "class": "optional_observability",
+      "comment": "Highest Telegram update id already handed to Maez (skills/surface/telegram_update_watermark.py). Transport bookkeeping, not memory: losing it can at most hand one already-seen message to Maez a second time, and a copy older than 48h is ignored on load. required=false: skipped while absent rather than aborting the snapshot."
+    },
+    {
       "type": "sqlite_db",
       "path": "memory/temperament.db",
       "required": false,
       "class": "required_continuity",
       "comment": "Track A item #6 — 11/12-parameter temperament observations"
+    },
+    {
+      "type": "sqlite_db",
+      "path": "memory/transition_shadow.db",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Transition shadow store (core/transitions/store.py), live in WAL mode. required=false: skipped while absent rather than aborting the snapshot."
     },
     {
       "type": "sqlite_db",
@@ -613,9 +672,9 @@
     {
       "type": "sqlite_db",
       "path": "memory/veto_ledger.db",
-      "required": true,
+      "required": false,
       "class": "required_welfare",
-      "comment": "Routing veto ledger; welfare-relevant routing restraint evidence."
+      "comment": "Routing veto ledger; welfare-relevant routing restraint evidence. required=false since 2026-12-17: the 2026-12-14 birth archive moved this store into memory/gestation_archive_2026-12-14 and its organ only creates it again on its next write. While it was required, its absence aborted every backup after the 2026-12-14 18:00 snapshot. Still class=required_welfare: once it reappears it is backed up and drilled as before."
     },
     {
       "type": "directory",
@@ -639,10 +698,24 @@
       "comment": "Wondering loop state (Slice 2)"
     },
     {
+      "type": "directory",
+      "path": "memory/workshop",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Maez's living workshop: code and notes it wrote for itself. Symlinks inside it are never followed or copied by the backup. required=false: skipped while absent rather than aborting the snapshot."
+    },
+    {
       "type": "sqlite_db",
       "path": "memory/workshop.db",
       "required": false,
       "class": "required_continuity"
+    },
+    {
+      "type": "sqlite_db",
+      "path": "memory/workshop_wakes.db",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Workshop wake records. required=false: skipped while absent rather than aborting the snapshot."
     }
   ],
   "intentionally_skipped": [

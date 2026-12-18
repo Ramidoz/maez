@@ -9213,6 +9213,11 @@ class MaezDaemon:
         # maez_adapter path) gets one built here — still exactly one per turn.
         temporal_packet: "str | None" = None,
         temporal_receipt: "dict | None" = None,
+        # Factual transport timing for a message that arrived long after it
+        # was sent (core.body.runtime_presence.message_arrival_fact). Folded
+        # into the packet built here; a caller that hands in a finished
+        # packet has already folded it.
+        message_arrival: "dict | None" = None,
         _hn_holder: "dict | None" = None,
         experience_owner: bool = False,
         frontier_feedback: tuple = (),
@@ -10074,7 +10079,9 @@ class MaezDaemon:
                 if temporal_packet is None:
                     from core.body.runtime_presence import temporal_packet as _tp
 
-                    _temporal_packet, _temporal_receipt = _tp(_rp_anchor)
+                    _temporal_packet, _temporal_receipt = _tp(
+                        _rp_anchor, message_arrival=message_arrival
+                    )
                 else:
                     _temporal_packet = str(temporal_packet or "")
                     _temporal_receipt = dict(temporal_receipt or {})
@@ -16141,37 +16148,51 @@ class MaezDaemon:
                     _lg.getLogger(_name).setLevel(_lg.WARNING)
 
                 async def _run():
-                    adapter = build_telegram_adapter(
-                        token=token,
-                        authorized_users=[int(authorized_user)],
-                        daemon=self,
+                    # 2026-12-17 outage. This used to connect once and then
+                    # only sleep: a failed first connect, or the adapter
+                    # giving up after its ten polling retries (~7 min), left
+                    # Telegram dead until a manual restart. The supervisor
+                    # rebuilds and reconnects for as long as the daemon runs,
+                    # and stops only on a non-retryable error (another
+                    # poller on the same token).
+                    from skills.surface.adapter_supervisor import (
+                        supervise_surface_adapter,
                     )
-                    self._surface_v2_adapter = adapter
-                    try:
-                        ok = await adapter.connect()
-                    except Exception as ce:
-                        logger.exception("surface v2 connect() raised: %s", ce)
-                        return
-                    if not ok:
-                        logger.warning("surface v2 connect() returned False")
-                        return
-                    import asyncio as __a
+                    from skills.surface.telegram_update_watermark import (
+                        live_watermark_path,
+                    )
 
-                    self._surface_v2_loop = __a.get_running_loop()
-                    logger.info("surface v2 live (tasks=%d)", len(__a.all_tasks()))
-                    _hb = 0
-                    while self.running:
-                        await _asyncio.sleep(1.0)
-                        _hb += 1
-                        if _hb % 60 == 0:
-                            logger.info(
-                                "surface v2 heartbeat: %dm uptime",
-                                _hb // 60,
-                            )
-                    try:
-                        await adapter.disconnect()
-                    except Exception as e:
-                        logger.debug("surface v2 disconnect: %s", e)
+                    def _build():
+                        return build_telegram_adapter(
+                            token=token,
+                            authorized_users=[int(authorized_user)],
+                            daemon=self,
+                            update_watermark_path=live_watermark_path(),
+                        )
+
+                    def _built(adapter):
+                        # Senders read this handle at use time, so each
+                        # replacement must be published.
+                        self._surface_v2_adapter = adapter
+
+                    def _connected(adapter):
+                        self._surface_v2_loop = _asyncio.get_running_loop()
+                        logger.info(
+                            "surface v2 live (tasks=%d)", len(_asyncio.all_tasks())
+                        )
+
+                    outcome = await supervise_surface_adapter(
+                        build=_build,
+                        is_running=lambda: bool(self.running),
+                        on_built=_built,
+                        on_connected=_connected,
+                    )
+                    if outcome != "stopped":
+                        logger.error(
+                            "surface v2 supervision ended (%s) while the daemon "
+                            "is still running; Telegram inbound is down",
+                            outcome,
+                        )
 
                 # asyncio.run() manages the loop lifecycle correctly
                 # for this thread; manual loop management caused PTB
