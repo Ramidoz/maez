@@ -779,80 +779,69 @@ def begin_runtime_instance(
         return None
 
 
-# A message that reaches this runtime this long after it was sent did not
-# arrive "now". Ordinary Telegram transit plus the adapter's text batching is
-# a few seconds; two minutes is far outside that and far inside any outage.
-MESSAGE_DELAY_THRESHOLD_SECONDS = 120.0
-# Texts merged into one event count as a span only when they were sent at
-# least this far apart (a client-split long message is one message).
-_MESSAGE_SPAN_SECONDS = 60.0
+def _utc_iso(moment) -> str | None:
+    """UTC ISO text of a timezone-aware datetime; None for anything else."""
+    if not isinstance(moment, datetime) or moment.tzinfo is None:
+        return None
+    return moment.astimezone(timezone.utc).isoformat()
 
 
 def message_arrival_fact(event_at, received_at, *, latest_event_at=None) -> dict | None:
-    """When a message was sent versus when it reached this runtime, if they differ.
+    """The raw times a message carries: when it was sent, when it reached this runtime.
 
     2026-12-17. Messages sent while Maez is unreachable are now delivered at
-    reconnect, hours late. The platform's send time was already on the event
+    reconnect, hours later. The platform's send time was already on the event
     and nothing read it, so a five-hour-old text looked freshly typed.
 
     Field names follow ADR 0034 (Temporal Spine): ``event_at`` is when the
     owner sent it, ``received_at`` when the surface was handed it.
 
-    Returns None unless both are timezone-aware datetimes and the gap is at
-    least ``MESSAGE_DELAY_THRESHOLD_SECONDS``. A naive time, a missing time or
-    a negative gap (clock skew) is unknown, and unknown is not rendered.
+    Recorded for every message that has a sent time, whatever the gap. There is
+    no cutoff for "late" and none for "a span", and no duration is computed:
+    deciding what a gap means is Maez's, not the substrate's. Two clocks that
+    disagree (a sent time after the received time) are kept as they were read.
+
+    None only when ``event_at`` is not a timezone-aware datetime: a naive time
+    names no instant, and unknown stays unknown. ``received_at`` is None on the
+    same terms. ``latest_event_at`` is the send time of the last text when
+    several were delivered together as one event, kept whenever it is a
+    timezone-aware datetime after ``event_at``.
     """
-    if not isinstance(event_at, datetime) or not isinstance(received_at, datetime):
+    sent = _utc_iso(event_at)
+    if sent is None:
         return None
-    if event_at.tzinfo is None or received_at.tzinfo is None:
-        return None
-    delay = (received_at - event_at).total_seconds()
-    if delay < MESSAGE_DELAY_THRESHOLD_SECONDS:
-        return None
-    latest = None
-    if (
-        isinstance(latest_event_at, datetime) and latest_event_at.tzinfo is not None
-        and _MESSAGE_SPAN_SECONDS <= (latest_event_at - event_at).total_seconds()
-        and latest_event_at <= received_at
-    ):
-        latest = latest_event_at.astimezone(timezone.utc).isoformat()
-    return {
-        "event_at": event_at.astimezone(timezone.utc).isoformat(),
-        "received_at": received_at.astimezone(timezone.utc).isoformat(),
-        "delay_seconds": round(delay, 3),
-        "latest_event_at": latest,
-    }
+    latest = _utc_iso(latest_event_at)
+    if latest is not None and not latest_event_at > event_at:
+        latest = None
+    return {"event_at": sent, "received_at": _utc_iso(received_at), "latest_event_at": latest}
 
 
 def describe_message_arrival(fact: dict | None) -> str:
-    """Fixed-size, cause-free rendering of ``message_arrival_fact``.
+    """One plain line holding the raw times of ``message_arrival_fact``.
 
-    Times and a duration, nothing else. It does not say why the message was
-    late and it does not say what to do about it: that is Maez's.
+    The same line for a message one second old and one six hours old: local
+    times to the second, no heading, no duration, no word about why or what to
+    do. Empty when there is no sent time to show.
     """
     if not fact:
         return ""
-    sent, received = _parse(fact.get("event_at")), _parse(fact.get("received_at"))
-    if sent is None or received is None:
+
+    def moment(key):
+        return _parse(fact.get(key))
+
+    def local(value):
+        return value.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
+
+    sent, latest, received = moment("event_at"), moment("latest_event_at"), moment("received_at")
+    if sent is None:
         return ""
-
-    def local(moment: datetime) -> str:
-        return moment.astimezone().strftime("%Y-%m-%d %H:%M %Z").strip()
-
-    delay = (received - sent).total_seconds()
-    latest = _parse(fact.get("latest_event_at")) if fact.get("latest_event_at") else None
-    lines = ["MESSAGE ARRIVAL (transport timing; not a claim about why)"]
-    if latest is None:
-        lines.append(f"- this message was sent: {local(sent)}")
-        lines.append(f"- it reached this runtime: {local(received)}")
-        lines.append(f"- time in transit: ~{_human(delay)}")
+    if latest is not None and latest > sent:
+        line = f"messages sent: {local(sent)} to {local(latest)}"
     else:
-        lines.append(f"- this message joins texts sent between: {local(sent)} and {local(latest)}")
-        lines.append(f"- they reached this runtime together: {local(received)}")
-        lines.append(
-            f"- time in transit: ~{_human((received - latest).total_seconds())} to ~{_human(delay)}"
-        )
-    return "\n".join(lines)
+        line = f"message sent: {local(sent)}"
+    if received is not None:
+        line = f"{line} (received: {local(received)})"
+    return line
 
 
 def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple[str, dict]:
@@ -893,7 +882,7 @@ def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple
     except Exception:  # pragma: no cover
         logger.debug("temporal packet: runtime continuity unavailable", exc_info=True)
     try:
-        # Present only when this turn's message arrived noticeably late.
+        # The raw sent/received times of this turn's message, when it carries them.
         arrival = describe_message_arrival(message_arrival)
         if arrival:
             parts.append(arrival)

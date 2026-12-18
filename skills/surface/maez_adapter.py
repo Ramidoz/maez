@@ -663,10 +663,10 @@ class MaezMessageHandler:
 
     @staticmethod
     def _message_arrival(event: MessageEvent) -> "dict | None":
-        """Sent-versus-received timing, only when the message arrived late.
+        """The raw sent and received times of this message, whatever the gap.
 
-        A fact for the turn's temporal packet, never an instruction. None for
-        an ordinary message, so an ordinary turn is called exactly as before.
+        A fact for the turn's temporal packet, never an instruction. None only
+        when the event carries no timezone-aware sent time.
         """
         try:
             from core.body.runtime_presence import message_arrival_fact

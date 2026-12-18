@@ -9213,8 +9213,8 @@ class MaezDaemon:
         # maez_adapter path) gets one built here — still exactly one per turn.
         temporal_packet: "str | None" = None,
         temporal_receipt: "dict | None" = None,
-        # Factual transport timing for a message that arrived long after it
-        # was sent (core.body.runtime_presence.message_arrival_fact). Folded
+        # The raw sent and received times of this message, whatever the gap
+        # (core.body.runtime_presence.message_arrival_fact). Folded
         # into the packet built here; a caller that hands in a finished
         # packet has already folded it.
         message_arrival: "dict | None" = None,
@@ -11111,6 +11111,7 @@ class MaezDaemon:
                         caption=text,
                         surface=source,
                         felt_measurements=_felt_measurements,
+                        temporal_packet=_temporal_packet,
                         fresh_context=(
                             web_context
                             if _photo_freshness_query and web_context

@@ -2806,6 +2806,7 @@ def synthesize_photo_turn(
     surface: str,
     fresh_context: str | None = None,
     felt_measurements: str = "",
+    temporal_packet: str = "",
     chat_fn=None,
     model=None,
 ) -> FocusedResult:
@@ -2825,7 +2826,16 @@ def synthesize_photo_turn(
         from core.routing.brain_gateway import BrainPurpose, with_purpose
 
         def chat_fn(**kwargs):
-            with with_purpose(BrainPurpose.OWNER_REPLY, producer="focused_cognition.photo_synthesis"):
+            from core.cognition.cognitive_ancestry import (
+                with_declared_artifacts as _declare,
+            )
+
+            # Declared, then PROVEN by frame-addressed containment, exactly
+            # as focused_synthesize does for the same packet.
+            with _declare(
+                {"temporal_proprioception": temporal_packet}
+                if temporal_packet else {}
+            ), with_purpose(BrainPurpose.OWNER_REPLY, producer="focused_cognition.photo_synthesis"):
                 return _llm_client.chat(**kwargs)
     if model is None:
         from core.model_config import PRIMARY_MODEL
@@ -2898,6 +2908,12 @@ def synthesize_photo_turn(
             "results, do not dismiss E1 from stale memory; say the image appears "
             "to show it but you could not verify it."
         )
+
+    # SHARED TEMPORAL PROPRIOCEPTION. The turn's one packet, handed in by the
+    # daemon unedited — the same text a text turn holds, including the raw
+    # sent/received times of this photo. Every call below starts from it.
+    if temporal_packet:
+        base_system = f"{temporal_packet}\n\n{base_system}"
 
     def _run(system_text):
         try:

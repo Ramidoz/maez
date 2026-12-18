@@ -449,8 +449,8 @@ async def run_inbound_turn(
     #     True to SKIP D20 when pipe is None (no orphaned card to a default store).
     gate_d20_on_pipe: bool = False,
     raw_platform_metadata: Any = None,
-    # Factual transport timing when this message arrived long after it was
-    # sent (core.body.runtime_presence.message_arrival_fact); None otherwise.
+    # The raw sent and received times of this message, whatever the gap
+    # (core.body.runtime_presence.message_arrival_fact); None when unknown.
     message_arrival: "dict | None" = None,
     native_inspection_single: bool = False,
     consent_binding_registry: Any = None,
@@ -1491,8 +1491,12 @@ async def run_inbound_turn(
                             send_intermediate=send_progress_receipt,
                             brain_failed=brain_failed,
                             record_text=_s4_record_text,
-                            temporal_packet=_temporal_packet,
+                            # No packet built above (photo turn, or no
+                            # planner): hand over None, not "", so
+                            # handle_message builds the one packet itself.
+                            temporal_packet=_temporal_packet or None,
                             temporal_receipt=_temporal_receipt,
+                            **({"message_arrival": message_arrival} if message_arrival else {}),
                             experience_owner=_experience_direct,
                             frontier_feedback=tuple(_frontier_feedback or ()),
                             checkpoint_outcome=checkpoint_outcome,
