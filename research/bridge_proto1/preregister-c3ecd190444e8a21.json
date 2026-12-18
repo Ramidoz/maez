@@ -1,0 +1,31 @@
+{
+  "seed": 14117889349451156001,
+  "sources": {
+    "bridge_proto1_eval.py": "98f4e1352a1e88abe0a13446f822d1159e5fc4380a5670dd790f4d2e6fdd00b3",
+    "native_bridge.py": "6ad729e8f8ea5bc12eeaf9a005beeb7fe996386736fa8feb14c42721eb169860",
+    "bridge_proto1.py": "0729ed3aa1dd22c329a938b39c62ecf09a2cfa17b60c3624d37ab19c2a71005a"
+  },
+  "binaries": {
+    "libggml-cpu-alderlake.so": "883d43fd9169f1e49271db774701688b6850839afa4e471d0e485005580e7482",
+    "libggml-base.so": "4d79938af6bf3b1c2fd129ab19601ac4d27ee38e5a5261104f69ac0ba98717e1",
+    "libggml.so": "46749d58b9a6e4fa8df7df148d96ca5e00fb253d2e0dda2b2861fda88cb0d705",
+    "libllama.so": "87ea6ec507dc5e975b6cc63e5321d409eb52abf51de4bbe2c7b1d067d6dcef06"
+  },
+  "primary": "embd forced A/B accuracy and mapping interaction vs all controls",
+  "comparison": "cvec, gain from unlabelled support RMS and unsteered l_out carrier RMS",
+  "symbols": [
+    "A",
+    "B"
+  ],
+  "demo_pairs": 3,
+  "independent_query_pairs": 16,
+  "sampling": "iid uniform endpoints, both orders, same last row zero, common support",
+  "controls": "all nonidentity rotations of labels, distinct balanced shuffle, sorted queries",
+  "unit": "one pair across both orders and maps, conditional on fixed support and anchors",
+  "interaction": "mean of ordinary and reversed signed within-pair logit gaps",
+  "inference": "primary accuracy p is the upper tail over all within-pair orientation swaps across both mappings together. Also report exact one-sided sign tails excluding ties on pair deltas and forced accuracy minus chance, and paired comparisons to controls.",
+  "criterion": "forced accuracy above chance and every control, positive interaction above every control, erased abstention; raw tails reported without tuned cutoffs",
+  "greedy": "top vocabulary token, outside alphabet is a miss",
+  "diagnostic": "separate probe, one fit, one correction decision, two phrasings",
+  "registered_utc": "2026-12-18T08:59:01.829251+00:00"
+}

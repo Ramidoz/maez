@@ -1,0 +1,76 @@
+{
+  "model": "qwen38/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+  "gguf_sha256": "bee238bbeb3dc0a34bde4d0dedbaee1f98c009e8bb4226f03070054c12fb1372",
+  "mode": "smoke",
+  "backend": "CPU",
+  "arch": "qwen35",
+  "width": 5120,
+  "layers": 64,
+  "library_sha256": "87ea6ec507dc5e975b6cc63e5321d409eb52abf51de4bbe2c7b1d067d6dcef06",
+  "sources": {
+    "bridge_proto1_eval.py": "98f4e1352a1e88abe0a13446f822d1159e5fc4380a5670dd790f4d2e6fdd00b3",
+    "native_bridge.py": "6ad729e8f8ea5bc12eeaf9a005beeb7fe996386736fa8feb14c42721eb169860",
+    "bridge_proto1.py": "0729ed3aa1dd22c329a938b39c62ecf09a2cfa17b60c3624d37ab19c2a71005a"
+  },
+  "seed": 14117889349451156001,
+  "hidden_shape": [
+    2,
+    5120
+  ],
+  "tokens": [
+    11,
+    567
+  ],
+  "intervals_s": [
+    0.3499387129995739,
+    0.33124637699802406
+  ],
+  "anchors": [
+    63801,
+    202282
+  ],
+  "calibration": {
+    "tensor": "l_out-32",
+    "carrier_rows": 3,
+    "residual_rms": 2.191144820903089,
+    "raw_cvec_rms": 0.003080039075711759,
+    "gain": 711.401630642216,
+    "applied_cvec_rms": 2.191144820903089
+  },
+  "test_pair": [
+    [
+      [
+        -0.31472555009320935
+      ],
+      [
+        0.8275181007436054
+      ],
+      [
+        0.0
+      ]
+    ],
+    [
+      [
+        0.8275181007436054
+      ],
+      [
+        -0.31472555009320935
+      ],
+      [
+        0.0
+      ]
+    ]
+  ],
+  "embd": {
+    "hidden_norm_delta": 31.643245697021484,
+    "logit_norm_delta": 227.5814971923828
+  },
+  "cvec": {
+    "hidden_norm_delta": 40.21556091308594,
+    "logit_norm_delta": 320.8997497558594
+  },
+  "reset_exact": true,
+  "cuda_mapped": false,
+  "elapsed_s": 15.233475649998582,
+  "preregistration_sha256": "63a3afaedca18e38468a5ee09f85a42284b9b3be62b38a115ffff7b391188118"
+}
