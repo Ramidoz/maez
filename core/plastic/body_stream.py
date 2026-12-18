@@ -1,0 +1,256 @@
+"""Zero-label Linux body sampler for Unified Living Tissue v3.
+
+Leaf module: standard library and numpy only. It never imports the tissue.
+
+What it reads (the whole sampling decision, structural, never by meaning):
+
+* sysfs: every hwmon attribute whose name ends in ``_input``. In the kernel's
+  hwmon sysfs ABI that suffix is the measured value of a sensor; the siblings
+  (``_label``, ``_max``, ``_crit`` ...) are descriptions or limits, not
+  measurements. GPU hwmon devices under ``class/drm`` are the same kernel
+  objects and are de-duplicated by real path. No GPU driver call is made.
+* procfs: every numeric token of six whole files: ``stat``, ``loadavg``,
+  ``meminfo``, ``vmstat``, ``diskstats``, ``net/dev``. A row is keyed by its
+  first non-numeric token; a channel is ``(file, row, n-th number in row)``.
+
+Values are passed on exactly as the kernel prints them: no units, no scaling,
+no differencing of cumulative counters, no smoothing.
+
+Two budgets, both about the sampler's own cost and never about what matters:
+
+* ``CHANNEL_BUDGET`` caps the channel count, because the tissue's weights grow
+  with its square. It is water-filled: every kernel object (a hwmon device
+  directory, or a proc file) gets an equal share; objects smaller than their
+  share keep everything and pass the rest on. Inside an object larger than its
+  share, channels are taken in order of the SHA-256 of their key, which is a
+  uniform pseudo-random draw independent of what the channel means.
+* ``SAMPLER_DUTY`` caps the fraction of wall time spent inside reads. Each file
+  gets an equal share ``SAMPLER_DUTY / files`` of the stream's lived time, and
+  is scheduled against its actual cumulative budget: a file whose reads have
+  cost ``B`` seconds in total since the stream was born is next due at
+  ``born + B * files / SAMPLER_DUTY``. So no read ever starts while its file is
+  over budget, a sudden rise in read cost is paid for at once (it cannot hide
+  behind a lagging average), and a file pays only for its own reads, so an
+  expensive file can never starve a cheap one. A file that was held back by the
+  tick rate rather than by its budget carries its unspent share, which lets
+  one outlier read (a scheduling hiccup) pass without an artificial absence;
+  the same saving also lets a lasting rise in that file's cost run above its
+  share until the saving is spent (its lifetime total still never exceeds it).
+  The only excess possible at any instant is the single read already in flight
+  per file, whose cost cannot be known before it happens. On this host some
+  hwmon reads go through firmware and freeze every core for several
+  milliseconds; this bound is what keeps the sampler from perturbing other
+  processes. A file that has never been read has unknown cost, so at most one
+  such file is read per tick.
+
+A channel that was not read this tick, could not be read, vanished, or did not
+parse to a finite number is ``NaN`` (nothing arrived). Nothing is forward-filled.
+``dt`` is the real difference between successive ``sample()`` calls on the
+monotonic clock.
+
+The ``ledger`` (index -> kernel path, row, column) exists for the experimenter
+only. It is never needed to use the values.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+CHANNEL_BUDGET = 256  # compute budget: most channels one tissue is handed
+SAMPLER_DUTY = 0.02  # host budget: most wall-time fraction spent inside kernel reads
+PROC_FILES = ("stat", "loadavg", "meminfo", "vmstat", "diskstats", "net/dev")
+SYSFS_GLOBS = ("class/hwmon/hwmon*/*_input", "class/drm/card*/device/hwmon/hwmon*/*_input")
+
+CONSTANT_AUDIT = {
+    0: "structural: empty, index, zero elapsed, first column",
+    1: "structural: one value per sysfs file, at most one unknown-cost file per tick, "
+    "remainder share of one channel",
+    256: "budget: CHANNEL_BUDGET (tissue weights grow with the square of channels; "
+    "at 256 one waking tick costs about 3 ms on this host's pinned processors)",
+    0.02: "budget: SAMPLER_DUTY (at most 2% of wall time inside kernel reads, equal "
+    "share per file)",
+}
+
+
+@dataclass(frozen=True)
+class Channel:
+    """External ledger entry. ``key`` is root-relative so selection is portable."""
+
+    path: str
+    row: str
+    column: int
+    group: str
+    key: str
+
+
+def _numbers(line):
+    """(row key, finite numbers) for one text line; the key is the first non-number."""
+    key, numbers = None, []
+    for token in line.replace(":", " ").replace("/", " ").replace("|", " ").split():
+        try:
+            value = float(token)
+        except ValueError:
+            if key is None:
+                key = token
+            continue
+        numbers.append(value if math.isfinite(value) else math.nan)
+    return ("" if key is None else key), numbers
+
+
+def _parse(data):
+    """Mapping (row, column) -> value for a whole kernel text file."""
+    seen, values = {}, {}
+    for line in data.decode(errors="replace").splitlines():
+        key, numbers = _numbers(line)
+        if not numbers:
+            continue
+        repeat = seen.get(key, 0)
+        seen[key] = repeat + 1
+        row = key if not repeat else f"{key}#{repeat}"
+        for column, value in enumerate(numbers):
+            values[row, column] = value
+    return values
+
+
+def _waterfill(groups, budget):
+    """Equal share per group; small groups pass their remainder on; hash order inside."""
+    pending = sorted(groups, key=lambda g: (len(groups[g]), g))
+    keep, remaining = [], budget
+    while pending and len(groups[pending[0]]) <= remaining // len(pending):
+        group = pending.pop(0)
+        keep.extend(groups[group])
+        remaining -= len(groups[group])
+    for index, group in enumerate(pending):
+        quota = remaining // len(pending) + (index < remaining % len(pending))
+        ranked = sorted(groups[group], key=lambda ch: hashlib.sha256(ch.key.encode()).digest())
+        keep.extend(ranked[:quota])
+    return keep
+
+
+class BodyStream:
+    """Anonymous numeric body vector plus real ``dt``; the ledger stays outside."""
+
+    def __init__(
+        self,
+        *,
+        sys_root="/sys",
+        proc_root="/proc",
+        budget=CHANNEL_BUDGET,
+        duty=SAMPLER_DUTY,
+        clock=time.monotonic,
+        read=None,
+    ):
+        self.clock, self.duty = clock, float(duty)
+        self.read = read if read is not None else (lambda path: Path(path).read_bytes())
+        sys_root, proc_root = Path(sys_root), Path(proc_root)
+        candidates = []
+        real = set()
+        for pattern in SYSFS_GLOBS:
+            for path in sorted(sys_root.glob(pattern)):
+                resolved = os.path.realpath(path)
+                if resolved in real:
+                    continue
+                real.add(resolved)
+                rel = "sys/" + path.relative_to(sys_root).as_posix()
+                candidates.append(Channel(str(path), "", 0, str(path.parent), rel))
+        for name in PROC_FILES:
+            path = proc_root / name
+            try:
+                layout = _parse(self.read(path))
+            except OSError:
+                continue
+            for row, column in layout:
+                key = f"proc/{name}\0{row}\0{column}"
+                candidates.append(Channel(str(path), row, column, str(path), key))
+        groups = {}
+        for ch in candidates:
+            groups.setdefault(ch.group, []).append(ch)
+        self.discovered = len(candidates)
+        chosen = _waterfill(groups, int(budget))
+        self.ledger = tuple(sorted(chosen, key=lambda ch: (ch.path, ch.row, ch.column)))
+        self.n = len(self.ledger)
+        if not self.n:
+            raise ValueError("no numeric body channels found")
+        index = {}
+        for i, ch in enumerate(self.ledger):
+            index.setdefault(ch.path, []).append(i)
+        self._files = sorted(index)
+        self._members = index
+        self._cost = dict.fromkeys(self._files)
+        self._due = dict.fromkeys(self._files, -math.inf)
+        self._reads = dict.fromkeys(self._files, 0)
+        self._failures = dict.fromkeys(self._files, 0)
+        self._busy = dict.fromkeys(self._files, 0.0)
+        self._spent = 0.0
+        self._born = self._last = float(self.clock())
+
+    def files(self):
+        """Per-file record for the experimenter: path -> (reads, failures, mean read cost)."""
+        return {
+            path: (
+                self._reads[path],
+                self._failures[path],
+                self._busy[path] / self._reads[path] if self._reads[path] else None,
+            )
+            for path in self._files
+        }
+
+    @property
+    def stamp(self):
+        """Monotonic time at which the last tick was taken (construction before any)."""
+        return self._last
+
+    def errors(self):
+        return sum(self._failures.values())
+
+    def duty_used(self):
+        """Fraction of lived wall time this stream spent inside reads."""
+        lived = self._last - self._born
+        return self._spent / lived if lived > 0 else 0.0
+
+    def sample(self):
+        """One tick: (values, dt). ``values`` holds NaN wherever nothing arrived."""
+        now = float(self.clock())
+        dt = now - self._last
+        self._last = now
+        values = np.full(self.n, np.nan)
+        unknown = 1
+        for path in self._files:
+            if self._cost[path] is None:
+                if not unknown:
+                    continue
+                unknown -= 1
+            elif now < self._due[path]:
+                continue
+            self._read_into(path, values)
+        return values, dt
+
+    def _read_into(self, path, values):
+        start = float(self.clock())
+        try:
+            data = self.read(path)
+        except OSError:
+            data = None
+        cost = float(self.clock()) - start
+        self._cost[path] = cost
+        self._spent += cost
+        self._busy[path] += cost
+        self._reads[path] += 1
+        self._due[path] = self._born + self._busy[path] * len(self._files) / self.duty
+        if data is None:
+            self._failures[path] += 1
+            return
+        parsed = _parse(data)
+        for i in self._members[path]:
+            ch = self.ledger[i]
+            values[i] = parsed.get((ch.row, ch.column), math.nan)
+
+
+__all__ = ["CHANNEL_BUDGET", "CONSTANT_AUDIT", "SAMPLER_DUTY", "BodyStream", "Channel"]

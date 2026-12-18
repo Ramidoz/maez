@@ -1,0 +1,2282 @@
+{
+  "bridge": {
+    "anchor_ids_seed": 0,
+    "backend": "CPU",
+    "cuda_mapped": false,
+    "echo_belief_shift": 1.1500144431072956,
+    "echo_fast_weight_change": 0.000328723091538359,
+    "echo_scale": 4.847640062219544,
+    "echo_witness_moved": 0.022122122081782936,
+    "hidden_norm": 154.01744079589844,
+    "hidden_shift_silent_vs_plain": 186.06695556640625,
+    "hidden_shift_vs_silent": 189.9612274169922,
+    "ingredient_shape": [
+      3,
+      257
+    ],
+    "logit_shift_vs_silent": 1066.8101806640625,
+    "model": "Qwen3.5-4B-Q4_K_M.gguf",
+    "restraint_trace_norm": 8.570401659721847,
+    "silent_top_pieces": [
+      "\n\n",
+      "\n",
+      " -",
+      " (",
+      " "
+    ],
+    "top_pieces": [
+      "\n\n",
+      "\n",
+      " ",
+      "_",
+      " -"
+    ],
+    "top_tokens": [
+      271,
+      198,
+      220,
+      62,
+      471
+    ]
+  },
+  "constants": {
+    "channel_budget": 256,
+    "phases": [
+      [
+        "quiet",
+        40.0
+      ],
+      [
+        "pulse",
+        25.0
+      ],
+      [
+        "recovery",
+        35.0
+      ]
+    ],
+    "pulse_workers": 4,
+    "replay_ticks": 16,
+    "rest_seconds": 20.0,
+    "sampler_duty": 0.02,
+    "seed": 0,
+    "tick_seconds": 0.25
+  },
+  "decoded": {
+    "absence": {
+      "most_often_gone": [
+        {
+          "arrivals": 8,
+          "channel": 230,
+          "fraction": 0.029850746268656716,
+          "kernel": "/sys/class/hwmon/hwmon2/temp8_input",
+          "tau_s": 0.900787515667956
+        },
+        {
+          "arrivals": 9,
+          "channel": 226,
+          "fraction": 0.024875621890547265,
+          "kernel": "/sys/class/hwmon/hwmon2/temp4_input",
+          "tau_s": 1.0036700360360555
+        },
+        {
+          "arrivals": 32,
+          "channel": 232,
+          "fraction": 0.014925373134328358,
+          "kernel": "/sys/class/hwmon/hwmon4/temp1_input",
+          "tau_s": 1.084307135029078
+        },
+        {
+          "arrivals": 130,
+          "channel": 238,
+          "fraction": 0.007462686567164179,
+          "kernel": "/sys/class/hwmon/hwmon5/temp30_input",
+          "tau_s": 0.8486688093737971
+        },
+        {
+          "arrivals": 9,
+          "channel": 229,
+          "fraction": 0.004975124378109453,
+          "kernel": "/sys/class/hwmon/hwmon2/temp7_input",
+          "tau_s": 1.0036700360360555
+        },
+        {
+          "arrivals": 5,
+          "channel": 220,
+          "fraction": 0.004975124378109453,
+          "kernel": "/sys/class/hwmon/hwmon1/temp3_input",
+          "tau_s": 1.01801322020251
+        }
+      ],
+      "most_often_not_yet": [
+        {
+          "arrivals": 8,
+          "channel": 230,
+          "fraction": 0.03731343283582089,
+          "kernel": "/sys/class/hwmon/hwmon2/temp8_input",
+          "tau_s": 0.900787515667956
+        },
+        {
+          "arrivals": 130,
+          "channel": 238,
+          "fraction": 0.024875621890547265,
+          "kernel": "/sys/class/hwmon/hwmon5/temp30_input",
+          "tau_s": 0.8486688093737971
+        },
+        {
+          "arrivals": 32,
+          "channel": 232,
+          "fraction": 0.01990049751243781,
+          "kernel": "/sys/class/hwmon/hwmon4/temp1_input",
+          "tau_s": 1.084307135029078
+        },
+        {
+          "arrivals": 48,
+          "channel": 128,
+          "fraction": 0.012437810945273632,
+          "kernel": "/proc/net/dev [wlp4s0#6]",
+          "tau_s": 1.0036700360360555
+        },
+        {
+          "arrivals": 48,
+          "channel": 131,
+          "fraction": 0.012437810945273632,
+          "kernel": "/proc/net/dev [wlp4s0#14]",
+          "tau_s": 1.0036700360360555
+        },
+        {
+          "arrivals": 48,
+          "channel": 129,
+          "fraction": 0.012437810945273632,
+          "kernel": "/proc/net/dev [wlp4s0#8]",
+          "tau_s": 0.7297733184289371
+        }
+      ]
+    },
+    "channels": {
+      "budget": 256,
+      "by_kernel_object": {
+        "/proc/diskstats": 42,
+        "/proc/loadavg": 6,
+        "/proc/meminfo": 43,
+        "/proc/net/dev": 42,
+        "/proc/stat": 42,
+        "/proc/vmstat": 42,
+        "/sys/class/hwmon/hwmon0": 1,
+        "/sys/class/hwmon/hwmon1": 3,
+        "/sys/class/hwmon/hwmon2": 10,
+        "/sys/class/hwmon/hwmon3": 1,
+        "/sys/class/hwmon/hwmon4": 1,
+        "/sys/class/hwmon/hwmon5": 23
+      },
+      "changed": 71,
+      "constant_whole_run": 185,
+      "cumulative_counters": 15,
+      "discovered": 3935,
+      "ever_arrived": 256,
+      "handed_to_tissue": 256,
+      "never_arrived": []
+    },
+    "concepts": [],
+    "counters": {
+      "mean_abs_surprise": 0.1235168924445603,
+      "mean_signed_surprise": 0.025903217615229377,
+      "other_changing_mean_abs_surprise": 0.34331112589446994,
+      "other_changing_mean_signed_surprise": 0.002444728770082664
+    },
+    "dt": {
+      "birth": 0.2509175090090139,
+      "max": 0.25278855199576356,
+      "median": 0.24999955399835017,
+      "min": 0.2472007790056523,
+      "p95": 0.25010862289345825,
+      "ticks": 402
+    },
+    "health": {
+      "agni": 251.21226808550227,
+      "ama": 74.155476761697,
+      "concepts": [],
+      "intake": 0.7720871907677196,
+      "non_finite_fields": [],
+      "tau_max": 1.1999583717545648,
+      "tau_min": 0.4623837323413943,
+      "trials": [
+        [
+          253,
+          207
+        ],
+        [
+          45,
+          189
+        ],
+        [
+          254,
+          249
+        ],
+        [
+          134,
+          47
+        ],
+        [
+          187,
+          191
+        ],
+        [
+          134,
+          772
+        ],
+        [
+          45,
+          79
+        ],
+        [
+          134,
+          199
+        ]
+      ]
+    },
+    "ji_nearest_edge": [
+      {
+        "arrivals": 200,
+        "channel": 49,
+        "horizon_s": 0.0,
+        "kernel": "/proc/meminfo [AnonHugePages#0]",
+        "level": 4096.0,
+        "tau_s": 0.9301832987568354
+      },
+      {
+        "arrivals": 200,
+        "channel": 51,
+        "horizon_s": 0.0,
+        "kernel": "/proc/meminfo [Cached#0]",
+        "level": 31470620.0,
+        "tau_s": 0.9190466838329832
+      },
+      {
+        "arrivals": 200,
+        "channel": 55,
+        "horizon_s": 0.0,
+        "kernel": "/proc/meminfo [Committed_AS#0]",
+        "level": 25366420.0,
+        "tau_s": 0.9537922228540214
+      },
+      {
+        "arrivals": 250,
+        "channel": 45,
+        "horizon_s": 0.0,
+        "kernel": "/proc/loadavg [#3]",
+        "level": 16.0,
+        "tau_s": 1.0557294222884004
+      },
+      {
+        "arrivals": 250,
+        "channel": 47,
+        "horizon_s": 0.0,
+        "kernel": "/proc/loadavg [#5]",
+        "level": 2004661.0,
+        "tau_s": 0.7382573697601984
+      },
+      {
+        "arrivals": 92,
+        "channel": 36,
+        "horizon_s": 0.0,
+        "kernel": "/proc/diskstats [nvme0n1#18]",
+        "level": 210113.0,
+        "tau_s": 0.6933188667933162
+      },
+      {
+        "arrivals": 200,
+        "channel": 58,
+        "horizon_s": 0.0,
+        "kernel": "/proc/meminfo [Dirty#0]",
+        "level": 14372.0,
+        "tau_s": 0.7817039625717888
+      },
+      {
+        "arrivals": 200,
+        "channel": 59,
+        "horizon_s": 0.0,
+        "kernel": "/proc/meminfo [FileHugePages#0]",
+        "level": 112640.0,
+        "tau_s": 1.0036700360360555
+      }
+    ],
+    "log_dt_tau_s": {
+      "after_bridge_tick": 2.1058782614801816,
+      "bridge_tick_dt": 0.2992155549873132,
+      "end_pulse": 1.1075980575546405,
+      "end_quiet": 1.113547136426664,
+      "end_recovery": 1.136914431784802
+    },
+    "phases": {
+      "pulse": {
+        "agni_end": 256.0,
+        "ama_end": 60.904433732618415,
+        "compute_ms_median": 19.396696996409446,
+        "concepts_end": 0,
+        "gone_channels_mean": 0.0297029702970297,
+        "gunas_mean": [
+          0.32745063961203796,
+          0.31741531491973096,
+          0.3551340454682308
+        ],
+        "intake_end": 0.8078145104653055,
+        "intake_mean": 0.8158887631951836,
+        "mean_abs_surprise_all": 0.09281365618369142,
+        "not_yet_channels_mean": 0.0891089108910891,
+        "ticks": 101,
+        "trials_end": 8
+      },
+      "quiet": {
+        "agni_end": 256.0,
+        "ama_end": 45.43308083637542,
+        "compute_ms_median": 9.047592495335266,
+        "concepts_end": 0,
+        "gone_channels_mean": 0.4875,
+        "gunas_mean": [
+          0.33086000205150684,
+          0.32774239181384573,
+          0.34139760613464754
+        ],
+        "intake_end": 0.8492763942487205,
+        "intake_mean": 0.9253629572187639,
+        "mean_abs_surprise_all": 0.12999249494488396,
+        "not_yet_channels_mean": 1.45,
+        "ticks": 160,
+        "trials_end": 8
+      },
+      "recovery": {
+        "agni_end": 256.0,
+        "ama_end": 74.155476761697,
+        "compute_ms_median": 9.427103999769315,
+        "concepts_end": 0,
+        "gone_channels_mean": 0.0070921985815602835,
+        "gunas_mean": [
+          0.28989222260490305,
+          0.26362700592868316,
+          0.4464807714664135
+        ],
+        "intake_end": 0.775392256130218,
+        "intake_mean": 0.7948934063808011,
+        "mean_abs_surprise_all": 0.07008018443579467,
+        "not_yet_channels_mean": 0.07092198581560284,
+        "ticks": 141,
+        "trials_end": 8
+      }
+    },
+    "post_hoc_windows": {
+      "late_pulse": {
+        "changing_channels_peak_above_late_quiet": 21,
+        "gunas": [
+          0.31058837113507154,
+          0.31175546879778193,
+          0.37765616006714653
+        ],
+        "intake": 0.8111620384179066,
+        "mean_abs_surprise": 0.07204691834402044
+      },
+      "late_quiet": {
+        "changing_channels_peak_above_late_quiet": 0,
+        "gunas": [
+          0.337416230528222,
+          0.3233270321426561,
+          0.33925673732912187
+        ],
+        "intake": 0.8623681383809118,
+        "mean_abs_surprise": 0.16616549403754513
+      },
+      "late_recovery": {
+        "changing_channels_peak_above_late_quiet": 23,
+        "gunas": [
+          0.29804366227568874,
+          0.2320649198168998,
+          0.46989141790741157
+        ],
+        "intake": 0.7777436926848368,
+        "mean_abs_surprise": 0.08887961193535547
+      },
+      "pulse_offset": {
+        "changing_channels_peak_above_late_quiet": 14,
+        "gunas": [
+          0.30209156684057065,
+          0.30186485119918394,
+          0.3960435819602454
+        ],
+        "intake": 0.8053712956423346,
+        "mean_abs_surprise": 0.13490293425116207
+      },
+      "pulse_onset": {
+        "changing_channels_peak_above_late_quiet": 25,
+        "gunas": [
+          0.34274870281870057,
+          0.32204376912137817,
+          0.3352075280599212
+        ],
+        "intake": 0.8263961183923415,
+        "mean_abs_surprise": 0.25999409331063894
+      }
+    },
+    "pulse": {
+      "channels_less_surprised_in_pulse": 57,
+      "channels_more_surprised_in_pulse": 13,
+      "cores": [
+        28,
+        29,
+        30,
+        31
+      ],
+      "top": [
+        {
+          "arrivals": 8,
+          "channel": 230,
+          "kernel": "/sys/class/hwmon/hwmon2/temp8_input",
+          "pulse": 2.23606797749979,
+          "quiet": 0.0,
+          "recovery": 0.7723181117276786,
+          "tau_s": 0.900787515667956
+        },
+        {
+          "arrivals": 59,
+          "channel": 231,
+          "kernel": "/sys/class/hwmon/hwmon3/temp1_input",
+          "pulse": 1.5277599895360476,
+          "quiet": 0.0,
+          "recovery": 0.13193350789063937,
+          "tau_s": 1.0898501080008838
+        },
+        {
+          "arrivals": 6,
+          "channel": 222,
+          "kernel": "/sys/class/hwmon/hwmon2/fan2_input",
+          "pulse": 1.31336566920914,
+          "quiet": 0.0,
+          "recovery": 0.43193890163938153,
+          "tau_s": 0.856528278751994
+        },
+        {
+          "arrivals": 9,
+          "channel": 225,
+          "kernel": "/sys/class/hwmon/hwmon2/temp3_input",
+          "pulse": 1.129680054672875,
+          "quiet": 0.5754937562967734,
+          "recovery": 1.0530462757552899,
+          "tau_s": 1.1999583717545648
+        },
+        {
+          "arrivals": 200,
+          "channel": 49,
+          "kernel": "/proc/meminfo [AnonHugePages#0]",
+          "pulse": 0.5376477008786594,
+          "quiet": 0.0,
+          "recovery": 0.13036672907691454,
+          "tau_s": 0.9301832987568354
+        },
+        {
+          "arrivals": 200,
+          "channel": 79,
+          "kernel": "/proc/meminfo [Shmem#0]",
+          "pulse": 0.5056270313357096,
+          "quiet": 0.0,
+          "recovery": 0.1359203097407794,
+          "tau_s": 0.9232627662373756
+        },
+        {
+          "arrivals": 9,
+          "channel": 224,
+          "kernel": "/sys/class/hwmon/hwmon2/temp2_input",
+          "pulse": 1.031089948727408,
+          "quiet": 0.6845810482254094,
+          "recovery": 1.176616841131845,
+          "tau_s": 0.9744565183349285
+        },
+        {
+          "arrivals": 200,
+          "channel": 55,
+          "kernel": "/proc/meminfo [Committed_AS#0]",
+          "pulse": 0.5804536432500104,
+          "quiet": 0.26307753813702023,
+          "recovery": 0.15261185706073577,
+          "tau_s": 0.9537922228540214
+        },
+        {
+          "arrivals": 337,
+          "channel": 207,
+          "kernel": "/proc/vmstat [thp_collapse_alloc#0]",
+          "pulse": 0.2956855062947934,
+          "quiet": 0.0,
+          "recovery": 0.02057695599048111,
+          "tau_s": 0.9984479584149492
+        },
+        {
+          "arrivals": 337,
+          "channel": 213,
+          "kernel": "/proc/vmstat [thp_split_pmd#0]",
+          "pulse": 0.2829893172007605,
+          "quiet": 0.0,
+          "recovery": 0.01731183689316305,
+          "tau_s": 0.9735944733116304
+        },
+        {
+          "arrivals": 337,
+          "channel": 189,
+          "kernel": "/proc/vmstat [nr_shmem#0]",
+          "pulse": 0.2780059900326093,
+          "quiet": 0.0,
+          "recovery": 0.07441971744968408,
+          "tau_s": 0.9324542624555757
+        },
+        {
+          "arrivals": 200,
+          "channel": 87,
+          "kernel": "/proc/meminfo [VmallocUsed#0]",
+          "pulse": 0.4776045530050011,
+          "quiet": 0.3446703304580064,
+          "recovery": 0.3052775286778473,
+          "tau_s": 0.8408334260937239
+        }
+      ]
+    },
+    "rest": {
+      "agni_end": 251.21226808550227,
+      "ama_end": 74.155476761697,
+      "dream_gains": [
+        -0.025775324050941417
+      ],
+      "gunas_end": [
+        0.2877133607153514,
+        0.16919936647909659,
+        0.543087272805552
+      ],
+      "intake_end": 0.7720871907677196,
+      "regimes": [
+        "svapna",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti",
+        "sushupti"
+      ]
+    },
+    "sampler": {
+      "duty_used": 0.013163020099956164,
+      "errors": 2,
+      "files": {
+        "/proc/diskstats": {
+          "failures": 0,
+          "mean_cost_ms": 0.37710038727269535,
+          "reads": 93
+        },
+        "/proc/loadavg": {
+          "failures": 0,
+          "mean_cost_ms": 0.11263829889007847,
+          "reads": 251
+        },
+        "/proc/meminfo": {
+          "failures": 0,
+          "mean_cost_ms": 0.11961381064046786,
+          "reads": 201
+        },
+        "/proc/net/dev": {
+          "failures": 0,
+          "mean_cost_ms": 0.790308143798623,
+          "reads": 49
+        },
+        "/proc/stat": {
+          "failures": 0,
+          "mean_cost_ms": 0.14180466532707214,
+          "reads": 200
+        },
+        "/proc/vmstat": {
+          "failures": 0,
+          "mean_cost_ms": 0.09466757096857185,
+          "reads": 338
+        },
+        "/sys/class/hwmon/hwmon0/temp1_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.1691112009751091,
+          "reads": 199
+        },
+        "/sys/class/hwmon/hwmon1/temp1_input": {
+          "failures": 0,
+          "mean_cost_ms": 10.440769599517807,
+          "reads": 5
+        },
+        "/sys/class/hwmon/hwmon1/temp2_input": {
+          "failures": 0,
+          "mean_cost_ms": 7.877784330048598,
+          "reads": 6
+        },
+        "/sys/class/hwmon/hwmon1/temp3_input": {
+          "failures": 0,
+          "mean_cost_ms": 10.635153597104363,
+          "reads": 5
+        },
+        "/sys/class/hwmon/hwmon2/fan1_input": {
+          "failures": 0,
+          "mean_cost_ms": 9.797360398806632,
+          "reads": 5
+        },
+        "/sys/class/hwmon/hwmon2/fan2_input": {
+          "failures": 2,
+          "mean_cost_ms": 5.340559999846543,
+          "reads": 9
+        },
+        "/sys/class/hwmon/hwmon2/fan3_input": {
+          "failures": 0,
+          "mean_cost_ms": 6.132180000349763,
+          "reads": 8
+        },
+        "/sys/class/hwmon/hwmon2/temp2_input": {
+          "failures": 0,
+          "mean_cost_ms": 5.110354202042799,
+          "reads": 10
+        },
+        "/sys/class/hwmon/hwmon2/temp3_input": {
+          "failures": 0,
+          "mean_cost_ms": 4.797353301546536,
+          "reads": 10
+        },
+        "/sys/class/hwmon/hwmon2/temp4_input": {
+          "failures": 0,
+          "mean_cost_ms": 5.033082998124883,
+          "reads": 10
+        },
+        "/sys/class/hwmon/hwmon2/temp5_input": {
+          "failures": 0,
+          "mean_cost_ms": 5.084037900087424,
+          "reads": 10
+        },
+        "/sys/class/hwmon/hwmon2/temp6_input": {
+          "failures": 0,
+          "mean_cost_ms": 4.038531183720228,
+          "reads": 11
+        },
+        "/sys/class/hwmon/hwmon2/temp7_input": {
+          "failures": 0,
+          "mean_cost_ms": 4.898373197647743,
+          "reads": 10
+        },
+        "/sys/class/hwmon/hwmon2/temp8_input": {
+          "failures": 0,
+          "mean_cost_ms": 5.487941223287231,
+          "reads": 9
+        },
+        "/sys/class/hwmon/hwmon3/temp1_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.6197434835485183,
+          "reads": 60
+        },
+        "/sys/class/hwmon/hwmon4/temp1_input": {
+          "failures": 0,
+          "mean_cost_ms": 1.3149073356268646,
+          "reads": 33
+        },
+        "/sys/class/hwmon/hwmon5/temp14_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.18303600502947934,
+          "reads": 190
+        },
+        "/sys/class/hwmon/hwmon5/temp1_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.14669317866007434,
+          "reads": 184
+        },
+        "/sys/class/hwmon/hwmon5/temp22_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.1842143348374127,
+          "reads": 185
+        },
+        "/sys/class/hwmon/hwmon5/temp26_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.18172726277286874,
+          "reads": 187
+        },
+        "/sys/class/hwmon/hwmon5/temp2_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.1523549895315978,
+          "reads": 189
+        },
+        "/sys/class/hwmon/hwmon5/temp30_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.20763812895921124,
+          "reads": 131
+        },
+        "/sys/class/hwmon/hwmon5/temp34_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.1408061490361975,
+          "reads": 188
+        },
+        "/sys/class/hwmon/hwmon5/temp35_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.12641477706716328,
+          "reads": 211
+        },
+        "/sys/class/hwmon/hwmon5/temp36_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.12238067356909423,
+          "reads": 187
+        },
+        "/sys/class/hwmon/hwmon5/temp37_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.09868129844175687,
+          "reads": 322
+        },
+        "/sys/class/hwmon/hwmon5/temp38_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.13846871978227768,
+          "reads": 186
+        },
+        "/sys/class/hwmon/hwmon5/temp39_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.17364358134199714,
+          "reads": 186
+        },
+        "/sys/class/hwmon/hwmon5/temp40_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.18591630722894284,
+          "reads": 186
+        },
+        "/sys/class/hwmon/hwmon5/temp41_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.15469460493205164,
+          "reads": 187
+        },
+        "/sys/class/hwmon/hwmon5/temp42_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.13710954898788655,
+          "reads": 184
+        },
+        "/sys/class/hwmon/hwmon5/temp43_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.1793198969845316,
+          "reads": 184
+        },
+        "/sys/class/hwmon/hwmon5/temp44_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.10015143795985065,
+          "reads": 292
+        },
+        "/sys/class/hwmon/hwmon5/temp45_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.09287815400394384,
+          "reads": 286
+        },
+        "/sys/class/hwmon/hwmon5/temp46_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.09010735486802506,
+          "reads": 282
+        },
+        "/sys/class/hwmon/hwmon5/temp47_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.08647093716889663,
+          "reads": 254
+        },
+        "/sys/class/hwmon/hwmon5/temp48_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.06483033181914982,
+          "reads": 313
+        },
+        "/sys/class/hwmon/hwmon5/temp49_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.08522383512625464,
+          "reads": 273
+        },
+        "/sys/class/hwmon/hwmon5/temp6_input": {
+          "failures": 0,
+          "mean_cost_ms": 0.10277048490371518,
+          "reads": 299
+        }
+      }
+    },
+    "tau": {
+      "birth_s": 1.0036700360360555,
+      "counters_median_s": 0.8062438146782565,
+      "fastest_changing": [
+        {
+          "arrivals": 187,
+          "channel": 239,
+          "kernel": "/sys/class/hwmon/hwmon5/temp34_input",
+          "tau_s": 0.4623837323413943
+        },
+        {
+          "arrivals": 186,
+          "channel": 241,
+          "kernel": "/sys/class/hwmon/hwmon5/temp36_input",
+          "tau_s": 0.5455770217276729
+        },
+        {
+          "arrivals": 210,
+          "channel": 240,
+          "kernel": "/sys/class/hwmon/hwmon5/temp35_input",
+          "tau_s": 0.5549739790310841
+        },
+        {
+          "arrivals": 337,
+          "channel": 183,
+          "kernel": "/proc/vmstat [nr_dirty_threshold#0]",
+          "tau_s": 0.6363205673369916
+        },
+        {
+          "arrivals": 188,
+          "channel": 237,
+          "kernel": "/sys/class/hwmon/hwmon5/temp2_input",
+          "tau_s": 0.6520575501422127
+        },
+        {
+          "arrivals": 183,
+          "channel": 247,
+          "kernel": "/sys/class/hwmon/hwmon5/temp42_input",
+          "tau_s": 0.656913403199356
+        },
+        {
+          "arrivals": 298,
+          "channel": 255,
+          "kernel": "/sys/class/hwmon/hwmon5/temp6_input",
+          "tau_s": 0.6846142717492655
+        },
+        {
+          "arrivals": 92,
+          "channel": 36,
+          "kernel": "/proc/diskstats [nvme0n1#18]",
+          "tau_s": 0.6933188667933162
+        }
+      ],
+      "log_dt_channel_s": 1.136914431784802,
+      "moved_from_birth": 70,
+      "non_counters_changing_median_s": 0.8550000630001348,
+      "slowest_changing": [
+        {
+          "arrivals": 9,
+          "channel": 225,
+          "kernel": "/sys/class/hwmon/hwmon2/temp3_input",
+          "tau_s": 1.1999583717545648
+        },
+        {
+          "arrivals": 200,
+          "channel": 88,
+          "kernel": "/proc/meminfo [Writeback#0]",
+          "tau_s": 1.18350480768872
+        },
+        {
+          "arrivals": 200,
+          "channel": 71,
+          "kernel": "/proc/meminfo [KernelStack#0]",
+          "tau_s": 1.142144885152754
+        },
+        {
+          "arrivals": 59,
+          "channel": 231,
+          "kernel": "/sys/class/hwmon/hwmon3/temp1_input",
+          "tau_s": 1.0898501080008838
+        },
+        {
+          "arrivals": 32,
+          "channel": 232,
+          "kernel": "/sys/class/hwmon/hwmon4/temp1_input",
+          "tau_s": 1.084307135029078
+        },
+        {
+          "arrivals": 250,
+          "channel": 45,
+          "kernel": "/proc/loadavg [#3]",
+          "tau_s": 1.0557294222884004
+        },
+        {
+          "arrivals": 5,
+          "channel": 220,
+          "kernel": "/sys/class/hwmon/hwmon1/temp3_input",
+          "tau_s": 1.01801322020251
+        },
+        {
+          "arrivals": 4,
+          "channel": 221,
+          "kernel": "/sys/class/hwmon/hwmon2/fan1_input",
+          "tau_s": 1.0036700360360555
+        }
+      ]
+    },
+    "trial_turnover": {
+      "distinct_trials": 13,
+      "first_full_tick": 20,
+      "left_without_admission": 5,
+      "pool_size": 8
+    },
+    "witness": {
+      "echo": 0.022122122081782936,
+      "echo_heard": 1,
+      "reality": 36.16889558137694,
+      "replay": 0.0,
+      "replay_passes": 1,
+      "settling": 15.42503384685485,
+      "unsaid": 0
+    }
+  },
+  "elapsed_s": 122.25855435100675,
+  "failure": null,
+  "ledger": [
+    {
+      "column": 5,
+      "path": "/proc/diskstats",
+      "row": "loop10"
+    },
+    {
+      "column": 10,
+      "path": "/proc/diskstats",
+      "row": "loop11"
+    },
+    {
+      "column": 13,
+      "path": "/proc/diskstats",
+      "row": "loop12"
+    },
+    {
+      "column": 15,
+      "path": "/proc/diskstats",
+      "row": "loop12"
+    },
+    {
+      "column": 3,
+      "path": "/proc/diskstats",
+      "row": "loop14"
+    },
+    {
+      "column": 0,
+      "path": "/proc/diskstats",
+      "row": "loop15"
+    },
+    {
+      "column": 18,
+      "path": "/proc/diskstats",
+      "row": "loop15"
+    },
+    {
+      "column": 13,
+      "path": "/proc/diskstats",
+      "row": "loop16"
+    },
+    {
+      "column": 8,
+      "path": "/proc/diskstats",
+      "row": "loop2"
+    },
+    {
+      "column": 17,
+      "path": "/proc/diskstats",
+      "row": "loop20"
+    },
+    {
+      "column": 4,
+      "path": "/proc/diskstats",
+      "row": "loop23"
+    },
+    {
+      "column": 17,
+      "path": "/proc/diskstats",
+      "row": "loop24"
+    },
+    {
+      "column": 18,
+      "path": "/proc/diskstats",
+      "row": "loop26"
+    },
+    {
+      "column": 12,
+      "path": "/proc/diskstats",
+      "row": "loop27"
+    },
+    {
+      "column": 15,
+      "path": "/proc/diskstats",
+      "row": "loop27"
+    },
+    {
+      "column": 7,
+      "path": "/proc/diskstats",
+      "row": "loop3"
+    },
+    {
+      "column": 4,
+      "path": "/proc/diskstats",
+      "row": "loop32"
+    },
+    {
+      "column": 6,
+      "path": "/proc/diskstats",
+      "row": "loop34"
+    },
+    {
+      "column": 1,
+      "path": "/proc/diskstats",
+      "row": "loop36"
+    },
+    {
+      "column": 8,
+      "path": "/proc/diskstats",
+      "row": "loop36"
+    },
+    {
+      "column": 17,
+      "path": "/proc/diskstats",
+      "row": "loop36"
+    },
+    {
+      "column": 4,
+      "path": "/proc/diskstats",
+      "row": "loop38"
+    },
+    {
+      "column": 1,
+      "path": "/proc/diskstats",
+      "row": "loop39"
+    },
+    {
+      "column": 9,
+      "path": "/proc/diskstats",
+      "row": "loop39"
+    },
+    {
+      "column": 10,
+      "path": "/proc/diskstats",
+      "row": "loop39"
+    },
+    {
+      "column": 10,
+      "path": "/proc/diskstats",
+      "row": "loop40"
+    },
+    {
+      "column": 5,
+      "path": "/proc/diskstats",
+      "row": "loop41"
+    },
+    {
+      "column": 8,
+      "path": "/proc/diskstats",
+      "row": "loop42"
+    },
+    {
+      "column": 16,
+      "path": "/proc/diskstats",
+      "row": "loop42"
+    },
+    {
+      "column": 13,
+      "path": "/proc/diskstats",
+      "row": "loop5"
+    },
+    {
+      "column": 6,
+      "path": "/proc/diskstats",
+      "row": "loop6"
+    },
+    {
+      "column": 4,
+      "path": "/proc/diskstats",
+      "row": "loop7"
+    },
+    {
+      "column": 14,
+      "path": "/proc/diskstats",
+      "row": "loop8"
+    },
+    {
+      "column": 15,
+      "path": "/proc/diskstats",
+      "row": "loop8"
+    },
+    {
+      "column": 9,
+      "path": "/proc/diskstats",
+      "row": "loop9"
+    },
+    {
+      "column": 17,
+      "path": "/proc/diskstats",
+      "row": "loop9"
+    },
+    {
+      "column": 18,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1"
+    },
+    {
+      "column": 12,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1p1"
+    },
+    {
+      "column": 8,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1p3"
+    },
+    {
+      "column": 9,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1p3"
+    },
+    {
+      "column": 14,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1p3"
+    },
+    {
+      "column": 9,
+      "path": "/proc/diskstats",
+      "row": "nvme0n1p6"
+    },
+    {
+      "column": 0,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 1,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 2,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 3,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 4,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 5,
+      "path": "/proc/loadavg",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Active(anon)"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "AnonHugePages"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Balloon"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Cached"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "CmaFree"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "CmaTotal"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "CommitLimit"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Committed_AS"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "DirectMap1G"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "DirectMap2M"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Dirty"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "FileHugePages"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "GPUActive"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "GPUReclaim"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "HugePages_Free"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "HugePages_Rsvd"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "HugePages_Surp"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "HugePages_Total"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Hugepagesize"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Hugetlb"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Inactive(anon)"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Inactive(file)"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "KReclaimable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "KernelStack"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "MemAvailable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Mlocked"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "NFS_Unstable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "PageTables"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Percpu"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "SReclaimable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "SecPageTables"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Shmem"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "ShmemHugePages"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "ShmemPmdMapped"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "SwapCached"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "SwapTotal"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Unaccepted"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Unevictable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "VmallocTotal"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "VmallocUsed"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Writeback"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "WritebackTmp"
+    },
+    {
+      "column": 0,
+      "path": "/proc/meminfo",
+      "row": "Zswapped"
+    },
+    {
+      "column": 0,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 1,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 2,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 3,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 4,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 6,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 7,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 8,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 10,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 13,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 15,
+      "path": "/proc/net/dev",
+      "row": "enp3s0"
+    },
+    {
+      "column": 0,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 2,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 3,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 4,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 5,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 10,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 11,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 13,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 14,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 15,
+      "path": "/proc/net/dev",
+      "row": "lo"
+    },
+    {
+      "column": 0,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 1,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 3,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 5,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 7,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 8,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 9,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 10,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 11,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 12,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 13,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 14,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 15,
+      "path": "/proc/net/dev",
+      "row": "tailscale0"
+    },
+    {
+      "column": 2,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 3,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 5,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 6,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 8,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 11,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 14,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 15,
+      "path": "/proc/net/dev",
+      "row": "wlp4s0"
+    },
+    {
+      "column": 0,
+      "path": "/proc/stat",
+      "row": "cpu0"
+    },
+    {
+      "column": 3,
+      "path": "/proc/stat",
+      "row": "cpu1"
+    },
+    {
+      "column": 6,
+      "path": "/proc/stat",
+      "row": "cpu24"
+    },
+    {
+      "column": 7,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 41,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 107,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 110,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 285,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 402,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 496,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 647,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 743,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 877,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 881,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 974,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 982,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1014,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1051,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1056,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1058,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1059,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1106,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1121,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1227,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1336,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1400,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1506,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1573,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1607,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1645,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1648,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1709,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1848,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1861,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1883,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 1937,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2045,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2072,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2088,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2112,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2142,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 2256,
+      "path": "/proc/stat",
+      "row": "intr"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "compact_free_scanned"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "compact_isolated"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "compact_stall"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "cow_ksm"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "drop_slab"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "htlb_buddy_alloc_fail"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "ksm_swpin_copy"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_dirty"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_dirty_threshold"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_free_cma"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_gpu_reclaim"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_kernel_misc_reclaimable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_mapped"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_mlock"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_shmem"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_slab_unreclaimable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_zone_active_anon"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_zone_active_file"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_zone_unevictable"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "nr_zspages"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "numa_miss"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgactivate"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgdeactivate"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgdemote_khugepaged"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgfault"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgmajfault"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgmigrate_fail"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgpgin"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgscan_file"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgsteal_kswapd"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "pgsteal_proactive"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "swpin_zero"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_collapse_alloc"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_collapse_alloc_failed"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_fault_fallback_charge"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_file_alloc"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_migration_split"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_split_page"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_split_pmd"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "thp_split_pud"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "unevictable_pgs_culled"
+    },
+    {
+      "column": 0,
+      "path": "/proc/vmstat",
+      "row": "zswpwb"
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon0/temp1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon1/temp1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon1/temp2_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon1/temp3_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/fan1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/fan2_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/fan3_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp2_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp3_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp4_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp5_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp6_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp7_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon2/temp8_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon3/temp1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon4/temp1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp14_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp1_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp22_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp26_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp2_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp30_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp34_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp35_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp36_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp37_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp38_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp39_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp40_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp41_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp42_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp43_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp44_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp45_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp46_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp47_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp48_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp49_input",
+      "row": ""
+    },
+    {
+      "column": 0,
+      "path": "/sys/class/hwmon/hwmon5/temp6_input",
+      "row": ""
+    }
+  ],
+  "reload": {
+    "checkpoint": "tissue-rested-20261218T152635Z.npz",
+    "child_heavy_modules": "[]",
+    "continuation_fields": 71,
+    "continuation_max_abs_diff": 0.0,
+    "reload_max_abs_diff": 0.0,
+    "replayed_real_ticks": 16
+  },
+  "stamp": "20261218T152635Z"
+}
