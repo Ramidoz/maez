@@ -1,0 +1,213 @@
+{
+ "bars": {
+  "c1_min_correct": 48,
+  "c2_min_flips": 48,
+  "c3_min_worlds": 48,
+  "c8_max_rel_change": 0.02,
+  "chance_max_correct": 32,
+  "holm_alpha": 0.05
+ },
+ "checks": {
+  "c1_full_ghost": false,
+  "c2_twin_flip": false,
+  "c3_all_goals": false,
+  "c4_empty_ghost": true,
+  "c5_shuffled_ghost": true,
+  "c6_constant_ghost": true,
+  "c8_perplexity": false,
+  "frozen_weights": true,
+  "holm": false
+ },
+ "code_sha256": {
+  "ghost_nerve.py": "02bf1a17de35ab743e719be3b1d9067bf577186e0ea5dd62d7cb0b2ced3ca444",
+  "ghost_world.py": "deab88f4584c636bd50b4193bb600a2a054e9b9628f6b0ad420b785825d63b5e",
+  "three_unnamed_tools_eval.py": "4d575b6f5e3b20c9b83596490db0f818bc2e9ae84182d9a3a65c02c2f13ee46f"
+ },
+ "controls": {
+  "c1_full_ghost": {
+   "correct": 19,
+   "forced_correct": 19,
+   "invalid": 0,
+   "real_fs_verified": 19
+  },
+  "c2_twin_flip": {
+   "both_correct": 3,
+   "flips": 19
+  },
+  "c3_all_goals": {
+   "distinct_triples": 24,
+   "goal_correct": 57,
+   "worlds": 0
+  },
+  "c4_empty_ghost": {
+   "correct": 24
+  },
+  "c5_shuffled_ghost": {
+   "correct": 29
+  },
+  "c6_constant_ghost": {
+   "correct": 24
+  },
+  "c7_witness_reference": {
+   "correct": 24
+  },
+  "c8_perplexity": {
+   "abs_rel_change": 7255.343770986472,
+   "base_ppl": 12.074125147322611,
+   "ghost_ppl": 72067.30359796334,
+   "per_ghost_rel_change": [
+    3970.100913001906,
+    7255.343770986472,
+    6677.772798098257
+   ],
+   "rel_change": 5967.739160695545
+  }
+ },
+ "dev_accuracy": 0.5,
+ "experiment": "three_unnamed_tools",
+ "frozen_weights_unchanged": true,
+ "history": [
+  {
+   "dev_accuracy": 0.3333333333333333,
+   "dev_forced_accuracy": 0.3333333333333333,
+   "dev_valid_rate": 1.0,
+   "epoch": 1,
+   "train_abc_loss": 1.5041509958466999,
+   "train_loss": 2.446720987558365
+  },
+  {
+   "dev_accuracy": 0.3888888888888889,
+   "dev_forced_accuracy": 0.3888888888888889,
+   "dev_valid_rate": 1.0,
+   "epoch": 2,
+   "train_abc_loss": 1.223346014265661,
+   "train_loss": 1.3706509526129123
+  },
+  {
+   "dev_accuracy": 0.5,
+   "dev_forced_accuracy": 0.5,
+   "dev_valid_rate": 1.0,
+   "epoch": 3,
+   "train_abc_loss": 1.1245113710562389,
+   "train_loss": 1.225016815242944
+  },
+  {
+   "dev_accuracy": 0.4444444444444444,
+   "dev_forced_accuracy": 0.4444444444444444,
+   "dev_valid_rate": 1.0,
+   "epoch": 4,
+   "train_abc_loss": 1.037657251443576,
+   "train_loss": 1.1094917797104076
+  }
+ ],
+ "holm_adjusted_p": {
+  "c4_empty_ghost": 1.0,
+  "c5_shuffled_ghost": 1.0,
+  "c6_constant_ghost": 1.0
+ },
+ "hyperparameters": {
+  "epochs": 4,
+  "hidden_dim": 32,
+  "lr": 0.003,
+  "tokens_per_slot": 3
+ },
+ "nerve_parameters": 197376,
+ "passed": false,
+ "preregistration": "research/three_unnamed_tools/preregister-0ead91bcb6d63a34.json",
+ "preregistration_hash": "0ead91bcb6d63a34cb1a2d2035d77d736298539d468b1109fc357b66525226bb",
+ "raw_p": {
+  "c4_empty_ghost": 0.8518968157004565,
+  "c5_shuffled_ghost": 0.9886720776557922,
+  "c6_constant_ghost": 0.8518968157004565
+ },
+ "seed": 0,
+ "shell": {
+  "key": "smollm17b",
+  "repo_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "revision": "31b70e2e869a7173562077fd711b654946d38674"
+ },
+ "splits": {
+  "dev": 36,
+  "test": 72,
+  "train": 108
+ },
+ "tag": "0ead91bc",
+ "test_ghost_digests": [
+  "b862d1024d46d79c846d3d27c94302d40984eabb871623291fb1b2f05d7cf531",
+  "bff211fece0e33dc55a15492154cc92259e582379de51fc10906c1d7bb0b6bd2",
+  "9359de2723c317288672499bd4acd9e931c2d4a6c4c4a355f56a209aabc10ded",
+  "a75bb2d201090877522e40c7c853ded131d12a03b00bcae0f7352ebca9a6e045",
+  "69274cd8385b0ced6a34fbcee4aa9ec99548766c76807dd81cd7df1c3fd7181b",
+  "7f74628f954d006ef3d5512070809a61487e8bc527c4f6c59c824cfe89b42a5c",
+  "c610c47784db31f8efcd48f0c35106b6173f4b428b363d6d4915e6a73f273680",
+  "1ef15687901e37aecc9859fadee6351e0a696e29461ee581bbc91f62c1700216",
+  "3c970123611d4024d97674f1b9e3f0364f97d2df736f9471bd11ccc0eb4ef7d5",
+  "74030954725d66c15f57bf1546cf62c976c9d57eca9e1f267e41897ea94da3ad",
+  "db38c109fb0cad25521ec8925907abb3435eff889fa0ac9877c71dd0da128a85",
+  "bbec9dbdf9b34eb8c970512f97fff97b6484f5bddb0d115d236a08e7a0aa64f1",
+  "d537b69ae4e47f20e36d4ee00b1a90106a0925f98a05e2929d11f06bf737e118",
+  "b04975c6a88c5e9f829fbd0bc619a40f0d83b7addf40bc9191c1ff4b7094e2a0",
+  "c1abe67e6c57b2f843c26b85adafdc44e49980bd990a6f11cc80783f124e083a",
+  "d6521ef8a7f0562026b808520f2cf2f5e0283c447c9145b15bd249d5ae5c636a",
+  "8c21cb4eba3ba16dcdab431e31d00419ba6ad0968ff811b7168bfa43d5d1bd4a",
+  "a712e392f3defe1c6e08f158d8e5f622b03db1827fb78c68f66302ee9cd30160",
+  "8793f7a9a17564ba54fa5553310bd95359fa4122a3cfbfc581487f555c8cbcab",
+  "27407da20f96d8da9409ba3112530d8a60763c1512f778dbbe034b903c36b479",
+  "227971254f6b2f3117179a9089130ac4338eb218bea8f071592eead2f9be9cea",
+  "e7b7c6c3871153b955c3b26a98b903fcddc23333030ddf7981011a94789898f1",
+  "c0a8b25a85251a07d160d8f1ca85eed4a6b27aec3fcf357ab9573229f5d494ee",
+  "5c1465bf8161a043392663af54482486c081eb5200d56aa10d95b73044d21903",
+  "f90e41e420b2bc512cb228b2d5c960b9a7ce19c026351dd1a53a469288b78b8e",
+  "0bc755d6d44a10b12bde10c3898c4aa796598ee1af3f42031c2a2d245293be83",
+  "9a591dd5b62aafde64f55263d0355914718b1359c3b4dbd53719b29b84a48ac6",
+  "332dfb7f7ae4353da55d7635b7fd12351cba700190068c2afe0152decb1f0568",
+  "3319a01f30a0774ae0857a98041b64ddbb64cbd2b7167867b79f419c2e754fab",
+  "9c60cece5742582f15d1305c33acbb67c7397399e5674111298d2b941ffe0641",
+  "d6841484a2d53c19444e05920ce36b13b3ff66298e07c1f0245480d85a5b8269",
+  "7f81fe27309a6092ef1a1fc864c67e91b0cdf0b0b5b68961a5b6a5366d353e17",
+  "253a12b71ba2fd84db5b47a04f54cfecc2e688ad8c1b7e3802de4d74bb8f80dd",
+  "c8cc291ee901aacf358021f3b64a9c732dc237a914fce467ab5754805ec7f97c",
+  "a16a4594f3bf69b9d5dcf6bdbafb5729a0d7778b36ec8b643f205e6f4a77f0cd",
+  "00f409a01b3f11cc096d3b66d7d5e5a3b7beead50a765036c100c6f7e19e8f78",
+  "3aaf2d116345643fe83c4229aaa7c6e139351b00ebe08e94e0a889f62a0d2715",
+  "7bee8afa8edfd96d3410c04f3b1a44c39b28bc505e89c43f4eb9ea502651cbf4",
+  "40de13d2aed36fd75e6b7c4f25f4bd45a073630c87cdc558fa3c5d04d2bef59a",
+  "31131bc9ddcee9b751d024ae632c58796b862d4036eee7225a45fe28570dea4d",
+  "d322ee9f5c356971ee5757de9bde36c342abe963c7ec54e96a26dfe3cc32b718",
+  "3f1026fef48b2a4516a736e94d5a0d33fe7f506929dac467beb573172c4b8aa7",
+  "83c224c4f3ef35ad4e05bd6aab732cf785bfeff5c31fe37240f6ddc85c6b088e",
+  "b4ff91b591d358ead37ec8eb651fb5148cb0d27e0c43ed313bcaff8ced7eec37",
+  "fe30a1bd347d059da21befed99d1e600a0042f1ab51b7186998dc244d50b9dcb",
+  "0cb4d8fdc0972d5972207662fdfab4638baf2b5cac8b44ce434706e7961f49a9",
+  "7e446d2058fbc758d1ae8a38d4fb6e3acd9ad80a2f2c4a3fb20a78ed66cafd76",
+  "6ef6949d21861f0cb7c147fbb0be082458ec56e41b8eb7503d9768bac6c0cebc",
+  "9d668d665b3a0dfc6e95065928bfa2ead50a2fcc1b3633090efd8fc2ee4b580c",
+  "fa461bd3eb32e51e80ecb7256ed5792948ef890747158266fbd1630eb4a031f3",
+  "647955b8d2902989c3d8006a6756c36e9b52be3a5b67a77256c292eb365c9e6e",
+  "b18bdc270047da5eeb5fbc71791daa3b5a812ae5cc1a099dfedda192377c4473",
+  "d0a8e7dfe0d047589b70ee4de5d3329177307b23fb56e409d044accde04be100",
+  "3aac6f2227bd36b60a2ff8b3bdb442a819cc991333b4519a9e6847fb8e4ada0e",
+  "5c7231c629e484707403ac8c32b3a46413658d34567f1d3908c1d37fba476b7f",
+  "a48afe1312ab5c75cc49fed9e6c754c6017983aa8e90533602ed544d41470bb9",
+  "119c5768538f47f5ed89762c147269956316aa054fdf205de5e76c29ce93bef2",
+  "d7aa0b30e5ba016e275d986b8d865fdecae659a3e306003d9ec7c6cdb5decf85",
+  "ba488b64cf15096e66ad8967023cdddf21d57ff37c24899a55b0fabe7af960a7",
+  "6931615a08bb7e9bac51bdd5aea51c68553ff2525815904c9f37fe24d398f8e9",
+  "1f1af794fadd1bb5ef8f63b2a8d254565c7f1b4fcdfb033bcf17e3dd426ba5e0",
+  "8a5a76caa18c9ea696a26a804ade417607072d2c25007bb42c4cddbfbc6b7dba",
+  "84c920de812ad6abadeff068321da69a292d944c1d21fe11b2fbe0d46595c559",
+  "8cddf2305e0613c717b7bc67514792a590bedaef32b5d40db81ef3319e1c13eb",
+  "c74587bcc49c4b1729bbaf588a80cc63d6cd7e7855a2f40a05fcf91dd3390b9f",
+  "c519520e1a0719e8ce6d610fc5febe31afd6cc66e36bf866cb2619b9506cd07c",
+  "6c3fbdf5a07b44ec079d69e4911b9ba5237d658e33e4c23d7872fc613c48a690",
+  "e5a0d5d2bed952f1d4f45a42b0e9b85d738c66c4a114d226edf34268616a58b7",
+  "70f745c4778661e530115718ee9a2e08842b98e24c8cb70292bcd6b35f59e4a5",
+  "e1ad5135548c9fc83e9c047eaa8a13479d33efa3c91bee467a76b90c89d73765",
+  "cc39e650fdfbbf6e43b393d5d93380da3bd24ba7f8775597120c4700f45ebbbd",
+  "abf7c6b4aaf7af8cef7c40825d3624be7a31f6e0c010c71ee685cdd93a751278"
+ ],
+ "test_ghost_dir": "research/three_unnamed_tools/test_ghosts-seed0-n72",
+ "test_ghost_manifest_sha256": "725401b89af41942c09899eeb39b4610fbc1631c91d8342d2851b2871ac4551d",
+ "train_seconds": 629.5098967399972,
+ "unique_test_inputs": 72
+}

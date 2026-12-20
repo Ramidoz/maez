@@ -1,0 +1,33 @@
+{
+ "bars": {
+  "c1_min_correct": 48,
+  "c2_min_flips": 48,
+  "c3_min_worlds": 48,
+  "c8_max_rel_change": 0.02,
+  "chance_max_correct": 32,
+  "holm_alpha": 0.05
+ },
+ "code_sha256": {
+  "ghost_nerve.py": "02bf1a17de35ab743e719be3b1d9067bf577186e0ea5dd62d7cb0b2ced3ca444",
+  "ghost_world.py": "deab88f4584c636bd50b4193bb600a2a054e9b9628f6b0ad420b785825d63b5e",
+  "three_unnamed_tools_eval.py": "4d575b6f5e3b20c9b83596490db0f818bc2e9ae84182d9a3a65c02c2f13ee46f"
+ },
+ "experiment": "three_unnamed_tools",
+ "hyperparameters": {
+  "epochs": 4,
+  "hidden_dim": 32,
+  "lr": 0.003,
+  "tokens_per_slot": 3
+ },
+ "seed": 0,
+ "shell": {
+  "key": "smollm17b",
+  "repo_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "revision": "31b70e2e869a7173562077fd711b654946d38674"
+ },
+ "splits": {
+  "dev": 36,
+  "test": 72,
+  "train": 108
+ }
+}

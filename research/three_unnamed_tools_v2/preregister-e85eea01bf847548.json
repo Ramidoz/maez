@@ -1,0 +1,40 @@
+{
+ "bars": {
+  "c1_min_correct": 116,
+  "c1_min_per_permutation": 16,
+  "c2_min_both_right": 32,
+  "c2_pairs_per_family": 48,
+  "c3_min_triples": 25,
+  "c3_triples": 48,
+  "c8_max_abs_rel_change": 0.02,
+  "chance_max_correct": 59,
+  "holm_alpha": 0.05,
+  "silence_max_abs_diff": 0.0
+ },
+ "code_sha256": {
+  "ghost_nerve.py": "64cfa655143fdccc6cae4c3f5456c0dc36dc2c4cf568ba4a36c21e76564a4c5c",
+  "ghost_world.py": "83101fc7fed8aae4da50b8accd9d513e8669abc5f3def80568117eba56ec2cc3",
+  "three_unnamed_tools_eval.py": "fea654d3e38a446fd3ea951778f68de704b2143f9cc74fa70ba55c573c3a5020"
+ },
+ "experiment": "three_unnamed_tools_v2",
+ "nerve_hyper": {
+  "batch_size": 18,
+  "epochs": 4,
+  "hidden_dim": 32,
+  "lr": 0.003,
+  "n_inject_layers": 8,
+  "top_skip_layers": 2
+ },
+ "seed": 0,
+ "shell": {
+  "key": "phi4_mini",
+  "repo_id": "microsoft/Phi-4-mini-instruct",
+  "revision": "cfbefacb99257ffa30c83adab238a50856ac3083"
+ },
+ "splits": {
+  "dev": 72,
+  "test": 144,
+  "train": 216
+ },
+ "test_ghost_manifest_sha256": "54c0b3d024f3eec65abc91ca7cb7303130b8f572d071b6d0a7166510aad5b57b"
+}
