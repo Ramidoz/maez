@@ -1,0 +1,60 @@
+{
+ "agents": [
+  "maez",
+  "passive",
+  "random_probe",
+  "fixed_informative_probe",
+  "open_loop",
+  "window_reflex",
+  "long_window_reflex",
+  "fair_oracle"
+ ],
+ "bars": {
+  "announced_swaps": 3,
+  "delivery_steps": 2,
+  "gust_missions": 144,
+  "long_reflex_window": 6,
+  "max_post_break_trials": 192,
+  "mission_targets": 2,
+  "noise_missions": 144,
+  "oracle_fraction": 0.8,
+  "phase4_missions": 24,
+  "phase4_steps_allowance": 4,
+  "pre_break_max_law_alarms": 0,
+  "pre_break_trials_max": 256,
+  "pre_break_trials_min": 192,
+  "reflex_window": 2,
+  "sensing_steps": 3
+ },
+ "code_sha256": {
+  "placenta_noisy_core.py": "b8ed42568a7357bffd5a4e216aae99e4f9332f0320c0d8b9cfe76da48656d4d7",
+  "placenta_tutor.py": "29e012df12b64bd81ecb9fcb89abd97f5624df32e4d2adc6931405dcc130d357",
+  "restless_writers_eval.py": "222f7884a4e3b5dedc743239267d79f8b9ad9df294a65b5af908e6018d00d0ed",
+  "restless_writers_world.py": "dee99c0342e576e34f4458362e369db6f1141eb4ab9c88d9df89384f0b79bf23"
+ },
+ "config": {
+  "alpha_law": 0.01,
+  "disturbance_rate": 0.04,
+  "missions_per_kind": 144,
+  "noise_rate": 0.03,
+  "phase1_rounds": 4,
+  "phase1_ticks": 3600,
+  "phase4_rounds": 3,
+  "phase4_ticks": 1800,
+  "proposals_per_round": 12,
+  "seed": 0
+ },
+ "experiment": "restless_writers_v1",
+ "tutors": {
+  "phase1": {
+   "key": "qwen3_4b",
+   "repo_id": "Qwen/Qwen3-4B-Instruct-2507",
+   "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"
+  },
+  "phase4": {
+   "key": "phi4_mini",
+   "repo_id": "microsoft/Phi-4-mini-instruct",
+   "revision": "cfbefacb99257ffa30c83adab238a50856ac3083"
+  }
+ }
+}
