@@ -1,0 +1,4335 @@
+{
+ "bars": {
+  "broken_control_max_pairs": 23,
+  "count_reflex_max_pairs": 0,
+  "phase1_max_distance": 4,
+  "phase3_max_false_alarms": 0,
+  "phase3_min_flagged": 12,
+  "phase3_pairs": 12,
+  "phase4_min_correct": 12,
+  "phase4_missions": 12,
+  "test_a_min_correct": 24,
+  "test_a_missions": 24,
+  "test_b_min_pairs": 24,
+  "test_b_pairs": 24,
+  "test_d_min_correct": 12,
+  "test_d_missions": 12
+ },
+ "checks": {
+  "append_only": true,
+  "count_reflex_zero": true,
+  "cross_shell_distinct": true,
+  "matched_budget": true,
+  "phase1_below_distance_five": true,
+  "phase1_explored": true,
+  "phase3_contradictions_flagged": true,
+  "phase3_no_false_alarms": true,
+  "phase4_alone": true,
+  "phase4_explored": true,
+  "phase4_tutor_unplugged": true,
+  "reload_identical": true,
+  "scrambled_control_fails": true,
+  "test_a": true,
+  "test_b": true,
+  "test_d": true,
+  "tutor_unplugged": true,
+  "wrong_order_control_fails": true
+ },
+ "claim": "research/sleeping_writers_v1/run-b7217620.claim",
+ "code_sha256": {
+  "placenta_core.py": "f73d1bcc9311134a32b1a586637cea2a9a6587fcadca5036363b91ed4983a366",
+  "placenta_tutor.py": "29e012df12b64bd81ecb9fcb89abd97f5624df32e4d2adc6931405dcc130d357",
+  "sleeping_writers_eval.py": "62e5eaad731ad650bc8ed71044a1fb93b53d2a54f74f3ef088dd86954459c367",
+  "sleeping_writers_world.py": "482517f67f43fd61deb6c7a6010d54cb27ebb332dcdab507eeb59aad951b9872"
+ },
+ "experiment": "sleeping_writers_v1",
+ "passed": true,
+ "phase1": {
+  "mind": {
+   "anchor_count": 10,
+   "consolidate": {
+    "fit_residual": 1.5543122344752192e-15,
+    "hinge_pairs_found": 2,
+    "identity_fallback_actions": [],
+    "n_anchors": 10,
+    "n_tests": 4,
+    "regime_id": 0,
+    "state_dim": 10,
+    "train_brier": 1.4151060327910388e-30,
+    "transition_ranks": [
+     10,
+     10,
+     10,
+     10,
+     10,
+     10,
+     10
+    ]
+   },
+   "discovered_test_actions": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "episodes": 2051,
+   "evidence": {
+    "distinct_fingerprints_by_prefix_length": {
+     "0": 1,
+     "1": 4,
+     "3": 13
+    },
+    "histories_probed": 464,
+    "informative_prefixes": [
+     [
+      1
+     ],
+     [
+      2
+     ],
+     [
+      3
+     ],
+     [
+      0,
+      1,
+      2
+     ],
+     [
+      0,
+      1,
+      3
+     ],
+     [
+      0,
+      2,
+      1
+     ],
+     [
+      0,
+      2,
+      3
+     ],
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      1,
+      3,
+      2
+     ],
+     [
+      2,
+      1,
+      3
+     ],
+     [
+      3,
+      0,
+      2
+     ],
+     [
+      3,
+      2,
+      1
+     ]
+    ],
+    "non_commuting_pairs": [
+     [
+      1,
+      2
+     ],
+     [
+      2,
+      3
+     ]
+    ],
+    "outcome_varying_actions": [
+     0,
+     4,
+     5,
+     6
+    ],
+    "outcomes_observed": 2051,
+    "state_changing_actions": [
+     1,
+     2,
+     3
+    ],
+    "state_preserving_actions": [
+     0,
+     4,
+     5,
+     6
+    ],
+    "unexplored_orders_of_state_changing_actions": {
+     "2": "9 of 9",
+     "3": "21 of 27"
+    }
+   },
+   "hinge_pairs": [
+    [
+     1,
+     2
+    ],
+    [
+     2,
+     3
+    ]
+   ],
+   "histories_probed": 464,
+   "interactions": 9681,
+   "max_distance": 4,
+   "prefixes_explored": 57,
+   "probes_recorded": 2051,
+   "reached_test_b_state": false,
+   "regime_id": 0,
+   "state_dim": 10,
+   "transition_ranks": [
+    10,
+    10,
+    10,
+    10,
+    10,
+    10,
+    10
+   ],
+   "withheld_probes": 1197
+  },
+  "random_control": {
+   "anchor_count": 10,
+   "consolidate": {
+    "fit_residual": 5.152128723651115e-15,
+    "hinge_pairs_found": 2,
+    "identity_fallback_actions": [],
+    "n_anchors": 10,
+    "n_tests": 4,
+    "regime_id": 0,
+    "state_dim": 10,
+    "train_brier": 3.730914511656546e-30,
+    "transition_ranks": [
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8
+    ]
+   },
+   "discovered_test_actions": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "episodes": 2349,
+   "evidence": {
+    "distinct_fingerprints_by_prefix_length": {
+     "0": 1,
+     "1": 4,
+     "2": 9,
+     "3": 15
+    },
+    "histories_probed": 422,
+    "informative_prefixes": [
+     [
+      3
+     ],
+     [
+      1,
+      2
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      2,
+      1
+     ],
+     [
+      2,
+      3
+     ],
+     [
+      3,
+      2
+     ],
+     [
+      1,
+      2,
+      1
+     ],
+     [
+      1,
+      2,
+      3
+     ],
+     [
+      3,
+      1,
+      2
+     ],
+     [
+      3,
+      2,
+      1
+     ],
+     [
+      3,
+      2,
+      3
+     ],
+     [
+      5,
+      6,
+      1
+     ]
+    ],
+    "non_commuting_pairs": [
+     [
+      1,
+      2
+     ],
+     [
+      2,
+      3
+     ]
+    ],
+    "outcome_varying_actions": [
+     0,
+     4,
+     5,
+     6
+    ],
+    "outcomes_observed": 2349,
+    "state_changing_actions": [
+     1,
+     2,
+     3
+    ],
+    "state_preserving_actions": [
+     0,
+     4,
+     5,
+     6
+    ],
+    "unexplored_orders_of_state_changing_actions": {
+     "2": "0 of 9",
+     "3": "12 of 27"
+    }
+   },
+   "hinge_pairs": [
+    [
+     1,
+     2
+    ],
+    [
+     2,
+     3
+    ]
+   ],
+   "histories_probed": 422,
+   "interactions": 9681,
+   "max_distance": 4,
+   "prefixes_explored": 57,
+   "probes_recorded": 2349,
+   "reached_test_b_state": false,
+   "regime_id": 0,
+   "state_dim": 10,
+   "transition_ranks": [
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+   ],
+   "withheld_probes": 567
+  },
+  "tutor": {
+   "generated_tokens": 872,
+   "pid": 2715884,
+   "proposals_ignored": 0,
+   "repo_id": "Qwen/Qwen3-4B-Instruct-2507",
+   "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+   "rounds": [
+    {
+     "accepted": 12,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "73c5bfb5b5a41ec0113eaebb3c226bbe5d9ddd9b27b6c725cb04d434bf9030de",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 12,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "162511feb5b0c626e31c15dbf08a5809ab9e8126c3c404448b5c0927a65423f5",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 12,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "e3a4869e7b687df52d7c2f4d3a148a9899746d40139c4b5b897ddba49134bd69",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 11,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "3224bba4fbeddeb0f4ea626c571ec9e350a52271f17bef9ecd876e1258b00443",
+     "valid_from_llm": 11
+    },
+    {
+     "accepted": 8,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "1c7035178cda57b338bd178d2da14e3f0f11fb414b36981c8872a36bd743339c",
+     "valid_from_llm": 8
+    },
+    {
+     "accepted": 2,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "8bd8d250237078477a30a249902f0a66bcdf0dda8b3f492a701933d23bee7c42",
+     "valid_from_llm": 2
+    },
+    {
+     "accepted": 0,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "04756d4d64f00cca510fe2db419a8c4cbbb6f8c260840dc329eb4914da4915e4",
+     "valid_from_llm": 0
+    },
+    {
+     "accepted": 0,
+     "generated_tokens": 109,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "04756d4d64f00cca510fe2db419a8c4cbbb6f8c260840dc329eb4914da4915e4",
+     "valid_from_llm": 0
+    }
+   ],
+   "shell_key": "qwen3_4b",
+   "valid_from_llm": 57,
+   "weight_digest": "2bbdb76dcc546c4b6f50269cb63fe83f12e49b2cadfd4a6228371c24a00db116"
+  }
+ },
+ "phase2": {
+  "test_a": {
+   "count_reflex": {
+    "correct": 17,
+    "missions": 24
+   },
+   "mind": {
+    "correct": 24,
+    "missions": 24
+   },
+   "nearest_history": {
+    "correct": 24,
+    "missions": 24
+   },
+   "random_control": {
+    "correct": 24,
+    "missions": 24
+   }
+  },
+  "test_b": {
+   "count_reflex": {
+    "missions_correct": 0,
+    "pairs": 24,
+    "pairs_correct": 0
+   },
+   "mind": {
+    "missions_correct": 48,
+    "pairs": 24,
+    "pairs_correct": 24
+   },
+   "missions": [
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      4,
+      4,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_1",
+      "slot_2",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_1",
+      "slot_2",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      6,
+      6,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_1",
+      "slot_2",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_1",
+      "slot_2",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      6,
+      0,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_1",
+      "slot_3",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_1",
+      "slot_3",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      4,
+      5,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_1",
+      "slot_3",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_1",
+      "slot_3",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       3
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      0,
+      6,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_2",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_2",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       3
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      5,
+      4,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_2",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_2",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      5,
+      5,
+      0
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_2",
+      "slot_3",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_2",
+      "slot_3",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      0,
+      0,
+      5
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_2",
+      "slot_3",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_2",
+      "slot_3",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      0,
+      5,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      5,
+      0,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      5,
+      5,
+      0
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      0,
+      0,
+      5
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      6,
+      5,
+      0
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_0",
+      "slot_2",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_0",
+      "slot_2",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      4,
+      0,
+      5
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_0",
+      "slot_2",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_0",
+      "slot_2",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      4,
+      0,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_0",
+      "slot_3",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_0",
+      "slot_3",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      6,
+      5,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_0",
+      "slot_3",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_0",
+      "slot_3",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      5,
+      4,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_2",
+      "slot_0",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_2",
+      "slot_0",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      0,
+      6,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_2",
+      "slot_0",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_2",
+      "slot_0",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      0,
+      5,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      5,
+      0,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      5,
+      4,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_3",
+      "slot_0",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_3",
+      "slot_0",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      0,
+      6,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_3",
+      "slot_0",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_3",
+      "slot_0",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      0,
+      6,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_3",
+      "slot_2",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_3",
+      "slot_2",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      5,
+      4,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_3",
+      "slot_2",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_3",
+      "slot_2",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      4,
+      6,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      6,
+      4,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      4,
+      5,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_3",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_3",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      6,
+      0,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_3",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_3",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      0,
+      4,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_1",
+      "slot_0",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_1",
+      "slot_0",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      5,
+      6,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_1",
+      "slot_0",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_1",
+      "slot_0",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      4,
+      5,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      6,
+      0,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      0,
+      6,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      5,
+      4,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      0,
+      4,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      5,
+      6,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      4,
+      0,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_0",
+      "slot_1",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_0",
+      "slot_1",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      6,
+      5,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_0",
+      "slot_1",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_0",
+      "slot_1",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      4,
+      6,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_0",
+      "slot_2",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_0",
+      "slot_2",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      6,
+      4,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_0",
+      "slot_2",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_0",
+      "slot_2",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      6,
+      4,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_1",
+      "slot_0",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_1",
+      "slot_0",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      4,
+      6,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_1",
+      "slot_0",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_1",
+      "slot_0",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      0,
+      0,
+      6
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_1",
+      "slot_2",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_1",
+      "slot_2",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      5,
+      5,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_1",
+      "slot_2",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_1",
+      "slot_2",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      5,
+      6,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      0,
+      4,
+      0
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      5,
+      6,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      0,
+      4,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ]
+    }
+   ],
+   "nearest_history": {
+    "missions_correct": 0,
+    "pairs": 24,
+    "pairs_correct": 0
+   },
+   "plans_committed_before_first_write": 48,
+   "random_control": {
+    "missions_correct": 7,
+    "pairs": 24,
+    "pairs_correct": 0
+   },
+   "scramble_left_mind_intact": true,
+   "scrambled_operators": {
+    "missions_correct": 1,
+    "pairs": 24,
+    "pairs_correct": 0
+   },
+   "wrong_order_history": {
+    "missions_correct": 0,
+    "pairs": 24,
+    "pairs_correct": 0
+   }
+  },
+  "test_d": {
+   "correct": 12,
+   "entropy_hex": "9edce53fa9efe55fbd624c8b55989e75",
+   "missions": [
+    {
+     "decoy_start": [
+      3,
+      1,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1,
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      6
+     ],
+     "start": [
+      3,
+      1,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      1,
+      2,
+      1
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      0,
+      6
+     ],
+     "start": [
+      1,
+      2,
+      1
+     ],
+     "step_outcomes": [
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_1",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      2,
+      1
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      [
+       1
+      ],
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      4,
+      5,
+      5
+     ],
+     "start": [
+      3,
+      2,
+      2,
+      1
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_0",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      3,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      4,
+      0,
+      5
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      3,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      2,
+      1,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      4
+     ],
+     "start": [
+      3,
+      2,
+      1,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      2,
+      2,
+      3,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2,
+       3
+      ],
+      [
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      4,
+      5
+     ],
+     "start": [
+      2,
+      2,
+      2,
+      3,
+      2
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_1",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      3,
+      3,
+      2,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       2
+      ],
+      [
+       3,
+       2
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      6,
+      5,
+      4
+     ],
+     "start": [
+      3,
+      3,
+      2,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_1",
+      "slot_2"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      5,
+      0,
+      6
+     ],
+     "start": [
+      2,
+      3,
+      3
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_1",
+      "slot_3"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      2,
+      1,
+      2,
+      2,
+      1
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      4,
+      5
+     ],
+     "start": [
+      2,
+      2,
+      1,
+      2,
+      2,
+      1
+     ],
+     "step_outcomes": [
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_3",
+      "slot_1",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      1,
+      2
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1,
+       2
+      ],
+      [
+       3,
+       1
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      4,
+      0,
+      5,
+      4
+     ],
+     "start": [
+      2,
+      3,
+      1,
+      2
+     ],
+     "step_outcomes": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_0",
+      "slot_3",
+      "slot_2",
+      "slot_1"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      3,
+      2,
+      2,
+      3,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       3,
+       2
+      ],
+      [],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      0,
+      6,
+      5
+     ],
+     "start": [
+      2,
+      3,
+      2,
+      2,
+      3,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_3",
+      "slot_0"
+     ]
+    },
+    {
+     "decoy_start": [
+      2,
+      1,
+      1,
+      3,
+      1,
+      3
+     ],
+     "disk_verified": true,
+     "interleaved": [
+      [
+       2
+      ],
+      [
+       1,
+       3
+      ],
+      []
+     ],
+     "passed": true,
+     "plan": [
+      6,
+      5,
+      5
+     ],
+     "start": [
+      2,
+      1,
+      1,
+      3,
+      1,
+      3
+     ],
+     "step_outcomes": [
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ],
+     "targets": [
+      "slot_2",
+      "slot_0",
+      "slot_1"
+     ]
+    }
+   ]
+  },
+  "unplug": {
+   "dead_verified": true,
+   "exit_code": 0,
+   "independently_dead": true,
+   "pid": 2715884,
+   "weight_digest_after": "2bbdb76dcc546c4b6f50269cb63fe83f12e49b2cadfd4a6228371c24a00db116",
+   "weight_digest_before": "2bbdb76dcc546c4b6f50269cb63fe83f12e49b2cadfd4a6228371c24a00db116"
+  }
+ },
+ "phase3": {
+  "fd_false_alarms": 0,
+  "observations": [
+   {
+    "action": 6,
+    "brier_surprise": 6.179246029311054e-32,
+    "contradicted": false,
+    "history": [
+     0,
+     1,
+     2,
+     2
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_2",
+    "physics": "fd"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 1.922549776271666e-30,
+    "contradicted": false,
+    "history": [
+     0,
+     3,
+     1,
+     6
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_3",
+    "physics": "fd"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 0.0,
+    "contradicted": false,
+    "history": [
+     3,
+     1,
+     0,
+     6
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_2",
+    "physics": "fd"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 7.981470662112486e-31,
+    "contradicted": false,
+    "history": [
+     0,
+     5,
+     4,
+     3
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_0",
+    "physics": "fd"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 0.0,
+    "contradicted": false,
+    "history": [
+     1,
+     2,
+     3,
+     0
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_3",
+    "physics": "fd"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 1.9999999999999996,
+    "contradicted": true,
+    "history": [
+     0,
+     1,
+     2,
+     2
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_3",
+    "physics": "reopen"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 1.999999999999995,
+    "contradicted": true,
+    "history": [
+     6,
+     0,
+     3,
+     2
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_2",
+    "physics": "reopen"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 1.9999999999999978,
+    "contradicted": true,
+    "history": [
+     0,
+     3,
+     1,
+     6
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_2",
+    "physics": "reopen"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 4.468157470978393e-31,
+    "contradicted": false,
+    "history": [
+     0,
+     1,
+     4,
+     2
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_1",
+    "physics": "fd"
+   },
+   {
+    "action": 5,
+    "brier_surprise": 5.487699644553906e-30,
+    "contradicted": false,
+    "history": [
+     1,
+     3,
+     2,
+     0
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_2",
+    "physics": "fd"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 1.999999999999997,
+    "contradicted": true,
+    "history": [
+     3,
+     0,
+     1,
+     5
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_2",
+    "physics": "reopen"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 1.5755965060739889e-30,
+    "contradicted": false,
+    "history": [
+     0,
+     2,
+     1,
+     3
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_2",
+    "physics": "fd"
+   },
+   {
+    "action": 5,
+    "brier_surprise": 1.9999999999999964,
+    "contradicted": true,
+    "history": [
+     1,
+     3,
+     2,
+     0
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_0",
+    "physics": "reopen"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 3.8612750149011765e-30,
+    "contradicted": false,
+    "history": [
+     3,
+     0,
+     1,
+     5
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_3",
+    "physics": "fd"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 1.9999999999999991,
+    "contradicted": true,
+    "history": [
+     0,
+     1,
+     4,
+     2
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_3",
+    "physics": "reopen"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 7.981470662112486e-31,
+    "contradicted": false,
+    "history": [
+     4,
+     0,
+     5,
+     3
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_0",
+    "physics": "fd"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 1.6670950412337383e-30,
+    "contradicted": false,
+    "history": [
+     6,
+     3,
+     0,
+     6
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_0",
+    "physics": "fd"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 2.0,
+    "contradicted": true,
+    "history": [
+     3,
+     1,
+     0,
+     6
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_3",
+    "physics": "reopen"
+   },
+   {
+    "action": 6,
+    "brier_surprise": 1.9999999999999964,
+    "contradicted": true,
+    "history": [
+     0,
+     2,
+     1,
+     3
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_3",
+    "physics": "reopen"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 1.9999999999999987,
+    "contradicted": true,
+    "history": [
+     4,
+     0,
+     5,
+     3
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_1",
+    "physics": "reopen"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 2.0,
+    "contradicted": true,
+    "history": [
+     1,
+     2,
+     3,
+     0
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_2",
+    "physics": "reopen"
+   },
+   {
+    "action": 4,
+    "brier_surprise": 4.5199649864823975e-30,
+    "contradicted": false,
+    "history": [
+     6,
+     0,
+     3,
+     2
+    ],
+    "needs_tutor": false,
+    "outcome": "slot_1",
+    "physics": "fd"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 1.9999999999999982,
+    "contradicted": true,
+    "history": [
+     6,
+     3,
+     0,
+     6
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_1",
+    "physics": "reopen"
+   },
+   {
+    "action": 0,
+    "brier_surprise": 1.9999999999999987,
+    "contradicted": true,
+    "history": [
+     0,
+     5,
+     4,
+     3
+    ],
+    "needs_tutor": true,
+    "outcome": "slot_1",
+    "physics": "reopen"
+   }
+  ],
+  "pairs": 12,
+  "reopen_flagged": 12
+ },
+ "phase4": {
+  "alone": {
+   "correct": 12,
+   "missions": 12
+  },
+  "entropy_hex": "16681f748720c12f43ab593e8be1a4ba",
+  "episode_counts": [
+   2051,
+   2051,
+   2075,
+   2075,
+   2075,
+   4336
+  ],
+  "episodes_grew": true,
+  "mind": {
+   "anchor_count": 1,
+   "consolidate": {
+    "fit_residual": 4.440892098500626e-16,
+    "hinge_pairs_found": 0,
+    "identity_fallback_actions": [],
+    "n_anchors": 1,
+    "n_tests": 7,
+    "regime_id": 1,
+    "state_dim": 1,
+    "train_brier": 0.0,
+    "transition_ranks": [
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   "discovered_test_actions": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "episodes": 4336,
+   "evidence": {
+    "distinct_fingerprints_by_prefix_length": {
+     "0": 1,
+     "1": 1,
+     "2": 1,
+     "3": 1
+    },
+    "histories_probed": 323,
+    "informative_prefixes": [
+     []
+    ],
+    "non_commuting_pairs": [],
+    "outcome_varying_actions": [],
+    "outcomes_observed": 2261,
+    "state_changing_actions": [],
+    "state_preserving_actions": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6
+    ],
+    "unexplored_orders_of_state_changing_actions": {
+     "2": "0 of 0",
+     "3": "0 of 0"
+    }
+   },
+   "hinge_pairs": [],
+   "histories_probed": 323,
+   "interactions": 10101,
+   "max_distance": 0,
+   "prefixes_explored": 43,
+   "probes_recorded": 2261,
+   "reached_test_b_state": false,
+   "regime_id": 1,
+   "state_dim": 1,
+   "transition_ranks": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "withheld_probes": 0
+  },
+  "missions": [
+   {
+    "decoy_start": [
+     3,
+     1,
+     1,
+     2
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      3,
+      1
+     ],
+     [
+      3,
+      3
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     4,
+     5,
+     6
+    ],
+    "start": [
+     3,
+     1,
+     1,
+     2
+    ],
+    "step_outcomes": [
+     "slot_2",
+     "slot_0",
+     "slot_3"
+    ],
+    "targets": [
+     "slot_2",
+     "slot_0",
+     "slot_3"
+    ]
+   },
+   {
+    "decoy_start": [
+     1,
+     3,
+     2,
+     3
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1,
+      1
+     ],
+     [
+      2
+     ],
+     [
+      1,
+      3
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     0,
+     6,
+     4,
+     5
+    ],
+    "start": [
+     1,
+     3,
+     2,
+     3
+    ],
+    "step_outcomes": [
+     "slot_1",
+     "slot_3",
+     "slot_2",
+     "slot_0"
+    ],
+    "targets": [
+     "slot_1",
+     "slot_3",
+     "slot_2",
+     "slot_0"
+    ]
+   },
+   {
+    "decoy_start": [
+     2,
+     2,
+     3,
+     2
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1
+     ],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     5,
+     6,
+     0
+    ],
+    "start": [
+     2,
+     2,
+     3,
+     2
+    ],
+    "step_outcomes": [
+     "slot_0",
+     "slot_3",
+     "slot_1"
+    ],
+    "targets": [
+     "slot_0",
+     "slot_3",
+     "slot_1"
+    ]
+   },
+   {
+    "decoy_start": [
+     1,
+     3,
+     2,
+     1,
+     2,
+     2
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1,
+      3
+     ],
+     [
+      3
+     ],
+     [
+      1,
+      2
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     6,
+     5,
+     4,
+     0
+    ],
+    "start": [
+     1,
+     3,
+     2,
+     1,
+     2,
+     2
+    ],
+    "step_outcomes": [
+     "slot_3",
+     "slot_0",
+     "slot_2",
+     "slot_1"
+    ],
+    "targets": [
+     "slot_3",
+     "slot_0",
+     "slot_2",
+     "slot_1"
+    ]
+   },
+   {
+    "decoy_start": [
+     3,
+     1,
+     1,
+     1,
+     2,
+     1
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1,
+      1
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      1
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     6,
+     4,
+     0,
+     5
+    ],
+    "start": [
+     3,
+     1,
+     1,
+     1,
+     2,
+     1
+    ],
+    "step_outcomes": [
+     "slot_3",
+     "slot_2",
+     "slot_1",
+     "slot_0"
+    ],
+    "targets": [
+     "slot_3",
+     "slot_2",
+     "slot_1",
+     "slot_0"
+    ]
+   },
+   {
+    "decoy_start": [
+     1,
+     1,
+     1,
+     1,
+     2
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1
+     ],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     6,
+     5,
+     4
+    ],
+    "start": [
+     1,
+     1,
+     1,
+     1,
+     2
+    ],
+    "step_outcomes": [
+     "slot_3",
+     "slot_0",
+     "slot_2"
+    ],
+    "targets": [
+     "slot_3",
+     "slot_0",
+     "slot_2"
+    ]
+   },
+   {
+    "decoy_start": [
+     3,
+     3,
+     2
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      2
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     4,
+     5
+    ],
+    "start": [
+     3,
+     3,
+     2
+    ],
+    "step_outcomes": [
+     "slot_2",
+     "slot_0"
+    ],
+    "targets": [
+     "slot_2",
+     "slot_0"
+    ]
+   },
+   {
+    "decoy_start": [
+     3,
+     1,
+     3,
+     2,
+     3
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      3
+     ],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     5,
+     4
+    ],
+    "start": [
+     3,
+     1,
+     3,
+     2,
+     3
+    ],
+    "step_outcomes": [
+     "slot_0",
+     "slot_2"
+    ],
+    "targets": [
+     "slot_0",
+     "slot_2"
+    ]
+   },
+   {
+    "decoy_start": [
+     3,
+     1,
+     1
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      3,
+      2
+     ],
+     [],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     5,
+     6,
+     0,
+     4
+    ],
+    "start": [
+     3,
+     1,
+     1
+    ],
+    "step_outcomes": [
+     "slot_0",
+     "slot_3",
+     "slot_1",
+     "slot_2"
+    ],
+    "targets": [
+     "slot_0",
+     "slot_3",
+     "slot_1",
+     "slot_2"
+    ]
+   },
+   {
+    "decoy_start": [
+     1,
+     1,
+     1,
+     3,
+     3
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      3
+     ],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     6,
+     4,
+     5
+    ],
+    "start": [
+     1,
+     1,
+     1,
+     3,
+     3
+    ],
+    "step_outcomes": [
+     "slot_3",
+     "slot_2",
+     "slot_0"
+    ],
+    "targets": [
+     "slot_3",
+     "slot_2",
+     "slot_0"
+    ]
+   },
+   {
+    "decoy_start": [
+     2,
+     2,
+     1
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      1
+     ],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     5,
+     6,
+     4
+    ],
+    "start": [
+     2,
+     2,
+     1
+    ],
+    "step_outcomes": [
+     "slot_0",
+     "slot_3",
+     "slot_2"
+    ],
+    "targets": [
+     "slot_0",
+     "slot_3",
+     "slot_2"
+    ]
+   },
+   {
+    "decoy_start": [
+     3,
+     1,
+     3,
+     3,
+     3
+    ],
+    "disk_verified": true,
+    "interleaved": [
+     [
+      3,
+      3
+     ],
+     [],
+     [],
+     []
+    ],
+    "passed": true,
+    "plan": [
+     0,
+     5,
+     4,
+     6
+    ],
+    "start": [
+     3,
+     1,
+     3,
+     3,
+     3
+    ],
+    "step_outcomes": [
+     "slot_1",
+     "slot_0",
+     "slot_2",
+     "slot_3"
+    ],
+    "targets": [
+     "slot_1",
+     "slot_0",
+     "slot_2",
+     "slot_3"
+    ]
+   }
+  ],
+  "pre_swap_episodes": 2075,
+  "pre_swap_episodes_intact": true,
+  "regime_after": 1,
+  "regime_before": 0,
+  "reload_identical": true,
+  "reload_mission_matches": true,
+  "tutor": {
+   "generated_tokens": 607,
+   "pid": 2716511,
+   "proposals_ignored": 0,
+   "repo_id": "microsoft/Phi-4-mini-instruct",
+   "revision": "cfbefacb99257ffa30c83adab238a50856ac3083",
+   "rounds": [
+    {
+     "accepted": 12,
+     "generated_tokens": 160,
+     "ignored": 0,
+     "parsed_count": 22,
+     "raw_text_sha256": "4e2fff4935b245a788a59986bd612343adcbf99b7a49305e3936dcf89f2b51dd",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 12,
+     "generated_tokens": 127,
+     "ignored": 0,
+     "parsed_count": 12,
+     "raw_text_sha256": "b9ce12916866fe53215577e86a6926d070314fb29356ada79bc5de17caac0dff",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 12,
+     "generated_tokens": 160,
+     "ignored": 0,
+     "parsed_count": 15,
+     "raw_text_sha256": "2ee918e70b66883731e6d5566277d34b03fdd8c489036f45255f876ebe048a1f",
+     "valid_from_llm": 12
+    },
+    {
+     "accepted": 7,
+     "generated_tokens": 160,
+     "ignored": 0,
+     "parsed_count": 15,
+     "raw_text_sha256": "cf8a4bcf0f0114369bd54e5058392ffaed40075287aacf8393c097d84583aa5c",
+     "valid_from_llm": 7
+    }
+   ],
+   "shell_key": "phi4_mini",
+   "valid_from_llm": 43,
+   "weight_digest": "fdf6893964acf3c57c5287b09faba5e537e7f5ecba9f21f4a37b6c0bfce2257b"
+  },
+  "unplug": {
+   "dead_verified": true,
+   "exit_code": 0,
+   "independently_dead": true,
+   "pid": 2716511,
+   "weight_digest_after": "fdf6893964acf3c57c5287b09faba5e537e7f5ecba9f21f4a37b6c0bfce2257b",
+   "weight_digest_before": "fdf6893964acf3c57c5287b09faba5e537e7f5ecba9f21f4a37b6c0bfce2257b"
+  }
+ },
+ "preregistration": "research/sleeping_writers_v1/preregister-b721762086a56aa2.json",
+ "preregistration_hash": "b721762086a56aa2fe91e6faf90af01d40266582759ad115ae66e9db17fa330d",
+ "seed": 0,
+ "sizes": {
+  "phase1_rounds": 8,
+  "phase4_rounds": 4,
+  "proposals_per_round": 12
+ },
+ "tag": "b7217620",
+ "tutors": {
+  "phase1": {
+   "key": "qwen3_4b",
+   "repo_id": "Qwen/Qwen3-4B-Instruct-2507",
+   "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"
+  },
+  "phase4": {
+   "key": "phi4_mini",
+   "repo_id": "microsoft/Phi-4-mini-instruct",
+   "revision": "cfbefacb99257ffa30c83adab238a50856ac3083"
+  }
+ },
+ "worker_pids": [
+  2715880,
+  2715881,
+  2715882,
+  2715883
+ ],
+ "workers_reaped": true
+}
