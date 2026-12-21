@@ -1,0 +1,57 @@
+{
+ "bars": {
+  "alpha": 0.01,
+  "band_half_width": 0.12,
+  "certification_extra_challenges": 18,
+  "certified_axes_wanted": 2,
+  "challenge_every_episodes": 2,
+  "challenge_gust_one_in": 3,
+  "control_blocks": 20,
+  "control_gust_blocks": 16,
+  "control_plain_gust_blocks": 8,
+  "episode_ticks": 6,
+  "episodes_per_cell": 10,
+  "gap_ticks": 3,
+  "horizons_ticks": [
+   2,
+   4,
+   8
+  ],
+  "max_post_break_challenges": 84,
+  "mission_gap_ticks": 4,
+  "mission_gust_tick": 1,
+  "mission_scored_ticks": 5,
+  "mission_ticks": 8,
+  "permutation_draws": 200000,
+  "phase4_control_blocks": 12,
+  "phase4_control_gust_blocks": 8,
+  "phase4_prediction_blocks": 16,
+  "pre_break_challenges_min": 16
+ },
+ "code_sha256": {
+  "body_stream.py": "51adf2070f28fafb1d1e62912a092dc954bae230e51e9461be55ce78c266b1e0",
+  "continuous_body_eval.py": "8e87721cc0b862a238900c5c5b5f9c342760d952f8d2d66d5d8c821301092182",
+  "continuous_body_world.py": "8a40356b650c681d9777e02b7c4bc9fccef11ec2d89a26eede6de38f13914d6f",
+  "mind_core": "ba62a767a3efa16c17e3d4e5b1a4f3983edb987fc404d8d2243eec8be5e5efde",
+  "placenta_tutor.py": "29e012df12b64bd81ecb9fcb89abd97f5624df32e4d2adc6931405dcc130d357"
+ },
+ "config": {
+  "alpha": 0.01,
+  "fake_tutor": false,
+  "mode": "real",
+  "out_dir": "research/continuous_body_v1",
+  "outside_background": 0.02,
+  "phase1_rounds": 3,
+  "phase1_ticks": 240,
+  "phase1_tutor": "qwen3_4b",
+  "phase4_rounds": 2,
+  "phase4_ticks": 160,
+  "phase4_tutor": "phi4_mini",
+  "proposals_per_round": 12,
+  "random_arm": false,
+  "seed": 0,
+  "tick_seconds": 0.5
+ },
+ "estimated_life_seconds": 1810.0,
+ "experiment": "continuous_body_v1"
+}

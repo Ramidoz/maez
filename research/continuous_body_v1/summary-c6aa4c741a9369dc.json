@@ -1,0 +1,346 @@
+{
+ "bars": {
+  "alpha": 0.01,
+  "band_half_width": 0.12,
+  "certification_extra_challenges": 18,
+  "certified_axes_wanted": 2,
+  "challenge_every_episodes": 2,
+  "challenge_gust_one_in": 3,
+  "control_blocks": 20,
+  "control_gust_blocks": 16,
+  "control_plain_gust_blocks": 8,
+  "episode_ticks": 6,
+  "episodes_per_cell": 10,
+  "gap_ticks": 3,
+  "horizons_ticks": [
+   2,
+   4,
+   8
+  ],
+  "max_post_break_challenges": 84,
+  "mission_gap_ticks": 4,
+  "mission_gust_tick": 1,
+  "mission_scored_ticks": 5,
+  "mission_ticks": 8,
+  "permutation_draws": 200000,
+  "phase4_control_blocks": 12,
+  "phase4_control_gust_blocks": 8,
+  "phase4_prediction_blocks": 16,
+  "pre_break_challenges_min": 16
+ },
+ "checks": {},
+ "config": {
+  "alpha": 0.01,
+  "fake_tutor": false,
+  "mode": "real",
+  "out_dir": "research/continuous_body_v1",
+  "outside_background": 0.02,
+  "phase1_rounds": 3,
+  "phase1_ticks": 240,
+  "phase1_tutor": "qwen3_4b",
+  "phase4_rounds": 2,
+  "phase4_ticks": 160,
+  "phase4_tutor": "phi4_mini",
+  "proposals_per_round": 12,
+  "random_arm": false,
+  "seed": 0,
+  "tick_seconds": 0.5
+ },
+ "dry_run": false,
+ "experiment": "continuous_body_v1",
+ "finished": "2026-12-21T06:15:02.374809+00:00",
+ "integrity": {
+  "children_reaped": true,
+  "invalid_actions": 0,
+  "max_temp_c": 68.0,
+  "outside_burner_pids": [
+   2968701,
+   2968702,
+   2968703,
+   2968704,
+   2968705,
+   2968706
+  ],
+  "outside_burners_dead": true,
+  "resets": 0,
+  "tick_count": 19,
+  "ticks_by_phase": {
+   "phase1": 0,
+   "phase2": 0,
+   "phase3": 0,
+   "phase4_alone": 0,
+   "phase4_explore": 0
+  }
+ },
+ "mode": "real",
+ "passed": null,
+ "phase1": {},
+ "phase2": {
+  "attribution": {
+   "all": {
+    "accuracy": 0.0,
+    "cell_accuracy": {
+     "00": null,
+     "01": null,
+     "10": null,
+     "11": null
+    },
+    "cells": {
+     "00": [
+      0,
+      0
+     ],
+     "01": [
+      0,
+      0
+     ],
+     "10": [
+      0,
+      0
+     ],
+     "11": [
+      0,
+      0
+     ]
+    },
+    "p": 1.0,
+    "rivals": {
+     "action_only": 0.0,
+     "magnitude": 0.0,
+     "static_residual": 0.0
+    }
+   },
+   "thermal": {
+    "accuracy": 0.0,
+    "cell_accuracy": {
+     "00": null,
+     "01": null,
+     "10": null,
+     "11": null
+    },
+    "cells": {
+     "00": [
+      0,
+      0
+     ],
+     "01": [
+      0,
+      0
+     ],
+     "10": [
+      0,
+      0
+     ],
+     "11": [
+      0,
+      0
+     ]
+    },
+    "p": 1.0,
+    "rivals": {
+     "action_only": 0.0,
+     "magnitude": 0.0,
+     "static_residual": 0.0
+    }
+   }
+  },
+  "challenges": {
+   "alarms": 0,
+   "count": 0,
+   "max_certified_axes": 0,
+   "records": [],
+   "with_gust": 0
+  },
+  "control": {
+   "blocks": [],
+   "by_gust_kind": {
+    "neighbour": {
+     "blocks": 0,
+     "mean_miss": {
+      "blind_mpc": null,
+      "maez": null,
+      "open_loop": null,
+      "passive": null,
+      "random": null,
+      "thermostat": null
+     }
+    },
+    "none": {
+     "blocks": 0,
+     "mean_miss": {
+      "blind_mpc": null,
+      "maez": null,
+      "open_loop": null,
+      "passive": null,
+      "random": null,
+      "thermostat": null
+     }
+    }
+   },
+   "coverage": {
+    "blind_mpc": null,
+    "maez": null,
+    "open_loop": null,
+    "passive": null,
+    "random": null,
+    "thermostat": null
+   },
+   "gusts_are": "every control gust falls on the clusters beside the one being held; an outside load on the held cluster itself is asked about in attribution, not here. Measured on the desktop, one outside processor alone reads 45 C and with the muscle beside it 47-49 C: the two share one warm spot, so there is almost nothing left for easing off to answer. Control first ran both kinds; over 12 twin lives the mind lost about a third of the same-cluster blocks, and they were then taken out",
+   "mean_miss": {
+    "blind_mpc": null,
+    "maez": null,
+    "open_loop": null,
+    "passive": null,
+    "random": null,
+    "thermostat": null
+   },
+   "means": {
+    "blind_mpc": null,
+    "maez": null,
+    "open_loop": null,
+    "passive": null,
+    "random": null,
+    "thermostat": null
+   },
+   "means_in_gusts": {
+    "blind_mpc": null,
+    "maez": null,
+    "open_loop": null,
+    "passive": null,
+    "random": null,
+    "thermostat": null
+   },
+   "open_loop_is": "the mind as it stood at consolidation, told every action since and shown nothing: the same one that is the open-loop rival in prediction",
+   "versus": {
+    "blind_mpc": {
+     "blocks": 0,
+     "blocks_used": "gust",
+     "losses": 0,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "ties": 0,
+     "wins": 0
+    },
+    "open_loop": {
+     "blocks": 0,
+     "blocks_used": "gust",
+     "losses": 0,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "ties": 0,
+     "wins": 0
+    },
+    "passive": {
+     "blocks": 0,
+     "blocks_used": "all",
+     "losses": 0,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "ties": 0,
+     "wins": 0
+    },
+    "random": {
+     "blocks": 0,
+     "blocks_used": "all",
+     "losses": 0,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "ties": 0,
+     "wins": 0
+    }
+   }
+  },
+  "episodes": [],
+  "halted_early": false,
+  "prediction": {
+   "all": {
+    "action_blind": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "open_loop": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "persistence": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "static_linear": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    }
+   },
+   "thermal": {
+    "action_blind": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "open_loop": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "persistence": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    },
+    "static_linear": {
+     "losses": 0,
+     "maez_mean": null,
+     "mean_improvement": 0.0,
+     "p": 1.0,
+     "rival_mean": null,
+     "ties": 0,
+     "wins": 0
+    }
+   }
+  },
+  "truth_matches_journal": false
+ },
+ "phase3": {},
+ "phase4": {
+  "skipped_no_detection": true
+ },
+ "random_arm": {
+  "not_run": "the life was aborted"
+ },
+ "reason": "a core thermometer read 68.0 C, at or above the cap of 68.0 C",
+ "started": "2026-12-21T06:12:44.707171+00:00",
+ "status": "ABORTED_SAFETY",
+ "tag": "c6aa4c741a9369dc"
+}
