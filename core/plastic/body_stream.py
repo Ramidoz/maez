@@ -8,7 +8,24 @@ What it reads (the whole sampling decision, structural, never by meaning):
   hwmon sysfs ABI that suffix is the measured value of a sensor; the siblings
   (``_label``, ``_max``, ``_crit`` ...) are descriptions or limits, not
   measurements. GPU hwmon devices under ``class/drm`` are the same kernel
-  objects and are de-duplicated by real path. No GPU driver call is made.
+  objects and are de-duplicated by real path. No GPU driver call is made
+  unless the caller opts in (next point).
+* opt-in (``include_nvml=True`` plus a driver library handed in by the caller;
+  default off, and this module never names the library itself): for every
+  device the library counts, every integer field id for which the library's one
+  generic call, ``nvmlDeviceGetFieldValues``, reports success. Ids are swept in
+  blocks of ``NVML_BLOCK`` from zero until ``NVML_QUIET_BLOCKS`` blocks in a row
+  hold no supported id, so a gap in the numbering cannot end the search early.
+  No field is ever requested by name, and no unit or scaling is applied: the
+  number is passed on as the library's own value kind decodes it. The library
+  leaves entries it does not support untouched, so every entry of every call
+  (sweep and live) is first set to a sentinel status and kind; anything that
+  does not come back as success with a decodable kind is ``NaN``. A field that
+  answers with an error is absent for that tick and nothing more; a call that
+  is refused or raises is that object's failed read, counted like a file that
+  could not be opened. The library is shut down again if anything after its
+  initialisation fails. Each device is one object: one water-fill share and one
+  scheduled read, exactly like a proc file.
 * procfs: every numeric token of six whole files: ``stat``, ``loadavg``,
   ``meminfo``, ``vmstat``, ``diskstats``, ``net/dev``. A row is keyed by its
   first non-numeric token; a channel is ``(file, row, n-th number in row)``.
@@ -54,6 +71,7 @@ only. It is never needed to use the values.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import math
 import os
@@ -67,6 +85,8 @@ CHANNEL_BUDGET = 256  # compute budget: most channels one tissue is handed
 SAMPLER_DUTY = 0.02  # host budget: most wall-time fraction spent inside kernel reads
 PROC_FILES = ("stat", "loadavg", "meminfo", "vmstat", "diskstats", "net/dev")
 SYSFS_GLOBS = ("class/hwmon/hwmon*/*_input", "class/drm/card*/device/hwmon/hwmon*/*_input")
+NVML_BLOCK = 64  # field ids asked for per sweep call
+NVML_QUIET_BLOCKS = 4  # empty blocks in a row that end the sweep
 
 CONSTANT_AUDIT = {
     0: "structural: empty, index, zero elapsed, first column",
@@ -76,6 +96,13 @@ CONSTANT_AUDIT = {
     "at 256 one waking tick costs about 3 ms on this host's pinned processors)",
     0.02: "budget: SAMPLER_DUTY (at most 2% of wall time inside kernel reads, equal "
     "share per file)",
+    64: "structural: NVML_BLOCK (ids per sweep call; it sets only how many calls the "
+    "sweep makes, never which supported id is kept)",
+    4: "structural: NVML_QUIET_BLOCKS (the sweep stops after 4 empty blocks in a row, "
+    "256 consecutive unsupported ids; it sets only where looking stops, so a gap in "
+    "the driver's numbering, such as this host's 6 -> 74, cannot hide what lies past it)",
+    -1: "structural: sentinel written to status and kind before every driver call, so "
+    "an entry the library left untouched can never read as success",
 }
 
 
@@ -88,6 +115,109 @@ class Channel:
     column: int
     group: str
     key: str
+
+
+class _Number(ctypes.Union):
+    """The library's value union; members are listed in the order of its value kinds."""
+
+    _fields_ = [
+        ("d", ctypes.c_double),
+        ("ui", ctypes.c_uint),
+        ("ul", ctypes.c_ulong),
+        ("ull", ctypes.c_ulonglong),
+        ("sll", ctypes.c_longlong),
+        ("si", ctypes.c_int),
+        ("us", ctypes.c_ushort),
+    ]
+
+
+class _Entry(ctypes.Structure):
+    """One generic field-value entry: an integer id in, (status, kind, number) out."""
+
+    _fields_ = [
+        ("ident", ctypes.c_uint),
+        ("scope", ctypes.c_uint),
+        ("stamp", ctypes.c_longlong),
+        ("latency", ctypes.c_longlong),
+        ("kind", ctypes.c_int),
+        ("status", ctypes.c_int),
+        ("number", _Number),
+    ]
+
+
+_MEMBERS = dict(enumerate(name for name, _ in _Number._fields_))
+
+
+class _FieldDoor:
+    """Generic integer-keyed readings from a driver library. No field is named."""
+
+    def __init__(self, library):
+        self._library = ctypes.CDLL(library) if isinstance(library, str) else library
+        self._open = False
+        if self._library.nvmlInit_v2():
+            raise OSError("driver library did not initialise")
+        self._open = True
+        try:
+            found = ctypes.c_uint(0)
+            if self._library.nvmlDeviceGetCount_v2(ctypes.byref(found)):
+                found.value = 0
+            self.fields = {}
+            self._handles = {}
+            for index in range(found.value):
+                handle = ctypes.c_void_p()
+                if self._library.nvmlDeviceGetHandleByIndex_v2(
+                    ctypes.c_uint(index), ctypes.byref(handle)
+                ):
+                    continue
+                self._handles[index] = handle
+                self.fields[index] = self._sweep(index)
+        except BaseException:
+            self.close()  # initialised but unusable: never leave the library open
+            raise
+
+    def query(self, index, idents):
+        """ident -> number for one device; NaN unless success with a decodable kind.
+
+        Raises ``OSError`` when the call itself is refused or raises: that is the
+        whole object's failed read, not an absent field.
+        """
+        rows = (_Entry * len(idents))()
+        for row, ident in zip(rows, idents, strict=True):
+            row.ident, row.status, row.kind = ident, -1, -1
+        answer = dict.fromkeys(idents, math.nan)
+        try:
+            refused = self._library.nvmlDeviceGetFieldValues(
+                self._handles[index], ctypes.c_int(len(idents)), rows
+            )
+        except Exception as exc:
+            raise OSError(f"driver call raised {exc!r}") from exc
+        if refused:
+            raise OSError(f"driver call refused with status {refused}")
+        for row in rows:
+            member = _MEMBERS.get(row.kind)
+            if row.status == 0 and member is not None:
+                number = float(getattr(row.number, member))
+                answer[row.ident] = number if math.isfinite(number) else math.nan
+        return answer
+
+    def _sweep(self, index):
+        kept, base, quiet = [], 0, 0
+        while quiet != NVML_QUIET_BLOCKS:
+            block = tuple(range(base, base + NVML_BLOCK))
+            try:
+                answer = self.query(index, block)
+            except OSError:
+                answer = {}  # a refused call found nothing: one more quiet block
+            block = [ident for ident in block if not math.isnan(answer.get(ident, math.nan))]
+            quiet = 0 if block else quiet + 1
+            kept.extend(block)
+            base += NVML_BLOCK
+        return tuple(kept)
+
+    def close(self):
+        if self._open:
+            self._open = False
+            self._library.nvmlShutdown()
 
 
 def _numbers(line):
@@ -146,6 +276,8 @@ class BodyStream:
         duty=SAMPLER_DUTY,
         clock=time.monotonic,
         read=None,
+        include_nvml=False,
+        nvml_library=None,
     ):
         self.clock, self.duty = clock, float(duty)
         self.read = read if read is not None else (lambda path: Path(path).read_bytes())
@@ -169,6 +301,18 @@ class BodyStream:
             for row, column in layout:
                 key = f"proc/{name}\0{row}\0{column}"
                 candidates.append(Channel(str(path), row, column, str(path), key))
+        self._door, self._devices = None, {}
+        if include_nvml and nvml_library is not None:
+            try:
+                self._door = _FieldDoor(nvml_library)
+            except (OSError, AttributeError):
+                self._door = None  # no such library on this body: nothing to sense there
+        if self._door is not None:
+            for index, idents in self._door.fields.items():
+                name = f"nvml:{index}"
+                self._devices[name] = index
+                for ident in idents:
+                    candidates.append(Channel(name, "", ident, name, f"nvml/{index}\0{ident}"))
         groups = {}
         for ch in candidates:
             groups.setdefault(ch.group, []).append(ch)
@@ -190,6 +334,15 @@ class BodyStream:
         self._busy = dict.fromkeys(self._files, 0.0)
         self._spent = 0.0
         self._born = self._last = float(self.clock())
+
+    def ledger_digest(self):
+        """SHA-256 over the ordered channel keys: which body this vector describes."""
+        return hashlib.sha256("\n".join(ch.key for ch in self.ledger).encode()).hexdigest()
+
+    def close(self):
+        """Release the driver library if one was opened. Safe to call more than once."""
+        if self._door is not None:
+            self._door.close()
 
     def files(self):
         """Per-file record for the experimenter: path -> (reads, failures, mean read cost)."""
@@ -234,8 +387,15 @@ class BodyStream:
 
     def _read_into(self, path, values):
         start = float(self.clock())
+        data = parsed = None
         try:
-            data = self.read(path)
+            if path in self._devices:
+                wanted = [self.ledger[i].column for i in self._members[path]]
+                parsed = {
+                    ("", k): v for k, v in self._door.query(self._devices[path], wanted).items()
+                }
+            else:
+                data = self.read(path)
         except OSError:
             data = None
         cost = float(self.clock()) - start
@@ -244,13 +404,22 @@ class BodyStream:
         self._busy[path] += cost
         self._reads[path] += 1
         self._due[path] = self._born + self._busy[path] * len(self._files) / self.duty
-        if data is None:
+        if data is None and parsed is None:
             self._failures[path] += 1
             return
-        parsed = _parse(data)
+        if parsed is None:
+            parsed = _parse(data)
         for i in self._members[path]:
             ch = self.ledger[i]
             values[i] = parsed.get((ch.row, ch.column), math.nan)
 
 
-__all__ = ["CHANNEL_BUDGET", "CONSTANT_AUDIT", "SAMPLER_DUTY", "BodyStream", "Channel"]
+__all__ = [
+    "CHANNEL_BUDGET",
+    "CONSTANT_AUDIT",
+    "NVML_BLOCK",
+    "NVML_QUIET_BLOCKS",
+    "SAMPLER_DUTY",
+    "BodyStream",
+    "Channel",
+]

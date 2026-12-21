@@ -17,6 +17,7 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -28,6 +29,16 @@ from core.self_dev.workshop_scope import scope_command
 MAX_LIVING_PROCESSES = living_slots()
 MAX_RECENT = 8
 logger = logging.getLogger("maez.workshop")
+
+
+def _body_gauge(count: int) -> None:
+    """Tell the continuous body how many Workshop jobs are in flight, if it runs."""
+    try:
+        organ = sys.modules.get("core.plastic.placenta_live_body")
+        if organ is not None:
+            organ.set_slot_active_count(organ.SLOT_WORKSHOP, count)
+    except Exception:
+        pass
 
 
 @dataclass
@@ -316,6 +327,7 @@ class LivingWorkshop:
                     raise wr.WorkshopError("another supervisor owns this Workshop") from exc
                 self._lease, self._root = fd, root
             self._active[job.key] = job
+            _body_gauge(len(self._active))
             try:
                 wr.taint_before_execution(root, web_tainted)
                 job.watcher.start()
@@ -332,6 +344,7 @@ class LivingWorkshop:
 
     def _release(self, job: _Job) -> None:
         self._active.pop(job.key)
+        _body_gauge(len(self._active))
         self._schedule_quota_locked()
         if not self._active and self._lease is not None:
             os.close(self._lease)

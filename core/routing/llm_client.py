@@ -41,9 +41,13 @@ from __future__ import annotations
 
 import logging
 import math
+import collections.abc as _abc
 import datetime as _dt
+import functools
+import sys
 import time as _time
 import hashlib
+import weakref
 
 import json
 import os
@@ -797,6 +801,7 @@ class _LlamaCppSocketStream:
         )
         self._closed = False
         self._close_lock = threading.Lock()
+        self._body_span_release = None
 
     def close(self):
         self._close(mark_cancelled=True)
@@ -845,6 +850,10 @@ class _LlamaCppSocketStream:
                 self._sock.close()
             except OSError:
                 pass
+            release = self._body_span_release
+            self._body_span_release = None
+            if release is not None:
+                release()
 
     def __iter__(self):
         return_observed = False
@@ -1574,6 +1583,95 @@ def _chat_primary_openai(
     )
 
 
+def _make_body_span_releaser(span):
+    released = [False]
+
+    def release():
+        if released[0]:
+            return
+        released[0] = True
+        try:
+            span.__exit__(None, None, None)
+        except Exception:
+            pass
+
+    return release
+
+
+class _TrackedStreamIterator:
+    """Hold the continuous body's model slot until a streamed iterator ends or closes."""
+
+    __slots__ = ("_it", "_release", "__weakref__")
+
+    def __init__(self, iterator, release):
+        self._it = iterator
+        self._release = release
+        weakref.finalize(self, release)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        try:
+            return next(self._it)
+        except BaseException:
+            self._release()
+            raise
+
+    def close(self):
+        self._release()
+        it = self._it
+        self._it = iter(())
+        closer = getattr(it, "close", None)
+        if closer is not None:
+            closer()
+
+    def __getattr__(self, name):
+        return getattr(self._it, name)
+
+
+def _body_active(call):
+    """Mark the continuous body's model slot busy while ``call`` (or its stream) runs.
+
+    The organ module is looked up, never imported: a process that has not started
+    the organ pays one dictionary read and nothing else. Any instrumentation error
+    is swallowed so the model call itself is never affected.
+    """
+
+    @functools.wraps(call)
+    def marked(*args, **kwargs):
+        span = None
+        organ = sys.modules.get("core.plastic.placenta_live_body")
+        if organ is not None:
+            try:
+                candidate = organ.activity_span(organ.SLOT_MODEL)
+                candidate.__enter__()
+                span = candidate
+            except Exception:
+                span = None
+        if span is None:
+            return call(*args, **kwargs)
+        release = _make_body_span_releaser(span)
+        handed_off = False
+        try:
+            result = call(*args, **kwargs)
+            if isinstance(result, _LlamaCppSocketStream):
+                result._body_span_release = release
+                weakref.finalize(result, release)
+                handed_off = True
+                return result
+            if isinstance(result, _abc.Iterator):
+                handed_off = True
+                return _TrackedStreamIterator(result, release)
+            return result
+        finally:
+            if not handed_off:
+                release()
+
+    return marked
+
+
+@_body_active
 def chat_direct(
     model: str,
     messages: list[dict],
@@ -1623,6 +1721,7 @@ def _buffered_gateway_submit(gateway, purpose, factory, *, deadline=None):
     return recorder.submit(gateway, factory, purpose=purpose)
 
 
+@_body_active
 def chat(
     model: str,
     messages: list[dict],

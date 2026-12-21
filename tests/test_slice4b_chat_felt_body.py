@@ -601,3 +601,444 @@ def test_legacy_observation_is_disqualified_and_only_persisted_by_worker(organs,
         ).fetchone()
         assert start < end <= completed
         assert reason == "observation_only_adr0024" and active == 0 and utility == 0
+
+
+# ── Step 4: the continuous body joins the same read-only projection ─────────
+
+
+@pytest.fixture(autouse=True)
+def older_sqlite_leak_stays_in_its_own_test():
+    """The owner-chat doubles above leave unclosed sqlite handles in reference cycles
+    (seven per run, before Step 4 as after). Under ``-W error`` the collector pins each
+    on whichever later test it happens to run in, here or in the next file. Collect
+    them at each test's end so that older, unrelated leak cannot fail a bystander."""
+    import gc
+    import warnings
+
+    yield
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        gc.collect()
+
+
+CB_SNAP = dict(
+    published_mono_ns=0, ticks=86400, regime=2, channels=256, arrived=17,
+    coverage=0.06640625, coupling=0.31, self_effect=0.0123456789, coupled_excess=-0.5,
+    uncoupled_excess=2.25, innovation=1.5, uncertainty=0.75, cal_bias=-0.9,
+    coupled_supported=True, uncoupled_supported=True, alive=True,
+)  # fmt: skip
+CB_LINES = (
+    "CONTINUOUS BODY ticks=86400 regime=2 elapsed_since_last_s=",
+    "\n channels=256 arrived=17 coverage=0.066406\n",
+    " coupling=0.31 self_effect=0.012346 coupled_excess=-0.5 uncoupled_excess=2.25\n",
+    " innovation=1.5 uncertainty=0.75 cal_bias=-0.9",
+)
+CB_FLAGS = (
+    "MAEZ_CONTINUOUS_BODY_ENABLED",
+    "MAEZ_CONTINUOUS_BODY_ENABLED_UNTIL",
+    "MAEZ_CONTINUOUS_BODY_CONSENT_STATE",
+)
+CB_FUTURE, CB_PAST = "2999-01-01T00:00:00+00:00", "2001-01-01T00:00:00+00:00"
+
+
+def cb_posture(monkeypatch, enabled=None, until=None, consent=None):
+    for name, value in zip(CB_FLAGS, (enabled, until, consent), strict=True):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.fixture
+def continuous(monkeypatch):
+    from core.plastic import placenta_live_body as cb
+
+    peek = Mock(side_effect=lambda: dict(CB_SNAP, published_mono_ns=time.monotonic_ns()))
+    monkeypatch.setattr(cb, "peek_live_continuous_body", peek)
+    return SimpleNamespace(cb=cb, peek=peek)
+
+
+def test_continuous_body_joins_the_measurements_in_closed_vocabulary(organs, continuous):
+    facts, associations = render(organs)
+    check_measurements(facts)
+    assert facts.count("CONTINUOUS BODY") == 1 and all(line in facts for line in CB_LINES)
+    assert (
+        facts.index("BODY REGULATION")
+        < facts.index("CONTINUOUS BODY")
+        < facts.index("LIVING WORKSHOP")
+    )
+    assert "CONTINUOUS BODY" not in associations and SAFE in associations
+    assert len(facts + "\n\n" + associations) <= 1500
+
+
+def test_continuous_body_never_costs_the_whole_projection_its_budget(
+    organs, continuous, monkeypatch
+):
+    from core.plastic import chat_felt_body as module
+    from core.self_dev import living_workshop as lw
+
+    for _ in range(3):
+        job = lw._Job(status="running", total=901)
+        organs.supervisor._active[job.key] = job
+    organs.supervisor._recent.extend(lw._Job(status="exited") for _ in range(40))
+    organs.recalled["raw"].extend(
+        dict(id=str(i), content="word " * 2000, metadata={"trust_tier": "lived"}) for i in range(80)
+    )
+    facts, associations = render(organs)
+    assert len(facts + "\n\n" + associations) <= module.MAX_CHARS == 1500
+    assert all(line in facts for line in CB_LINES)
+    assert all(key in facts for key in organs.supervisor._active)
+    assert "UNBIDDEN ASSOCIATIONS" in associations
+    # With no room left the block is left out whole; the older measurements stay.
+    continuous.peek.side_effect = None
+    continuous.peek.return_value = None
+    bare, _ = render(organs)
+    monkeypatch.setattr(module, "MAX_CHARS", bare.index("LIVING WORKSHOP") + 400)
+    continuous.peek.side_effect = lambda: dict(CB_SNAP, published_mono_ns=time.monotonic_ns())
+    tight, _ = render(organs)
+    assert "FELT SENSORY STREAM" in tight and "BODY REGULATION" in tight
+    assert "CONTINUOUS BODY" not in tight and len(tight) <= module.MAX_CHARS
+
+
+def test_absent_dead_broken_or_disabled_continuous_body_adds_nothing(
+    organs, continuous, monkeypatch
+):
+    with patch("time.monotonic", return_value=time.monotonic()):
+        continuous.peek.side_effect = None
+        continuous.peek.return_value = None
+        absent = render(organs)
+        continuous.peek.return_value = dict(CB_SNAP, alive=False)
+        dead = render(organs)
+        continuous.peek.side_effect = RuntimeError("reader broke")
+        broken = render(organs)
+    assert absent == dead == broken and "CONTINUOUS" not in "".join(absent)
+    check_measurements(absent[0])
+    continuous.peek.reset_mock(side_effect=True)
+    monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "0")
+    assert render(organs) == ("", "")
+    continuous.peek.assert_not_called()
+
+
+def test_owner_chat_carries_the_continuous_body_to_synthesis_and_judge(organs, continuous):
+    result = chat(organs)
+    prompt = result["messages"][-1]["content"]
+    assert prompt.count("CONTINUOUS BODY") == 1 and prompt.count("FELT SENSORY STREAM") == 1
+    assert prompt[prompt.index("FELT SENSORY STREAM") :] in result["judge"]
+    assert all(line in result["judge"] for line in CB_LINES)
+    assert result["reply"] == REPLY
+
+
+def test_continuous_body_read_waits_for_no_lock_and_touches_no_disk(organs, monkeypatch):
+    import builtins
+    import os
+
+    from core.plastic import bridge, event_bus, placenta_live_body as cb
+
+    board = cb.SnapshotBoard.create()
+    board.publish(dict(CB_SNAP), time.monotonic_ns(), alive=True)
+    monkeypatch.setattr(cb, "_ORGAN", SimpleNamespace(peek=board.read))
+    cb_posture(monkeypatch)
+    assert cb.peek_live_continuous_body() is None  # off by default: a board alone shows nothing
+    cb_posture(monkeypatch, "1", CB_FUTURE)
+    done, output = threading.Event(), []
+
+    def observe():
+        try:
+            output.append(render(organs))
+        finally:
+            done.set()
+
+    try:
+        with ExitStack() as stack:
+            for lock in (
+                organs.bus.world._lock,
+                event_bus._LIVE_BUS_LOCK,
+                bridge._LIVE_LOCK,
+                organs.organ._lock,
+                organs.supervisor._lock,
+                cb._LIVE_LOCK,
+                cb._REGISTER_LOCK,
+            ):
+                stack.enter_context(lock)
+            thread = threading.Thread(target=observe, daemon=True)
+            thread.start()
+            timely = done.wait(1)
+        thread.join(2)
+        assert timely and output and "CONTINUOUS BODY ticks=86400" in output[0][0]
+        with ExitStack() as stack:
+            for target in (builtins, os):
+                stack.enter_context(
+                    patch.object(target, "open", side_effect=AssertionError("disk"))
+                )
+            snap = cb.peek_live_continuous_body()
+            assert cb.format_continuous_body_facts(snap).startswith("CONTINUOUS BODY ticks=86400")
+    finally:
+        board.close()
+    assert cb.peek_live_continuous_body() is None
+
+
+@pytest.mark.parametrize(
+    "plastic,enabled,until,consent,expected",
+    [
+        ("1", None, None, None, False),  # the plastic body alone never turns it on
+        ("1", "1", None, None, False),  # nor does the flag without a timebox or a review
+        ("1", "1", CB_FUTURE, None, True),
+        ("1", " TRUE ", CB_FUTURE, "owner_approved_for_a_week", True),
+        ("1", "1", None, "persistent_post_review", True),
+        ("1", "1", CB_PAST, None, False),
+        ("1", "1", "not a time", None, False),
+        ("1", "0", CB_FUTURE, "persistent_post_review", False),
+        ("1", None, CB_FUTURE, "persistent_post_review", False),
+        ("0", "1", CB_FUTURE, "persistent_post_review", False),
+    ],
+)
+def test_continuous_body_is_off_by_default_and_never_inherited_from_the_plastic_flag(
+    monkeypatch, plastic, enabled, until, consent, expected
+):
+    from core.plastic import placenta_live_body as cb
+
+    monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", plastic)
+    cb_posture(monkeypatch, enabled, until, consent)
+    assert cb.live_continuous_body_active() is expected
+    manifest = cb.build_continuous_body_manifest()
+    assert manifest["capabilities"][0]["live_path"] is expected
+    if not expected:
+        assert cb.start_live_continuous_body() is None and cb._ORGAN is None
+        if plastic == "1":
+            assert manifest["quarantine"]["consent_state"] == "unapproved"
+
+
+@pytest.fixture
+def activity(monkeypatch):
+    from core.plastic import placenta_live_body as cb
+
+    register = cb.ActivityRegister.create()
+    monkeypatch.setattr(cb, "_REGISTER", register)
+    yield SimpleNamespace(cb=cb, register=register)
+    monkeypatch.setattr(cb, "_REGISTER", None)
+    register.close()
+
+
+def test_model_calls_mark_their_slot_only_while_they_run(activity, monkeypatch):
+    from core.routing import llm_client
+
+    cb, seen = activity.cb, []
+    assert llm_client.chat.__wrapped__.__name__ == "chat"
+    assert llm_client.chat_direct.__wrapped__.__name__ == "chat_direct"
+
+    def primary(**kwargs):
+        seen.append(activity.register.inflight())
+        if kwargs["model"] == "boom":
+            raise llm_client.BackendError("backend down")
+        return "answer"
+
+    monkeypatch.setattr(llm_client, "_chat_primary_openai", primary)
+    assert llm_client.chat_direct("m", [{"role": "user", "content": "hi"}]) == "answer"
+    with pytest.raises(llm_client.BackendError):
+        llm_client.chat_direct("boom", [])
+    busy = [0, 0, 0]
+    busy[cb.SLOT_MODEL] = 1
+    assert seen == [busy, busy] and activity.register.inflight() == [0, 0, 0]
+    monkeypatch.setattr(cb, "_REGISTER", None)
+    assert llm_client.chat_direct("m", []) == "answer" and seen[-1] == [0, 0, 0]
+
+    @llm_client._body_active
+    def nested(depth):
+        seen.append(activity.register.inflight())
+        return depth and nested(depth - 1)
+
+    monkeypatch.setattr(cb, "_REGISTER", activity.register)
+    nested(1)
+    assert seen[-1][cb.SLOT_MODEL] == 2 and activity.register.inflight() == [0, 0, 0]
+
+
+def test_a_streamed_reply_holds_the_model_slot_until_read_closed_or_collected(
+    activity, monkeypatch
+):
+    import gc
+    import socket
+
+    from core.routing import llm_client
+
+    cb, now = activity.cb, [10**12]
+    monkeypatch.setattr(cb, "_mono_ns", lambda: now[0])
+
+    def busy():
+        return activity.register.inflight()[cb.SLOT_MODEL]
+
+    def spent():
+        return int(activity.register.cumulative(now[0])[cb.SLOT_MODEL])
+
+    @llm_client._body_active
+    def streaming(fail=False):
+        def tokens():
+            for token in range(3):
+                now[0] += 10**9  # the model is generating while the caller reads
+                yield token
+            if fail:
+                raise llm_client.BackendError("mid-stream")
+
+        return tokens()
+
+    reply, start = streaming(), spent()
+    assert busy() == 1  # returned, nothing read yet
+    assert [(token, busy()) for token in reply] == [(0, 1), (1, 1), (2, 1)]
+    assert busy() == 0 and spent() - start == 3 * 10**9  # the whole read was the model's time
+    reply = streaming()
+    assert next(reply) == 0 and busy() == 1
+    reply.close()
+    reply.close()
+    assert busy() == 0 and list(reply) == []
+    reply = streaming()
+    assert busy() == 1
+    del reply  # never read, never closed
+    gc.collect()
+    assert busy() == 0
+    reply = streaming(fail=True)
+    with pytest.raises(llm_client.BackendError):
+        list(reply)
+    assert busy() == 0
+
+    # the socket-backed reply keeps its own type and attributes; only its end is watched
+    @llm_client._body_active
+    def socket_reply(sock):
+        return llm_client._LlamaCppSocketStream(sock=sock)
+
+    for ending in ("close", "collect", "read"):
+        ours, theirs = socket.socketpair()
+        reply = socket_reply(ours)
+        assert type(reply) is llm_client._LlamaCppSocketStream and busy() == 1
+        if ending == "close":
+            reply.close()
+        elif ending == "read":
+            theirs.close()
+            with pytest.raises(llm_client.BackendError):
+                list(reply)
+        else:
+            del reply
+            gc.collect()
+        assert busy() == 0, ending
+        ours.close()
+        theirs.close()
+
+    # the public entry point, streaming, end to end
+    monkeypatch.setattr(llm_client, "active_backend", lambda: "ollama")
+    monkeypatch.setattr(llm_client, "_chat_ollama", lambda **kw: iter(("a", "b")))
+    reply = llm_client.chat("m", [{"role": "user", "content": "hi"}], stream=True)
+    assert busy() == 1 and list(reply) == ["a", "b"] and busy() == 0
+    assert activity.register.inflight() == [0, 0, 0]
+
+
+def test_a_half_built_or_failing_organ_module_can_never_break_what_it_measures(monkeypatch):
+    import sys
+    import types
+
+    from core.actions import action_engine
+    from core.routing import llm_client
+    from core.self_dev import living_workshop as lw
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("the instrument broke")
+
+    class BadSpan:
+        def __init__(self, enter):
+            self.enter = enter
+
+        def __enter__(self):
+            if self.enter:
+                boom()
+
+        def __exit__(self, *exc):
+            boom()
+
+    slots = dict(SLOT_MODEL=0, SLOT_ACTION=1, SLOT_WORKSHOP=2)
+    broken = (
+        types.ModuleType("core.plastic.placenta_live_body"),  # still importing: no names yet
+        SimpleNamespace(**slots, activity_span=boom, set_slot_active_count=boom),
+        SimpleNamespace(**slots, activity_span=lambda slot: BadSpan(True), set_slot_active_count=boom),
+        SimpleNamespace(**slots, activity_span=lambda slot: BadSpan(False), set_slot_active_count=boom),
+    )  # fmt: skip
+    for organ in broken:
+        monkeypatch.setitem(sys.modules, "core.plastic.placenta_live_body", organ)
+        assert llm_client._body_active(lambda: "answer")() == "answer"
+        assert list(llm_client._body_active(lambda: iter("ab"))()) == ["a", "b"]
+        with pytest.raises(KeyError):  # the call's own error is still the caller's
+            llm_client._body_active(lambda: {}["missing"])()
+        ran = []
+        with action_engine._body_active():
+            ran.append(True)
+        assert ran
+        with pytest.raises(KeyError):
+            with action_engine._body_active():
+                raise KeyError("the action's own error")
+        lw._body_gauge(1)
+        supervisor, job = lw.LivingWorkshop(), lw._Job(status="running")
+        supervisor._active[job.key] = job
+        with supervisor._lock:
+            supervisor._release(job)
+        assert not supervisor._active
+
+
+def test_workshop_jobs_and_actions_mark_their_slots(activity):
+    import ast
+    import inspect
+    import textwrap
+
+    from core.actions import action_engine
+    from core.self_dev import living_workshop as lw
+
+    cb = activity.cb
+    supervisor = lw.LivingWorkshop()
+    first, second = lw._Job(status="running"), lw._Job(status="running")
+    supervisor._active[first.key] = first
+    supervisor._active[second.key] = second
+    with supervisor._lock:
+        supervisor._release(first)
+        assert activity.register.inflight()[cb.SLOT_WORKSHOP] == 1
+        supervisor._release(second)
+    assert activity.register.inflight() == [0, 0, 0]
+    start = inspect.getsource(lw.LivingWorkshop._start)
+    assert start.index("self._active[job.key] = job") < start.index(
+        "_body_gauge(len(self._active))"
+    )
+
+    with action_engine._body_active():
+        busy = activity.register.inflight()
+    assert busy[cb.SLOT_ACTION] == 1 and sum(busy) == 1
+    assert activity.register.inflight() == [0, 0, 0]
+    tree = ast.parse(textwrap.dedent(inspect.getsource(action_engine.ActionEngine)))
+    wrapped = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With)
+        and "_body_active()" in ast.unparse(node.items[0])
+        and "output = method(**params)" in ast.unparse(node.body)
+    ]
+    assert len(wrapped) == 1 and len(wrapped[0].body) == 1
+
+
+def test_daemon_starts_stops_and_reads_the_organ_without_new_owner_path_egress():
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "daemon" / "maez_daemon.py").read_text()
+    tree = ast.parse(source)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MaezDaemon")
+    methods = {n.name: ast.unparse(n) for n in cls.body if isinstance(n, ast.FunctionDef)}
+    names = ("start_live_continuous_body", "stop_live_continuous_body", "peek_live_continuous_body")
+    holders = {name: sorted(m for m, text in methods.items() if name in text) for name in names}
+    # started once before any inbound surface opens, and kept (idempotently) by the loop
+    assert holders["start_live_continuous_body"] == ["_loop", "start"], holders
+    boot = methods["start"]
+    assert boot.index("start_live_continuous_body") < boot.index("self.telegram.start()")
+    assert holders["stop_live_continuous_body"] == ["stop"]
+    assert len(holders["peek_live_continuous_body"]) == 1
+    for forbidden in ("handle_message", "should_wake_cortex"):
+        assert not any(forbidden in found for found in holders.values())
+        assert "continuous_body" not in methods.get(forbidden, "")
+    at = source.index('durable_prefix="continuous_body"')
+    note = " ".join(source[at - 900 : at + 200].split())
+    assert "salience=62" in note and "sibling" in note and "not a learned threshold" in note
+    cycle = methods[holders["peek_live_continuous_body"][0]]
+    block = cycle[cycle.index("peek_live_continuous_body") :]
+    assert "own_program_measurement" in block[: block.index("except")]

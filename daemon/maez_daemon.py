@@ -8085,6 +8085,29 @@ class MaezDaemon:
         except Exception:
             pass
 
+        # Continuous body: the lifelong core's own numbers in a closed vocabulary.
+        # Read-only (shared memory, no lock, no disk); absent or dead adds nothing.
+        # salience=62 matches the sibling felt-sensory-stream block as human
+        # presentation-ranking plumbing, not a learned threshold.
+        try:
+            from core.plastic.placenta_live_body import (
+                format_continuous_body_facts as _format_continuous_body,
+                peek_live_continuous_body as _peek_continuous_body,
+            )
+
+            _continuous_block = _format_continuous_body(_peek_continuous_body())
+            if _continuous_block:
+                prompt += f"\n{_continuous_block}\n"
+                _extend_cycle_candidates(
+                    "fresh_evidence",
+                    _continuous_block,
+                    durable_prefix="continuous_body",
+                    salience=62,
+                    provenance_source="own_program_measurement",
+                )
+        except Exception:
+            pass
+
         _ot_snap = None
         # Maez's own Open-Threads desk (private reflections, open wonderings,
         # Workshop files, non-tainted pending wakes, recent snags).
@@ -14975,6 +14998,14 @@ class MaezDaemon:
                 ]
                 _attention_ctrl = _get_attention_ctrl()
                 _event_bus = _get_bus_loop(start_if_live=True)
+                try:  # beside the bus: live-only, idempotent, a dead organ is never respawned
+                    from core.plastic.placenta_live_body import (
+                        start_live_continuous_body as _start_continuous_body,
+                    )
+
+                    _start_continuous_body()
+                except Exception:
+                    logger.debug("Continuous body start unavailable", exc_info=True)
 
                 # Settle symmetric prospective counterfactual credit once enough
                 # subsequent independent EXTERNAL events have been scored pre-update!
@@ -15875,6 +15906,17 @@ class MaezDaemon:
             return
         self.running = True
 
+        # Continuous body organ: started before inbound surfaces open so early
+        # owner turns are covered; default-off until ADR 0029 consent/timebox is active.
+        try:
+            from core.plastic.placenta_live_body import (
+                start_live_continuous_body as _start_continuous_body,
+            )
+
+            _start_continuous_body()
+        except Exception:
+            logger.debug("Continuous body startup skipped", exc_info=True)
+
         # Connect action engine to Telegram and start bots
         self.telegram.actions = self.actions
         self.telegram.start()
@@ -16234,6 +16276,14 @@ class MaezDaemon:
             _stop_event_bus()
         except Exception:
             pass
+        try:
+            from core.plastic.placenta_live_body import (
+                stop_live_continuous_body as _stop_continuous_body,
+            )
+
+            _stop_continuous_body()
+        except Exception:
+            logger.exception("Continuous body shutdown failed")
         # Write continuity capsule before anything else
         try:
             continuity_shutdown(memory_manager=self.memory)

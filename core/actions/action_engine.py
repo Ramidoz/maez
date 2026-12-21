@@ -59,6 +59,35 @@ from core.actions.execution_identity import (  # noqa: E402
 from core.transitions import hooks as _transition_hooks  # Stage 1 shadow; inert unless armed
 
 
+class _body_active:
+    """Mark the continuous body's action slot busy for the body of a ``with`` block.
+
+    The organ module is looked up, never imported; without it this does nothing.
+    """
+
+    __slots__ = ("_span",)
+
+    def __enter__(self):
+        self._span = None
+        try:
+            organ = sys.modules.get("core.plastic.placenta_live_body")
+            if organ is not None:
+                candidate = organ.activity_span(organ.SLOT_ACTION)
+                candidate.__enter__()
+                self._span = candidate
+        except Exception:
+            self._span = None
+
+    def __exit__(self, *exc):
+        span, self._span = self._span, None
+        if span is not None:
+            try:
+                span.__exit__(*exc)
+            except Exception:
+                pass
+        return False
+
+
 def _valid_fetch_mapping(payload: object) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -1463,7 +1492,8 @@ class ActionEngine:
                         _plastic_organ_slots_before = get_live_plastic_organ().organ_forge.sample_active_slots(slots=8)
                 except Exception:
                     pass
-            output = method(**params)
+            with _body_active():
+                output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'executed')

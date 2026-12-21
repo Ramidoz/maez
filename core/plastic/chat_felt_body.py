@@ -226,9 +226,20 @@ def chat_felt_body(daemon, recalled, *, delivered_ids=None) -> tuple[str, str]:
         logger.debug("Chat regulation unavailable")
     if telemetry := live_reasoning_telemetry():
         parts.append("COGNITION " + " ".join(f"{k}={str(v).lower()}" for k, v in telemetry.items()))
+    # Reserve space for one whole preview before filling with recent exits.
+    reserve = len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16 if query is not None else 0
     try:
-        # Reserve space for one whole preview before filling with recent exits.
-        reserve = len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16 if query is not None else 0
+        # The continuous body's own numbers: whole, or not at all, inside the same budget.
+        from core.plastic import placenta_live_body as _continuous
+
+        room = MAX_CHARS - len("\n".join(parts)) - reserve - 1
+        if block := _continuous.format_continuous_body_facts(
+            _continuous.peek_live_continuous_body(), max_chars=room
+        ):
+            parts.append(block)
+    except Exception:
+        logger.debug("Chat continuous body unavailable")
+    try:
         room = MAX_CHARS - len("\n".join(parts)) - reserve - 1
         if garden := _garden(SUPERVISOR.presence_jobs(), room):
             parts.append(garden)
