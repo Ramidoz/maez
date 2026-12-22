@@ -157,6 +157,7 @@ from skills.surface.platform_base import (
     MessageType,
     revoke_single_message_proofs,
     ProcessingOutcome,
+    Delivered,
     SendResult,
     cache_image_from_bytes,
     cache_audio_from_bytes,
@@ -221,6 +222,34 @@ def _strip_mdv2(text: str) -> str:
     # Remove MarkdownV2 spoiler markers (||text|| → text)
     cleaned = re.sub(r'\|\|([^|]+)\|\|', r'\1', cleaned)
     return cleaned
+
+
+# What MarkdownV2 shows: code as it is, an escaped sign as that sign, and no other marks.
+_MDV2_MARK_RE = re.compile(
+    r"```(?:[^\s`]*\n)?(?P<block>[\s\S]*?)```|`(?P<code>(?:\\.|[^`\\])*)`|\\(?P<sign>[\s\S])"
+    r"|\]\((?:\\.|[^)\\])*\)|^(?:\*\*)?>|\|\||[*_~\[]",
+    re.MULTILINE,
+)
+
+
+def _mdv2_as_shown(text: str) -> str:
+    """The plain text Telegram reports back for a MarkdownV2 message."""
+    def shown(mark):
+        code = mark["block"] if mark["block"] is not None else mark["code"]
+        return re.sub(r"\\([`\\])", r"\1", code) if code is not None else mark["sign"] or ""
+
+    return _MDV2_MARK_RE.sub(shown, text)
+
+
+def _sent_message_id(msg: Any) -> Optional[str]:
+    """Telegram's number for a sent message, or None. Never the word "None"."""
+    number = getattr(msg, "message_id", None)
+    return None if number is None or isinstance(number, bool) else str(number)
+
+
+def _same_words(left: Any, right: str) -> bool:
+    """Telegram trims a message and may fold its spacing. It never changes a word."""
+    return isinstance(left, str) and left.split() == right.split()
 
 
 # ---------------------------------------------------------------------------
@@ -1414,6 +1443,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 ]
 
             message_ids = []
+            confirmed = []  # the number of each part Telegram showed us standing in this chat
             thread_id = self._metadata_thread_id(metadata)
 
             try:
@@ -1441,6 +1471,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     try:
                         # Try Markdown first, fall back to plain text if it fails
                         try:
+                            shown = _mdv2_as_shown(chunk)
                             msg = await self._egress_call("send_message", message_kind="text", source_ref="telegram_adapter:send_message",
                                 chat_id=int(chat_id),
                                 text=chunk,
@@ -1458,7 +1489,7 @@ class TelegramAdapter(BasePlatformAdapter):
                             # Markdown parsing failed, try plain text
                             if "parse" in str(md_error).lower() or "markdown" in str(md_error).lower():
                                 logger.warning("[%s] MarkdownV2 parse failed, falling back to plain text: %s", self.name, md_error)
-                                plain_chunk = _strip_mdv2(chunk)
+                                shown = plain_chunk = _strip_mdv2(chunk)
                                 msg = await self._egress_call("send_message", message_kind="text", source_ref="telegram_adapter:send_message",
                                     chat_id=int(chat_id),
                                     text=plain_chunk,
@@ -1531,12 +1562,27 @@ class TelegramAdapter(BasePlatformAdapter):
                                 await asyncio.sleep(wait)
                                 continue
                         raise
-                message_ids.append(str(msg.message_id))
+                message_id = _sent_message_id(msg)
+                if message_id is not None:
+                    message_ids.append(message_id)
+                    # One number is one message, whether it is written 900 or 0900.
+                    number = message_id.lstrip("0")
+                    if (
+                        re.fullmatch(r"[0-9]{1,19}", number)
+                        and number not in confirmed
+                        and str(getattr(msg, "chat_id", None)) == str(chat_id)
+                        and _same_words(getattr(msg, "text", None), shown)
+                    ):
+                        confirmed.append(number)
 
             return SendResult(
                 success=True,
                 message_id=message_ids[0] if message_ids else None,
-                raw_response={"message_ids": message_ids}
+                raw_response={"message_ids": message_ids},
+                delivered=(
+                    Delivered(str(chat_id), tuple(confirmed), content_text)
+                    if len(confirmed) == len(chunks) else None
+                ),
             )
 
         except Exception as e:
@@ -1715,7 +1761,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_markup=keyboard,
                 **self._link_preview_kwargs(),
             )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.warning("[%s] send_update_prompt failed: %s", self.name, e)
             return SendResult(success=False, error=str(e))
@@ -1798,7 +1844,7 @@ class TelegramAdapter(BasePlatformAdapter):
             # Store session_key keyed by approval_id for the callback handler
             self._approval_state[approval_id] = session_key
 
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.warning("[%s] send_exec_approval failed: %s", self.name, e)
             return SendResult(success=False, error=str(e))
@@ -1883,7 +1929,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 "current_provider": current_provider,
             }
 
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.warning("[%s] send_model_picker failed: %s", self.name, e)
             return SendResult(success=False, error=str(e))
@@ -2270,7 +2316,7 @@ class TelegramAdapter(BasePlatformAdapter):
                         reply_to_message_id=int(reply_to) if reply_to else None,
                         message_thread_id=self._message_thread_id_for_send(_audio_thread),
                     )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.error(
                 "[%s] Failed to send Telegram voice/audio; base raw-text fallback disabled: %s",
@@ -2307,7 +2353,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     reply_to_message_id=int(reply_to) if reply_to else None,
                     message_thread_id=self._message_thread_id_for_send(_thread),
                 )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.error(
                 "[%s] Failed to send Telegram local image; base raw-text fallback disabled: %s",
@@ -2347,7 +2393,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     reply_to_message_id=int(reply_to) if reply_to else None,
                     message_thread_id=self._message_thread_id_for_send(_thread),
                 )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             print(f"[{self.name}] Failed to send document: {e}")
             return SendResult(success=False, error=str(e))
@@ -2378,7 +2424,7 @@ class TelegramAdapter(BasePlatformAdapter):
                     reply_to_message_id=int(reply_to) if reply_to else None,
                     message_thread_id=self._message_thread_id_for_send(_thread),
                 )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             print(f"[{self.name}] Failed to send video: {e}")
             return SendResult(success=False, error=str(e))
@@ -2414,7 +2460,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_to_message_id=int(reply_to) if reply_to else None,
                 message_thread_id=self._message_thread_id_for_send(_photo_thread),
             )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.warning(
                 "[%s] URL-based send_photo failed; direct URL download fallback "
@@ -2448,7 +2494,7 @@ class TelegramAdapter(BasePlatformAdapter):
                 reply_to_message_id=int(reply_to) if reply_to else None,
                 message_thread_id=self._message_thread_id_for_send(_anim_thread),
             )
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=_sent_message_id(msg))
         except Exception as e:
             logger.error(
                 "[%s] Failed to send Telegram animation, falling back to photo: %s",

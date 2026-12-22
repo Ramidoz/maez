@@ -277,7 +277,7 @@ def proxy_kwargs_for_aiohttp(proxy_url: str | None) -> tuple[dict, dict]:
     return {}, {"proxy": proxy_url}
 
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Callable, Awaitable, Tuple
@@ -821,6 +821,15 @@ class MessageEvent:
         return parts[1] if len(parts) > 1 else ""
 
 
+@dataclass(frozen=True)
+class Delivered:
+    """What the platform itself reported back for one whole send: where it is, under which
+    numbers, and the text now standing there. Never what was merely attempted."""
+    chat_id: str
+    message_ids: tuple[str, ...]
+    text: str
+
+
 @dataclass 
 class SendResult:
     """Result of sending a message."""
@@ -829,6 +838,7 @@ class SendResult:
     error: Optional[str] = None
     raw_response: Any = None
     retryable: bool = False  # True for transient connection errors — base will retry automatically
+    delivered: Optional[Delivered] = None  # None unless the platform confirmed all of it
 
 
 def revoke_single_message_proofs(event: MessageEvent) -> None:
@@ -1752,15 +1762,31 @@ class BasePlatformAdapter(ABC):
 
         # Non-network / post-retry formatting failure: try plain text as fallback
         logger.warning("[%s] Send failed: %s — trying plain-text fallback", self.name, error_str)
+        fallback_text = f"(Response formatting failed, plain text:)\n\n{content[:3500]}"
         fallback_result = await self.send(
             chat_id=chat_id,
-            content=f"(Response formatting failed, plain text:)\n\n{content[:3500]}",
+            content=fallback_text,
             reply_to=reply_to,
             metadata=metadata,
         )
         if not fallback_result.success:
             logger.error("[%s] Fallback send also failed: %s", self.name, fallback_result.error)
+        delivered = getattr(fallback_result, "delivered", None)
+        if delivered is not None and delivered.text == fallback_text and len(content) <= 3500:
+            # All of the answer is there, under a line that says why it looks plain.
+            fallback_result.delivered = replace(delivered, text=content)
         return fallback_result
+
+    async def _settle_reply(self, event: MessageEvent, result: Optional[SendResult] = None) -> None:
+        """Tell the handler what of its answer the platform saw arrive, or that nothing did."""
+        settle = getattr(self._message_handler, "reply_settled", None)
+        if settle is None:
+            return
+        arrived = getattr(result, "success", False) is True
+        try:
+            await settle(event, getattr(result, "delivered", None) if arrived else None)
+        except Exception as e:
+            logger.warning("[%s] Reply settlement failed: %s", self.name, type(e).__name__)
 
     @staticmethod
     def _merge_caption(existing_text: Optional[str], new_text: str) -> str:
@@ -1924,6 +1950,7 @@ class BasePlatformAdapter(ABC):
         # Track delivery outcomes for the processing-complete hook
         delivery_attempted = False
         delivery_succeeded = False
+        reply_settled = False
 
         def _record_delivery(result):
             nonlocal delivery_attempted, delivery_succeeded
@@ -2052,6 +2079,9 @@ class BasePlatformAdapter(ABC):
                         metadata=_thread_metadata,
                     )
                     _record_delivery(result)
+                    # Before anything queued behind this answer can start its own turn.
+                    reply_settled = True
+                    await self._settle_reply(event, result)
 
                 # Human-like pacing delay between text and media
                 human_delay = self._get_human_delay()
@@ -2156,6 +2186,10 @@ class BasePlatformAdapter(ABC):
                     except Exception as file_err:
                         logger.error("[%s] Error sending local file %s: %s", self.name, file_path, file_err)
 
+            if not reply_settled:
+                reply_settled = True
+                await self._settle_reply(event)
+
             # Determine overall success for the processing hook
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
             await self._run_processing_hook(
@@ -2227,6 +2261,8 @@ class BasePlatformAdapter(ABC):
             except Exception:
                 pass  # Last resort — don't let error reporting crash the handler
         finally:
+            if not reply_settled:
+                await self._settle_reply(event)
             if not _handler_standing.startswith("closed_"):
                 self._note_arrival("turn_closed", session_key, event, handler=_handler_standing,
                                    delivery_attempted=delivery_attempted,

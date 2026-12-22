@@ -107,8 +107,10 @@ def audit_assistant_text(
             `bool(transcript.strip())`. Set explicitly only if a caller
             has a non-transcript reason to skip the audit (rare).
         outcome: optional dict, populated in place with content-light
-            audit metadata (`mode`, `rewritten`, `flag_count`) for callers
-            that must react to HOW the audit ran, not just to its text.
+            audit metadata (`mode`, `rewritten`, `flag_count`, `standing`,
+            `skipped_reason`) for callers that must react to HOW the audit
+            ran, not just to its text. A `standing` other than
+            "judged_clean" or "prefilter_clean" vouches for nothing.
             Added 2026-08-30 for the proactive mouth. Purely additive:
             the return value, the audit itself, and every existing caller
             are unaffected, and passing None (the default) is a no-op.
@@ -199,6 +201,8 @@ def audit_assistant_text(
                 # authorship FROM Maez, the inverse of the defect.
                 outcome.update({
                     "mode": "guard_substitution",
+                    "standing": "rewritten",
+                    "skipped_reason": None,
                     "rewritten": True,
                     "flag_count": 0,
                     "scope": "whole_reply" if _full_category else "partial_scrub",
@@ -228,6 +232,9 @@ def audit_assistant_text(
             surface,
             semantic_self_claim_skip_reason,
         )
+        if outcome is not None:
+            outcome["standing"] = semantic_self_claim_skip_reason
+            outcome["skipped_reason"] = semantic_self_claim_skip_reason
         return _strip_backstage_labels(text)
 
     try:
@@ -238,6 +245,8 @@ def audit_assistant_text(
             "(storing RAW text; fix-forward only): %s",
             surface, exc,
         )
+        if outcome is not None:
+            outcome["standing"] = outcome["skipped_reason"] = "audit_error"
         return _strip_backstage_labels(text)
 
     # 2026-05-05 wmctrl-incident fix: when the caller didn't supply a
@@ -286,6 +295,8 @@ def audit_assistant_text(
             from core.cognition.delivered_origin import ORIGIN_MODEL_OUTPUT
 
             outcome.update({"mode": "audit_error", "rewritten": False,
+                            "standing": "audit_error",
+                            "skipped_reason": "audit_error",
                             "flag_count": 0,
                             "text_origin": ORIGIN_MODEL_OUTPUT})
         return _strip_backstage_labels(text)
@@ -299,6 +310,8 @@ def audit_assistant_text(
                 "mode": str(getattr(result, "mode", "noop") or "noop"),
                 "rewritten": bool(getattr(result, "rewritten", False)),
                 "flag_count": len(getattr(result, "flags", ()) or ()),
+                "standing": str(getattr(result, "standing", "") or "unknown"),
+                "skipped_reason": getattr(result, "skipped_reason", None),
                 # Typed by the audit branch that made the decision, not
                 # reconstructed here from wording.
                 "text_origin": str(getattr(result, "text_origin", "") or "unknown"),

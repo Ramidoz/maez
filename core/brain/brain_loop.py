@@ -543,6 +543,7 @@ def _dispatcher_recall_adapters(
     surface: str = "",
     chat_history=None,
     recall_stack_config=None,
+    meaning_turn=None,
 ):
     from core.dispatcher.layer1 import (
         MAX_RECALL_CHARS_PER_SOURCE,
@@ -595,7 +596,11 @@ def _dispatcher_recall_adapters(
 
     def _legacy_memory_manager_adapter(source: SubstrateSource):
         memory = _dispatcher_memory_manager()
-        recalled = memory.recall_for_telegram(user_text)
+        recalled = (
+            meaning_turn.recall_plain(memory, user_text)
+            if meaning_turn is not None
+            else memory.recall_for_telegram(user_text)
+        )
         text = memory.format_for_prompt(recalled, max_chars=1200)
         if not text:
             return []
@@ -656,9 +661,11 @@ def _dispatcher_recall_adapters(
         if not allowed_roles:
             return []
         memory = _dispatcher_memory_manager()
-        evidence, context = memory.recall_for_telegram_living(
-            user_text,
-            record_recalls=False,
+        # Step 5B: handed in, never ambient. This runs on a recall thread.
+        evidence, context = (
+            meaning_turn.recall(memory, user_text)
+            if meaning_turn is not None
+            else memory.recall_for_telegram_living(user_text, record_recalls=False)
         )
 
         def _rendered_partition(rendered_text: str, partition: dict) -> dict:
@@ -910,6 +917,7 @@ def _run_dispatcher_pipeline(
     chat_history=None,
     recall_stack_config=None,
     send_intermediate=None,
+    meaning_turn=None,
 ) -> _DispatcherPathResult:
     from core.dispatcher.inventory import InventorySummary
     from core.dispatcher.external_sources import ExternalBranchStatus, ExternalFanout
@@ -1087,6 +1095,7 @@ def _run_dispatcher_pipeline(
             surface=surface,
             chat_history=chat_history,
             recall_stack_config=recall_stack_config,
+            meaning_turn=meaning_turn,
         ),
         branch_timeout_s=0.8,
         global_deadline_s=1.0,
@@ -2389,6 +2398,7 @@ def run_brain_loop(
     technical_scope: dict | None = None,  # trusted host only, never tool JSON
     experience_owner: bool = False,
     frontier_feedback: list | None = None,  # trusted unified owner ingress only
+    meaning_turn=None,  # trusted unified owner ingress only
 ) -> "str | BrainLoopResult":
     """ReAct-style tool-use loop. Returns a transcript block to inject
     into the streaming reply prompt, or an empty string if no tools were
@@ -2441,7 +2451,7 @@ def run_brain_loop(
     if technical_scope is not None:
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
-            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback)
+            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback, meaning_turn=meaning_turn)
     def _trial_exit(code):
         if _trial is not None:
             _trial.record_pre_tool_exit(code)
@@ -2487,6 +2497,7 @@ def run_brain_loop(
             send_intermediate=(
                 send_intermediate if sense_enabled() or page_read_enabled() else None
             ),
+            **({"meaning_turn": meaning_turn} if meaning_turn is not None else {}),
         )
         # Preserve recall evidence; classification cannot hide discovery.
         # DONE remains a complete no-action result of the ordinary planner.

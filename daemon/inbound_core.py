@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Optional
@@ -453,6 +454,8 @@ async def run_inbound_turn(
     # (core.body.runtime_presence.message_arrival_fact); None when unknown.
     message_arrival: "dict | None" = None,
     native_inspection_single: bool = False,
+    # Step 5B: the ingress saw one plain text message. Absent, the owner's words teach nothing.
+    owner_plain_text: bool = False,
     consent_binding_registry: Any = None,
     consent_spine_store: Any = None,
     consent_resolution_paths: Any = None,
@@ -481,6 +484,11 @@ async def run_inbound_turn(
     here (so a flag-on caller gets the same early-return) but the adapter also
     keeps it in ``__call__`` for the flag-off byte-identical path.
     """
+    _owner_typed_this = (
+        owner_plain_text is True and type(text) is str
+        and text == getattr(raw_platform_metadata, "text", None)
+        and getattr(raw_platform_metadata, "external_reply", None) is None
+    )
     text = (text or "").strip()
     if not text:
         return None
@@ -496,6 +504,21 @@ async def run_inbound_turn(
     )
     if not (_experience_direct and owner_surface_label == "telegram_surface"):
         attention_frontier = None
+
+    # Step 5B: a reading Maez put to the owner is open for this message only. Every
+    # owner message uses it up here, whichever branch below goes on to answer it.
+    _meaning_opening = None
+    if not strict_env_flag("MAEZ_MEANING_LEDGER"):
+        # Switched off while running: what it left behind goes. Never loaded, nothing is there.
+        if _meaning := sys.modules.get("core.plastic.meaning_grounding"):
+            _meaning.let_go()
+    elif _experience_direct and owner_surface_label == "telegram_surface":
+        try:
+            from core.plastic.meaning_grounding import take_open_pick
+
+            _meaning_opening = take_open_pick(chat_id)
+        except Exception as exc:
+            logger.warning("open meaning unavailable: %s", type(exc).__name__)
 
     # Set only when an S4 boundary governed part of a MIXED utterance.
     # None on every ordinary turn, which is therefore byte-identical.
@@ -1076,6 +1099,44 @@ async def run_inbound_turn(
         logger.debug("chat_history fetch failed on %s: %s", owner_surface_label, e)
         chat_history = None
 
+    # Step 5B: past S4 and every interceptor, before any generation. A plain correction is
+    # committed here, so an answer that is cut off cannot lose it. The result travels by
+    # hand to recall and reply; a ContextVar does not reach the recall threads.
+    _meaning_kwargs: dict = {}
+    if (_meaning_opening is not None and _s4_record_text is None
+            and not is_photo_turn and photo_analysis is None):
+        try:
+            from uuid import uuid4
+
+            from core.plastic.meaning_grounding import open_meaning_turn
+
+            # A message number says which message only together with its chat.
+            _answered = getattr(raw_platform_metadata, "reply_to_message", None)
+            _quoting = None
+            if _answered is not None or reply_to_message_id is not None:
+                _quoting = (
+                    getattr(getattr(_answered, "chat", None), "id", None),
+                    getattr(_answered, "message_id", None),
+                )
+            _meaning_turn = await loop.run_in_executor(
+                get_shared_executor(),
+                lambda: open_meaning_turn(
+                    text=text,
+                    chat_id=chat_id,
+                    turn_id=event_identity or f"turn:{uuid4().hex}",
+                    opening=_meaning_opening,
+                    owner_authenticated=_experience_direct,
+                    plain=_owner_typed_this,
+                    quoting=_quoting,
+                    action_referents=action_referents,
+                ),
+            )
+            if _meaning_turn is not None:
+                _meaning_kwargs = {"meaning_turn": _meaning_turn}
+        except Exception as exc:
+            # The class only: an error may quote what was said.
+            logger.warning("meaning turn unavailable: %s", type(exc).__name__)
+
     if consent_binding is not None and consent_open_cards_snapshot:
         fact = _content_light_open_cards_fact(list(consent_open_cards_snapshot or []))
         if fact:
@@ -1098,9 +1159,17 @@ async def run_inbound_turn(
         else None
     )
 
+    _observed_text, _observed_reply = text, str
+    if _meaning_kwargs:
+        # What he says about a phrase is kept in memory, not in a trace.
+        from core.plastic.meaning_grounding import withheld
+
+        _observed_text = withheld(text)
+        _observed_reply = _meaning_kwargs["meaning_turn"].withhold
+
     with observe_turn(
         observe_turn_label,
-        input={"text": text, "chat_id": chat_id},
+        input={"text": _observed_text, "chat_id": chat_id},
         metadata={"user_id": user_id, "surface": owner_surface_label},
         flow_book=_linux_flow_book,
     ) as turn:
@@ -1302,6 +1371,7 @@ async def run_inbound_turn(
                                 frontier_feedback=_frontier_feedback,
                                 technical_scope=_workspace_owner_scope(
                                     owner_surface_label, raw_platform_metadata),
+                                **_meaning_kwargs,
                             )
                         ),
                     )
@@ -1497,6 +1567,7 @@ async def run_inbound_turn(
                             temporal_packet=_temporal_packet or None,
                             temporal_receipt=_temporal_receipt,
                             **({"message_arrival": message_arrival} if message_arrival else {}),
+                            **_meaning_kwargs,
                             experience_owner=_experience_direct,
                             frontier_feedback=tuple(_frontier_feedback or ()),
                             checkpoint_outcome=checkpoint_outcome,
@@ -1505,7 +1576,7 @@ async def run_inbound_turn(
                 )
         except Exception as e:
             logger.warning("daemon dispatch failed on %s: %s", owner_surface_label, e)
-            turn.update(output=f"(internal error: {e})")
+            turn.update(output=_observed_reply(f"(internal error: {e})"))
             if _experience_direct and owner_surface_label == "telegram_surface":
                 _effect_frontier(attention_frontier, "report_reply", "raised")
             return f"(internal error: {e})"
@@ -1514,13 +1585,13 @@ async def run_inbound_turn(
             turn.update(output=_s4_boundary_prefix or "(quiet)")
             reply, _linux_reply_close = _s4_boundary_prefix or None, "quiet_returned"
         elif not isinstance(reply, str) or not reply.strip():
-            turn.update(output=jarvis_transcript or "(empty)")
+            turn.update(output=_observed_reply(jarvis_transcript or "(empty)"))
             reply, _linux_reply_close = jarvis_transcript or None, "empty_fallback"
         else:
             _linux_reply_close = "reply_returned"
             # handle_message has already stripped, audited and chosen this reply.
             try:
-                turn.update(output=reply)
+                turn.update(output=_observed_reply(reply))
             except Exception:
                 pass
 

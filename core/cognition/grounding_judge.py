@@ -541,7 +541,17 @@ def _build_judge_prompt(
     )
 
 
-def _parse_judge_output(output: Any) -> list[dict]:
+class Objections(list):
+    """The objections that say which words they are about, as a plain list of flag dicts.
+
+    `malformed` holds the entries that do not. Nothing can be rewritten on
+    their word, but a text they were raised against was not judged clean.
+    """
+
+    malformed: list | tuple = ()
+
+
+def _parse_judge_output(output: Any) -> Objections:
     """Extract the `ungrounded` list from judge output.
 
     R1 contract (2026-05-04): the empty list is reserved for the
@@ -551,6 +561,10 @@ def _parse_judge_output(output: Any) -> list[dict]:
     JudgeUnavailable(error_class='bad_response'). Earlier behavior
     swallowed every parse failure as `[]` and produced silent honesty-
     rail outage.
+
+    An objection that does not say which words it is about is kept apart,
+    in `malformed`, and never costs a readable one beside it its effect.
+    When there are only such objections, nothing was answered: ValueError.
 
     Extraction strategy (self-dev review on 418e6a8, concern #1
     corrected the earlier greedy-regex approach):
@@ -596,7 +610,20 @@ def _parse_judge_output(output: Any) -> list[dict]:
     ungrounded = obj.get("ungrounded")
     if not isinstance(ungrounded, list):
         raise ValueError("judge output JSON missing 'ungrounded' list")
-    return [u for u in ungrounded if isinstance(u, dict) and u.get("text")]
+    readable, malformed = Objections(), []
+    for u in ungrounded:
+        text = u.get("text") if isinstance(u, dict) else None
+        (readable if isinstance(text, str) and text.strip() else malformed).append(u)
+    if malformed and not readable:
+        raise ValueError("judge output has no 'ungrounded' entry with its text")
+    if malformed:
+        logger.warning(
+            "grounding_judge: %d of %d objections do not say what they are about",
+            len(malformed),
+            len(ungrounded),
+        )
+    readable.malformed = malformed
+    return readable
 
 
 def judge(
@@ -609,7 +636,8 @@ def judge(
     evidence_envelope: dict | None = None,
 ) -> list[dict]:
     """Run the grounding judge. Returns a list of flag dicts
-    {text, reason, rewrite}.
+    {text, reason, rewrite}, whose `malformed` holds any that were not
+    readable (see Objections).
 
     R1 contract (2026-05-04): `clean audit != unavailable audit`.
         - Empty text → returns [] (clean, nothing to audit).

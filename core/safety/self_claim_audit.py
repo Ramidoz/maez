@@ -143,6 +143,10 @@ class AuditResult:
     # audit() was the model's own. Callers whose input was NOT model
     # output compose this with what they know via `compose_origin`.
     text_origin: str = _O_UNKNOWN
+    # What this audit actually did, so that "found nothing" is never read
+    # as "looked and found nothing". Only "judged_clean" and
+    # "prefilter_clean" vouch for `text`, and only when not `rewritten`.
+    standing: str = "unknown"
 
 
 # Slice 3.0b (2026-05-07): the post-hoc audit must accept the new
@@ -1040,8 +1044,13 @@ def _find_flags(
     signals_present: Optional[list] = None,
     signals_absent: Optional[list] = None,
     evidence_envelope: Optional[dict] = None,
+    unplaced: Optional[list] = None,
 ) -> tuple[list[Flag], bool]:
     """Call the semantic grounding judge, convert its output to Flags.
+
+    An objection whose words are not in `text`, or that cannot be read at
+    all, cannot become a Flag. It is added to `unplaced` when a list is
+    given, so it is not mistaken for a clean verdict.
 
     Returns (flags, judge_available). `judge_available` is False if the
     judge call raised or the judge module failed to import — lets the
@@ -1090,10 +1099,18 @@ def _find_flags(
         )
         return [], False
 
+    if not isinstance(judge_flags, list):
+        judge_flags = [judge_flags]  # not a verdict: one objection nobody can read
+    if unplaced is not None:
+        unplaced.extend("" for _ in getattr(judge_flags, "malformed", ()))
     flags: list[Flag] = []
-    for jf in judge_flags or []:
-        claim = (jf.get("text") or "").strip()
-        reason = (jf.get("reason") or "").strip()
+    for jf in judge_flags:
+        said = jf if isinstance(jf, dict) else {}
+        claim, reason = (
+            said[key].strip() if isinstance(said.get(key), str) else "" for key in ("text", "reason")
+        )
+        if unplaced is not None and (not claim or claim not in text):
+            unplaced.append(reason)
         if not claim:
             continue
         # self-dev review on f940191 (concern #13) flagged that only
@@ -1227,7 +1244,8 @@ def audit(
     """
     if not text or not text.strip():
         return AuditResult(
-            text=text, rewritten=False, mode="noop", text_origin=_O_MODEL
+            text=text, rewritten=False, mode="noop", text_origin=_O_MODEL,
+            standing="empty",
         )
 
     sentinel_cleanup: Optional[_RewriteOutcome] = None
@@ -1248,11 +1266,15 @@ def audit(
                 mode=sentinel_cleanup.mode,
                 flags=[],
                 text_origin=_origin_for_rewrite_mode(sentinel_cleanup.mode),
+                standing="rewritten",
             )
         # Old sentinels are removed as a pre-clean step, not as proof the
         # survivor is safe. Any remaining text still takes the normal audit path
         # unless the caller deliberately chose a skip path below.
         text = sentinel_cleanup.text
+
+    def standing(untouched: str) -> str:
+        return untouched if sentinel_cleanup is None else "rewritten"
 
     if in_tool_continuation:
         _emit(surface=surface, flags=[], mode="skipped", skipped_reason="tool_continuation")
@@ -1262,6 +1284,7 @@ def audit(
             mode="noop",
             skipped_reason="tool_continuation",
             text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+            standing=standing("tool_continuation"),
         )
 
     action_flags = check_action_narration_claims(
@@ -1298,6 +1321,7 @@ def audit(
             flags=action_flags,
             action_mismatch=mismatch,
             text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+            standing=standing("action_claim_mismatch"),
         )
     _observe_perception_claim_support(
         text,
@@ -1316,6 +1340,7 @@ def audit(
             mode="noop",
             skipped_reason="env_disabled",
             text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+            standing=standing("env_disabled"),
         )
 
     rail_flags = check_completion_claims(
@@ -1342,6 +1367,7 @@ def audit(
             text_origin=(
                 _O_GUARD if result_text != rail_outcome.text else _O_REWRITTEN
             ),
+            standing="rewritten",
         )
 
     # Cheap pre-filter: very short / purely-hedging replies can't
@@ -1354,13 +1380,16 @@ def audit(
             rewritten=sentinel_cleanup is not None,
             mode="noop",
             text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+            standing=standing("prefilter_clean"),
         )
 
+    unplaced: list = []
     flags, judge_available = _find_flags(
         text,
         signals_present=signals_present,
         signals_absent=signals_absent,
         evidence_envelope=evidence_envelope,
+        unplaced=unplaced,
     )
     if not flags:
         # Distinguish "judge said clean" from "judge unavailable" so the
@@ -1378,6 +1407,11 @@ def audit(
             mode=mode,
             skipped_reason=None if judge_available else "judge_unavailable",
             text_origin=_O_REWRITTEN if sentinel_cleanup is not None else _O_MODEL,
+            standing=standing(
+                "judge_unavailable" if not judge_available
+                else "objection_unplaced" if unplaced
+                else "judged_clean"
+            ),
         )
 
     outcome = _rewrite_detailed(text, flags)
@@ -1396,6 +1430,7 @@ def audit(
         flags=flags,
         fabrication_receipt_ids=fabrication_receipt_ids or None,
         text_origin=_origin_for_rewrite_mode(outcome.mode),
+        standing="rewritten",
     )
 
 

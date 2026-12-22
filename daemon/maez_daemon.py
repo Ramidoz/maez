@@ -332,7 +332,7 @@ from core.memory.m1_lived_episode_promotion import (
 from core.memory.relationship_graph import RelationshipGraph
 from core.memory.lived_recall import build_lived_recall_brief
 from core.memory.temporal_anchor_recall import build_temporal_anchor_recall_brief
-from core.memory.working_self import GoalHierarchy, assemble_goals
+from core.memory.working_self import GOAL_SOURCE_OWNER_MSG, GoalHierarchy, assemble_goals
 from core.safety.temporal_fragment_guard import (
     extract_current_message_context,
     guard_temporal_ars_fragment,
@@ -9266,6 +9266,9 @@ class MaezDaemon:
         experience_owner: bool = False,
         frontier_feedback: tuple = (),
         checkpoint_outcome=None,
+        # Step 5B: what this message means under the owner's teaching. Unified owner
+        # ingress only; it shaped the recall_items above and states itself in the frame.
+        meaning_turn=None,
     ) -> str:
         """Process an incoming message through full reasoning context. Returns reply string.
 
@@ -9391,7 +9394,15 @@ class MaezDaemon:
         # is wrapped in try/except so a degraded trace never short-
         # circuits the reply path.
         _record_text = record_text if record_text is not None else text
-        _trace = Trace.start(surface=source, user_text=_record_text)
+        # Step 5B: what the owner says about a phrase is kept in memory. Logs and traces get
+        # its hash. This outlives meaning_turn, which a withdrawn reply gives up below. As
+        # long as it does, no log line on any thread repeats his words either.
+        _phrase_turn, _withheld_text = meaning_turn, None
+        if meaning_turn is not None:
+            from core.plastic.meaning_grounding import withheld
+
+            _withheld_text = withheld(_record_text)
+        _trace = Trace.start(surface=source, user_text=_withheld_text or _record_text)
         _trace_t_start = time.time()
         # 2026-09-02 cognitive ancestry. The v2 inbound core opens the
         # owner episode at the true turn boundary; a surface that calls
@@ -9545,7 +9556,7 @@ class MaezDaemon:
         except Exception as _premise_exc:
             logger.debug("premise audit skipped: %s", _premise_exc)
 
-        logger.info("%s message: %s", source, text[:100])
+        logger.info("%s message: %s", source, _withheld_text or text[:100])
         snap = perception_snapshot()
         # Grounding-context starvation fix (2026-05-05): this chat
         # path shows the current perception snapshot to the model, so
@@ -9651,6 +9662,14 @@ class MaezDaemon:
                 logger.debug("inner continuity facts skipped: %s", _inner_continuity_exc)
         authoritative_tool_reply = _authoritative_tool_reply(tool_calls)
         recalled = label_external_recall(self.memory.recall_for_telegram(text))
+        if meaning_turn is not None:
+            # This second recall feeds the body's associations and the whole-prompt path.
+            # A month the owner rejected must not come back through either.
+            try:
+                recalled = meaning_turn.shape(recalled)
+            except Exception as _meaning_exc:
+                logger.warning("meaning recall not shaped: %s", type(_meaning_exc).__name__)
+                recalled = {"core": (recalled or {}).get("core") or [], "daily": [], "raw": []}
         # Trace: capture every memory id surfaced by the recall — across
         # core, daily, raw — so a future harness can verify the model's
         # reply cited evidence the recall actually pulled.
@@ -9792,7 +9811,7 @@ class MaezDaemon:
             )
             and _reflex
         ):
-            logger.info("Web search triggered for: %s", text[:80])
+            logger.info("Web search triggered for: %s", _withheld_text or text[:80])
             _routing_obs_started = time.monotonic()
             # Only a GENERIC 'give me the news' request uses the category-feed RSS
             # reader; a news query naming a subject ('news about Elon') goes to the
@@ -10265,7 +10284,10 @@ class MaezDaemon:
         # leaves the field at its default empty list.
         try:
             if _goals is not None and not _goals.is_empty:
-                _trace.working_self_goals = [f"{g.source}: {g.text}" for g in _goals.goals]
+                _trace.working_self_goals = [
+                    f"{g.source}: {_withheld_text if g.source == GOAL_SOURCE_OWNER_MSG and _withheld_text else g.text}"
+                    for g in _goals.goals
+                ]
         except Exception as _trace_goals_exc:
             logger.debug("trace working_self_goals capture skipped: %s", _trace_goals_exc)
         _lived_brief = ""
@@ -10621,6 +10643,14 @@ class MaezDaemon:
             except Exception:
                 logger.debug("body_evidence receipt skipped", exc_info=True)
         messages.append({"role": "user", "content": prompt})
+        # The meaning line lives in the bounded frame. Without one, nothing is rerouted.
+        _meaning_speaks = False
+        if meaning_turn is not None:
+            try:
+                _meaning_speaks = meaning_turn.status(recall_items or ()) is not None
+            except Exception as _meaning_exc:
+                logger.warning("meaning line unavailable: %s", type(_meaning_exc).__name__)
+                meaning_turn = None
         _focused_candidate = (
             _focused_cognition_enabled(recall_stack_config=_recall_stack_config)
             and source != "voice"
@@ -10629,6 +10659,7 @@ class MaezDaemon:
                 _evidence_state.evidence_present
                 or _dialogue_needs_or_uncertain
                 or _date_addressed_turn
+                or _meaning_speaks
             )
         )
         _honest_empty_candidate = (
@@ -11229,6 +11260,7 @@ class MaezDaemon:
                         owner_question=text,
                         chat_history=_hn_history,
                         recall_items=recall_items,
+                        **({"meaning_turn": meaning_turn} if meaning_turn is not None else {}),
                     )
                     if _focused_working_set is not None:
                         _hn_holder["held_now_alloc"] = (
@@ -11779,6 +11811,7 @@ class MaezDaemon:
         )
         if _claim_receipt_outcome.needs_redo:
             _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
+            meaning_turn = None  # its line was in the withdrawn frame, not in the next one
             try:
                 from core import llm_client as _llm_client
                 from core.routing.brain_gateway import with_purpose as _brain_purpose
@@ -11909,7 +11942,11 @@ class MaezDaemon:
         except Exception as _aud_exc:
             logger.warning("handle_message audit fail-open: %s", _aud_exc)
             try:
-                _trace.audit = AuditInfo(ran=False, error=str(_aud_exc)[:200])
+                _trace.audit = AuditInfo(
+                    ran=False,
+                    # The class only on a turn about a phrase: an error may quote what was said.
+                    error=str(_aud_exc)[:200] if _phrase_turn is None else type(_aud_exc).__name__,
+                )
             except Exception:
                 pass
         reply = self._trf_apply_fragment_guard(
@@ -12392,11 +12429,14 @@ class MaezDaemon:
         # Reply is post-canary-scrub + post-protected-command-scrub
         # at this point; 60-char excerpt is safe for journalctl.
         try:
-            _reply_excerpt = (reply or "")[:60]
-            if len(reply or "") > 60:
+            _reply_shown = reply or ""
+            if _phrase_turn is not None:
+                _reply_shown = _phrase_turn.withhold(_reply_shown)
+            _reply_excerpt = _reply_shown[:60]
+            if len(_reply_shown) > 60:
                 _reply_excerpt = _reply_excerpt[:59] + "…"
-            _user_excerpt = (text or "")[:60]
-            if len(text or "") > 60:
+            _user_excerpt = _withheld_text or (text or "")[:60]
+            if _withheld_text is None and len(text or "") > 60:
                 _user_excerpt = _user_excerpt[:59] + "…"
             logger.info(
                 "chat_turn handled "
@@ -12467,6 +12507,7 @@ class MaezDaemon:
         )
         _m1_raw_memory_id = None
         _reply_memory_id = None
+        _stored_ids: list = []
         for _spec in _specs:
             _stored_id = self.memory.store_telegram(
                 _spec.content,
@@ -12477,6 +12518,7 @@ class MaezDaemon:
                 chat_id=chat_id,
                 delivered_text_origin=_spec.delivered_text_origin,
             )
+            _stored_ids.append(_stored_id)
             if _spec.is_owner_record:
                 _m1_raw_memory_id = _stored_id
             else:
@@ -12622,7 +12664,8 @@ class MaezDaemon:
             except Exception:
                 logger.debug("delivered origin receipt skipped", exc_info=True)
             _trace.set_final_text(
-                reply or "", origin=str(_delivered_text_origin or ""),
+                _phrase_turn.withhold(reply or "") if _phrase_turn is not None else reply or "",
+                origin=str(_delivered_text_origin or ""),
             )
             # Owner-bridge /message: the reply is sent (returned to
             # caller for surface delivery) and stored (via
@@ -12833,7 +12876,9 @@ class MaezDaemon:
                     ]
             except Exception:
                 logger.debug("inference_passes not attached", exc_info=True)
-            default_writer().write(_trace)
+            default_writer().write(
+                _trace if _phrase_turn is None else _phrase_turn.withhold(_trace.to_dict())
+            )
         except Exception as _trace_exc:
             logger.warning("trace emission failed (skipping): %s", _trace_exc)
 
@@ -12922,6 +12967,41 @@ class MaezDaemon:
                 mark_look_delivered(_body_looks, _felt_delivered)
             except Exception as _look_exc:
                 logger.debug("body look not settled: %s", type(_look_exc).__name__)
+        # The same rule for a reading of the owner's phrase: finished, audited, kept, in
+        # Maez's own words. It is a pick only once the surface has delivered this reply.
+        if meaning_turn is not None and _focused_result is not None:
+            try:
+                from core.plastic.meaning_grounding import stage_pick
+
+                stage_pick(
+                    meaning_turn,
+                    reply=reply,
+                    own_text=_stored_reply,
+                    # Before the audit and every later stage: what they took out may have
+                    # taken the reading back.
+                    model_text=_trace_pre_audit_text,
+                    finish_reason=_reply_finish,
+                    # An audit that broke, was switched off, had no judge or changed the words
+                    # hands back a text like any other. Only its standing says it vouches.
+                    audited=(
+                        getattr(_trace.audit, "ran", False) is True
+                        and _owner_audit_outcome.get("standing")
+                        in ("judged_clean", "prefilter_clean")
+                        and _owner_audit_outcome.get("rewritten") is False
+                        and (_claim_receipt_outcome.audit_ran is True
+                             or not _claim_receipt_enforce_enabled())
+                    ),
+                    own_words=(
+                        _focused_used
+                        and not _focused_quiet
+                        and _delivered_text_origin
+                        in (_DELIVERED_MODEL_OUTPUT, _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT)
+                    ),
+                    exchange_ids=_stored_ids,
+                    receipts=_focused_result.prompt_delivery_receipts,
+                )
+            except Exception as _meaning_exc:
+                logger.warning("meaning pick not staged: %s", type(_meaning_exc).__name__)
         if _focused_quiet and isinstance(reply, str) and not reply.strip():
             from core.learning.ordinary_experience import QUIET_EXPERIENCE_REPLY
 
@@ -14429,6 +14509,12 @@ class MaezDaemon:
             organ = getattr(self, "_regulation_organ", None)
             if organ is not None:
                 targets.update(organ.presence_vitals())
+            meaning = {}
+            if strict_env_flag("MAEZ_MEANING_LEDGER"):
+                from core.plastic.meaning_grounding import presence_counts
+
+                if (taught := presence_counts()) is not None:
+                    meaning = {"meaning_ledger": taught}
             # Only the most recent gate disposition, never the reason or any prompt.
             posture = {True: "wake", False: "quiet", None: "unknown"}[wake]
             publisher.publish(
@@ -14445,6 +14531,7 @@ class MaezDaemon:
                     **live_reasoning_telemetry(),
                 ),
                 continuous_body=presence_summary(),
+                **meaning,
             )
         except Exception:
             # A failed projection may age out, never restart or steer cognition.

@@ -111,6 +111,12 @@ def _continuous(raw):
     )
 
 
+def _meaning(raw):
+    """How much the owner has taught, as three numbers. A phrase has no way in."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {key: _count(raw.get(key)) for key in ("bindings", "corrections", "picks")}
+
+
 def _project(
     *,
     cycle_count,
@@ -123,6 +129,7 @@ def _project(
     heartbeat_ts,
     state,
     continuous_body=None,
+    meaning_ledger=None,
 ):
     # Never pass through a dict, even an ostensibly safe cached one.
     ring = sensory.get("ring", {})
@@ -170,6 +177,7 @@ def _project(
             ),
             **reasoning_telemetry(stream=learning, posture=learning),
         ),
+        **({} if meaning_ledger is None else {"meaning_ledger": _meaning(meaning_ledger)}),
     )
 
 
@@ -211,6 +219,7 @@ class PresencePublisher:
         learning,
         observed_cycle_s=None,
         continuous_body=None,
+        meaning_ledger=None,
         now=None,
     ):
         data = _project(
@@ -224,6 +233,7 @@ class PresencePublisher:
             jobs=jobs,
             learning=learning,
             continuous_body=continuous_body,
+            meaning_ledger=meaning_ledger,
         )
         with self._lock:
             if not self._closed:
@@ -290,6 +300,7 @@ def read_presence(*, now=None) -> dict:
             jobs=raw["workshop"]["jobs"],
             learning=raw["learning"],
             continuous_body=raw.get("continuous_body"),
+            meaning_ledger=raw.get("meaning_ledger"),
         )
         target = data["regulator"]["target_cycle_s"]
         if target is None:

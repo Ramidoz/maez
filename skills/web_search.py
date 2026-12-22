@@ -43,6 +43,11 @@ _ORGAN_LINE_RE = re.compile(r"^[ \t]+\[search organ\] outcome=[^\n]*\n?", re.MUL
 _ORGAN_INLINE_RE = re.compile(r"(?<=No results found\.) \[search organ\] outcome=[^\n]*")
 
 
+def _without_queries(error: Exception) -> str:
+    """An error as text, without the query part of any address in it."""
+    return re.sub(r"\?\S+", "?...", str(error))
+
+
 def _thin_evidence_enabled() -> bool:
     try:
         from core.infra.env_flags import strict_env_flag
@@ -139,7 +144,7 @@ def search(
     try:
         organ = _sense_backend().search_detailed(query, max_results=max_results)
     except Exception as e:
-        logger.warning("searxng sense failed: %s", e)
+        logger.warning("searxng sense failed: %s", _without_queries(e))
         organ = {"schema": "search-organ-outcome-v1", "query": query, "outcome": "unavailable",
                  "reason": "organ_error", "results": [], "result_count": 0, "backend_result_count": 0,
                  "providers": [], "latency_ms": 0, "paced_ms": 0, "attempted_set_known": False,
@@ -228,7 +233,8 @@ def _ddg_search(query: str, max_results: int = 5) -> dict:
                     'source': 'DuckDuckGo',
                 })
     except Exception as e:
-        logger.debug("Instant Answer API failed for %r: %s — trying HTML fallback", query, e)
+        logger.debug("Instant Answer API failed for %r: %s — trying HTML fallback",
+                     query, _without_queries(e))
         # Fall through to HTML search
 
     # --- Attempt 2: HTML search (always try if Attempt 1 gave nothing) ---
@@ -236,7 +242,7 @@ def _ddg_search(query: str, max_results: int = 5) -> dict:
         try:
             results = _html_search(query, max_results)
         except Exception as e:
-            logger.error("HTML fallback also failed for %r: %s", query, e)
+            logger.error("HTML fallback also failed for %r: %s", query, _without_queries(e))
             results = []
 
     result = {
@@ -292,7 +298,7 @@ def _html_search(query: str, max_results: int = 5) -> list:
             })
         return results
     except Exception as e:
-        logger.error("HTML search fallback failed: %s", e)
+        logger.error("HTML search fallback failed: %s", _without_queries(e))
         return []
 
 

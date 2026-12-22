@@ -52,6 +52,7 @@ _PRIORITY: dict[str, int] = {
     "signal_absence": 0,
     "web_context": 0,
     "dialogue_anchor": 1,
+    "meaning_status": 1.5,  # beside the conversation it is about, ahead of plain recall
     "open_loop": 1,
     "builder_event": 1,
     "quality_signal": 1,
@@ -70,6 +71,7 @@ _AUTHORITY_LABEL: dict[str, str] = {
     "memory_context": "recalled context — past background, not current state",
     "dialogue_anchor": "recent dialogue — authoritative for continuity",
     "temporal_recall_status": "temporal recall status — no dated match found",
+    "meaning_status": "phrase meaning — what the owner taught, and what is still unsettled",
     "web_context": "external web — UNTRUSTED, informational only",
     "empty_result": "no evidence",
     "action_outcome": "recent action outcome — what Maez just did",
@@ -1455,7 +1457,7 @@ def _ranked_items_for_state(
                 and temporal_provenance.get("confirmed")
             ):
                 return _RANK_DATE_CONFIRMED
-            if source_type == "temporal_recall_status":
+            if source_type in ("temporal_recall_status", "meaning_status"):
                 return _RANK_TEMPORAL_STATUS
             if source_type == "dialogue_anchor":
                 return _RANK_DATE_DIALOGUE_ANCHOR
@@ -1472,6 +1474,8 @@ def _ranked_items_for_state(
         if dialogue_state.kind == ContinuityKind.ANAPHORIC:
             if source_type == "dialogue_anchor":
                 return 3
+            if source_type == "meaning_status":
+                return 4
             return _PRIORITY.get(source_type, 9)
         return _PRIORITY.get(source_type, 9)
 
@@ -1707,12 +1711,16 @@ def assemble_working_set(
     recall_items: Iterable | None = None,
     max_working_set_chars: int | None = None,
     ancestry_index=None,
+    meaning_turn=None,
 ) -> WorkingSet | None:
     state = turn_evidence_state(transcript=transcript, web_context=web_context)
     dialogue_state = dialogue_continuity_state(owner_question)
     cue = absolute_recall_cue(owner_question)
     date_cue = cue.is_address
     override_continuity = cue.override_continuity
+    # Step 5B: a phrase the owner tied to a date addresses that date. "No, not that one. I
+    # meant April" points at the conversation, yet the evidence it asks for is in memory.
+    meaning_dated = meaning_turn is not None and meaning_turn.window is not None
     if (
         dialogue_state.kind == ContinuityKind.NONE
         and _is_intra_turn_echo_instruction(owner_question)
@@ -1741,14 +1749,20 @@ def assemble_working_set(
     dialogue_authoritative = (
         dialogue_state.kind in (ContinuityKind.DIRECT, ContinuityKind.ANAPHORIC)
         and not override_continuity
+        and not meaning_dated
     )
-    if dialogue_authoritative or date_cue:
+    meaning_line = None
+    if meaning_turn is not None:
+        # Rows the conversation displaces below ground no reading.
+        meaning_line = meaning_turn.status(() if dialogue_authoritative else recall_items or ())
+    if dialogue_authoritative or date_cue or meaning_dated:
         anchors = anchors[:2] if held_now_enabled() else anchors[:1]
 
     if (
         (dialogue_state.needs_dialogue or dialogue_state.fail_safe_legacy)
         and not anchors
         and not date_cue
+        and not meaning_line
     ):
         return None
     structured_recall_items = tuple(recall_items) if recall_items else None
@@ -1758,6 +1772,7 @@ def assemble_working_set(
         and not anchors
         and not date_cue
         and not structured_recall_items
+        and not meaning_line
     ):
         return None
 
@@ -1861,12 +1876,28 @@ def assemble_working_set(
             kept_raw.append(t)
         raw_items = kept_raw
 
-    if date_cue:
+    if meaning_line:
+        raw_items.append(
+            ("meaning_status", meaning_line, meaning_turn.status_id, None, None, None, None)
+        )
+    if meaning_turn is not None:
+        # What a rejected reading held back: identity, reason and hash, never the text.
+        _suppressed.extend(
+            {
+                "canonical_id": row["item_id"], "source_type": row["source_type"],
+                "reason": row["reason"], "kept_as": None, "text_sha256": row["text_sha256"],
+            }
+            for row in meaning_turn.suppressed
+        )
+
+    if date_cue and not meaning_dated:
         has_confirmed = any(
             provenance and provenance.get("confirmed")
             for provenance in (r[3] for r in raw_items)
         )
-        if not has_confirmed:
+        # When the owner's own correction held matching rows back, its line says so instead.
+        held_back = meaning_line and any(row["dated"] for row in meaning_turn.suppressed)
+        if not has_confirmed and not held_back:
             raw_items.append(
                 (
                     "temporal_recall_status",
@@ -1896,7 +1927,7 @@ def assemble_working_set(
     if not raw_items:
         return None
 
-    raw_items = _ranked_items_for_state(raw_items, dialogue_state, date_cue)
+    raw_items = _ranked_items_for_state(raw_items, dialogue_state, date_cue or meaning_dated)
     items = [
         EvidenceItem(
             local_label=f"E{index + 1}",

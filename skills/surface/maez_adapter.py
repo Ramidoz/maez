@@ -28,6 +28,7 @@ import asyncio
 from functools import wraps
 import logging
 import re
+import sys
 import time
 from typing import Any, Optional
 
@@ -52,6 +53,27 @@ from core.safety.clinical_boundary import PrivateThoughtsCrisisSignalWriter, gua
 from skills.surface.platform_base import MessageEvent, MessageType
 from skills.surface.platform_config import PlatformConfig
 from skills.surface.telegram_adapter import TelegramAdapter
+
+
+# What Telegram can mark in a message and leave the words his own. A quotation, code, a struck
+# word, or any mark not known here does not.
+_HIS_OWN_MARKS = frozenset({
+    "bold", "italic", "underline", "mention", "hashtag", "cashtag", "url", "email",
+    "phone_number", "custom_emoji",
+})
+
+
+def _all_his_own(message) -> bool:
+    """Whether nothing in this message is marked as anything but his own plain words."""
+    if getattr(message, "reply_to_story", None) is not None:
+        return False
+    try:
+        return all(
+            getattr(mark.type, "value", mark.type) in _HIS_OWN_MARKS
+            for mark in getattr(message, "entities", None) or ()
+        )
+    except (AttributeError, TypeError):
+        return False
 
 
 # 2026-04-23: strip the stored prompt envelope before passing a prior
@@ -681,6 +703,38 @@ class MaezMessageHandler:
             logger.debug("message arrival timing unavailable", exc_info=True)
             return None
 
+    @staticmethod
+    def _event_identity(event: MessageEvent) -> str:
+        update_id = getattr(event, "platform_update_id", None)
+        if update_id is not None:
+            return f"update:{update_id}"
+        message_id = getattr(event, "message_id", None)
+        return f"message:{message_id}" if message_id is not None else ""
+
+    async def reply_settled(self, event: MessageEvent, delivered) -> None:
+        """The platform's word on this turn's answer: what arrived in the chat, or None.
+
+        Step 5B: a reading of the owner's phrase is a pick only once it was put to the owner.
+        A turn that was called off comes here too, and leaves nothing waiting behind.
+        """
+        if not strict_env_flag("MAEZ_MEANING_LEDGER"):
+            # Switched off while this answer was on its way: nothing waits for it any more.
+            if meaning := sys.modules.get("core.plastic.meaning_grounding"):
+                meaning.let_go()
+            return
+        from core.plastic.meaning_grounding import awaiting_delivery, settle_delivery
+
+        answer = str(getattr(event.source, "chat_id", "")), self._event_identity(event)
+        if delivered is None or not awaiting_delivery(*answer):
+            settle_delivery(*answer, delivered)  # nothing to keep, so nothing to wait for
+            return
+        # A cancellation here must not leave the answer half settled.
+        await asyncio.shield(
+            asyncio.get_running_loop().run_in_executor(
+                get_shared_executor(), settle_delivery, *answer, delivered
+            )
+        )
+
     def _build_inbound_descriptor(self, event: MessageEvent) -> dict:
         """Assemble the keyword descriptor for daemon.inbound_core.run_inbound_turn.
 
@@ -816,12 +870,6 @@ class MaezMessageHandler:
             getattr(legacy_tg, "_get_pipeline", None) if legacy_tg is not None else None
         )
 
-        _upd = getattr(event, "platform_update_id", None)
-        _mid = getattr(event, "message_id", None)
-        _event_identity = (
-            f"update:{_upd}" if _upd is not None
-            else (f"message:{_mid}" if _mid is not None else "")
-        )
         _arrival = self._message_arrival(event)
         return dict(
             **({"message_arrival": _arrival} if _arrival else {}),
@@ -834,7 +882,14 @@ class MaezMessageHandler:
                 and event.reply_to_message_id is None and event.reply_to_text is None
                 and event.channel_prompt is None and event.photo_analysis_text is None
             ),
-            event_identity=_event_identity,
+            # One update, no picture, nothing assembled or injected. The core still compares
+            # the words themselves with the update's.
+            owner_plain_text=(
+                event.native_inspection_single is True and event.message_type == MessageType.TEXT
+                and not event.internal and not event.media_urls and not event.media_types
+                and event.photo_analysis_text is None and _all_his_own(event.raw_message)
+            ),
+            event_identity=self._event_identity(event),
             proposal_entry=self._last_shown_proposal.get(chat_id),
             chat_id=chat_id,
             resolved_user_id=resolved_user_id,
