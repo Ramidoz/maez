@@ -691,7 +691,10 @@ def _life(lb, Core, state, *, stream=None, wall=None, **kw):
 def _reference(lb, Core, state):
     """A core fed the whole journal from the first record, nothing else."""
     birth = json.loads((state / "birth.json").read_text())
-    core, regime = Core(birth["n_channels"], birth["n_actions"], seed=birth["core_seed"]), 0
+    core = Core(
+        n_channels=birth["n_channels"], n_actions=birth["n_actions"], seed=birth["core_seed"]
+    )
+    regime = 0
     for entry in lb.read_biography(state):
         if isinstance(entry, lb.Transition):
             core.begin_new_regime(n_channels=entry.n_channels)
@@ -2100,3 +2103,839 @@ def test_expired_child_exits_cleanly_before_sensor_discovery(lb, tmp_path, core_
         organ.stop()
     assert not touched.exists()
     assert not state.exists()
+
+
+# Step 5A. No live paths or driver calls.
+@pytest.mark.parametrize(
+    "damage", ["index", "key", "anchor", "schema", "n_channels", "row", "name"]
+)
+def test_saved_ledger_rejects_tampering_before_recovery(bs, lb, Core, tmp_path, host, damage):
+    state = tmp_path / "state"
+    stream = bs.BodyStream(sys_root=host[0], proc_root=host[1])
+    digest = stream.ledger_digest()
+    assert lb.read_ledger(state, digest) is None
+    life = _life(lb, Core, state, stream=stream)
+    life.tick()
+    life.close()
+    p = state / "ledgers" / f"{digest}.json"
+    assert stat.S_IMODE(p.stat().st_mode) == 0o444
+    doc = lb.read_ledger(state, digest)
+    assert doc["channels"] == stream.ledger_entries()
+    if damage in ("schema", "n_channels"):
+        doc[damage] = 0
+    elif damage == "name":
+        doc["channels"][-1]["hwmon_name"] = "pretender"
+    else:
+        doc["channels"][0][damage] = 999 if damage == "index" else "damaged"
+    p.chmod(0o600)
+    p.write_text(json.dumps(doc))
+    before = p.read_bytes(), _files(state)
+    with pytest.raises(lb.BiographyError):
+        lb.read_ledger(state, digest)
+    with pytest.raises(lb.BiographyError):
+        _life(lb, Core, state, stream=stream)
+    assert (p.read_bytes(), _files(state)) == before
+
+
+def test_driver_indices_are_pinned_without_name_matching(bs, host):
+    def start(fake, **kw):
+        return bs.BodyStream(
+            sys_root=host[0],
+            proc_root=host[1],
+            include_nvml=True,
+            nvml_library=fake,
+            clock=Clock(),
+            **kw,
+        )
+
+    stream = start(FakeNvml())
+    pinned = start(
+        FakeNvml(devices=1, supported={3: (1, 13), 99: (1, 5)}),
+        pinned_ledger=stream.ledger_entries(),
+    )
+    try:
+        assert pinned.unfelt_channels == 1
+        for _ in range(len(pinned.files()) + 1):
+            values, _ = pinned.sample()
+        for i, ch in _nvml_channels(pinned):
+            if ch.key == "nvml/0\0" + "3":
+                assert values[i] == 13
+            else:
+                assert np.isnan(values[i])
+    finally:
+        stream.close()
+        pinned.close()
+
+
+def test_trajectory_wrap_as_of_and_leaf_byte_identity(lb, tmp_path):
+    cls = _load("pinned_core", PLASTIC / "placenta_lifelong_core.py").LifelongBodyCore
+    xp = _load("capture_leaf", PLASTIC / "placenta_experience.py")
+    state = tmp_path / "state"
+    ring = lb.TrajectoryRing.create(capacity=9)
+    life = _life(lb, cls, state, trajectory=ring, segment_records=120)
+    try:
+        reference = cls.from_state_bytes(life.core.state_bytes())
+        wanted = {}
+        for i in range(249):
+            y = np.arange(5, dtype=float) * (i + 1) + 0.125
+            y[(i + 1) % 5] = np.nan
+            u = np.zeros(lb.N_SLOTS)
+            capture = xp.capture_pre_observation(reference, u, 0.5, y)
+            reference.observe(u, 0.5, y)
+            wanted[i] = (capture, reference.action_weights.copy())
+            assert life.tick()
+        assert life.core.state_bytes() == reference.state_bytes()
+        v = ring.read(as_of_seq=244, max_rows=3)
+        np.testing.assert_array_equal(v["seqs"], [242, 243, 244])
+        assert v["as_of_seq"] == 244 and v["ledger_digest"] == life.digest
+        for j, key in enumerate(("r", "g", "mask", "pre_coupling")):
+            np.testing.assert_equal(v[key], [wanted[i][0][j] for i in v["seqs"]])
+        np.testing.assert_equal(v["action_weights"], wanted[244][1])
+        assert v["action_weights"].dtype == np.float64
+        assert v["rows"][-1]["ticks"] == 245 and v["rows"][-1]["dt"] == 0.5
+        assert ring.read(as_of_seq=239) is None
+        v["r"][:] = 42
+        assert not np.any(ring.read()["r"] == 42)
+        lb._SEQ.pack_into(ring._map, 0, 1)
+        assert ring.read() is None
+    finally:
+        life.close()
+        ring.close()
+
+
+def test_live_ring_parent_readonly_and_reopen_original_device(lb, host, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    sysroot, proc = host
+    obj = sysroot / "class/hwmon/hwmon0"
+    phys = sysroot / "devices/x/hwmon0"
+    phys.parent.mkdir(parents=True)
+    obj.rename(phys)
+    obj.symlink_to(phys)
+    (proc / "diskstats").write_text("loop11 21\n")
+
+    def start():
+        organ = _organ(lb, state, host, PLASTIC / "placenta_lifelong_core.py", tick_s=0.005)
+        monkeypatch.setattr(lb, "_ORGAN", organ)
+        return organ.start()
+
+    _posture_env(monkeypatch, "1", FUTURE)
+
+    def read_cut(**kwargs):
+        # The writer can hold an odd sequence even after publishing the board.
+        # A busy lock-free peek must fail fast. Retry only an unavailable cut.
+        result = None
+
+        def available():
+            nonlocal result
+            result = lb.peek_live_trajectory(**kwargs)
+            return result is not None
+
+        assert _until(available)
+        return result
+
+    organ = start()
+    try:
+        assert _until(lambda: _ticks(organ) >= 10)
+        first = read_cut(max_rows=2)
+        assert first["alive"] and len(first["rows"]) == 2
+        assert set(first) == set(
+            "alive as_of_seq n_channels n_actions unfelt_channels ledger_digest state_dir action_weights rows r g mask pre_coupling seqs wall_ts".split()
+        )
+        assert set(first["rows"][0]) == set(lb.SNAPSHOT_FIELDS) | {
+            "seq",
+            "wall_ts",
+            "dt",
+            "action_exposure",
+            "action_u",
+        }
+        with pytest.raises(TypeError):
+            organ._trajectory._map[0] = 0
+    finally:
+        assert organ.stop() == 0
+    saved = state / "ledgers" / (first["ledger_digest"] + ".json")
+    image = saved.read_bytes()
+    entries = json.loads(image)["channels"]
+    obj.unlink()
+    phys = phys.rename(phys.with_name("hwmon4"))
+    (obj.parent / phys.name).symlink_to(phys)
+    (phys / "temp1_input").write_text("1234")
+    (proc / "diskstats").write_text("loop999 99\n")
+    before = lb.verify_biography(state)["records"]
+    organ = start()
+    try:
+        assert _until(lambda: _ticks(organ) >= before + 9)
+        view = read_cut(as_of_seq=before + 6)
+        assert view["unfelt_channels"] == 1 and view["as_of_seq"] == before + 6
+        assert view["ledger_digest"] == first["ledger_digest"]
+        _posture_env(monkeypatch)
+        assert lb.peek_live_trajectory() is None
+    finally:
+        assert organ.stop() == 0
+    assert lb.verify_biography(state)["regimes"] == 0
+    resumed = list(lb.read_biography(state))[before:]
+    physical = next(e["index"] for e in entries if "temp1_input" in e["key"])
+    vanished = next(e["index"] for e in entries if e["row"] == "loop11")
+    # Duty scheduling can skip files. Require real arrivals and check every one.
+    readings = [r.values[physical] for r in resumed if np.isfinite(r.values[physical])]
+    assert readings and set(readings) == {1234}
+    assert all(np.isnan(r.values[vanished]) for r in resumed)
+    assert saved.read_bytes() == image
+    _flip(saved, 1)
+    before = _files(state)
+    organ = start()
+    try:
+        assert _until(lambda: not organ.alive())
+    finally:
+        assert organ.stop() == lb.EXIT_BIOGRAPHY
+    assert _files(state) == before
+
+
+def test_window_selects_only_overlapping_sealed_segments(lb, Core, tmp_path, monkeypatch):
+    clock = Clock(100)
+    life = _life(lb, Core, tmp_path, wall=clock)
+    for _ in range(14):
+        clock.t += 1
+        assert life.tick()
+    life.close()
+    loaded = []
+    real = lb._load_segment
+
+    def track(entry, **kw):
+        loaded.append(next(iter(entry.values())).name)
+        return real(entry, **kw)
+
+    monkeypatch.setattr(lb, "_load_segment", track)
+    out = lb.read_biography_window(
+        tmp_path, start_seq=4, end_seq=7, start_wall=106, end_wall=108, max_records=2
+    )
+    assert loaded == ["seg_000001.bin.zlib"]
+    assert out["total_records"] == 14 and out["truncated"] and out["regimes"] == 0
+    assert [x.seq for x in out["records"]] == [6, 7]
+    assert set(out["longest_gaps"][0]) == {"seq", "wall_ts", "dt_s", "regime"}
+    assert out["transitions"] == []
+    _flip(tmp_path / "seg_000001.bin.zlib", 80)
+    with pytest.raises(lb.BiographyError):
+        lb.read_biography_window(tmp_path, start_seq=5, end_seq=6)
+
+
+def test_window_counts_ticks_and_transitions_across_shape_change(lb, Core, tmp_path):
+    life = _life(lb, Core, tmp_path, segment_records=2)
+    life.tick()
+    life.close()
+    life = _life(lb, Core, tmp_path, stream=FakeStream(n=8, digest="e" * 64), segment_records=2)
+    for _ in range(4):
+        life.tick()
+    life.close()
+    result = lb.read_biography_window(tmp_path, start_seq=1, end_seq=3)
+    assert result["total_records"] == 5 and result["regimes"] == 1
+    assert [t.seq for t in result["transitions"]] == [1]
+    assert [r.seq for r in result["records"]] == [2, 3]
+    assert len(result["records"][0].values) == 8
+
+
+@pytest.mark.parametrize("n", [1, 7, 256])
+def test_dense_ring_keeps_exact_vectors_and_refuses_unknown_future(lb, n):
+    rng = np.random.default_rng(1)
+    ring = lb.TrajectoryRing.create(capacity=4)
+    pre = rng.random(n)
+    try:
+        for j in range(9):
+            mask = rng.random(n) > 0.1
+            r, g = rng.normal(size=(2, n)).astype("f4")
+            r[~mask] = g[~mask] = np.nan
+            r[0] = np.nan
+            g[-1] = 0 if mask[-1] else np.nan
+            after = rng.random(n)
+            snap = {k: 0 for k in lb.SNAPSHOT_FIELDS}
+            snap.update(ticks=j + 1, channels=n)
+            ring.append(
+                j,
+                1.0,
+                1.0,
+                np.zeros(3),
+                j,
+                snap,
+                (r, g, mask, pre.astype("f4")),
+                pre,
+                after,
+                "b" * 64,
+                1,
+            )
+            view = ring.read(max_rows=1)
+            for k, expected in (
+                ("r", r),
+                ("g", g),
+                ("mask", mask),
+                ("pre_coupling", pre.astype("f4")),
+            ):
+                np.testing.assert_equal(view[k][0], expected)
+            np.testing.assert_equal(view["action_weights"], after)
+            pre = after
+        assert ring.read(as_of_seq=9) is None
+    finally:
+        ring.close()
+
+
+def test_deliberate_transition_is_the_next_pin_and_replay_matches(lb, bs, host, tmp_path):
+    cls = _load("step5_core", PLASTIC / "placenta_lifelong_core.py").LifelongBodyCore
+    root = tmp_path / "state"
+
+    def stream():
+        return bs.BodyStream(sys_root=host[0], proc_root=host[1])
+
+    a = _life(lb, cls, root, stream=stream())
+    a.tick()
+    a.close()
+    (host[1] / "diskstats").write_text("loop7 88\n")
+    b = _life(lb, cls, root, stream=stream(), deliberate_transition=True)
+    assert b.regime == 1
+    b.tick()
+    b.close()
+    doc = lb.read_ledger(root, b.digest)
+    assert doc and doc["n_channels"] == b.stream.n
+    assert lb._startup_ledger(root) == doc["channels"]
+    (host[1] / "diskstats").unlink()
+    c = _life(lb, cls, root, stream=stream())
+    try:
+        assert c.regime == 1 and c.digest == b.digest
+        assert c.core.state_bytes() == b.core.state_bytes()
+    finally:
+        c.close()
+
+
+def test_repin_the_one_remaining_hwmon_sibling_by_name(bs, host):
+    sysroot, procroot = host
+    group = sysroot / "class/hwmon"
+    for j in range(2):
+        path = group / f"hwmon{j}"
+        path.mkdir(exist_ok=True)
+        (path / "name").write_text(f"id{j}")
+        (path / "x_input").write_text(str(j + 1))
+    original = bs.BodyStream(sys_root=sysroot, proc_root=procroot)
+    entries = original.ledger_entries()
+    (group / "hwmon0" / "x_input").unlink()
+    reopened = bs.BodyStream(
+        sys_root=sysroot, proc_root=procroot, pinned_ledger=entries, clock=Clock()
+    )
+    for _ in reopened.files():
+        y, _ = reopened.sample()
+    np.testing.assert_equal(
+        [y[e["index"]] for e in entries if e["path"].endswith("x_input")], [np.nan, 2]
+    )
+
+
+def test_life_look_max_records_one_still_knows_the_longest_earlier_gaps(lb, Core, tmp_path):
+    life = _life(lb, Core, tmp_path, segment_records=3)
+    for dt in [1.0, 50.0, 1.0, 1.0, 20.0, 2.0, 1.0, 3.0, 4.0, 1.0, 90.0]:
+        life.stream.dt = dt
+        assert life.tick()
+    life.close()
+    result = lb.read_biography_window(tmp_path, end_seq=9, max_records=1)
+    assert [e.seq for e in result["records"]] == [9]
+    assert [x["seq"] for x in result["longest_gaps"]][:2] == [1, 4]
+    assert all(x["seq"] <= 9 for x in result["longest_gaps"])
+
+
+def test_actual_refit_and_pin_do_not_reassign_coupling(lb, bs, host, tmp_path, monkeypatch):
+    cls = _load("step5_trained", PLASTIC / "placenta_lifelong_core.py").LifelongBodyCore
+    clock = Clock()
+    sysroot, procroot = host
+    d = sysroot / "class/hwmon/hwmon0"
+    physical = sysroot / "devices/x/hwmon/hwmon0"
+    physical.parent.mkdir(parents=True)
+    d.rename(physical)
+    d.symlink_to(physical)
+    disk = procroot / "diskstats"
+    disk.write_text("loop3 1\n")
+    state = tmp_path / "state"
+
+    def reopen():
+        return _life(
+            lb,
+            cls,
+            state,
+            stream=bs.BodyStream(sys_root=sysroot, proc_root=procroot, clock=clock),
+            segment_records=120,
+        )
+
+    life = reopen()
+    u = np.zeros(lb.N_SLOTS)
+    monkeypatch.setattr(lb, "exposure", lambda *args: u)
+    for j in range(260):
+        clock.t += 1
+        u[0] = float(j % 2)
+        (physical / "temp1_input").write_text(str(j % 2 + 1))
+        assert life.tick()
+    before = life.core.action_weights
+    assert before.max() > 0.5
+    original = life.core.state_bytes()
+    life.close(checkpoint=False)
+    d.unlink()
+    physical = physical.rename(physical.with_name("hwmon9"))
+    (d.parent / physical.name).symlink_to(physical)
+    disk.unlink()
+    again = reopen()
+    try:
+        assert life.digest == again.digest and again.regime == 0
+        np.testing.assert_array_equal(before, again.core.action_weights)
+        assert again.core.state_bytes() == original
+    finally:
+        again.close()
+
+
+def test_window_refuses_trailing_sealed_garbage_and_wrong_seek_metadata(lb, Core, tmp_path):
+    life = _life(lb, Core, tmp_path)
+    for _ in range(6):
+        life.tick()
+    life.close()
+    p = tmp_path / "seg_000000.bin.zlib"
+    raw = p.read_bytes()
+    p.chmod(0o600)
+    p.write_bytes(raw + b"corrupt")
+    with pytest.raises(lb.BiographyError):
+        lb.read_biography_window(tmp_path, end_seq=0)
+    p.write_bytes(raw)
+    _flip(tmp_path / "windows/000000.json", 3)
+    with pytest.raises(lb.BiographyError):
+        lb.read_biography_window(tmp_path, end_seq=3)
+
+
+def test_verified_startup_backfills_legacy_indexes_and_missing_matching_ledger(
+    lb, bs, Core, tmp_path, host
+):
+    root = tmp_path / "state"
+
+    def stream():
+        return bs.BodyStream(sys_root=host[0], proc_root=host[1])
+
+    life = _life(lb, Core, root, stream=stream())
+    for _ in range(6):
+        life.tick()
+    life.close()
+    path = root / "ledgers" / f"{life.digest}.json"
+    path.unlink()
+    index = root / "windows/000000.json"
+    index.unlink()
+    original = _files(root)
+    again = _life(lb, Core, root, stream=stream())
+    again.close(checkpoint=False)
+    assert _files(root) == original
+    assert lb.read_ledger(root, life.digest)["channels"] == life.stream.ledger_entries()
+    assert lb.read_biography_window(root, end_seq=0)["records"][0].seq == 0
+    assert index.is_file()
+
+
+# Step 5A review. The learner and the journal remain authoritative even if the
+# optional reader, a delayed writer, or a derived index misbehaves.
+def test_summary_only_trajectory_uses_same_frozen_cut_without_decoding(lb, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    ring = lb.TrajectoryRing.create(capacity=5)
+    reader = lb.TrajectoryRing.attach(os.dup(ring.fd))
+    _posture_env(monkeypatch, "1", FUTURE)
+    organ = SimpleNamespace(state_dir=tmp_path, alive=lambda: True, _trajectory=reader)
+    monkeypatch.setattr(lb, "_ORGAN", organ)
+    try:
+        n = 256
+        v = np.ones(n, np.float32)
+        before = np.zeros(n)
+        for j in range(10):
+            snap = {k: 0 for k in lb.SNAPSHOT_FIELDS}
+            snap.update(ticks=j + 1, channels=n, arrived=n, coupled_excess=0.75)
+            after = np.full(n, j / 10)
+            ring.append(
+                j,
+                1000.0 + j,
+                0.5,
+                np.arange(3) / 3,
+                j,
+                snap,
+                (v, -v, v.astype(bool), before.astype("f4")),
+                before,
+                after,
+                "b" * 64,
+                6,
+            )
+            before = after
+        want = lb.peek_live_trajectory(as_of_seq=8, max_rows=3)
+        monkeypatch.setattr(
+            np, "unpackbits", lambda *a, **k: pytest.fail("decoded structural arrays")
+        )
+        got = lb.peek_live_trajectory(as_of_seq=8, max_rows=3, include_structural=False)
+        assert got.keys() == want.keys()
+        for key, value in got.items():
+            if key in ("r", "g", "mask", "pre_coupling"):
+                assert value is None
+            elif isinstance(value, np.ndarray):
+                np.testing.assert_array_equal(value, want[key])
+            else:
+                assert value == want[key]
+        assert [r["seq"] for r in got["rows"]] == [6, 7, 8]
+        assert reader.read(as_of_seq=4, include_structural=False) is None
+        assert reader.read(as_of_seq=10, include_structural=False) is None
+        lb._SEQ.pack_into(ring._map, 0, 1)
+        assert reader.read(include_structural=False) is None
+    finally:
+        reader.close()
+        ring.close()
+
+
+@pytest.mark.parametrize("failure", ["capture", "publish"])
+def test_failed_projection_keeps_learning_and_invalidates_stale_cut(
+    lb, tmp_path, monkeypatch, failure
+):
+    cls = _load("core_without_projection", PLASTIC / "placenta_lifelong_core.py").LifelongBodyCore
+    ring = lb.TrajectoryRing.create(capacity=4)
+    reader = lb.TrajectoryRing.attach(os.dup(ring.fd))
+    board = lb.SnapshotBoard.create()
+    life = _life(lb, cls, tmp_path, trajectory=ring, board=board)
+    initial = life.core.state_bytes()
+
+    def broken(*a, **k):
+        raise RuntimeError("optional projection failed")
+
+    try:
+        assert life.tick() and reader.read()["as_of_seq"] == 0
+        if failure == "capture":
+            monkeypatch.setattr(life, "_capture", broken)
+        else:
+            monkeypatch.setattr(ring, "append", broken)
+        assert life.tick() and life.tick()
+        assert life.trajectory is None and reader.read() is None
+        assert board.read()["ticks"] == 3
+        reference = cls.from_state_bytes(initial)
+        for e in lb.read_biography(tmp_path):
+            reference.observe(e.action_u, e.dt, e.values)
+        assert reference.state_bytes() == life.core.state_bytes()
+    finally:
+        life.close()
+        board.close()
+        reader.close()
+        ring.close()
+    assert (tmp_path / "checkpoint.bin").exists()
+    restored = _life(lb, cls, tmp_path)
+    try:
+        assert restored.core.state_bytes() == reference.state_bytes()
+    finally:
+        restored.close()
+
+
+def test_atomic_ledger_failed_sync_leaves_no_partial_target(lb, bs, tmp_path, host, monkeypatch):
+    stream = bs.BodyStream(sys_root=host[0], proc_root=host[1])
+    digest = stream.ledger_digest()
+    folder = tmp_path / "ledgers"
+    sync = os.fsync
+
+    def interrupted(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOSPC, "injected")
+        sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", interrupted)
+        with pytest.raises(OSError):
+            lb._save_ledger(tmp_path, stream, digest)
+    assert not list(folder.iterdir())
+    lb._save_ledger(tmp_path, stream, digest)
+    assert lb.read_ledger(tmp_path, digest)["channels"] == stream.ledger_entries()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_atomic_ledger_publication_race_never_overwrites(
+    lb, bs, tmp_path, host, monkeypatch, valid
+):
+    stream = bs.BodyStream(sys_root=host[0], proc_root=host[1])
+    digest = stream.ledger_digest()
+    target = tmp_path / "ledgers" / f"{digest}.json"
+    link = os.link
+    winner = []
+
+    def race(src, dst):
+        src = Path(src)
+        assert not target.exists() and src.parent == target.parent
+        assert stat.S_IMODE(src.stat().st_mode) == 0o444
+        payload = src.read_bytes() if valid else b"tampered"
+        target.write_bytes(payload)
+        winner.append((target.stat().st_ino, payload))
+        link(src, dst)
+
+    monkeypatch.setattr(os, "link", race)
+    if valid:
+        lb._save_ledger(tmp_path, stream, digest)
+    else:
+        with pytest.raises(lb.BiographyError):
+            lb._save_ledger(tmp_path, stream, digest)
+    assert winner == [(target.stat().st_ino, target.read_bytes())]
+    assert list(target.parent.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("operation", ["index", "torn"])
+def test_recovery_expiring_after_verification_does_not_write(
+    lb, Core, tmp_path, monkeypatch, operation
+):
+    clock = Clock(100.0)
+    life = _life(lb, Core, tmp_path, wall=clock)
+    for _ in range(5):
+        life.tick()
+    life.close()
+    if operation == "index":
+        (tmp_path / "windows/000000.json").unlink()
+    else:
+        with (tmp_path / "seg_000001.bin").open("ab") as f:
+            f.write(b"cut")
+    read = lb.read_ledger
+
+    def expire(*a):
+        result = read(*a)
+        clock.t = 101.0
+        return result
+
+    monkeypatch.setattr(lb, "read_ledger", expire)
+
+    def tree():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = tree()
+    with pytest.raises(lb._DeadlineExpired):
+        unexpected = _life(lb, Core, tmp_path, wall=clock, deadline_wall=101.0)
+        unexpected.close(checkpoint=False)
+    assert tree() == before
+
+
+def test_startup_deadline_prevents_reading_the_next_segment(lb, Core, tmp_path, monkeypatch):
+    life = _life(lb, Core, tmp_path)
+    for _ in range(9):
+        life.tick()
+    life.close()
+    calls = []
+    load = lb._load_segment
+    wall = Clock(5.0)
+
+    def expire(*a, **kw):
+        calls.append(1)
+        wall.t = 6.0
+        return load(*a, **kw)
+
+    monkeypatch.setattr(lb, "_load_segment", expire)
+    with pytest.raises(lb._DeadlineExpired):
+        lb._startup_ledger(tmp_path, deadline_wall=6.0, wall=wall)
+    assert len(calls) == 1
+    with pytest.raises(lb._DeadlineExpired):
+        lb._startup_ledger(tmp_path, deadline_wall=6.0, wall=wall)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("damage", ["schema", "type", "hide", "gap", "end"])
+def test_forged_index_cannot_hide_a_window_or_invent_a_gap(lb, Core, tmp_path, damage):
+    wall = Clock(10)
+    life = _life(lb, Core, tmp_path, wall=wall)
+    for _ in range(11):
+        life.tick()
+        wall.t += 1
+    life.close()
+    path = tmp_path / "windows/000000.json"
+    _, row = json.loads(path.read_bytes())
+    if damage == "schema":
+        del row["index"]
+    elif damage == "type":
+        row["high"] = []
+    elif damage == "hide":
+        row.update(low=1.0, high=2.0)
+    elif damage == "gap":
+        row["gaps"][0]["dt_s"] = 1e6
+    else:
+        row["end"] = [0]
+    path.chmod(0o600)
+    path.write_text(json.dumps([lb._seal_json(row), row]))
+    with pytest.raises(lb.BiographyError):
+        lb.read_biography_window(tmp_path, start_wall=10.0, max_records=1)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_window_reader_relists_once_on_roll(lb, Core, tmp_path, monkeypatch, persistent):
+    life = _life(lb, Core, tmp_path)
+    for _ in range(4):
+        life.tick()
+    span = lb._tail_span
+    attempts = []
+
+    def race(path, shape, **kwargs):
+        attempts.append(path.name)
+        if len(attempts) == 1:
+            life.tick()  # seals/unlinks the observed raw file
+        if persistent:
+            raise FileNotFoundError(path)
+        return span(path, shape, **kwargs)
+
+    monkeypatch.setattr(lb, "_tail_span", race)
+    try:
+        if persistent:
+            with pytest.raises(lb.BiographyError):
+                lb.read_biography_window(tmp_path, end_seq=3)
+        else:
+            out = lb.read_biography_window(tmp_path, end_seq=3)
+            assert [r.seq for r in out["records"]] == [0, 1, 2, 3]
+        assert attempts == ["seg_000000.bin", "seg_000001.bin"]
+    finally:
+        life.close()
+
+
+def test_projection_failure_in_child_reading_weights_keeps_checkpoint(
+    lb, host, tmp_path, core_path
+):
+    real = PLASTIC / "placenta_lifelong_core.py"
+    core_path.write_text(
+        "import runpy\n"
+        f"Base = runpy.run_path({str(real)!r})['LifelongBodyCore']\n"
+        "class LifelongBodyCore(Base):\n"
+        "    @property\n"
+        "    def action_weights(self):\n"
+        "        raise RuntimeError('private diagnostic details')\n"
+    )
+    state = tmp_path / "bio"
+    organ = _organ(lb, state, host, core_path)
+    try:
+        organ.start()
+        assert _until(lambda: not organ.alive() or _ticks(organ) >= 4)
+        assert organ.alive(), (tmp_path / "child.err").read_text()
+        assert organ._trajectory.read() is None
+    finally:
+        code = organ.stop()
+    assert code == 0
+    log = (tmp_path / "child.err").read_text()
+    assert log.count("trajectory disabled") == 1 and "private diagnostic details" not in log
+    assert lb.verify_biography(state)["records"] >= 4
+    base = _load("projection_child_replay", real).LifelongBodyCore
+    assert lb.Biography(state)._checkpoint().state == _reference(lb, base, state).state_bytes()
+
+
+def test_new_segment_is_readable_from_the_instant_it_is_listed(lb, Core, tmp_path, monkeypatch):
+    life = _life(lb, Core, tmp_path)
+    for _ in range(4):
+        life.tick()
+    raw = tmp_path / "seg_000001.bin"
+    open_fd, link = os.open, os.link
+    observed = []
+
+    def inspect(path):
+        if Path(path) == raw and not observed:
+            try:
+                observed.append(lb.read_biography_window(tmp_path)["total_records"])
+            except lb.BiographyError as exc:
+                observed.append(str(exc))
+
+    def on_open(path, flags, *a, **kw):
+        fd = open_fd(path, flags, *a, **kw)
+        if flags & os.O_CREAT:
+            inspect(path)
+        return fd
+
+    def on_link(src, dest):
+        link(src, dest)
+        inspect(dest)
+
+    monkeypatch.setattr(os, "open", on_open)
+    monkeypatch.setattr(os, "link", on_link)
+    try:
+        assert life.tick()
+        assert observed == [4]
+        assert lb.read_biography_window(tmp_path)["total_records"] == 5
+    finally:
+        life.close()
+
+
+@pytest.mark.parametrize("reader", ["ledger", "window"])
+def test_consent_before_each_access(lb, bs, host, Core, tmp_path, monkeypatch, reader):
+    """Expire after each possible I/O boundary, including between index and seal."""
+    state = tmp_path / "state"
+    stream = bs.BodyStream(sys_root=host[0], proc_root=host[1])
+    life = _life(lb, Core, state, stream=stream)
+    try:
+        for _ in range(5):
+            life.tick()
+    finally:
+        life.close()
+    # Simulate a seal published just before unlinking the original raw segment.
+    raw = state / "seg_000000.bin"
+    raw.write_bytes(zlib.decompress(raw.with_suffix(".bin.zlib").read_bytes()))
+    query, args = (
+        (lb.read_ledger, (state, life.digest))
+        if reader == "ledger"
+        else (lb.read_biography_window, (state,))
+    )
+    accesses = []
+
+    def watch(obj, name):
+        original = getattr(obj, name)
+
+        def record(*a, **kw):
+            accesses.append(name)
+            return original(*a, **kw)
+
+        monkeypatch.setattr(obj, name, record)
+
+    for method in ("is_dir", "is_symlink", "iterdir", "open"):
+        watch(Path, method)
+    watch(os, "fstat")
+    watch(lb.mmap, "mmap")
+    assert query(*args) is not None
+    normal = accesses.copy()
+    assert "open" in normal
+    for limit in range(len(normal)):
+        accesses.clear()
+        with pytest.raises(PermissionError, match="^continuous_body_unapproved$"):
+            query(*args, permitted=lambda limit=limit: len(accesses) < limit)
+        assert accesses == normal[:limit]
+    accesses.clear()
+    assert query(*args, permitted=lambda: True) is not None
+    assert accesses == normal
+
+
+def test_atomic_birth_failure_leaves_no_published_file(lb, tmp_path, monkeypatch):
+    bio = lb.Biography(tmp_path)
+    bio.lock()
+    try:
+        sync = os.fsync
+
+        def fail_file_sync(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOSPC, "injected")
+            return sync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", fail_file_sync)
+            with pytest.raises(OSError, match="injected"):
+                bio.give_birth("a" * 64, 2, lb.N_SLOTS)
+        assert {p.name for p in tmp_path.iterdir()} == {".lock"}
+        birth = bio.give_birth("a" * 64, 2, lb.N_SLOTS)
+        assert stat.S_IMODE((tmp_path / "birth.json").stat().st_mode) == 0o444
+        with pytest.raises(FileExistsError):
+            bio.give_birth("b" * 64, 2, lb.N_SLOTS)
+        assert bio.born() == birth
+    finally:
+        bio.close()
+
+
+def test_expired_before_lock_creates_nothing(lb, Core, tmp_path):
+    state = tmp_path / "unborn"
+    with pytest.raises(lb._DeadlineExpired):
+        _life(lb, Core, state, wall=Clock(100.0), deadline_wall=100.0)
+    assert not state.exists()
+
+
+def test_window_value_error_in_committed_shape_is_biography_error(lb, Core, tmp_path):
+    life = _life(lb, Core, tmp_path)
+    for _ in range(5):
+        life.tick()
+    life.close()
+    index = tmp_path / "windows/000000.json"
+    seal = index.with_suffix(".seal")
+    _, span = json.loads(index.read_bytes())
+    span["end"][1] = "invalid dimension"
+    digest = lb._seal_json(span)
+    index.chmod(0o600)
+    seal.chmod(0o600)
+    index.write_text(json.dumps([digest, span]))
+    seal.write_bytes(bytes.fromhex(digest))
+    with pytest.raises(lb.BiographyError, match="invalid window metadata"):
+        lb.read_biography_window(tmp_path)

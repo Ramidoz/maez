@@ -22,18 +22,25 @@ and the reply ships regardless of what recording does.
 Store discipline: MAEZ_PRIVATE_THOUGHTS_PATH is redirected in every
 test (the S4 guard fires the crisis signal writer; MAEZ_TEST_MODE does
 NOT sandbox PrivateThoughts — the eighteenth round's live-store scar),
-and MAEZ_DATA is pointed at scratch as defence in depth.
+and MAEZ_DATA is pointed at scratch as defence in depth. The trace
+directory is named outright, since an inherited MAEZ_TURN_TRACES_DIR
+outranks every provenance class, and the web accounts store is replaced
+before skills.web_interface can open the owner's.
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import sqlite3
+import sys
 import unittest
+import warnings
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from unittest import mock
 
 from core.infra.sqlite_runtime import has_wal_reset_fix
@@ -74,11 +81,34 @@ def _pending(db: Path | str) -> list[tuple[str, dict]]:
     ]
 
 
+def _web_interface():
+    """``skills.web_interface``, without opening the owner's accounts store.
+
+    The module opens its store while it is being imported and keeps it, so a first
+    import here gets one that lasts as long as this process.
+    """
+    from skills.user_accounts import UserAccounts
+
+    with warnings.catch_warnings():
+        # Python 3.14 says this of chromadb's own import, which /chat triggers.
+        warnings.filterwarnings("ignore", "'asyncio.iscoroutinefunction'", DeprecationWarning)
+        import chromadb  # noqa: F401
+    if "skills.web_interface" not in sys.modules:
+        home = mkdtemp(prefix="maez-test-accounts-", dir=_PROBE_ROOT)
+        atexit.register(shutil.rmtree, home, ignore_errors=True)
+        with mock.patch.object(
+            UserAccounts.__init__, "__defaults__", (str(Path(home) / "users.db"),)
+        ):
+            import skills.web_interface  # noqa: F401
+    return sys.modules["skills.web_interface"]
+
+
 class InboundCoreS4ClosureTests(unittest.TestCase):
     """The v2 owner path's crisis mouth records both ruled shapes."""
 
     def _run_crisis_turn(self, tmp: str, *, writes_on: bool) -> tuple:
         import daemon.inbound_core as core_mod
+        from core.turn_traces import trace_writer
         from tests.test_inbound_core_equivalence import (
             FakeDaemon,
             _make_inline_run_in_executor,
@@ -90,6 +120,10 @@ class InboundCoreS4ClosureTests(unittest.TestCase):
             "MAEZ_LEDGER_DB_PATH": str(db),
             "MAEZ_PRIVATE_THOUGHTS_PATH": str(Path(tmp) / "pt.db"),
             "MAEZ_DATA": str(Path(tmp) / "data"),
+            "MAEZ_TURN_TRACES_DIR": str(Path(tmp) / "traces"),
+            # Said here, not left to the runner: only pytest marks a test
+            # process, so unittest used to file this turn as ordinary life.
+            "MAEZ_PROVENANCE_CLASS": "test",
         }
         if writes_on:
             env["MAEZ_LEDGER_WRITES"] = "1"
@@ -98,7 +132,10 @@ class InboundCoreS4ClosureTests(unittest.TestCase):
         loop = asyncio.new_event_loop()
         inline_run, _ = _make_inline_run_in_executor(loop)
         try:
-            with mock.patch.dict(os.environ, env, clear=False):
+            # The default writer keeps the sink it was born with; start cold.
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                trace_writer, "_default_writer_singleton", None
+            ):
                 if not writes_on:
                     os.environ.pop("MAEZ_LEDGER_WRITES", None)
                 if writes_on:
@@ -205,6 +242,49 @@ class InboundCoreS4ClosureTests(unittest.TestCase):
             )
 
 
+class SyntheticCrisisTraceIsolationTests(unittest.TestCase):
+    """The synthetic crisis turn never reaches the ordinary-life trace store.
+
+    Found again 2026-12-21, after the 2026-09-11 repair: pytest marks every
+    test through PYTEST_CURRENT_TEST and ``isolated_sink`` honours it, but
+    ``python -m unittest`` (the runner AGENTS.md names) sets no marker, so
+    the same turn was classed as ordinary life and its trace was appended to
+    the live ``logs/traces``. The harness must say what it is by itself.
+    """
+
+    def test_no_test_runner_marker_and_no_warm_writer_can_reach_ordinary_traces(self):
+        from core.turn_traces import trace_writer
+
+        with TemporaryDirectory(dir=_PROBE_ROOT) as tmp:
+            ordinary = Path(tmp) / "home" / "logs" / "traces"
+            unmarked = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("PYTEST_CURRENT_TEST", "MAEZ_PROVENANCE_CLASS", "MAEZ_TURN_TRACES_DIR")
+            }
+            unmarked["MAEZ_HOME"] = str(Path(tmp) / "home")
+            # What an earlier ordinary-life caller in this process leaves behind.
+            warm = trace_writer.TraceWriter(ordinary)
+            for left_behind in (None, warm):
+                with self.subTest(warm_writer=left_behind is not None), mock.patch.dict(
+                    os.environ, unmarked, clear=True
+                ), mock.patch.object(trace_writer, "_default_writer_singleton", left_behind):
+                    turn = Path(tmp) / f"turn_{left_behind is not None}"
+                    turn.mkdir()
+                    answer, _ = InboundCoreS4ClosureTests()._run_crisis_turn(
+                        str(turn), writes_on=False
+                    )
+                    self.assertTrue(answer, "the crisis reply must ship")
+                    self.assertFalse(
+                        ordinary.exists(),
+                        "a synthetic crisis turn was written into the ordinary-life trace store",
+                    )
+                    self.assertIs(
+                        trace_writer._default_writer_singleton, left_behind,
+                        "the harness must hand the process back the writer it found",
+                    )
+
+
 class WebChatS4ClosureTests(unittest.TestCase):
     """The web /chat crisis mouth records via spool CUSTODY (non-owner).
 
@@ -220,19 +300,29 @@ class WebChatS4ClosureTests(unittest.TestCase):
     """
 
     def _post_crisis(self, tmp: str, *, writes_on: bool):
+        from core.turn_traces import trace_writer
+        from skills.user_accounts import UserAccounts
+
         db = Path(tmp) / "ledger.db"
         migrate.run(str(db))
         env = {
             "MAEZ_LEDGER_DB_PATH": str(db),
             "MAEZ_PRIVATE_THOUGHTS_PATH": str(Path(tmp) / "pt.db"),
+            "MAEZ_DATA": str(Path(tmp) / "data"),
+            "MAEZ_TURN_TRACES_DIR": str(Path(tmp) / "traces"),
+            "MAEZ_PROVENANCE_CLASS": "test",
         }
         if writes_on:
             env["MAEZ_LEDGER_WRITES"] = "1"
-        with mock.patch.dict(os.environ, env, clear=False):
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+            trace_writer, "_default_writer_singleton", None
+        ):
             if not writes_on:
                 os.environ.pop("MAEZ_LEDGER_WRITES", None)
             os.environ.pop("MAEZ_LEDGER_OWNER_PID", None)
-            import skills.web_interface as wi
+            wi = _web_interface()
+            # An earlier test may have imported it with the owner's store.
+            accounts = UserAccounts(str(Path(tmp) / "users.db"))
 
             owner_user = {"display_name": "Rohit", "uuid": "u1"}
             owner_record = {"web_owner": True}
@@ -241,10 +331,10 @@ class WebChatS4ClosureTests(unittest.TestCase):
                 for k, v in wi._LEGACY_PARKED_API_ENDPOINTS.items()
                 if k != "chat"
             }
-            with mock.patch.object(
-                wi.accounts, "get_by_token", return_value=owner_user
+            with mock.patch.object(wi, "accounts", accounts), mock.patch.object(
+                accounts, "get_by_token", return_value=owner_user
             ), mock.patch.object(
-                wi.accounts, "get_user_record", return_value=owner_record
+                accounts, "get_user_record", return_value=owner_record
             ), mock.patch.object(
                 wi, "_LEGACY_PARKED_API_ENDPOINTS", unparked
             ), mock.patch(
@@ -300,6 +390,87 @@ class WebChatS4ClosureTests(unittest.TestCase):
                 Path(spool.default_spool_root(str(db))).exists(),
                 "a dormant web closure left spool residue",
             )
+
+
+class HarnessStoreIsolationTests(unittest.TestCase):
+    """These synthetic crises never touch a store they did not make.
+
+    Found 2026-12-21. Importing ``skills.web_interface`` opens the accounts
+    store at its default path, the owner's live ``memory/users.db``; and a
+    trace directory inherited from the shell received the synthetic turn. The
+    "ordinary" paths here are decoys, so a failure is seen and nothing is hurt.
+    """
+
+    def test_an_inherited_trace_directory_never_receives_the_turn(self):
+        from core.turn_traces import trace_writer
+
+        with TemporaryDirectory(dir=_PROBE_ROOT) as tmp:
+            for runner in (
+                InboundCoreS4ClosureTests()._run_crisis_turn, WebChatS4ClosureTests()._post_crisis,
+            ):
+                inherited = Path(tmp) / f"inherited{runner.__name__}"
+                with self.subTest(runner=runner.__name__), mock.patch.dict(
+                    os.environ, {"MAEZ_TURN_TRACES_DIR": str(inherited)}
+                ), mock.patch.object(trace_writer, "_default_writer_singleton", None):
+                    turn = Path(tmp) / runner.__name__
+                    turn.mkdir()
+                    runner(str(turn), writes_on=False)
+                    self.assertFalse(inherited.exists(), "a synthetic turn was traced there")
+                    self.assertEqual(os.environ["MAEZ_TURN_TRACES_DIR"], str(inherited))
+
+    def test_the_accounts_store_it_finds_is_never_opened(self):
+        """Cold: this import is the module's first. Warm: another test imported it before."""
+        import skills
+        from skills.user_accounts import UserAccounts
+
+        name = "skills.web_interface"
+        held = sys.modules.get(name), getattr(skills, "web_interface", None)
+        self.addCleanup(self._put_back, skills, *held)
+        with TemporaryDirectory(dir=_PROBE_ROOT) as tmp:
+            for state in ("cold", "warm"):
+                decoy = Path(tmp) / f"ordinary_{state}" / "users.db"
+                found = object.__new__(UserAccounts)  # as if opened at import, without opening it
+                found.db_path = str(decoy)
+                with self.subTest(state), mock.patch.object(
+                    UserAccounts.__init__, "__defaults__", (str(decoy),)
+                ):
+                    turn = Path(tmp) / state
+                    turn.mkdir()
+                    if state == "cold":
+                        self._put_back(skills, None, None)
+                    else:
+                        sys.modules[name].accounts = found
+                    resp, _ = WebChatS4ClosureTests()._post_crisis(str(turn), writes_on=False)
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertFalse(decoy.parent.exists(), "the store it found was opened")
+                    if state == "warm":
+                        self.assertIs(sys.modules[name].accounts, found, "not handed back")
+
+    def test_a_web_crisis_is_given_stores_of_its_own(self):
+        """This mouth returns before it opens either. What it would open is still ours."""
+        from flask import request_started
+
+        from core.turn_traces import trace_writer
+
+        wi, would_open = _web_interface(), []
+
+        def look(_app, **_):
+            would_open.extend([Path(wi.accounts.db_path), trace_writer.default_trace_dir()])
+
+        with TemporaryDirectory(dir=_PROBE_ROOT) as tmp, mock.patch.dict(
+            os.environ, {"MAEZ_TURN_TRACES_DIR": str(Path(_PROBE_ROOT) / "inherited")}
+        ), request_started.connected_to(look, wi.app):
+            WebChatS4ClosureTests()._post_crisis(tmp, writes_on=False)
+        self.assertEqual(would_open, [Path(tmp) / "users.db", Path(tmp) / "traces"])
+
+    @staticmethod
+    def _put_back(skills, module, attribute):
+        sys.modules.pop("skills.web_interface", None)
+        vars(skills).pop("web_interface", None)
+        if module is not None:
+            sys.modules["skills.web_interface"] = module
+        if attribute is not None:
+            skills.web_interface = attribute
 
 
 class HalfExchangeTests(unittest.TestCase):

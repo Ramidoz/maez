@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,6 +86,19 @@ class _body_active:
             except Exception:
                 pass
         return False
+
+
+def _own_question(action: str):
+    """For a question about its own body: fix the newest tick before anything shows as busy.
+
+    Entered outside ``_body_active``, or the asking is reported as own activity. Nothing in
+    ``params`` reaches this.
+    """
+    if action != "body_inquire":
+        return nullcontext()
+    from core.plastic import body_inquiry
+
+    return body_inquiry.asking()
 
 
 def _valid_fetch_mapping(payload: object) -> bool:
@@ -367,6 +380,7 @@ ACTION_TIERS = {
     'read_file': 0, 'search_files': 0, 'query_system': 0,
     'runtime_observe': 0,
     'body_probe': 0,
+    'body_inquire': 0,
     'body_consolidate': 0,
     'organ_trial': 0,
     'propose_hypothesis': 0,
@@ -1007,6 +1021,7 @@ class ActionEngine:
         "runtime_observe",
         "workshop_read", "workshop_list",
         "occurrence_interval_report",
+        "body_inquire",
         "promote_to_core_memory",
         "update_baseline",
     })
@@ -1492,8 +1507,9 @@ class ActionEngine:
                         _plastic_organ_slots_before = get_live_plastic_organ().organ_forge.sample_active_slots(slots=8)
                 except Exception:
                     pass
-            with _body_active():
-                output = method(**params)
+            with _own_question(action):
+                with _body_active():
+                    output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             _quality_tracker.record_outcome(action_id, 'executed')
@@ -2450,6 +2466,37 @@ class ActionEngine:
         scale = min(0.5, max(0.05, scale))
         result = get_live_plastic_organ().probe_body(workload=str(workload or "hash_scan"), size_scale=scale)
         return json.dumps(result, sort_keys=True)
+
+    def body_inquire(self, operation: str = "interval", reasoning: str = "", **window) -> ActionResult:
+        """Tier 0: one read-only question about the continuous body's own record."""
+        return self._execute_action(
+            "body_inquire",
+            {"operation": operation, **window},
+            reasoning or "self-directed read of the continuous body",
+            tier=0,
+        )
+
+    @discovery.expose(owner='direct', ambient=True, family='body-proprioception')
+    def _do_body_inquire(self, operation: str = "interval", window_s=None, start_seq=None,
+                         end_seq=None, interval_a=None, interval_b=None, channel=None,
+                         top_k=None) -> str:
+        """Read-only numbers from the continuous body's own record: interval, compare, moved, channel or life.
+
+        interval: window_s seconds up to now, or start_seq/end_seq; ranks are against earlier windows.
+        compare: interval_a and interval_b, each [start_seq, end_seq].
+        moved: channels ordered by movement in the window, at most top_k of them.
+        channel: one numbered channel over the window, with the hardware address the ledger holds for it.
+        arrived counts its readings, support those with an innovation. One that never changed has none.
+        life: birth, lived ticks, hardware changes, longest gaps.
+        seq counts ticks from 0. Detail covers the recent ticks held in RAM; `available` gives their range.
+        Dialogue arrivals are times only and do not establish who wrote. unknown means no support.
+        """
+        from core.plastic import body_inquiry
+
+        return body_inquiry.answer_text(
+            operation, window_s=window_s, start_seq=start_seq, end_seq=end_seq,
+            interval_a=interval_a, interval_b=interval_b, channel=channel, top_k=top_k,
+        )
 
     def body_consolidate(self, steps: int = 24, reasoning: str = "") -> ActionResult:
         """Tier 0: Maez-initiated sleep/consolidation pass for its plastic neural organs."""

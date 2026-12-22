@@ -1,0 +1,802 @@
+"""Maez's own look at its continuous body. Read-only: one ambient line, one question.
+
+The line says what the body measured since the last look that really reached Maez,
+and nothing at all when no tick was lived since. A look counts only when its exact
+text was in everything that was sent and the turn was completed; preparing one, or
+losing it to a budget, moves nothing. The cursor lives in RAM alone, so a restart
+begins with an honest "unknown" and never a guess. A line that only a snapshot could
+fill covers no interval: it is not repeated unchanged, and it uses up no history.
+
+The question is answered only when Maez asks it. The newest tick is fixed before
+anything else is read, and by the host before it shows as busy, so an answer cannot
+contain the activity of asking. No number is judged: ranks are the body's own past,
+order is only order, and what has no support is ``unknown``. Hardware names come from
+the saved ledger, and only for the one channel a question names.
+
+ADR 0029: when the organ is off or its timebox is over, nothing here opens a file.
+That is asked again before every file, by Half A's readers between their own files, and
+last of all when the finished text or line is handed over: the timebox can end between
+any two steps.
+Step 5A, Half B. The readers in ``CONTRACT`` belong to Half A.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from importlib import import_module
+import inspect
+import json
+import logging
+import math
+import re
+import sys
+import threading
+import time
+
+import numpy as np
+
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+
+logger = logging.getLogger("maez.plastic.body_inquiry")
+
+_NS = 1_000_000_000
+# Presentation budgets. ``render`` keeps the whole answer within the planner's.
+_DEFAULT_ROWS, _MOVED_ROWS, _COMPARE_ROWS, _LIFE_ROWS = 8, 16, 8, 6
+_TRACE_POINTS, _SHORTEST_NAME = 16, 24
+UNKNOWN = "unknown"
+
+_ORGAN = "core.plastic.placenta_live_body"
+_EXPERIENCE = "core.plastic.placenta_experience"
+CONTRACT = {
+    "active": (_ORGAN, "live_continuous_body_active"),
+    "snapshot": (_ORGAN, "peek_live_continuous_body"),
+    "peek": (_ORGAN, "peek_live_trajectory"),
+    "read_ledger": (_ORGAN, "read_ledger"),
+    "read_biography_window": (_ORGAN, "read_biography_window"),
+    "BiographyError": (_ORGAN, "BiographyError"),
+    "summarize_interval": (_EXPERIENCE, "summarize_interval"),
+    "compare_intervals": (_EXPERIENCE, "compare_intervals"),
+    "moved_channels": (_EXPERIENCE, "moved_channels"),
+}
+
+
+class LiveBody:
+    """The live readers, each looked up when it is used and never before."""
+
+    def __getattr__(self, name):
+        if name not in CONTRACT:
+            raise AttributeError(name)
+        module, attribute = CONTRACT[name]
+        return getattr(import_module(module), attribute)
+
+    def dialogue_arrivals(self):
+        """When dialogue reached this process, from RAM, or None without an event bus.
+
+        ``mono_s`` are the arrivals' own times. After ``whole_since`` none that was reported
+        is missing. Times only: arrivals are recorded without being authenticated, so this
+        is not evidence of who wrote.
+        """
+        from core.plastic import event_bus
+
+        # A message is reported to the bus once its turn is answered. Any turn still being
+        # prepared anywhere in this process keeps its arrival ID and time in daemon.dialogue
+        # until after submission, so reading pending first and the bus second never loses one
+        # and deduplicating by arrival ID preserves distinct arrivals sharing a timestamp.
+        turn = sys.modules.get("daemon.dialogue")
+        pending = (
+            turn.pending_arrivals()
+            if turn is not None and hasattr(turn, "pending_arrivals")
+            else ()
+        )
+        bus = event_bus.peek_live_event_bus()
+        if bus is None:
+            return None
+        if hasattr(bus, "dialogue_arrivals_snapshot"):
+            times, whole_since, settled = bus.dialogue_arrivals_snapshot()
+            extra = [ts for aid, ts in pending if aid not in settled]
+        else:
+            times, whole_since = bus.dialogue_arrivals()
+            extra = [ts for _aid, ts in pending if ts not in times]
+        return dict(mono_s=sorted((*times, *extra)), whole_since=whole_since)
+
+
+LIVE = LiveBody()
+
+
+# ── the ambient line ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Look:
+    """One prepared line. Delivered, it becomes the cursor the next one starts from."""
+
+    line: str
+    life: str = ""
+    seq: int | None = None  # the newest tick it covers; None if it covers no interval
+    mono_ns: int = 0
+    shown: dict = field(default_factory=dict)
+    ledger_digest: str = ""  # the hardware body it was a look at
+    hardware_epoch: int | None = None
+
+
+_CURSOR: Look | None = None
+_SNAPSHOT_SAID = 0  # mono_ns of the newest tick that a delivered snapshot-only line told of
+_CURSOR_LOCK = threading.Lock()
+
+
+def _num(value):
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return f"{value:.3g}"
+    return UNKNOWN
+
+
+def _with_rank(name, value, rank):
+    value = _num(value)
+    return f"{name}={value}" + (f" (rank {_num(rank)})" if value != UNKNOWN else "")
+
+
+def _offered(reader, **choice):
+    """The part of ``choice`` that this reader takes."""
+    kinds = inspect.signature(reader).parameters
+    if any(p.kind is p.VAR_KEYWORD for p in kinds.values()):
+        return choice
+    return {name: value for name, value in choice.items() if name in kinds}
+
+
+def _rows_only(body, **cut):
+    """The live trajectory without its channel arrays, from a reader that offers that.
+
+    The arrays are nearly all of the cost, and no line needs them.
+    """
+    view = body.peek(**cut, **_offered(body.peek, include_structural=False))
+    return view if view and view["alive"] is True and view["rows"] else None
+
+
+def _view(body):
+    try:
+        return _rows_only(body)
+    except Exception:
+        return None
+
+
+def _same_hardware(rows):
+    """The newest rows that share one hardware ledger. Channels mean nothing across two."""
+    first = len(rows) - 1
+    while first and rows[first - 1]["regime"] == rows[-1]["regime"]:
+        first -= 1
+    return rows[first:]
+
+
+def prepare_look(*, max_chars=None, now_ns=None, body=None):
+    """The line for the time since the last delivered look, or None. Moves nothing."""
+    body = LIVE if body is None else body
+    try:
+        look = _prepare(body, time.monotonic_ns() if now_ns is None else now_ns)
+        _permitted(body)
+    except Exception as exc:
+        logger.debug("continuous body look unavailable: %s", type(exc).__name__)
+        return None
+    if look is None or (max_chars is not None and len(look.line) > max_chars):
+        return None
+    return look
+
+
+def _prepare(body, now_ns):
+    view, cursor = _view(body), _CURSOR
+    if view is None:
+        snap = body.snapshot()
+        if not snap or snap["alive"] is not True:
+            return None
+        lived = snap["published_mono_ns"]
+        if lived <= max(_SNAPSHOT_SAID, 0 if cursor is None else cursor.mono_ns):
+            return None
+        # Alive, but with no interval to report: say only what a snapshot can.
+        return Look(_line(UNKNOWN, None, {}, snap), mono_ns=lived)
+    rows, last = _same_hardware(view["rows"]), view["rows"][-1]
+    since, elapsed = None, UNKNOWN
+    if cursor is not None and cursor.life == view["state_dir"] and cursor.seq <= last["seq"]:
+        if cursor.seq == last["seq"]:
+            return None  # Not one tick was lived since the last look: there is nothing to say.
+        since = cursor.seq
+        elapsed = f"{max(0, now_ns - cursor.mono_ns) / _NS:.0f}"
+    found = body.summarize_interval(rows, since_seq=since, as_of_seq=last["seq"])
+    whole = since is not None and since + 1 >= rows[0]["seq"]
+    shown = {
+        name: found[name]
+        for name in (
+            "with_own_activity",
+            "with_own_activity_rank",
+            "without_own_activity",
+            "without_own_activity_rank",
+        )
+    }
+    return Look(
+        _line(elapsed, None if whole else found["elapsed_s"], shown, last),
+        life=view["state_dir"],
+        seq=last["seq"],
+        mono_ns=last["published_mono_ns"],
+        shown=shown,
+        ledger_digest=view["ledger_digest"],
+        hardware_epoch=last["regime"],
+    )
+
+
+def _line(elapsed, window_s, shown, row):
+    return " ".join(
+        (
+            f"CONTINUOUS BODY since_last_s={elapsed}",
+            *(() if window_s is None else (f"window_s={window_s:.0f}",)),
+            _with_rank(
+                "with_own_activity",
+                shown.get("with_own_activity"),
+                shown.get("with_own_activity_rank"),
+            ),
+            _with_rank(
+                "without", shown.get("without_own_activity"), shown.get("without_own_activity_rank")
+            ),
+            f"lived_ticks={int(row['ticks'])}",
+            f"hardware_epoch={int(row['regime'])}",
+        )
+    )
+
+
+def mark_look_delivered(looks, *sent):
+    """Move the cursor to each look whose exact line is in every text that was sent.
+
+    Call it once the turn is complete, with what the model was given. A turn that was
+    cut, broke or failed its audit is not a look. An older look that arrives late never
+    moves the cursor back, and one that covered no interval never moves it at all.
+    """
+    global _CURSOR, _SNAPSHOT_SAID
+    moved = False
+    for look in looks:
+        if look is None or not sent:
+            continue
+        if not all(isinstance(text, str) and look.line in text for text in sent):
+            continue
+        with _CURSOR_LOCK:
+            if look.seq is None:
+                _SNAPSHOT_SAID = max(_SNAPSHOT_SAID, look.mono_ns)
+            elif _CURSOR is None or look.mono_ns > _CURSOR.mono_ns:
+                _CURSOR, moved = look, True
+    return moved
+
+
+def presence_summary(*, now_ns=None, body=None):
+    """Bounded numbers for the presence file: this tick, and the last delivered look."""
+    body = LIVE if body is None else body
+    try:
+        snap = body.snapshot()
+        if not snap or snap["alive"] is not True:
+            return {}
+        out = dict(
+            lived_ticks=snap["ticks"],
+            hardware_epoch=snap["regime"],
+            channels=snap["channels"],
+            arrived=snap["arrived"],
+        )
+        look = _CURSOR
+        # Numbers of an earlier life or other hardware are not this body's.
+        if look is not None and look.hardware_epoch == snap["regime"]:
+            view = _rows_only(body, max_rows=1)
+            if view is not None and (
+                (view["state_dir"], view["ledger_digest"]) == (look.life, look.ledger_digest)
+            ):
+                now_ns = time.monotonic_ns() if now_ns is None else now_ns
+                out.update(look.shown, last_look_age_s=max(0, now_ns - look.mono_ns) / _NS)
+        _permitted(body)
+        return out
+    except Exception as exc:
+        logger.debug("continuous body summary unavailable: %s", type(exc).__name__)
+        return {}
+
+
+# ── the question ───────────────────────────────────────────────────────────
+
+
+class _NoAnswer(Exception):
+    def __init__(self, status, reason, **facts):
+        super().__init__(reason)
+        self.packet = dict(status=status, reason=reason, **facts)
+
+
+def _refuse(reason, **facts):
+    return _NoAnswer("refused", reason, **facts)
+
+
+def _permitted(body):
+    """ADR 0029. Asked before every file and before every answer, never once for all."""
+    if body.active() is not True:
+        raise _NoAnswer("unavailable", _OFF)
+
+
+def _read(body, reader, *args, **cut):
+    """Open the record through one of Half A's readers, for as long as that is permitted."""
+    _permitted(body)
+    try:
+        return reader(*args, **cut, **_offered(reader, permitted=body.active))
+    except PermissionError:
+        _permitted(body)  # it ended while reading; or else this file is closed to Maez
+        raise
+    except body.BiographyError as exc:
+        cause = exc.__cause__
+        while cause is not None:
+            if isinstance(cause, PermissionError):
+                _permitted(body)
+                raise cause from exc
+            cause = cause.__cause__
+        raise
+
+
+_OFF = "continuous_body_off"
+_HOST = threading.local()  # the tick one thread's host fixed, for the question it is running
+
+
+@contextmanager
+def asking(*, body=None):
+    """For the host that runs a question: fix the newest tick before it shows as busy.
+
+    A tick that ends in between would otherwise report the asking as activity. This is
+    held per thread for one ``with`` block. It is no argument of any question, so nothing
+    a model writes can choose the tick.
+    """
+    outer = getattr(_HOST, "newest", _UNFIXED)
+    _HOST.newest = None
+    try:
+        body = LIVE if body is None else body
+        if body.active() is True:
+            _HOST.newest = _rows_only(body, max_rows=1)
+    except Exception as exc:
+        logger.debug("continuous body tick unavailable: %s", type(exc).__name__)
+    try:
+        yield
+    finally:
+        _HOST.newest = outer
+
+
+_UNFIXED = object()
+
+
+def _clean(value, absent=UNKNOWN):
+    """Plain JSON. A missing or non-finite number is ``absent``, never zero."""
+    if isinstance(value, dict):
+        return {key: _clean(item, absent) for key, item in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_clean(item, absent) for item in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return absent
+    if isinstance(value, float):
+        # Four significant digits, and never fewer than the whole seconds.
+        return round(value, 1) if abs(value) >= 1000 else float(f"{value:.4g}")
+    return value
+
+
+def _table(rows):
+    """Column names once, not once per row."""
+    rows = [dict(row) for row in rows]
+    return dict(
+        columns=list(rows[0]) if rows else [], rows=[_clean(list(r.values())) for r in rows]
+    )
+
+
+def _utc(wall_ts):
+    stamp = datetime.fromtimestamp(float(wall_ts), timezone.utc)
+    return stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _number(value):
+    """A model may write 60 as 60.0 or "60". Anything else is not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        value = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _whole(value):
+    """Exactly a whole number, or its plain decimal text. A rounded one would be another."""
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]{1,18}", value):
+        return int(value)
+    return value if type(value) is int else None
+
+
+def _seq(value):
+    if value is None:
+        return None
+    if (value := _whole(value)) is None:
+        raise _refuse("seq_must_be_a_whole_number")
+    return value
+
+
+def _rows_wanted(value, limit):
+    if value is None:
+        return min(_DEFAULT_ROWS, limit)
+    if (value := _whole(value)) is None:
+        raise _refuse("top_k_must_be_a_whole_number")
+    return min(max(1, value), limit)
+
+
+@dataclass(frozen=True)
+class _Window:
+    part: slice
+    rows: list
+    clipped: bool
+    current: bool  # recorded by the hardware that is connected now
+
+
+def _available(view):
+    return [int(view["seqs"][0]), int(view["seqs"][-1])]
+
+
+def _cut(view, start, end, *, short=False):
+    """Rows ``start..end`` inclusive, or a plain refusal. ``short``: less time than was asked."""
+    seqs, rows = view["seqs"], view["rows"]
+    first, last = _available(view)
+    part = slice(int(np.searchsorted(seqs, start)), int(np.searchsorted(seqs, end, side="right")))
+    chosen = rows[part]
+    if not chosen:
+        raise _NoAnswer("unavailable", "outside_available_window", available=[first, last])
+    if len({row["regime"] for row in chosen}) > 1:
+        raise _refuse("crosses_hardware_epochs", available=[first, last])
+    return _Window(
+        part,
+        chosen,
+        short or start < first or end > last,
+        chosen[0]["regime"] == rows[-1]["regime"],
+    )
+
+
+def _window(view, ask):
+    start, end, span = _seq(ask["start_seq"]), _seq(ask["end_seq"]), ask["window_s"]
+    end, short = _available(view)[1] if end is None else end, False
+    if start is not None and start > end:
+        raise _refuse("start_seq_after_end_seq")
+    if start is None and span is not None:
+        if (span := _number(span)) is None or span <= 0:
+            raise _refuse("window_s_must_be_positive")
+        start, lived = end, 0.0
+        for row in reversed(view["rows"]):
+            if row["seq"] > end:
+                continue
+            lived += row["dt"]
+            if lived > span and row["seq"] != end:
+                break
+            start = row["seq"]
+        short = lived < span
+    elif start is None:
+        start = _same_hardware([r for r in view["rows"] if r["seq"] <= end] or view["rows"])[0][
+            "seq"
+        ]
+    return _cut(view, start, end, short=short)
+
+
+def _dialogue(body, view, rows=None):
+    """How often and when dialogue arrived up to the frozen tick. Never by whom, or what."""
+    heard = body.dialogue_arrivals()
+    if heard is None:
+        return UNKNOWN
+    ticks = view["rows"]
+    stamps = [row["published_mono_ns"] / _NS for row in ticks]
+    since = None if rows is None else rows[0]["published_mono_ns"] / _NS - rows[0]["dt"]
+    until = (ticks if rows is None else rows)[-1]["published_mono_ns"] / _NS
+    found = sorted(t for t in heard["mono_s"] if t <= until and (since is None or t > since))
+    recent = []
+    for at in found[-_LIFE_ROWS:]:
+        index = int(np.searchsorted(stamps, at))
+        before_ring = at <= stamps[0] - ticks[0]["dt"]
+        seq = UNKNOWN if before_ring else ticks[index]["seq"]
+        recent.append([_utc(ticks[index]["wall_ts"] - (stamps[index] - at)), seq])
+    covers = since is not None and heard["whole_since"] <= since
+    return dict(count=len(found), covers_window=covers, recent=recent)
+
+
+def _interval(body, view, ask):
+    window = _window(view, ask)
+    first, last = window.rows[0]["seq"], window.rows[-1]["seq"]
+    found = body.summarize_interval(view["rows"], since_seq=first - 1, as_of_seq=last)
+    return dict(
+        available=_available(view),
+        clipped=window.clipped,
+        interval=_clean(found),
+        dialogue_arrivals=_dialogue(body, view, window.rows),
+    )
+
+
+def _compare(body, view, ask):
+    windows = []
+    for name in ("interval_a", "interval_b"):
+        pair = ask[name]
+        ends = [_whole(x) for x in pair] if isinstance(pair, (list, tuple)) else []
+        if len(ends) != 2 or None in ends or ends[0] > ends[1]:
+            raise _refuse("interval_a_and_interval_b_must_be_start_seq_end_seq")
+        windows.append(_cut(view, *ends))
+    a, b = windows
+    if a.rows[0]["regime"] != b.rows[0]["regime"]:
+        raise _refuse("crosses_hardware_epochs", available=_available(view))
+    found = body.compare_intervals(
+        *(view[name][a.part] for name in ("r", "g", "mask")),
+        *(view[name][b.part] for name in ("r", "g", "mask")),
+        top_k=_rows_wanted(ask["top_k"], _COMPARE_ROWS),
+        pre_coupling_a=view["pre_coupling"][a.part],
+        pre_coupling_b=view["pre_coupling"][b.part],
+    )
+    return dict(
+        **{
+            name: dict(start_seq=w.rows[0]["seq"], end_seq=w.rows[-1]["seq"])
+            for name, w in (("a", a), ("b", b))
+        },
+        clipped=a.clipped or b.clipped,
+        **_clean({k: v for k, v in found.items() if not k.startswith("top_")}),
+        channel_shifts=_table(found["top_channel_shifts"]),
+        comovement_shifts=_table(found["top_comovement_shifts"]),
+    )
+
+
+def _moved(body, view, ask):
+    window = _window(view, ask)
+    found = body.moved_channels(
+        *(view[name][window.part] for name in ("r", "g", "mask")),
+        # What had been learned by the window's end, never what was learned after it.
+        action_weights=view["pre_coupling"][window.part][-1],
+        top_k=_rows_wanted(ask["top_k"], _MOVED_ROWS),
+    )
+    return dict(
+        start_seq=window.rows[0]["seq"],
+        end_seq=window.rows[-1]["seq"],
+        clipped=window.clipped,
+        moved=_table(found),
+    )
+
+
+def _address(body, view, index):
+    """What this one channel physically is, from the ledger saved when it was first felt."""
+    try:
+        ledger = _read(body, body.read_ledger, view["state_dir"], view["ledger_digest"])
+    except body.BiographyError:
+        return "refused_ledger_failed_verification"
+    entry = next((c for c in (ledger or {}).get("channels", ()) if c["index"] == index), None)
+    if entry is None:
+        return UNKNOWN
+    return {name: _clean(entry.get(name)) for name in ("key", "path", "anchor", "hwmon_name")}
+
+
+def _trace(values, rows):
+    """At most ``_TRACE_POINTS`` equal stretches. ``null`` is one without any innovation:
+    nothing arrived, or what arrived has never yet changed. ``arrived`` tells the two apart.
+    """
+    size = math.ceil(len(rows) / _TRACE_POINTS)
+    out = dict(ticks_per_point=size, innovation_mean=[], innovation_peak=[], own_activity=[])
+    for at in range(0, len(rows), size):
+        felt = values[at : at + size]
+        felt = felt[np.isfinite(felt)]
+        busy = [row["action_exposure"] for row in rows[at : at + size]]
+        for name, value in (
+            ("innovation_mean", felt.mean() if felt.size else None),
+            ("innovation_peak", felt[np.argmax(np.abs(felt))] if felt.size else None),
+            ("own_activity", math.fsum(busy) / len(busy)),
+        ):
+            out[name].append(None if value is None else float(f"{float(value):.3g}"))
+    return out
+
+
+def _channel(body, view, ask):
+    index, count = _whole(ask["channel"]), int(view["n_channels"])
+    if index is None or not 0 <= index < count:
+        raise _refuse(f"channel_must_be_0_to_{count - 1}")
+    window = _window(view, ask)
+    r, g, mask = (view[name][window.part][:, [index]] for name in ("r", "g", "mask"))
+    found = body.moved_channels(r, g, mask, top_k=1)
+    stats = dict(found[0] if found else dict(support=0), arrived=int(mask.sum()))
+    shown = ("arrived", "support", "rms_innovation", "max_abs_innovation", "mean_action_gain")
+    before = view["pre_coupling"][window.part][:, index]
+    return dict(
+        channel=index,
+        start_seq=window.rows[0]["seq"],
+        end_seq=window.rows[-1]["seq"],
+        clipped=window.clipped,
+        # An earlier hardware body had its own ledger; this one must not name it.
+        address=_address(body, view, index) if window.current else UNKNOWN,
+        stats=_clean({name: stats.get(name) for name in shown}),
+        coupling=_clean(dict(window_start=before[0], window_end=before[-1])),
+        trace=_trace(np.where(mask[:, 0], r[:, 0], np.nan), window.rows),
+    )
+
+
+def _life(body, view, ask):
+    last, reader = view["rows"][-1], body.read_biography_window
+    try:
+        # Transitions and gaps are of the whole life; no single record is part of the answer.
+        found = _read(body, reader, view["state_dir"], end_seq=last["seq"], max_records=1)
+    except body.BiographyError:
+        raise _refuse("biography_failed_verification") from None
+    born = datetime.fromisoformat(found["birth"]["birth_utc"])
+    changes, gaps = found["transitions"], found["longest_gaps"]
+    return dict(
+        available=_available(view),
+        birth_utc=_utc(born.timestamp()),
+        lived_ticks=int(last["ticks"]),
+        hardware_epoch=int(last["regime"]),
+        channels=int(view["n_channels"]),
+        unfelt_channels=_clean(view["unfelt_channels"]),
+        hardware_transitions=_table(
+            dict(seq=t.seq, utc=_utc(t.wall_ts), hardware_epoch=t.regime)
+            for t in changes[-_LIFE_ROWS:]
+        ),
+        longest_gaps=dict(
+            scope="whole_life",
+            **_table(
+                dict(
+                    seq=x["seq"],
+                    utc=_utc(x["wall_ts"]),
+                    gap_s=x["dt_s"],
+                    hardware_epoch=x["regime"],
+                )
+                for x in gaps[:_LIFE_ROWS]
+            ),
+        ),
+        dialogue_arrivals=_dialogue(body, view),
+    )
+
+
+_OPERATIONS = {
+    "interval": _interval,
+    "compare": _compare,
+    "moved": _moved,
+    "channel": _channel,
+    "life": _life,
+}
+
+
+def inquire(
+    operation="interval",
+    *,
+    window_s=None,
+    start_seq=None,
+    end_seq=None,
+    interval_a=None,
+    interval_b=None,
+    channel=None,
+    top_k=None,
+    body=None,
+):
+    """Answer one question about the continuous body as a bounded, JSON-ready dict."""
+    body = LIVE if body is None else body
+    known = operation in _OPERATIONS if isinstance(operation, str) else False
+    packet = dict(operation=operation if known else UNKNOWN)
+    try:
+        _permitted(body)
+        if not known:
+            raise _refuse("unknown_operation", operations=list(_OPERATIONS))
+        # The newest tick comes first. Everything after it is Maez asking.
+        newest = getattr(_HOST, "newest", _UNFIXED)
+        if newest is _UNFIXED:
+            newest = _rows_only(body, max_rows=1)
+        if not newest:
+            raise _NoAnswer("unavailable", "no_live_trajectory")
+        packet["as_of_seq"] = as_of = int(newest["as_of_seq"])
+        view = body.peek(as_of_seq=as_of)
+        if not view or not view["rows"] or view["state_dir"] != newest["state_dir"]:
+            raise _NoAnswer("unavailable", "no_live_trajectory")
+        ask = dict(
+            window_s=window_s, start_seq=start_seq, end_seq=end_seq, interval_a=interval_a,
+            interval_b=interval_b, channel=channel, top_k=top_k,
+        )  # fmt: skip
+        answer = dict(packet, status="ok", **_OPERATIONS[operation](body, view, ask))
+    except _NoAnswer as refusal:
+        answer = dict(packet, **refusal.packet)
+    except Exception as exc:
+        logger.warning("body inquiry reader unavailable: %s", type(exc).__name__)
+        answer = dict(packet, status="unavailable", reason="reader_unavailable")
+    if answer.get("reason") != _OFF and _still(body):
+        return answer
+    return _off(packet)
+
+
+def _still(body):
+    try:
+        _permitted(body)
+        return True
+    except Exception:
+        logger.debug("the timebox ended while a question was being answered")
+        return False
+
+
+def _off(packet):
+    return dict(operation=packet["operation"], status="unavailable", reason=_OFF)
+
+
+def answer_text(operation="interval", *, body=None, **ask):
+    """``inquire`` and ``render`` in one, if the text may still be given once it is written."""
+    body = LIVE if body is None else body
+    packet = inquire(operation, body=body, **ask)
+    text = render(packet)
+    return text if _still(body) else _json(_off(packet))
+
+
+def _json(packet):
+    text = json.dumps(packet, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return text.encode("utf-8", "replace").decode()  # a hardware name may be no valid text
+
+
+def _shorter_name(address):
+    """The longest name with its middle left out: its two ends say the most."""
+    if not isinstance(address, dict):
+        return None
+    name = max(address, key=lambda key: len(_json(address[key])))
+    text = address[name]
+    if not isinstance(text, str) or len(text) <= _SHORTEST_NAME:
+        return None
+    keep = len(text) // 4
+    return dict(address, **{name: f"{text[:keep]}…{text[-keep:]}"})
+
+
+def _fewer_series(trace):
+    names = [name for name, values in trace.items() if isinstance(values, list)]
+    return {k: v for k, v in trace.items() if k != names[-1]} if names else None
+
+
+def _fewer(name, end):
+    """Drop one row: ``-1`` where the last matters least, ``0`` where the oldest is first."""
+
+    def fewer(detail):
+        if not isinstance(detail, dict) or not detail[name]:
+            return None
+        rows = list(detail[name])
+        del rows[end]
+        return dict(detail, **{name: rows})
+
+    return fewer
+
+
+# What an answer can lose, least needed first. The numbers it is about are not here.
+_DETAIL = (
+    ("address", _shorter_name),
+    ("trace", _fewer_series),
+    ("comovement_shifts", _fewer("rows", -1)),
+    ("channel_shifts", _fewer("rows", -1)),
+    ("moved", _fewer("rows", -1)),
+    ("longest_gaps", _fewer("rows", -1)),
+    ("hardware_transitions", _fewer("rows", 0)),
+    ("dialogue_arrivals", _fewer("recent", 0)),
+)
+
+
+def render(packet):
+    """The answer as JSON short enough to reach the planner whole.
+
+    A cut result would be no JSON at all. Detail goes first, one step at a time, and
+    ``trimmed`` names what was shortened. The rest is whole, or the answer says it is not.
+    """
+    text, trimmed = _json(packet), []
+    for name, less in _DETAIL:
+        while len(text) > PLANNER_EVIDENCE_BUDGET and name in packet:
+            if (detail := less(packet[name])) is None:
+                break
+            trimmed = trimmed if name in trimmed else [*trimmed, name]
+            packet = dict(packet, **{name: detail}, trimmed=trimmed)
+            text = _json(packet)
+    if len(text) > PLANNER_EVIDENCE_BUDGET:
+        known = {k: packet[k] for k in ("operation", "as_of_seq") if k in packet}
+        text = _json(dict(known, status="unavailable", reason="answer_too_long"))
+    return text
+
+
+__all__ = [
+    "CONTRACT",
+    "LIVE",
+    "LiveBody",
+    "Look",
+    "answer_text",
+    "asking",
+    "inquire",
+    "mark_look_delivered",
+    "prepare_look",
+    "presence_summary",
+    "render",
+]

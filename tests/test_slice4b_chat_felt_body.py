@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from dataclasses import replace
+import re
 import socket
 import sqlite3
 import threading
@@ -83,6 +84,10 @@ def organs(tmp_path, monkeypatch):
         recalled=recalled,
     )
     regulator.close()
+
+
+def a_reply(content, finish_reason="stop"):
+    return SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)
 
 
 def render(o):
@@ -248,7 +253,10 @@ def test_no_credit_training_attention_or_disk_side_effects(organs, tmp_path):
     assert not o.supervisor._recent[0].surfaced
 
 
-def chat(o, *, focused=False, owner=True, empty=False, envelope=True, special=None, trim=None):
+def chat(
+    o, *, focused=False, owner=True, empty=False, envelope=True, special=None, trim=None,
+    response=None, audit=None, store=None,
+):  # fmt: skip
     """Real handle_message, both final Qwen frames and the semantic judge's prompt."""
     from core.cognition import envelope_builder, grounding_judge
     from core.routing import focused_cognition as fc, prompt_budget
@@ -269,14 +277,18 @@ def chat(o, *, focused=False, owner=True, empty=False, envelope=True, special=No
             "trimmed_ids": ["trimmed"],
         },
     )
+    if store is not None:
+        daemon.memory.store_telegram = store
     question = "How are the experiments running?"
     captured = {}
 
     def synth(**kwargs):
         captured["messages"] = kwargs["messages"]
-        return SimpleNamespace(
-            message=SimpleNamespace(content=REPLY + (" [E1]" if special == "photo" else ""))
-        )
+        if isinstance(response, list):
+            return response.pop(0)
+        if response is not None:
+            return response
+        return a_reply(REPLY + (" [E1]" if special == "photo" else ""))
 
     def judge(prompt):
         captured["judge"] = prompt
@@ -301,7 +313,9 @@ def chat(o, *, focused=False, owner=True, empty=False, envelope=True, special=No
         working_set_tokens_est=3,
     )
     with (
-        helper._handle_message_mock_stack(md, captured, audit_side_effect=audit_assistant_text),
+        helper._handle_message_mock_stack(
+            md, captured, audit_side_effect=audit or audit_assistant_text
+        ),
         ExitStack() as stack,
     ):
 
@@ -434,7 +448,7 @@ def test_photo_receipt_tracks_selected_retry_or_deterministic_fallback(organs, r
     def synth(**kwargs):
         frames.append(kwargs["messages"])
         text = "A garden [E1]" if recover and len(frames) == 2 else "Uncited."
-        return SimpleNamespace(message=SimpleNamespace(content=text))
+        return a_reply(text)
 
     with patch.object(fc, "_photo_contradiction_sense_requested", return_value=False):
         result = fc.synthesize_photo_turn(
@@ -450,6 +464,7 @@ def test_photo_receipt_tracks_selected_retry_or_deterministic_fallback(organs, r
         assert user == {"role": "user", "content": "What's growing?"}
         assert system["role"] == "system" and system["content"].endswith(facts)
     assert result.delivered_felt_chars == (len(facts) if recover else 0)
+    assert result.finish_reason == ("stop" if recover else None)  # no brain wrote the fallback
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -621,17 +636,10 @@ def older_sqlite_leak_stays_in_its_own_test():
         gc.collect()
 
 
-CB_SNAP = dict(
-    published_mono_ns=0, ticks=86400, regime=2, channels=256, arrived=17,
-    coverage=0.06640625, coupling=0.31, self_effect=0.0123456789, coupled_excess=-0.5,
-    uncoupled_excess=2.25, innovation=1.5, uncertainty=0.75, cal_bias=-0.9,
-    coupled_supported=True, uncoupled_supported=True, alive=True,
-)  # fmt: skip
-CB_LINES = (
-    "CONTINUOUS BODY ticks=86400 regime=2 elapsed_since_last_s=",
-    "\n channels=256 arrived=17 coverage=0.066406\n",
-    " coupling=0.31 self_effect=0.012346 coupled_excess=-0.5 uncoupled_excess=2.25\n",
-    " innovation=1.5 uncertainty=0.75 cal_bias=-0.9",
+CB_LINE = re.compile(
+    r"^CONTINUOUS BODY since_last_s=\S+(?: window_s=\S+)? with_own_activity=\S+(?: \(rank \S+\))?"
+    r" without=\S+(?: \(rank \S+\))? lived_ticks=\d+ hardware_epoch=\d+$",
+    re.M,
 )
 CB_FLAGS = (
     "MAEZ_CONTINUOUS_BODY_ENABLED",
@@ -651,17 +659,20 @@ def cb_posture(monkeypatch, enabled=None, until=None, consent=None):
 
 @pytest.fixture
 def continuous(monkeypatch):
-    from core.plastic import placenta_live_body as cb
+    from core.plastic import body_inquiry
+    from tests.test_body_inquiry import FakeBody
 
-    peek = Mock(side_effect=lambda: dict(CB_SNAP, published_mono_ns=time.monotonic_ns()))
-    monkeypatch.setattr(cb, "peek_live_continuous_body", peek)
-    return SimpleNamespace(cb=cb, peek=peek)
+    body = FakeBody(240)
+    monkeypatch.setattr(body_inquiry, "LIVE", body)
+    monkeypatch.setattr(body_inquiry, "_CURSOR", None)
+    monkeypatch.setattr(body_inquiry, "_SNAPSHOT_SAID", 0)
+    return SimpleNamespace(bi=body_inquiry, body=body)
 
 
-def test_continuous_body_joins_the_measurements_in_closed_vocabulary(organs, continuous):
+def test_continuous_body_joins_the_measurements_as_one_line(organs, continuous):
     facts, associations = render(organs)
     check_measurements(facts)
-    assert facts.count("CONTINUOUS BODY") == 1 and all(line in facts for line in CB_LINES)
+    assert facts.count("CONTINUOUS BODY") == 1 and len(CB_LINE.findall(facts)) == 1
     assert (
         facts.index("BODY REGULATION")
         < facts.index("CONTINUOUS BODY")
@@ -686,37 +697,38 @@ def test_continuous_body_never_costs_the_whole_projection_its_budget(
     )
     facts, associations = render(organs)
     assert len(facts + "\n\n" + associations) <= module.MAX_CHARS == 1500
-    assert all(line in facts for line in CB_LINES)
+    assert len(CB_LINE.findall(facts)) == 1
     assert all(key in facts for key in organs.supervisor._active)
     assert "UNBIDDEN ASSOCIATIONS" in associations
-    # With no room left the block is left out whole; the older measurements stay.
-    continuous.peek.side_effect = None
-    continuous.peek.return_value = None
+    # With no room left the line is left out whole; the older measurements stay.
+    continuous.body.alive = False
     bare, _ = render(organs)
-    monkeypatch.setattr(module, "MAX_CHARS", bare.index("LIVING WORKSHOP") + 400)
-    continuous.peek.side_effect = lambda: dict(CB_SNAP, published_mono_ns=time.monotonic_ns())
-    tight, _ = render(organs)
+    monkeypatch.setattr(module, "MAX_CHARS", bare.index("LIVING WORKSHOP") + 330)
+    continuous.body.alive = True
+    looks = []
+    tight, _ = module.chat_felt_body(organs.daemon, organs.recalled, looks=looks)
     assert "FELT SENSORY STREAM" in tight and "BODY REGULATION" in tight
     assert "CONTINUOUS BODY" not in tight and len(tight) <= module.MAX_CHARS
+    assert looks == []  # what never fitted is never offered as a look
 
 
 def test_absent_dead_broken_or_disabled_continuous_body_adds_nothing(
     organs, continuous, monkeypatch
 ):
+    body = continuous.body
     with patch("time.monotonic", return_value=time.monotonic()):
-        continuous.peek.side_effect = None
-        continuous.peek.return_value = None
-        absent = render(organs)
-        continuous.peek.return_value = dict(CB_SNAP, alive=False)
+        body.alive = False
         dead = render(organs)
-        continuous.peek.side_effect = RuntimeError("reader broke")
+        body.peek = body.snapshot = lambda **_: None
+        absent = render(organs)
+        body.peek = body.snapshot = Mock(side_effect=RuntimeError("reader broke"))
         broken = render(organs)
     assert absent == dead == broken and "CONTINUOUS" not in "".join(absent)
     check_measurements(absent[0])
-    continuous.peek.reset_mock(side_effect=True)
+    body.peek.reset_mock(side_effect=True)
     monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "0")
     assert render(organs) == ("", "")
-    continuous.peek.assert_not_called()
+    body.peek.assert_not_called()
 
 
 def test_owner_chat_carries_the_continuous_body_to_synthesis_and_judge(organs, continuous):
@@ -724,21 +736,220 @@ def test_owner_chat_carries_the_continuous_body_to_synthesis_and_judge(organs, c
     prompt = result["messages"][-1]["content"]
     assert prompt.count("CONTINUOUS BODY") == 1 and prompt.count("FELT SENSORY STREAM") == 1
     assert prompt[prompt.index("FELT SENSORY STREAM") :] in result["judge"]
-    assert all(line in result["judge"] for line in CB_LINES)
+    line = CB_LINE.search(prompt)[0]
+    assert line in result["judge"] and "since_last_s=unknown window_s=240 " in line
     assert result["reply"] == REPLY
+
+
+def test_only_a_reply_that_used_the_line_is_a_look(organs, continuous):
+    from core.plastic.chat_felt_body import chat_felt_body
+
+    bi, looks = continuous.bi, []
+    render(organs)
+    chat_felt_body(organs.daemon, organs.recalled, looks=looks)
+    assert len(looks) == 1 and bi._CURSOR is None  # rendering is a preview
+    assert "CONTINUOUS" not in str(chat(organs, owner=False)["messages"])
+    chat(organs, empty=True)
+    assert bi._CURSOR is None
+    # Trimmed inside the line: the measurements before it are receipted, the look is not.
+    cut = chat(organs, focused=True, trim=lambda text: text.split(" lived_ticks=")[0])
+    assert "CONTINUOUS BODY" in cut["messages"][-1]["content"] and bi._CURSOR is None
+    chat(organs)
+    assert bi._CURSOR.seq == 239
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        dict(audit=Mock(side_effect=RuntimeError("the audit broke"))),
+        dict(audit=Mock(side_effect=RuntimeError("the audit broke")), focused=True),
+        dict(response=SimpleNamespace(message=None)),
+        dict(response=a_reply("")),
+        dict(response=a_reply("My GPU is at", "length")),
+        dict(store=Mock(side_effect=OSError("the turn was not kept"))),
+    ],
+    ids=["audit", "audit of a focused reply", "malformed", "empty", "cut", "not stored"],
+)
+def test_an_owner_turn_that_did_not_complete_is_not_a_look(organs, continuous, broken):
+    if "store" in broken:
+        with pytest.raises(OSError):
+            chat(organs, **broken)
+    else:
+        assert "CONTINUOUS BODY" in str(chat(organs, **broken)["messages"])
+    assert continuous.bi._CURSOR is None
+    continuous.body.live(5)
+    chat(organs)  # the next whole turn covers what the broken one lost
+    assert continuous.bi._CURSOR.seq == 244
+
+
+@pytest.mark.parametrize("path", [dict(focused=True), dict(special="photo"), dict()])
+def test_every_synthesis_path_marks_the_look_and_the_next_starts_from_it(organs, continuous, path):
+    chat(organs, **path)
+    assert continuous.bi._CURSOR.seq == 239
+    continuous.body.live(30)
+    result = chat(organs, **path)
+    line = CB_LINE.search("\n".join(m["content"] for m in result["messages"]))[0]
+    assert "window_s" not in line and "lived_ticks=270" in line
+    assert continuous.bi._CURSOR.seq == 269
+
+
+PATHS = dict(
+    legacy=dict(),
+    focused=dict(focused=True),
+    photo=dict(special="photo"),
+    honest_empty=dict(special="empty_search"),
+)
+
+
+@pytest.mark.parametrize("ending", ["length", "unknown", None, "empty"])
+@pytest.mark.parametrize("path", PATHS)
+def test_a_reply_not_known_to_be_whole_is_not_a_look_on_any_path(organs, continuous, path, ending):
+    cut = a_reply("My GPU is at" + (" [E1]" if path == "photo" else ""), ending)
+    if ending == "empty":
+        cut = a_reply("")
+    result = chat(organs, **PATHS[path], response=cut)
+    assert "CONTINUOUS BODY" in str(result["messages"])
+    assert (result["reply"] == "My GPU is at") is (ending != "empty")  # its own words, or none
+    assert continuous.bi._CURSOR is None
+    continuous.body.live(5)
+    chat(organs, **PATHS[path])  # the next whole turn covers what the cut one lost
+    assert continuous.bi._CURSOR.seq == 244
+
+
+@pytest.mark.parametrize(
+    "first,second,whole", [("length", "stop", True), ("stop", "length", False)]
+)
+def test_a_photo_retry_is_judged_by_the_reply_that_was_kept(
+    organs, continuous, first, second, whole
+):
+    tries = [a_reply("Uncited.", first), a_reply("A garden [E1]", second)]
+    result = chat(organs, special="photo", response=tries)
+    assert result["reply"] == "A garden" and not tries
+    assert (continuous.bi._CURSOR is not None) is whole
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_photo_reply_revised_on_a_second_look_says_how_the_kept_one_ended(monkeypatch, kept):
+    from core.routing import focused_cognition as fc, photo_contradiction as pc
+
+    verdicts = [
+        pc.ContradictionReceipt("doubted", "trust_demoted", sense_note="Look again."),
+        pc.ContradictionReceipt("grounded", "clear"),
+    ]
+    monkeypatch.setattr(fc, "_photo_contradiction_sense_requested", lambda: True)
+    monkeypatch.setattr(pc, "LocalNLIContradictionVerifier", Mock())
+    monkeypatch.setattr(pc, "check_photo_contradictions", Mock(side_effect=verdicts))
+    revision = a_reply("A bench [E1]" if kept else "Uncited.", "length")
+    result = fc.synthesize_photo_turn(
+        analysis_text="A garden", caption="What's growing?", surface="web", model="test",
+        chat_fn=Mock(side_effect=[a_reply("A garden [E1]"), revision]),
+    )  # fmt: skip
+    assert (result.reply, result.finish_reason) == (
+        ("A bench [E1]", "length") if kept else ("A garden [E1]", "stop")
+    )
+
+
+@pytest.mark.parametrize("said", ["I found nothing useful.", ""])
+def test_an_empty_search_reply_says_how_it_ended_only_if_a_brain_wrote_it(said):
+    from core.routing import focused_cognition as fc
+
+    found = fc.build_honest_empty_reply(
+        query="q", source="web", surface="web", chat_fn=Mock(return_value=a_reply(said)),
+        model="test",
+    )  # fmt: skip
+    assert found.mode == ("focused" if said else "deterministic_fallback")
+    assert found.result.finish_reason == ("stop" if said else None)
+
+
+@pytest.mark.parametrize("again,whole", [("stop", True), ("length", False), ("floor", False)])
+def test_a_withdrawn_reply_leaves_the_look_to_the_one_that_replaced_it(
+    organs, continuous, monkeypatch, again, whole
+):
+    from daemon import maez_daemon as md
+
+    def judged(text, **needs):
+        return md._ClaimReceiptAuditOutcome(text, True, False, **needs)
+
+    withdrawn = judged("I searched.", needs_redo=True)
+    outcomes = [withdrawn, withdrawn if again == "floor" else judged("I only remember it.")]
+    monkeypatch.setattr(md, "_audit_daemon_reply_for_claim_receipts", Mock(side_effect=outcomes))
+    ending = "stop" if again == "floor" else again
+    tries = [a_reply("I searched."), a_reply("I only remember it.", ending)]
+    result = chat(organs, response=tries)
+    assert ("only remember" in result["reply"]) is (again != "floor") and not tries
+    assert (continuous.bi._CURSOR is not None) is whole
+
+
+@pytest.mark.parametrize(
+    "later,reply,ending",
+    [
+        ([a_reply("Whole.", "stop")], "Whole.", "stop"),
+        ([a_reply("Cut", "length")], "Cut", "length"),
+        ([a_reply("", "length")], "First.", "first"),  # nothing new was said: the first stands
+        (OSError("interrupted"), "First.", "first"),
+        ([SimpleNamespace(experience_quiet=True, finish_reason="stop")], "", "stop"),
+    ],
+    ids=["revised", "revision cut", "empty revision", "interrupted", "quiet"],
+)
+def test_a_focused_result_says_how_the_reply_it_kept_ended(organs, later, reply, ending):
+    from core.routing import focused_cognition as fc
+
+    first = a_reply("First.", "first")
+    first.experience_step = object()
+    calls = Mock(side_effect=[first, *([later] if isinstance(later, OSError) else later)])
+    ws = fc.WorkingSet(
+        items=[], ordered_evidence_text="", owner_question="?", working_set_chars=0,
+        working_set_tokens_est=0,
+    )  # fmt: skip
+    found = fc.focused_synthesize(
+        ws, surface="web", chat_fn=calls, model="test",
+        experience=SimpleNamespace(investigation=Mock()),
+    )  # fmt: skip
+    assert (found.reply, found.finish_reason) == (reply, ending) and calls.call_count == 2
+    assert fc.FocusedResult("", [], 0).finish_reason is None  # an older maker says nothing
+
+
+def test_chat_and_background_thought_share_one_cursor(organs, continuous):
+    look = continuous.bi.prepare_look()
+    continuous.bi.mark_look_delivered([look], look.line)  # as a finished cycle does
+    assert "CONTINUOUS BODY" not in render(organs)[0]  # nothing lived since: not said twice
+    check_measurements(render(organs)[0])
+    continuous.body.live(12)
+    line = CB_LINE.search(render(organs)[0])[0]
+    assert "window_s" not in line and "lived_ticks=252" in line
 
 
 def test_continuous_body_read_waits_for_no_lock_and_touches_no_disk(organs, monkeypatch):
     import builtins
     import os
 
-    from core.plastic import bridge, event_bus, placenta_live_body as cb
+    import numpy as np
 
-    board = cb.SnapshotBoard.create()
-    board.publish(dict(CB_SNAP), time.monotonic_ns(), alive=True)
-    monkeypatch.setattr(cb, "_ORGAN", SimpleNamespace(peek=board.read))
+    from core.plastic import body_inquiry as bi, bridge, event_bus, placenta_live_body as cb
+
+    # Half A's real shared-memory ring and board, written here instead of by the child.
+    ring, board = cb.TrajectoryRing.create(capacity=50), cb.SnapshotBoard.create()
+    now, n = time.monotonic_ns(), 4
+    for i in range(50):
+        snap = dict(
+            ticks=86351 + i, regime=2, channels=n, arrived=n, coverage=1.0, coupling=0.31,
+            self_effect=0.01, coupled_excess=0.5, uncoupled_excess=0.25, innovation=0.1,
+            uncertainty=0.75, cal_bias=-0.9, coupled_supported=True, uncoupled_supported=True,
+        )  # fmt: skip
+        r, w = np.full(n, 0.1, "f4"), np.full(n, 0.2)
+        capture = (r, r, np.ones(n, bool), w)
+        stamp = now - (49 - i) * 10**9
+        ring.append(
+            i, 1.8e9 + i, 1.0, [0.0, 0.0, 0.0], stamp, snap, capture, w, w, "d" * 64, 0
+        )  # fmt: skip
+    board.publish(snap, now, alive=True)
+    organ = SimpleNamespace(
+        peek=board.read, alive=lambda: True, _trajectory=ring, state_dir="/nowhere"
+    )
+    monkeypatch.setattr(cb, "_ORGAN", organ)
+    monkeypatch.setattr(bi, "_CURSOR", None)
     cb_posture(monkeypatch)
-    assert cb.peek_live_continuous_body() is None  # off by default: a board alone shows nothing
+    assert bi.prepare_look() is None  # off by default: shared memory alone shows nothing
     cb_posture(monkeypatch, "1", CB_FUTURE)
     done, output = threading.Event(), []
 
@@ -748,6 +959,7 @@ def test_continuous_body_read_waits_for_no_lock_and_touches_no_disk(organs, monk
         finally:
             done.set()
 
+    wanted = "CONTINUOUS BODY since_last_s=unknown window_s=50 with_own_activity=0.5 (rank unknown)"
     try:
         with ExitStack() as stack:
             for lock in (
@@ -758,23 +970,25 @@ def test_continuous_body_read_waits_for_no_lock_and_touches_no_disk(organs, monk
                 organs.supervisor._lock,
                 cb._LIVE_LOCK,
                 cb._REGISTER_LOCK,
+                bi._CURSOR_LOCK,
             ):
                 stack.enter_context(lock)
             thread = threading.Thread(target=observe, daemon=True)
             thread.start()
             timely = done.wait(1)
         thread.join(2)
-        assert timely and output and "CONTINUOUS BODY ticks=86400" in output[0][0]
+        assert timely and output and wanted in output[0][0]
         with ExitStack() as stack:
             for target in (builtins, os):
                 stack.enter_context(
                     patch.object(target, "open", side_effect=AssertionError("disk"))
                 )
-            snap = cb.peek_live_continuous_body()
-            assert cb.format_continuous_body_facts(snap).startswith("CONTINUOUS BODY ticks=86400")
+            assert bi.prepare_look().line.startswith(wanted)
+            assert bi.presence_summary()["lived_ticks"] == 86400
     finally:
+        ring.close()
         board.close()
-    assert cb.peek_live_continuous_body() is None
+    assert bi.prepare_look() is None
 
 
 @pytest.mark.parametrize(
@@ -1025,20 +1239,31 @@ def test_daemon_starts_stops_and_reads_the_organ_without_new_owner_path_egress()
     tree = ast.parse(source)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MaezDaemon")
     methods = {n.name: ast.unparse(n) for n in cls.body if isinstance(n, ast.FunctionDef)}
-    names = ("start_live_continuous_body", "stop_live_continuous_body", "peek_live_continuous_body")
+    names = (
+        "start_live_continuous_body",
+        "stop_live_continuous_body",
+        "prepare_look",
+        "mark_look_delivered",
+        "presence_summary",
+    )
     holders = {name: sorted(m for m, text in methods.items() if name in text) for name in names}
     # started once before any inbound surface opens, and kept (idempotently) by the loop
     assert holders["start_live_continuous_body"] == ["_loop", "start"], holders
     boot = methods["start"]
     assert boot.index("start_live_continuous_body") < boot.index("self.telegram.start()")
     assert holders["stop_live_continuous_body"] == ["stop"]
-    assert len(holders["peek_live_continuous_body"]) == 1
+    # One place prepares the cycle's line; chat prepares its own in chat_felt_body. Both
+    # turns, once complete, and nothing else, may say that a look was delivered.
+    assert holders["prepare_look"] == ["_reason"]
+    assert holders["mark_look_delivered"] == ["_settle_body_look", "handle_message"]
+    assert "_settle_body_look" in methods["_loop"]
+    assert holders["presence_summary"] == ["_publish_presence"]
+    assert not any("should_wake_cortex" in found for found in holders.values())
     for forbidden in ("handle_message", "should_wake_cortex"):
-        assert not any(forbidden in found for found in holders.values())
         assert "continuous_body" not in methods.get(forbidden, "")
     at = source.index('durable_prefix="continuous_body"')
     note = " ".join(source[at - 900 : at + 200].split())
     assert "salience=62" in note and "sibling" in note and "not a learned threshold" in note
-    cycle = methods[holders["peek_live_continuous_body"][0]]
-    block = cycle[cycle.index("peek_live_continuous_body") :]
+    cycle = methods["_reason"]
+    block = cycle[cycle.index("prepare_look") :]
     assert "own_program_measurement" in block[: block.index("except")]

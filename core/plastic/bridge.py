@@ -1184,7 +1184,6 @@ class LivePlasticOrgan:
             f"poll {a.bus_poll_s:.1f}s, PyTorch intra-op threads {a.plastic_torch_threads}/{THREAD_CAP} "
             f"(observed {self._worker_threads or 'unknown'})."
         )
-        shift_note = " | BODY SHIFT FELT (expectations diverging from hardware)" if s["body_shift_felt"] else ""
         gap_note = f" | STUBBORN RESIDUAL GAP ({gap.organ_target}, sustained_surprise={gap.sustained_surprise:.2f})" if gap else ""
         return (
             f"Plastic body-brain ({s['motor_updates']} motor + {s['cortex_updates']} cortex + "
@@ -1193,7 +1192,7 @@ class LivePlasticOrgan:
             f"{fstats['active_count']} self-grown senses, 16-D latent bus active): "
             f"surprise={s['surprise']:.2f}, curiosity={s['curiosity_pressure']:.2f}, "
             f"consolidation pressure={s['consolidation_pressure']:.2f}, "
-            f"gpu={s['gpu_temp_c']:.0f}C{shift_note}{gap_note}.{regulation}"
+            f"gpu={s['gpu_temp_c']:.0f}C{gap_note}.{regulation}"
         )
 
 

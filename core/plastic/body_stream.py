@@ -75,8 +75,10 @@ import ctypes
 import hashlib
 import math
 import os
+import re
 import time
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -264,6 +266,55 @@ def _waterfill(groups, budget):
     return keep
 
 
+def normalize_sysfs_anchor(path: str) -> str:
+    """Keep the physical parent and attribute, discard the discovery ordinal."""
+    return re.sub(r"/(?:hwmon/(?:hwmon[0-9]+|\*)|hwmon[0-9]+)/", "/hwmon/*/", path)
+
+
+def _name(ch):
+    try:
+        return Path(ch.group, "name").read_text().strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
+def _anchor(ch):
+    if ch.key.startswith("sys/"):
+        return normalize_sysfs_anchor(os.path.realpath(ch.path))
+    return ch.key
+
+
+def _pin(candidates, entries):
+    # Use only discovered paths for I/O. A saved pathname can be stale, or even
+    # point at an unrelated device. Never fall back to a matching class number.
+    available = {}
+    for ch in candidates:
+        available.setdefault(_anchor(ch), []).append(ch)
+    siblings = Counter(normalize_sysfs_anchor(e["anchor"]) for e in entries)
+    hits = []
+    for e in entries:
+        key = e["key"]
+        is_sys = key.startswith("sys/")
+        anchor = normalize_sysfs_anchor(e["anchor"]) if is_sys else key
+        options = available.get(anchor, ())
+        if is_sys and (e["hwmon_name"] or len(options) > 1 or siblings[anchor] > 1):
+            options = [ch for ch in options if e["hwmon_name"] and _name(ch) == e["hwmon_name"]]
+        hits.append(options[0] if len(options) == 1 else None)
+    # Ambiguity also runs in reverse if only one of two siblings survived.
+    repeated, bound = set(), set()
+    for ch in hits:
+        if ch in bound:
+            repeated.add(ch)
+        bound.add(ch)
+    ledger, missing = [], set()
+    for i, (e, ch) in enumerate(zip(entries, hits, strict=True)):
+        if ch is None or ch in repeated:
+            missing.add(i)
+            ch = Channel(e["path"], e["row"], e["column"], e["group"], e["key"])
+        ledger.append(replace(ch, key=e["key"]))
+    return tuple(ledger), missing
+
+
 class BodyStream:
     """Anonymous numeric body vector plus real ``dt``; the ledger stays outside."""
 
@@ -278,6 +329,7 @@ class BodyStream:
         read=None,
         include_nvml=False,
         nvml_library=None,
+        pinned_ledger=None,
     ):
         self.clock, self.duty = clock, float(duty)
         self.read = read if read is not None else (lambda path: Path(path).read_bytes())
@@ -317,14 +369,41 @@ class BodyStream:
         for ch in candidates:
             groups.setdefault(ch.group, []).append(ch)
         self.discovered = len(candidates)
-        chosen = _waterfill(groups, int(budget))
-        self.ledger = tuple(sorted(chosen, key=lambda ch: (ch.path, ch.row, ch.column)))
+        self._reads = {}
+        self._candidates = candidates
+        self._pinned = None
+        try:
+            if pinned_ledger is None:
+                chosen = _waterfill(groups, int(budget))
+                self.ledger = tuple(sorted(chosen, key=lambda ch: (ch.path, ch.row, ch.column)))
+                self._schedule(set())
+            else:
+                self.pin(pinned_ledger)
+        except BaseException:
+            self.close()
+            raise
+
+    def pin(self, entries):
+        """Bind a saved physical layout before the first sample."""
+        saved = tuple(dict(e) for e in entries)
+        if saved == self._pinned:
+            return
+        if self._pinned is not None or any(self._reads.values()):
+            raise ValueError("cannot change an active layout")
+        self.ledger, missing = _pin(self._candidates, saved)
+        self._pinned = saved
+        self._schedule(missing)
+
+    def _schedule(self, missing):
+        self.unfelt_channels = self.discovered - len(self.ledger) + len(missing)
         self.n = len(self.ledger)
         if not self.n:
+            self.close()
             raise ValueError("no numeric body channels found")
         index = {}
         for i, ch in enumerate(self.ledger):
-            index.setdefault(ch.path, []).append(i)
+            if i not in missing:
+                index.setdefault(ch.path, []).append(i)
         self._files = sorted(index)
         self._members = index
         self._cost = dict.fromkeys(self._files)
@@ -334,6 +413,20 @@ class BodyStream:
         self._busy = dict.fromkeys(self._files, 0.0)
         self._spent = 0.0
         self._born = self._last = float(self.clock())
+
+    def ledger_entries(self):
+        """Saved coordinates, distinct from this boot's resolved file paths."""
+        if self._pinned is not None:
+            return [dict(e) for e in self._pinned]
+        return [
+            dict(
+                index=i,
+                **asdict(ch),
+                anchor=_anchor(ch),
+                hwmon_name=_name(ch) if ch.key.startswith("sys/") else None,
+            )
+            for i, ch in enumerate(self.ledger)
+        ]
 
     def ledger_digest(self):
         """SHA-256 over the ordered channel keys: which body this vector describes."""
@@ -422,4 +515,5 @@ __all__ = [
     "SAMPLER_DUTY",
     "BodyStream",
     "Channel",
+    "normalize_sysfs_anchor",
 ]

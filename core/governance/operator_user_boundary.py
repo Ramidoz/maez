@@ -156,6 +156,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     # reachable from it.
     "runtime_observe",
     "body_probe",
+    "body_inquire",
     "body_consolidate",
     "organ_trial",
     "propose_hypothesis",

@@ -7555,6 +7555,7 @@ class MaezDaemon:
         self._last_reason_text_origin = _ORIGIN_UNKNOWN
         self._last_cycle_tool_summary = None
         self._last_cycle_recalled_ids = []
+        self._body_look_receipt = None
         from core.cognition.perception_signature import (
             redact_stale_perception_block,
         )
@@ -8085,22 +8086,20 @@ class MaezDaemon:
         except Exception:
             pass
 
-        # Continuous body: the lifelong core's own numbers in a closed vocabulary.
+        # Continuous body: one line for the time since Maez's last delivered look.
         # Read-only (shared memory, no lock, no disk); absent or dead adds nothing.
         # salience=62 matches the sibling felt-sensory-stream block as human
         # presentation-ranking plumbing, not a learned threshold.
+        _body_look = None
         try:
-            from core.plastic.placenta_live_body import (
-                format_continuous_body_facts as _format_continuous_body,
-                peek_live_continuous_body as _peek_continuous_body,
-            )
+            from core.plastic.body_inquiry import prepare_look as _prepare_body_look
 
-            _continuous_block = _format_continuous_body(_peek_continuous_body())
-            if _continuous_block:
-                prompt += f"\n{_continuous_block}\n"
+            _body_look = _prepare_body_look()
+            if _body_look is not None:
+                prompt += f"\n{_body_look.line}\n"
                 _extend_cycle_candidates(
                     "fresh_evidence",
-                    _continuous_block,
+                    _body_look.line,
                     durable_prefix="continuous_body",
                     salience=62,
                     provenance_source="own_program_measurement",
@@ -8580,6 +8579,11 @@ class MaezDaemon:
             from core.plastic.attention_controller import mark_processes_surfaced
             if mark_processes_surfaced(_ot_snap, prompt, _history_ordinary_prompt):
                 self._last_open_threads_snapshot = None
+        # The body line needs more than that: keep the exact frames that were sent,
+        # and let `_loop` count them as a look once the whole cycle has completed.
+        _body_look_sent = _body_look is not None and (
+            [_body_look], chat_messages[-1]["content"], ordinary_chat_messages[-1]["content"],
+        )
 
         # Commit before routing a new nomination. A completed quiet answer
         # counts as a delivery opportunity, never as evidence of attention.
@@ -8870,10 +8874,27 @@ class MaezDaemon:
         # moment it decides, so nothing downstream compares wording.
         if content:
             self._last_reason_text_origin = _DELIVERED_MODEL_OUTPUT
+            if _body_look_sent and getattr(response, "finish_reason", None) == "stop":
+                self._body_look_receipt = _body_look_sent
             return content
         self._last_reason_text_origin = _DELIVERED_SUBSTRATE_FALLBACK
         return "(empty response)"
 
+    def _settle_body_look(self) -> None:
+        """The cycle completed, so the body line its frames carried was a look.
+
+        One that was cut, malformed, empty, preempted or failed its audit never gets
+        here, and the next look still covers what it would have shown.
+        """
+        receipt, self._body_look_receipt = getattr(self, "_body_look_receipt", None), None
+        if receipt is None:
+            return
+        try:
+            from core.plastic.body_inquiry import mark_look_delivered
+
+            mark_look_delivered(*receipt)
+        except Exception as exc:
+            logger.debug("body look not settled: %s", type(exc).__name__)
 
     def _get_wake_store(self):
         store = getattr(self, "_wake_store", None)
@@ -10562,12 +10583,15 @@ class MaezDaemon:
         # Only ordinary chat gets the association preview. A receipt is earned
         # by the selected synthesis frame, never by preparing this observation.
         _felt_block = _felt_measurements = _felt_delivered = ""
+        _body_looks = []
+        _reply_finish = None  # how the brain said the reply that is kept ended
         if experience_owner is True and _truly_empty_continuity_reply is None:
             try:
                 from core.plastic.chat_felt_body import chat_felt_body
 
                 _felt_measurements, _associations = chat_felt_body(
                     self, recalled, delivered_ids=(_recall_receipt or {}).get("delivered_ids", ()),
+                    looks=_body_looks,
                 )
                 _felt_block = "\n\n".join(filter(None, (_associations, _felt_measurements)))
             except Exception:
@@ -11074,6 +11098,7 @@ class MaezDaemon:
             reply = _hr.reply
             if _felt_measurements and _hr.mode == "focused":
                 _felt_delivered = _felt_measurements[:getattr(_hr.result, "delivered_felt_chars", 0)]
+            _reply_finish = getattr(_hr.result, "finish_reason", None)
             # `mode` is the producer's own account of which branch ran —
             # deterministic substrate text vs a model-generated answer.
             # Do not infer this later from the sentence.
@@ -11149,6 +11174,7 @@ class MaezDaemon:
                     reply = _photo_reply
                     if _felt_measurements:
                         _felt_delivered = _felt_measurements[:getattr(_photo_result, "delivered_felt_chars", 0)]
+                    _reply_finish = getattr(_photo_result, "finish_reason", None)
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _focused_used = True
                     _reply_path = ReplyPath.FOCUSED
@@ -11351,6 +11377,7 @@ class MaezDaemon:
                                 _offset = len(_felt_block) - len(_felt_measurements)
                                 _sent_chars = getattr(_focused_result, "delivered_felt_chars", 0)
                                 _felt_delivered = _felt_measurements[:max(0, _sent_chars - _offset)]
+                            _reply_finish = getattr(_focused_result, "finish_reason", None)
                             _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                             _focused_used = True
                             _focused_quiet = _quiet_choice
@@ -11501,6 +11528,9 @@ class MaezDaemon:
                             block=_felt_measurements,
                         )
                         _felt_delivered = _felt_measurements[:_sent_chars]
+                    _reply_finish = (
+                        None if reply == "(no response)" else getattr(response, "finish_reason", None)
+                    )
                     _delivered_text_origin = _DELIVERED_MODEL_OUTPUT
                     _reply_path = ReplyPath.LEGACY
                     if _focused_candidate and (transcript_context or evidence_directive):
@@ -11748,6 +11778,7 @@ class MaezDaemon:
             surface=source,
         )
         if _claim_receipt_outcome.needs_redo:
+            _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
             try:
                 from core import llm_client as _llm_client
                 from core.routing.brain_gateway import with_purpose as _brain_purpose
@@ -11803,6 +11834,7 @@ class MaezDaemon:
                     )
                 else:
                     reply = _redo_outcome.text
+                    _reply_finish = getattr(_redo_response, "finish_reason", None)
                     logger.info(
                         "claim_receipt_redo surface=%s outcome=accepted action_type=%s",
                         source,
@@ -12880,6 +12912,16 @@ class MaezDaemon:
             )
         except Exception:
             pass
+        # Answered to the end, audited and kept. Only now was the body line a look; until
+        # here the next one still covers what a cut or broken turn would have shown.
+        if (_body_looks and _felt_delivered and _reply_finish == "stop"
+                and getattr(_trace.audit, "ran", False)):
+            try:
+                from core.plastic.body_inquiry import mark_look_delivered
+
+                mark_look_delivered(_body_looks, _felt_delivered)
+            except Exception as _look_exc:
+                logger.debug("body look not settled: %s", type(_look_exc).__name__)
         if _focused_quiet and isinstance(reply, str) and not reply.strip():
             from core.learning.ordinary_experience import QUIET_EXPERIENCE_REPLY
 
@@ -14376,6 +14418,7 @@ class MaezDaemon:
             return
         try:
             from core.plastic.attention_controller import attention_update_count
+            from core.plastic.body_inquiry import presence_summary
             from core.plastic.chat_felt_body import live_reasoning_telemetry
             from core.plastic.recall_ranker import recall_update_count
             from core.self_dev.living_workshop import SUPERVISOR
@@ -14401,6 +14444,7 @@ class MaezDaemon:
                     recent_wake_posture="preempted" if preempted else posture,
                     **live_reasoning_telemetry(),
                 ),
+                continuous_body=presence_summary(),
             )
         except Exception:
             # A failed projection may age out, never restart or steer cognition.
@@ -15168,6 +15212,7 @@ class MaezDaemon:
                 # Cleared per cycle: a stale verdict from the previous
                 # cycle must never describe this cycle's text.
                 self._last_reason_text_origin = _ORIGIN_UNKNOWN
+                self._body_look_receipt = None
                 try:
                     _lean_idle_result = (
                         None
@@ -15356,6 +15401,7 @@ class MaezDaemon:
                 # Nothing noteworthy this cycle — skip audit, storage, broadcast.
                 # Storing fabricated prose is worse than storing nothing.
                 logger.info("Cycle %d: HEARTBEAT_OK — silent cycle", self.cycle_count)
+                self._settle_body_look()
                 _cycle_apply_quiet_counter_result(
                     self,
                     gate_decision=_cycle_doorman_gate,
@@ -15453,6 +15499,7 @@ class MaezDaemon:
                         self._s1b_note_residue_event("audit_rewrite")
                         result = _audit_result.text
                 except Exception as _audit_err:
+                    self._body_look_receipt = None  # unaudited: this was no completed look
                     logger.debug(
                         "cycle-response audit failed (continuing): %s",
                         _audit_err,
@@ -15535,6 +15582,8 @@ class MaezDaemon:
                     if _s1b_optional_payload is not None:
                         self._ws_broadcast(_s1b_optional_payload)
 
+                # Audited and kept: only now was the body line a look.
+                self._settle_body_look()
                 # Preserve the original wake and stale-field accounting,
                 # including the cycle in which a quiet action was taken.
                 self._recent_thought_axes.append(current_axes)

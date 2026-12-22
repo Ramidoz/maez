@@ -42,6 +42,8 @@ _WHOLE_BLOCK_DEV_RE = re.compile(r"^(?:nvme\d+n\d+|sd[a-z]+|vd[a-z]+)$")
 # amount of training that can delay a physical sample under sustained load.
 _DIALOGUE_CAPACITY = 64
 _DIALOGUE_BATCH = 4
+_ARRIVALS_HELD = 256  # Arrival times kept for a reader, apart from the training queue.
+_SETTLED_IDS_HELD = 1024  # Process-local arrival IDs already reflected in _arrivals.
 _WORKSHOP_SAMPLE_ENTRIES = 256  # Bounds sensor syscalls, never workspace size.
 
 try:
@@ -249,6 +251,14 @@ class BodyEventBus:
         self._last_poll = time.monotonic()
         self._dialogue: deque[tuple[float, int, bool]] = deque(maxlen=_DIALOGUE_CAPACITY)
         self._previous_inbound: tuple[float, int] | None = None
+        self._arrivals: tuple[tuple[float, ...], float] = ((), math.inf)
+        self._arrival_state: tuple[tuple[float, ...], float, frozenset[int]] = (
+            (),
+            math.inf,
+            frozenset(),
+        )
+        self._settled_ids: deque[int] = deque(maxlen=_SETTLED_IDS_HELD)
+        self._arrivals_lock = threading.Lock()  # For one replacement. No reader takes it.
         if start:
             self.start()
 
@@ -299,7 +309,15 @@ class BodyEventBus:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop_evt.clear()
+        with self._arrivals_lock:
+            # What came while the bus was stopped is lost, and nobody can tell what it was.
+            times, _, settled = self._arrival_state
+            self._arrivals = (times, math.inf)
+            self._arrival_state = (times, math.inf, settled)
+            self._stop_evt.clear()
+            now = time.monotonic()
+            self._arrivals = (times, now)
+            self._arrival_state = (times, now, settled)
         self._thread = threading.Thread(
             target=self._run_loop,
             name="maez-body-event-bus",
@@ -316,6 +334,37 @@ class BodyEventBus:
             self.world.save()
         except Exception:
             pass
+
+    def dialogue_arrivals(self) -> tuple[tuple[float, ...], float]:
+        """The arrivals' own times, in order, and the time after which none is missing.
+
+        One immutable pair, replaced whole. Training consumes its own queue, so nothing it
+        does shows here. ``inf`` means that nobody has listened yet.
+        """
+        return self._arrivals
+
+    def dialogue_arrivals_snapshot(self) -> tuple[tuple[float, ...], float, frozenset[int]]:
+        """Atomic ``(times, whole_since, settled_arrival_ids)`` for handoff deduplication."""
+        return self._arrival_state
+
+    def note_arrival_lost(self, ts: float, *, arrival_id: int | None = None) -> None:
+        """Advance ``whole_since`` when an inbound arrival could not be enqueued."""
+        safe_ts = float(ts) if type(ts) in (int, float) and math.isfinite(ts) else time.monotonic()
+        self._note_arrival(safe_ts, kept=False, arrival_id=arrival_id)
+
+    def _note_arrival(self, ts: float, *, kept: bool, arrival_id: int | None = None) -> None:
+        with self._arrivals_lock:
+            times, whole_since, _ = self._arrival_state
+            times = tuple(sorted((*times, ts))) if kept else times
+            # Beyond the bound the earliest goes, however late it was reported.
+            lost = times[:-_ARRIVALS_HELD] if kept else (ts,)
+            times = times[-_ARRIVALS_HELD:]
+            whole_since = max((whole_since, *lost[-1:]))
+            if arrival_id is not None:
+                self._settled_ids.append(arrival_id)
+            settled = frozenset(self._settled_ids)
+            self._arrivals = (times, whole_since)
+            self._arrival_state = (times, whole_since, settled)
 
     def _drain_dialogue(self, now: float) -> None:
         for _ in range(min(len(self._dialogue), _DIALOGUE_BATCH)):
@@ -504,22 +553,31 @@ _LIVE_BUS_LOCK = threading.Lock()
 _LIVE_BUS: BodyEventBus | None = None
 
 
-def enqueue_dialogue(*, char_len: int, has_media: bool, arrival_mono: float | None = None) -> bool:
+def enqueue_dialogue(
+    *,
+    char_len: int,
+    has_media: bool,
+    arrival_mono: float | None = None,
+    arrival_id: int | None = None,
+) -> bool:
     """Producer never starts a bus, wakes a poll, takes a model lock or retains content."""
     from core.plastic.bridge import live_plastic_active
 
     bus = peek_live_event_bus()
-    if bus is None or not live_plastic_active() or bus._thread is None or not bus._thread.is_alive():
-        return False
-    if type(char_len) is not int or type(has_media) is not bool or char_len < 0:
-        return False
-    if not char_len and not has_media:
+    if bus is None:
         return False
     ts = time.monotonic() if arrival_mono is None else arrival_mono
-    if type(ts) not in (int, float) or not math.isfinite(ts):
-        return False
-    bus._dialogue.append((ts, min(char_len, 2**31 - 1), has_media))
-    return True
+    timed = type(ts) in (int, float) and math.isfinite(ts)
+    kept = (
+        timed and live_plastic_active() and bus._thread is not None and bus._thread.is_alive()
+        and type(char_len) is int and type(has_media) is bool and char_len >= 0
+        and bool(char_len or has_media)
+    )
+    if kept:
+        bus._dialogue.append((ts, min(char_len, 2**31 - 1), has_media))
+    # A refused one leaves its time as a gap, so that silence is never claimed across it.
+    bus._note_arrival(ts if timed else time.monotonic(), kept=kept, arrival_id=arrival_id)
+    return kept
 
 
 def peek_live_event_bus() -> BodyEventBus | None:

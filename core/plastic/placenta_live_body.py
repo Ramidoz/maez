@@ -1,7 +1,7 @@
 """Live continuous body organ: one crash-isolated child that senses, journals, learns.
 
 Leaf module: standard library and numpy at import time. The child loads the sibling
-``body_stream.py`` and ``placenta_lifelong_core.py`` by file path, so it never pays
+stream, experience and lifelong core modules by file path, so it never pays
 for (or depends on) the heavy organs the ``core.plastic`` package imports.
 
 Three parts, all mechanism and no opinion:
@@ -22,7 +22,8 @@ Three parts, all mechanism and no opinion:
   with the real measured ``dt``, validates inputs before appending the tick to
   the journal *before* the core sees it, and publishes the core's own snapshot to
   a second shared-memory board the parent can read without waiting, blocking or
-  disk I/O.
+  disk I/O. A separate volatile sequence lock carries the latest hour at 1 Hz,
+  including the pre-observation projections. It starts empty after a restart.
 * **Biography** (``Biography``). ``birth.json`` is written once and never again.
   Ticks and authenticated regime transitions are framed records (length, CRC32,
   chained SHA-256 rooted in the birth file) in ``seg_NNNNNN.bin``; a full segment
@@ -31,8 +32,9 @@ Three parts, all mechanism and no opinion:
   atomically and is only ever an accelerator: restart verifies the entire chain
   from genesis across every sealed segment and the active tail, replays the
   records after the checkpoint, and charges the first new tick the real downtime.
-  A changed channel ledger opens an authenticated transition record in the same
-  hash chain and never resets anything. Only a genuinely incomplete final frame
+  The saved ledger pins channel identities across restarts. An explicit change
+  opens an authenticated transition and starts a new fit while preserving the
+  biography and lifetime tick count. Only a genuinely incomplete final frame
   cut short by a kill is set aside as ``.torn``; any complete frame that fails
   CRC or chain checks refuses to start without changing a byte.
 
@@ -44,6 +46,7 @@ here names a sensor, picks a feature, or compares a measurement with a threshold
 from __future__ import annotations
 
 import hashlib
+import heapq
 import importlib.util
 import json
 import logging
@@ -57,12 +60,14 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import fcntl
@@ -94,7 +99,8 @@ CONSTANT_AUDIT = {
     1: "structural: SLOT_ACTION, _KIND_TRANSITION, one step, seqlock odd bit, upper clip of a "
     "fraction, DEFAULT_TICK_S (one tick a second: the sampler's own duty budget, not this, "
     "decides how often each source is read)",
-    2: "structural: SLOT_WORKSHOP, a completed seqlock write, EXIT_SETUP",
+    2: "structural: SLOT_WORKSHOP, a completed seqlock write, EXIT_SETUP, two projections",
+    6: "structural: end of fixed fields before exposure slots; budget: gap witnesses per life query",
     3: "structural: EXIT_BIOGRAPHY (exit status of a refused biography)",
     4: "structural: EXIT_STORAGE (exit status of a refused write); also the number of "
     "times a reader re-tries a seqlock that changed under it before answering "
@@ -409,6 +415,304 @@ class SnapshotBoard:
             self.fd = None
 
 
+# ── Volatile projection. The parent maps read-only. One writer per descriptor.
+# A sparse memfd reserves worst-case space. Only dense rows use the overflow
+# area. Coupling changes on refit, so intern its exact float64 bytes until the
+# last referencing row rolls off, including both sides of the refit boundary.
+_RING_HEAD = struct.Struct(f"<QQQQ{_DIGEST}s")
+_ROW = struct.Struct(f"<QddQQQ{N_SLOTS}d")
+_FLOAT_BYTES = np.dtype("<f4").itemsize
+_DOUBLE_BYTES = np.dtype("<f8").itemsize
+_RING_START = _SEQ.size + _RING_HEAD.size
+
+
+def _mask_bytes(n):
+    return -(-n // np.iinfo(np.uint8).bits)
+
+
+def _layout(n, capacity):
+    # One float per coordinate of resident payload budget. Up to three
+    # lengths (r, g, mask) of incompressible bytes, stored losslessly.
+    stride = max(_BOARD.size + _ROW.size, n * _FLOAT_BYTES)
+    extra = n * _FLOAT_BYTES * 2 + 3 * _mask_bytes(n)
+    overflow = _RING_START + stride * capacity
+    weights = overflow + extra * capacity
+    return stride, extra, overflow, weights, weights + (capacity + 1) * n * _DOUBLE_BYTES
+
+
+class TrajectoryRing:
+    """Single-writer sequence lock. Returned arrays never alias shared pages."""
+
+    def __init__(self, fd, *, readonly, capacity):
+        self.fd = fd
+        self.capacity = capacity
+        self._count = 0
+        try:
+            self._map = mmap.mmap(fd, 0, access=mmap.ACCESS_READ if readonly else mmap.ACCESS_WRITE)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    @classmethod
+    def create(cls, *, capacity=SEGMENT_RECORDS, readonly=False):
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("invalid trajectory capacity")
+        return cls(_shared("maez-trajectory", _RING_START), readonly=readonly, capacity=capacity)
+
+    @classmethod
+    def attach(cls, fd, *, readonly=True, capacity=SEGMENT_RECORDS):
+        return cls(fd, readonly=readonly, capacity=capacity)
+
+    def close(self):
+        if self.fd is not None:
+            self._map.close()
+            os.close(self.fd)
+            self.fd = None
+
+    def _start(self, n, digest, unfelt):
+        self._stride, self._extra, self._overflow, self._weights, size = _layout(n, self.capacity)
+        os.ftruncate(self.fd, size)
+        self._map.resize(size)
+        _RING_HEAD.pack_into(
+            self._map, _SEQ.size, self.capacity, n, N_SLOTS, unfelt, bytes.fromhex(digest)
+        )
+        self._free = list(range(self.capacity + 1))
+        self._refs = {}
+        self._rows = [None] * self.capacity
+
+    def _retain(self, payload):
+        if payload not in self._refs:
+            slot = self._free.pop()
+            start = self._weights + slot * len(payload)
+            self._map[start : start + len(payload)] = payload
+            self._refs[payload] = [slot, 0, payload]
+        ref = self._refs[payload]
+        ref[1] += 1
+        return ref[0]
+
+    def append(self, seq, wall, dt, u, stamp, snapshot, capture, before, after, digest, unfelt):
+        r, g, mask, _ = capture
+        # Omit exact zeros, never small nonzero innovations. Missing values
+        # have their own bitmap, independent of the two nonzero masks.
+        ri, gi = mask & (r != 0), mask & (g != 0)
+        data = (
+            np.packbits(mask).tobytes()
+            + np.packbits(ri).tobytes()
+            + np.packbits(gi).tobytes()
+            + r[ri].tobytes()
+            + g[gi].tobytes()
+        )
+        j = self._count % self.capacity
+        self._map[: _SEQ.size] = _SEQ.pack(self._count * 2 + 1)
+        if not self._count:
+            self._start(len(r), digest, unfelt)
+        if self._rows[j] is not None:
+            for key in self._rows[j]:
+                ref = self._refs[key]
+                ref[1] -= 1
+                if not ref[1]:
+                    self._free.append(self._refs.pop(key)[0])
+        keys = before.tobytes(), after.tobytes()
+        pre, post = map(self._retain, keys)
+        self._rows[j] = tuple(self._refs[k][2] for k in keys)
+        pos = _RING_START + j * self._stride
+        _ROW.pack_into(self._map, pos, seq, wall, dt, len(data), pre, post, *u)
+        pos += _ROW.size
+        bits = sum(1 << i for i, name in enumerate(_FLAGS) if name == "alive" or snapshot[name])
+        _BOARD.pack_into(
+            self._map,
+            pos,
+            stamp,
+            *(snapshot[k] for k in _WHOLE),
+            bits,
+            *(snapshot[k] for k in _REAL),
+        )
+        pos += _BOARD.size
+        front = min(len(data), self._stride - _ROW.size - _BOARD.size)
+        self._map[pos : pos + front] = data[:front]
+        if front < len(data):
+            start = self._overflow + j * self._extra
+            self._map[start : start + len(data) - front] = data[front:]
+        self._count += 1
+        self._map[: _SEQ.size] = _SEQ.pack(self._count * 2)
+
+    def invalidate(self):
+        """Withdraw the last cut on permanent publisher failure."""
+        self._map[: _SEQ.size] = _SEQ.pack(0)
+
+    def read(self, *, as_of_seq=None, max_rows=None, include_structural: bool = True):
+        """Cut the trajectory BEFORE applying the most-recent-row budget."""
+        if max_rows is not None and max_rows <= 0:
+            return None
+        try:
+            for _ in range(_READ_TRIES):
+                buf = self._map
+                version = _SEQ.unpack_from(buf)[0]
+                if not version or version & 1:
+                    continue
+                capacity, n, actions, unfelt, digest = _RING_HEAD.unpack_from(buf, _SEQ.size)
+                stride, extra, overflow, weights, size = _layout(n, capacity)
+                args = (
+                    version,
+                    capacity,
+                    n,
+                    stride,
+                    extra,
+                    overflow,
+                    weights,
+                    as_of_seq,
+                    max_rows,
+                    include_structural,
+                )
+                if len(buf) != size:
+                    # Reader started while the child was discovering the width.
+                    # Use a private mapping per read to avoid remap races.
+                    with mmap.mmap(self.fd, size, access=mmap.ACCESS_READ) as full:
+                        cut = self._copy(full, *args)
+                else:
+                    cut = self._copy(buf, *args)
+                if version == _SEQ.unpack_from(buf)[0]:
+                    if not cut:
+                        return None
+                    return self._decode_cut(
+                        cut, n, actions, digest.hex(), unfelt, include_structural
+                    )
+        except (ValueError, OSError, TypeError, struct.error):
+            return None
+        return None
+
+    @staticmethod
+    def _copy(
+        buf,
+        version,
+        capacity,
+        n,
+        stride,
+        extra,
+        overflow,
+        weights,
+        as_of,
+        limit,
+        include_structural: bool = True,
+    ):
+        count = version // 2
+        found = []
+        shared = {}
+        for i in range(count - 1, max(-1, count - capacity - 1), -1):
+            j = i % capacity
+            pos = _RING_START + j * stride
+            seq = _SEQ.unpack_from(buf, pos)[0]
+            if as_of is not None and seq > as_of:
+                continue
+            if not found and as_of is not None and seq != as_of:
+                return []
+            # Only the post weights at the cut are returned. Older rows
+            # require no weights at all for a foreground summary.
+            size = stride if include_structural else _ROW.size + _BOARD.size
+            row = buf[pos : pos + size]
+            pre_bytes = post_bytes = None
+            if not found or include_structural:
+                length, pre, post = _ROW.unpack_from(row)[3:6]
+                if not found:
+                    start = weights + post * n * _DOUBLE_BYTES
+                    post_bytes = buf[start : start + n * _DOUBLE_BYTES]
+                if include_structural:
+                    if pre not in shared:
+                        start = weights + pre * n * _DOUBLE_BYTES
+                        shared[pre] = buf[start : start + n * _DOUBLE_BYTES]
+                    pre_bytes = shared[pre]
+                    spill = length + _ROW.size + _BOARD.size - stride
+                    if spill > 0:
+                        start = overflow + j * extra
+                        row += buf[start : start + spill]
+            found.append((row, pre_bytes, post_bytes))
+            if len(found) == limit:
+                break
+        return found
+
+    @staticmethod
+    def _decode_cut(cut, n, actions, digest, unfelt, include_structural):
+        r = g = mask = coupling = None
+        if include_structural:
+            width = _mask_bytes(n)
+            r = np.zeros((len(cut), n), dtype=np.float32)
+            g = np.zeros_like(r)
+            mask = np.empty(r.shape, bool)
+            coupling = np.empty_like(r)
+        rows = []
+        whole = len(_WHOLE) + 1
+        names = ("published_mono_ns", *_WHOLE)
+        flags = {}
+        for i, (row, pre, _) in enumerate(reversed(cut)):
+            seq, wall, dt, length, _, _, *u = _ROW.unpack_from(row)
+            board = _BOARD.unpack_from(row, _ROW.size)
+            bits = board[whole]
+            if bits not in flags:
+                flags[bits] = {name: bool(bits & (1 << j)) for j, name in enumerate(_FLAGS)}
+            item = dict(zip(names, board[:whole], strict=True))
+            item.update(zip(_REAL, board[whole + 1 :], strict=True))
+            item.update(flags[bits])
+            item.update(seq=seq, wall_ts=wall, dt=dt, action_exposure=sum(u), action_u=u)
+            rows.append(item)
+            if not include_structural:
+                continue
+            start = _ROW.size + _BOARD.size
+            raw = row[start : start + length]
+            packed = np.frombuffer(raw, np.uint8, count=3 * width).reshape(3, width)
+            mask[i], ri, gi = np.unpackbits(packed, axis=1, count=n).view(bool)
+            vals = np.frombuffer(raw, "<f4", offset=3 * width)
+            split = ri.sum()
+            r[i, ri], g[i, gi] = vals[:split], vals[split:]
+            coupling[i] = np.frombuffer(pre, "<f8")
+        if include_structural:
+            r[~mask] = np.nan
+            g[~mask] = np.nan
+        return dict(
+            alive=True,
+            as_of_seq=rows[-1]["seq"],
+            n_channels=n,
+            n_actions=actions,
+            unfelt_channels=unfelt,
+            ledger_digest=digest,
+            action_weights=np.frombuffer(cut[0][2], "<f8").copy(),
+            rows=rows,
+            r=r,
+            g=g,
+            mask=mask,
+            pre_coupling=coupling,
+            seqs=np.array([x["seq"] for x in rows], dtype=np.int64),
+            wall_ts=np.array([x["wall_ts"] for x in rows], dtype=float),
+        )
+
+
+def _one_tick_core(base):
+    """Reuse pure calculations for the same u and dt across three public
+    forecasts and the observation. Never persist cached arrays or a callback.
+    All measurement values still come exclusively from the public interface.
+    """
+
+    def once(fn):
+        def compute(self, *args):
+            memo = getattr(self, "_tick_cache", None)
+            if memo is None:
+                return fn(self, *args)
+            if fn not in memo:
+                memo[fn] = fn(self, *args)
+            return memo[fn]
+
+        return compute
+
+    class SharedForecast(base):
+        __slots__ = ("_tick_cache",)
+        _inputs = once(base._inputs)
+        _initial = once(base._initial)
+        _forecast = once(base._forecast)
+        _predictive_weights = once(base._predictive_weights)
+        _blend = once(lambda self, *args: base._blend(*args))
+
+    return SharedForecast
+
+
 # ── durable biography ───────────────────────────────────────────────────────
 
 
@@ -466,6 +770,195 @@ def _check_digest(digest):
     except ValueError as exc:
         raise BiographyError("ledger digest must be valid hex") from exc
     return digest
+
+
+_LEDGER_SCHEMA = "continuous_body.ledger.v1"
+
+
+def _digest_rows(rows, field):
+    return hashlib.sha256("\n".join(e[field] for e in rows).encode()).hexdigest()
+
+
+def _seal_json(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _check_deadline(deadline_wall=None, wall=time.time):
+    if deadline_wall is not None and float(wall()) >= deadline_wall:
+        raise _DeadlineExpired("observation timebox expired during startup")
+
+
+def _publish_once(path, data, *, mode=_READ_ONLY, check=_check_deadline):
+    """Link a complete durable inode without replacing a concurrent winner."""
+    check()
+    if not path.parent.is_dir():
+        path.parent.mkdir(exist_ok=True)
+        _sync_dir(path.parent.parent)
+    check()
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            check()
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        check()
+        os.chmod(tmp, mode)
+        check()
+        os.link(tmp, path)
+    finally:
+        os.unlink(tmp)
+        _sync_dir(path.parent)
+
+
+def _unique(obj):
+    fields = dict(obj)
+    if len(fields) != len(obj):
+        raise BiographyError("duplicate metadata key")
+    return fields
+
+
+def _check_channel(row, i):
+    if type(row["index"]) is not int or row["index"] != i:
+        raise BiographyError("out-of-order ledger entry")
+    key, anchor, label, col = (row[k] for k in ("key", "anchor", "hwmon_name", "column"))
+    if not all(isinstance(row[k], str) for k in ("key", "path", "anchor", "row", "group")):
+        raise BiographyError("invalid coordinate type")
+    if not anchor or not row["path"] or type(col) is not int or col < 0:
+        raise BiographyError("invalid coordinate")
+    if key.startswith("sys/"):
+        valid = (label is None or isinstance(label, str)) and not row["row"] and col == 0
+        valid &= row["path"].endswith(key[len("sys") :]) and anchor.endswith("/" + Path(key).name)
+        valid &= str(Path(row["path"]).parent) == row["group"]
+    else:
+        prefix = key.partition("\0")[0]
+        valid = label is None and key == anchor and row["group"] == row["path"]
+        if prefix.startswith("proc/"):
+            valid &= key == f"{prefix}\0{row['row']}\0{col}" and row["path"].endswith(
+                prefix[len("proc") :]
+            )
+        elif prefix.startswith("nvml/"):
+            index = prefix[len("nvml/") :]
+            valid &= (
+                index.isdecimal()
+                and row["path"] == f"nvml:{index}"
+                and not row["row"]
+                and key == f"{prefix}\0{col}"
+            )
+        else:
+            valid = False
+    if not valid:
+        raise BiographyError("inconsistent ledger coordinate")
+
+
+class _ReadDenied(PermissionError):
+    """Consent expired, distinct from an unreadable file on disk."""
+
+
+def _require_permitted(permitted):
+    if permitted is not None and not permitted():
+        raise _ReadDenied("continuous_body_unapproved")
+
+
+def _read_bytes(path, permitted):
+    _require_permitted(permitted)
+    return path.read_bytes()
+
+
+def read_ledger(state_dir, digest: str, *, permitted=None) -> dict | None:
+    """Verify both original ordered hashes BEFORE normalizing a single anchor."""
+    path = Path(state_dir) / "ledgers" / f"{_check_digest(digest)}.json"
+    _require_permitted(permitted)
+    try:
+        if path.is_symlink():
+            raise BiographyError("unexpected ledger link")
+        data = _read_bytes(path, permitted)
+    except _ReadDenied:
+        raise
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise BiographyError("unreadable ledger") from exc
+    try:
+        doc = json.loads(data, object_pairs_hook=_unique)
+        rows = doc["channels"]
+        if (
+            doc["schema"] != _LEDGER_SCHEMA
+            or doc["body_schema"] != SCHEMA
+            or type(doc["n_channels"]) is not int
+            or not isinstance(rows, list)
+            or not rows
+            or len(rows) != doc["n_channels"]
+            or doc["ledger_digest"] != digest
+        ):
+            raise BiographyError("invalid ledger schema or dimensions")
+        for i, row in enumerate(rows):
+            _check_channel(row, i)
+        if (
+            _digest_rows(rows, "key") != digest
+            or len({r["key"] for r in rows}) != len(rows)
+            or doc["anchor_digest"] != _digest_rows(rows, "anchor")
+        ):
+            raise BiographyError("ledger digest mismatch")
+        # The original protective capture has only the two ordered digests.
+        # New captures additionally bind names and metadata.
+        if "metadata_digest" in doc and doc["metadata_digest"] != _seal_json(
+            {k: v for k, v in doc.items() if k != "metadata_digest"}
+        ):
+            raise BiographyError("ledger metadata mismatch")
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise BiographyError(f"{path.name}: invalid ledger: {exc}") from exc
+    return doc
+
+
+def _save_ledger(root, stream, digest, *, check=_check_deadline):
+    if not hasattr(stream, "ledger_entries"):
+        return  # abstract numeric sources without a discovery ledger
+    rows = stream.ledger_entries()
+    saved = read_ledger(root, digest)
+    if saved is not None:
+        if saved["channels"] != rows:
+            raise BiographyError("saved assignment disagrees with requested assignment")
+        return
+    if len(rows) != stream.n or _digest_rows(rows, "key") != digest:
+        raise BiographyError("discovered layout does not match ordered keys")
+    doc = dict(
+        schema=_LEDGER_SCHEMA,
+        body_schema=SCHEMA,
+        captured_utc=datetime.now(timezone.utc).isoformat(),
+        ledger_digest=digest,
+        anchor_digest=_digest_rows(rows, "anchor"),
+        n_channels=len(rows),
+        channels=rows,
+    )
+    doc["metadata_digest"] = _seal_json(doc)
+    path = root / "ledgers" / f"{digest}.json"
+    try:
+        _publish_once(path, json.dumps(doc, allow_nan=False).encode() + b"\n", check=check)
+    except FileExistsError:
+        saved = read_ledger(root, digest)
+        if saved is None or saved["channels"] != rows:
+            raise BiographyError("conflicting ledger publication") from None
+
+
+def _startup_ledger(state_dir, *, deadline_wall=None, wall=time.time):
+    """Discover the last authenticated transition without opening a writer."""
+    check = partial(_check_deadline, deadline_wall, wall)
+    check()
+    root = Path(state_dir)
+    if not (root / "birth.json").exists():
+        return None
+    _, digest, n, _ = _parse_birth((root / "birth.json").read_bytes())
+    for segment in _walk_verified(root, check=check):
+        for entry in segment.entries:
+            if isinstance(entry, Transition):
+                digest, n = entry.ledger_digest, entry.n_channels
+    check()
+    doc = read_ledger(root, digest)
+    check()
+    if doc and doc["n_channels"] != n:
+        raise BiographyError("journal and ledger disagree on dimensions")
+    return doc["channels"] if doc else None
 
 
 def _encode(entry):
@@ -528,7 +1021,7 @@ def _parse_header(data, name):
     return index, first, prior
 
 
-def _parse_segment(data, name, n_channels, n_actions):
+def _parse_segment(data, name, n_channels, n_actions, *, metadata_only=False):
     """Walk a segment's frames, verifying header, dimensions, CRC and chain.
 
     Only an incomplete frame at EOF with a valid authenticated header and expected
@@ -580,7 +1073,13 @@ def _parse_segment(data, name, n_channels, n_actions):
             raise BiographyError(f"{name}: damaged frame at byte {offset}")
         if hashlib.sha256(head + payload).digest() != chain:
             raise BiographyError(f"{name}: hash chain broken at byte {offset}")
-        entry = _decode(payload)
+        if metadata_only and payload[0] == _KIND_TICK:
+            seq, wall, dt, regime, slots, width = _RECORD.unpack_from(payload, kind_sz)
+            if (slots, width) != (cur_act, cur_ch):
+                raise BiographyError("inconsistent record dimensions")
+            entry = Record(seq, wall, dt, regime, None, None)
+        else:
+            entry = _decode(payload)
         if entry.seq != first + len(entries):
             raise BiographyError(f"{name}: entry {entry.seq} is out of order")
         if isinstance(entry, Transition):
@@ -626,10 +1125,12 @@ def _parse_birth(birth_bytes):
     return birth, digest, n_channels, n_actions
 
 
-def _listing(root):
+def _listing(root, *, permitted=None):
     """index -> {sealed: bool -> path} for every segment file, which must be 0..n-1."""
     found = {}
+    _require_permitted(permitted)
     if root.is_dir():
+        _require_permitted(permitted)
         for path in root.iterdir():
             match = _SEGMENT_NAME.match(path.name)
             if match:
@@ -642,27 +1143,32 @@ def _listing(root):
     return found
 
 
-def _load_segment(entry, *, tail, n_channels, n_actions):
+def _load_segment(entry, *, tail, n_channels, n_actions, permitted=None):
     """Parsed segment. A sealed copy wins over (and must equal) a leftover raw one."""
     if True in entry:
         path = entry[True]
         try:
-            data = zlib.decompress(path.read_bytes())
+            decoder = zlib.decompressobj()
+            data = decoder.decompress(_read_bytes(path, permitted))
+            if not decoder.eof or decoder.unused_data:
+                raise BiographyError(f"{path.name}: incomplete or trailing compressed bytes")
         except zlib.error as exc:
             raise BiographyError(f"{path.name}: sealed segment does not decompress") from exc
-        if False in entry and entry[False].read_bytes() != data:
+        if False in entry and _read_bytes(entry[False], permitted) != data:
             raise BiographyError(f"{path.name}: sealed and raw copies differ")
         segment = _parse_segment(data, path.name, n_channels, n_actions)
         if segment.torn:
             raise BiographyError(f"{path.name}: sealed segment has trailing bytes")
         return segment
-    segment = _parse_segment(entry[False].read_bytes(), entry[False].name, n_channels, n_actions)
+    segment = _parse_segment(
+        _read_bytes(entry[False], permitted), entry[False].name, n_channels, n_actions
+    )
     if segment.torn and not tail:
         raise BiographyError(f"{entry[False].name}: torn but not the last segment")
     return segment
 
 
-def _walk_verified(root):
+def _walk_verified(root, *, check=_check_deadline):
     """Yield every segment from genesis (index 0), checking chain, regimes and shapes."""
     root = Path(root)
     found = _listing(root)
@@ -674,6 +1180,7 @@ def _walk_verified(root):
     genesis = _genesis(birth_bytes)
     regime, previous = 0, None
     for index in range(len(found)):
+        check()
         segment = _load_segment(
             found[index],
             tail=index == len(found) - 1,
@@ -735,6 +1242,227 @@ def verify_biography(state_dir):
     )  # fmt: skip
 
 
+_GAP_WITNESSES = 6  # same output budget as the life inquiry
+
+
+def _gap(item):
+    return dict(seq=item.seq, wall_ts=item.wall_ts, dt_s=item.dt, regime=item.regime)
+
+
+def _longest(gaps):
+    return heapq.nsmallest(_GAP_WITNESSES, gaps, key=lambda g: (-g["dt_s"], g["seq"]))
+
+
+def _span(segment, regime, channels, actions):
+    """A seek hint including the entry shape at both boundaries. Time can reverse."""
+    low, high = None, None
+    for item in segment.entries:
+        if isinstance(item, Transition):
+            regime += 1
+            channels, actions = item.n_channels, item.n_actions
+        if item.regime != regime or not math.isfinite(item.wall_ts):
+            raise BiographyError(f"invalid regime or time at entry {item.seq}")
+        low = item.wall_ts if low is None else min(low, item.wall_ts)
+        high = item.wall_ts if high is None else max(high, item.wall_ts)
+    return dict(
+        index=segment.index,
+        first=segment.first,
+        stop=segment.first + len(segment.entries),
+        prior=segment.prior.hex(),
+        head=segment.head.hex(),
+        low=low,
+        high=high,
+        end=[regime, channels, actions],
+        gaps=_longest(_gap(e) for e in segment.entries if isinstance(e, Record)),
+    )
+
+
+def _index_path(root, index):
+    return root / "windows" / f"{index:06d}.json"
+
+
+def _save_span(root, span, *, check=_check_deadline):
+    """Only the locked writer, after verifying the source segment.
+
+    Keep an independent write-once commitment so recomputing the checksum
+    inside the seek table cannot conceal entries or change gap witnesses.
+    Backfill legacy commitments exclusively from verified segment bytes.
+    """
+    path = _index_path(root, span["index"])
+    seal = path.with_suffix(".seal")
+    digest = _seal_json(span)
+    if path.exists():
+        _read_span(path, expected=digest)
+    if seal.exists():
+        if seal.read_bytes() != bytes.fromhex(digest):
+            raise BiographyError("window commitment disagrees with verified journal")
+    else:
+        _publish_once(seal, bytes.fromhex(digest), check=check)
+    if not path.exists():
+        _publish_once(path, json.dumps([digest, span], allow_nan=False).encode(), check=check)
+
+
+def _read_span(path, *, expected=None, permitted=None):
+    try:
+        checksum, span = json.loads(_read_bytes(path, permitted), object_pairs_hook=_unique)
+        if expected is None:
+            expected = _read_bytes(path.with_suffix(".seal"), permitted).hex()
+        if (
+            not isinstance(span, dict)
+            or checksum != expected
+            or checksum != _seal_json(span)
+            or set(span)
+            != {"index", "first", "stop", "prior", "head", "low", "high", "end", "gaps"}
+            or not isinstance(span["end"], list)
+            or len(span["end"]) != len(("regime", "channels", "actions"))
+            or not isinstance(span["gaps"], list)
+        ):
+            raise ValueError("checksum or schema")
+        return span
+    except _ReadDenied:
+        raise
+    except (OSError, TypeError, ValueError, RecursionError, OverflowError) as exc:
+        raise BiographyError(f"unavailable or invalid window index {path.name}") from exc
+
+
+def _tail_span(path, shape, *, permitted=None):
+    # The mutable tail has no persistent seek table. Verify its frames in place
+    # without materializing a single observation array or opening a writer.
+    _require_permitted(permitted)
+    with path.open("rb") as f:
+        _require_permitted(permitted)
+        if not os.fstat(f.fileno()).st_size:
+            raise BiographyError("empty journal segment")
+        _require_permitted(permitted)
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as view:
+            meta = _parse_segment(view, path.name, *shape[1:], metadata_only=True)
+    return _span(meta, *shape)
+
+
+def read_biography_window(
+    state_dir,
+    *,
+    start_seq=None,
+    end_seq=None,
+    start_wall=None,
+    end_wall=None,
+    max_records=SEGMENT_RECORDS,
+    permitted=None,
+):
+    """Newest matching records, chronological, bounds inclusive. No repair or writes.
+
+    total_records and regimes describe the whole cut. Transitions are selected by
+    the same bounds, without consuming the tick allowance. Sealed segment bounds
+    are authenticated against adjacent heads and rechecked on selected payloads.
+    Legacy sealed journals get seek metadata on the first verified writer startup.
+    A false permitted() stops the read before the next filesystem operation.
+    """
+    if type(max_records) is not int or max_records <= 0:
+        raise ValueError("max_records must be positive")
+    # A roll can unlink the raw copy between directory listing and open.
+    # Discard the entire cut and retry once against a fresh listing.
+    for retry in (False, True):
+        try:
+            return _read_window(
+                Path(state_dir),
+                start_seq,
+                end_seq,
+                start_wall,
+                end_wall,
+                max_records,
+                permitted=permitted,
+            )
+        except FileNotFoundError as exc:
+            if retry:
+                raise BiographyError("missing journal segment after relisting") from exc
+        except BiographyError:
+            raise
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError, struct.error) as exc:
+            raise BiographyError("invalid window metadata") from exc
+
+
+def _read_window(root, start_seq, end_seq, start_wall, end_wall, max_records, *, permitted):
+    found = _listing(root, permitted=permitted)
+    try:
+        data = _read_bytes(root / "birth.json", permitted)
+    except FileNotFoundError as exc:
+        raise BiographyError("no birth file") from exc
+    birth, _, channels, actions = _parse_birth(data)
+    shape = [0, channels, actions]
+    first, head = 0, _genesis(data).hex()
+    spans = []
+    for i in range(len(found)):
+        files = found[i]
+        if True in files:
+            meta = _read_span(_index_path(root, i), permitted=permitted)
+        else:
+            meta = _tail_span(files[False], shape, permitted=permitted)
+        if (meta["index"], meta["first"], meta["prior"]) != (i, first, head):
+            raise BiographyError(f"segment {i} does not continue the chain")
+        if (
+            meta["stop"] > first
+            and (end_seq is None or first <= end_seq)
+            and (start_seq is None or meta["stop"] > start_seq)
+            and (start_wall is None or meta["high"] >= start_wall)
+            and (end_wall is None or meta["low"] <= end_wall)
+        ):
+            spans.append((files, shape, meta))
+        first, head, shape = meta["stop"], meta["head"], meta["end"]
+    records, transitions, gaps = [], [], []
+    truncated = False
+    for files, initial, span in reversed(spans):
+        whole = (
+            (start_seq is None or start_seq <= span["first"])
+            and (end_seq is None or end_seq >= span["stop"] - 1)
+            and (start_wall is None or start_wall <= span["low"])
+            and (end_wall is None or end_wall >= span["high"])
+        )
+        # The record budget must never erase a long gap from a life query.
+        if whole and len(records) == max_records and initial[0] == span["end"][0]:
+            truncated = True
+            gaps = _longest(gaps + span["gaps"])
+            continue
+        segment = _load_segment(
+            files, tail=True, n_channels=initial[1], n_actions=initial[2], permitted=permitted
+        )
+        # Appending to the live segment between the index cut and this read
+        # cannot extend the caller's result into the future.
+        count = span["stop"] - span["first"]
+        if True not in files:
+            del segment.entries[count:]
+            del segment.chains[count:]
+        if _span(segment, *initial) != span:
+            raise BiographyError("window does not match the verified segment")
+        for item in reversed(segment.entries):
+            if (
+                (start_seq is not None and item.seq < start_seq)
+                or (end_seq is not None and item.seq > end_seq)
+                or (start_wall is not None and item.wall_ts < start_wall)
+                or (end_wall is not None and item.wall_ts > end_wall)
+            ):
+                continue
+            if isinstance(item, Transition):
+                transitions.append(item)
+            else:
+                gaps.append(_gap(item))
+                if len(records) < max_records:
+                    records.append(item)
+                else:
+                    truncated = True
+        gaps = _longest(gaps)
+    records.reverse()
+    transitions.reverse()
+    return dict(
+        birth=birth,
+        total_records=first - shape[0],
+        regimes=shape[0],
+        transitions=transitions,
+        records=records,
+        truncated=truncated,
+        longest_gaps=gaps,
+    )
+
+
 class Biography:
     """Append-only journal, atomic checkpoint, and birth file of one continuing life."""
 
@@ -771,7 +1499,7 @@ class Biography:
         birth, _, _, _ = _parse_birth(birth_bytes)
         return birth
 
-    def give_birth(self, ledger_digest, n_channels, n_actions):
+    def give_birth(self, ledger_digest, n_channels, n_actions, *, check=_check_deadline):
         """Write the birth file once. Refused if anything of a life is already here."""
         ledger_digest = _check_digest(ledger_digest)
         leftovers = sorted(
@@ -789,12 +1517,9 @@ class Biography:
             n_channels=int(n_channels),
             n_actions=int(n_actions),
         )
-        fd = os.open(self.dir / "birth.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, _READ_ONLY)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(json.dumps(birth, indent=1).encode() + b"\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        _sync_dir(self.dir)
+        _publish_once(
+            self.dir / "birth.json", json.dumps(birth, indent=1).encode() + b"\n", check=check
+        )
         return birth
 
     def _checkpoint(self):
@@ -819,7 +1544,7 @@ class Biography:
             raise BiographyError("checkpoint.bin digest is not ASCII hex") from exc
         return Checkpoint(seq, head, genesis, digest, regime, last_wall, body[_CKPT.size :])
 
-    def recover(self):
+    def recover(self, *, check=_check_deadline):
         """Verify the entire journal from genesis and position at its end.
 
         Returns the checkpoint (or None). Raises ``BiographyError`` without changing
@@ -840,8 +1565,12 @@ class Biography:
         at_need = (genesis, 0, birth_digest) if not need else None
         replay_start, replay_shape = 0, (birth_ch, birth_act)
         last = None
-        for segment in _walk_verified(self.dir):
+        indexes = []
+        for segment in _walk_verified(self.dir, check=check):
             last = segment
+            self._segment_shape = (regime, n_channels, n_actions)
+            if True in found[segment.index]:
+                indexes.append(_span(segment, *self._segment_shape))
             if segment.first <= need:
                 replay_start = segment.index
                 replay_shape = (n_channels, n_actions)
@@ -865,6 +1594,13 @@ class Biography:
             raise BiographyError(
                 f"checkpoint at entry {need} does not match the journal ({total} entries)"
             )
+        self.saved = read_ledger(self.dir, digest)
+        if self.saved and self.saved["n_channels"] != n_channels:
+            raise BiographyError("ledger width differs from the journal")
+        check()
+        for span in indexes:
+            check()
+            _save_span(self.dir, span, check=check)
         self.seq, self.head = total, head
         self.regime, self.ledger_digest = regime, digest
         self.n_channels, self.n_actions = n_channels, n_actions
@@ -875,13 +1611,17 @@ class Biography:
         if last is not None and False in found[self._index]:
             raw = found[self._index][False]
             if True in found[self._index]:
+                check()
                 raw.unlink()  # byte-identical duplicate of a segment already sealed and verified
             else:
                 if last.torn:
                     aside = raw.with_name(f"{raw.name}.torn.{total}.{time.time_ns()}")
+                    check()
                     _write_whole(aside, last.torn, _READ_ONLY)
+                    check()
                     os.truncate(raw, last.valid)
                     logger.warning("continuous body: torn journal tail set aside as %s", aside.name)
+                check()
                 self._file = open(raw, "ab")
                 self._count = len(last.entries)
                 os.fsync(self._file.fileno())
@@ -911,6 +1651,10 @@ class Biography:
         self._file.close()
         self._file = None
         data = raw.read_bytes()
+        segment = _parse_segment(data, raw.name, *self._segment_shape[1:])
+        if segment.torn or segment.head != self.head:
+            raise BiographyError("refusing to seal damaged journal")
+        _save_span(self.dir, _span(segment, *self._segment_shape))
         sealed = raw.with_name(raw.name + ".zlib")
         scratch = sealed.with_name(sealed.name + ".tmp")
         _write_whole(scratch, zlib.compress(data), _PRIVATE)
@@ -926,13 +1670,13 @@ class Biography:
         if self._file is not None:
             self._seal()
         self._index += 1
+        self._segment_shape = (self.regime, self.n_channels, self.n_actions)
         self._count = 0
         path = self._segment(self._index)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, _PRIVATE)
-        self._file = os.fdopen(fd, "ab")
-        self._file.write(_SEG.pack(SEGMENT_MAGIC, self._index, self.seq, self.head))
-        self.sync()
-        _sync_dir(self.dir)
+        # Readers can list a new segment before the first tick is appended.
+        header = _SEG.pack(SEGMENT_MAGIC, self._index, self.seq, self.head)
+        _publish_once(path, header, mode=_PRIVATE)
+        self._file = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND), "ab")
 
     def _append_entry(self, entry):
         if self._file is None or self._count >= self.segment_records:
@@ -1008,6 +1752,8 @@ class ContinuousLife:
         *,
         register=None,
         board=None,
+        trajectory=None,
+        deliberate_transition=False,
         segment_records=SEGMENT_RECORDS,
         checkpoint_records=CHECKPOINT_RECORDS,
         wall=time.time,
@@ -1016,21 +1762,46 @@ class ContinuousLife:
         deadline_wall=None,
     ):
         self.stream, self.register, self.board, self.wall = stream, register, board, wall
+        self.trajectory = trajectory if hasattr(core_cls, "predict_model") else None
+        self._capture = None
+        if self.trajectory is not None:
+            try:
+                module = _load_leaf(
+                    "placenta_experience", Path(__file__).with_name("placenta_experience.py")
+                )
+                self._capture = module.capture_pre_observation
+                if all(
+                    hasattr(core_cls, k)
+                    for k in ("_inputs", "_forecast", "_initial", "_predictive_weights", "_blend")
+                ):
+                    core_cls = _one_tick_core(core_cls)
+            except Exception as exc:
+                self._drop_trajectory(exc)
         self._abandon = abandon
         self._deadline_wall = None if deadline_wall is None else float(deadline_wall)
         self.checkpoint_records = int(checkpoint_records)
         self.digest = _check_digest(stream.ledger_digest())
+        check = partial(_check_deadline, self._deadline_wall, self.wall)
         self.bio = Biography(state_dir, segment_records=segment_records)
+        check()
         self.bio.lock()
         try:
-            if self._deadline_wall is not None and float(self.wall()) >= self._deadline_wall:
-                raise _DeadlineExpired("observation timebox expired before startup")
+            check()
             birth = self.bio.born()
             if birth is None:
-                if self._deadline_wall is not None and float(self.wall()) >= self._deadline_wall:
-                    raise _DeadlineExpired("observation timebox expired before birth")
-                birth = self.bio.give_birth(self.digest, stream.n, N_SLOTS)
-            checkpoint = self.bio.recover()
+                check()
+                _save_ledger(self.bio.dir, stream, self.digest, check=check)
+                check()
+                birth = self.bio.give_birth(self.digest, stream.n, N_SLOTS, check=check)
+            checkpoint = self.bio.recover(check=check)
+            if hasattr(stream, "pin") and not deliberate_transition:
+                if self.bio.saved:
+                    stream.pin(self.bio.saved["channels"])
+                    self.digest = _check_digest(stream.ledger_digest())
+                if self.digest != self.bio.ledger_digest:
+                    raise BiographyError(
+                        "discovery changed without a saved ledger or deliberate transition"
+                    )
             if checkpoint is None:
                 self.core = core_cls(
                     n_channels=birth["n_channels"],
@@ -1078,12 +1849,19 @@ class ContinuousLife:
                 now_wall = float(self.wall())
                 if self._deadline_wall is not None and now_wall >= self._deadline_wall:
                     raise _DeadlineExpired("observation timebox expired before regime transition")
+                _save_ledger(self.bio.dir, stream, self.digest, check=check)
+                if self._deadline_wall is not None and float(self.wall()) >= self._deadline_wall:
+                    raise _DeadlineExpired("observation timebox expired before transition")
                 next_regime = self.regime + 1
                 self.bio.append_transition(
                     now_wall, next_regime, self.digest, int(stream.n), N_SLOTS
                 )
                 self.core.begin_new_regime(n_channels=int(stream.n), n_actions=N_SLOTS)
                 self.regime = self.core_regime = next_regime
+            elif self.bio.saved is None and hasattr(stream, "ledger_entries"):
+                if self._deadline_wall is not None and float(self.wall()) >= self._deadline_wall:
+                    raise _DeadlineExpired("observation timebox expired before ledger capture")
+                _save_ledger(self.bio.dir, stream, self.digest, check=check)
             self.order = slot_order(birth["slot_shuffle_seed"])
         except BaseException:
             self.bio.close()
@@ -1103,6 +1881,16 @@ class ContinuousLife:
                 backdated = _mono_ns() - int(round(away_s * _NS))
                 if backdated >= 0:
                     self.publish(backdated)
+
+    def _drop_trajectory(self, exc):
+        # Withdraw the stale view even when the failure was *before* append.
+        # The child still owns the mapping and closes it at normal shutdown.
+        ring, self.trajectory = self.trajectory, None
+        try:
+            ring.invalidate()
+        except Exception:
+            logger.warning("continuous body: could not invalidate trajectory")
+        logger.warning("continuous body: trajectory disabled (%s)", type(exc).__name__)
 
     def _cumulative(self, now_ns):
         if self.register is None:
@@ -1154,9 +1942,44 @@ class ContinuousLife:
         action_u = raw_u[self.order]
         self._seen, self._seen_ns = seen, now_ns
         self._resumed = self._startup = False
-        self.bio.append(wall, dt, self.regime, action_u, values)
+        seq = self.bio.append(wall, dt, self.regime, action_u, values)
         self._last_wall = wall
-        self.core.observe(action_u, dt, values)
+        cached = False
+        if self.trajectory is not None:
+            try:
+                if hasattr(type(self.core), "_tick_cache"):
+                    self.core._tick_cache = {}
+                    cached = True
+                before = self.core.action_weights
+                capture = self._capture(self.core, action_u, dt, values)
+            except Exception as exc:
+                if cached:
+                    del self.core._tick_cache
+                    cached = False
+                self._drop_trajectory(exc)
+        try:
+            # Exactly one authoritative update. Its exceptions must propagate.
+            self.core.observe(action_u, dt, values)
+        finally:
+            if cached:
+                del self.core._tick_cache
+        if self.trajectory is not None:
+            try:
+                self.trajectory.append(
+                    seq,
+                    wall,
+                    dt,
+                    action_u,
+                    now_ns,
+                    self.core.snapshot(),
+                    capture,
+                    before,
+                    self.core.action_weights,
+                    self.digest,
+                    getattr(self.stream, "unfelt_channels", 0),
+                )
+            except Exception as exc:
+                self._drop_trajectory(exc)
         self._since_checkpoint += 1
         if self._since_checkpoint >= self.checkpoint_records:
             self.checkpoint()
@@ -1237,7 +2060,7 @@ def _child_main(raw):
     config = json.loads(raw)
     lifeline_fd = config["lifeline_fd"]
     sig_r = sig_w = None
-    register = board = stream = None
+    register = board = stream = trajectory = None
     try:
         parent = config["parent"]
         if os.getppid() != parent:
@@ -1256,6 +2079,8 @@ def _child_main(raw):
         signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
         register = ActivityRegister.attach(config["register_fd"])
         board = SnapshotBoard.attach(config["board_fd"])
+        if "trajectory_fd" in config:
+            trajectory = TrajectoryRing.attach(config["trajectory_fd"], readonly=False)
         raw_until = config.get("enabled_until")
         if raw_until is None:
             deadline_dt = None
@@ -1267,9 +2092,12 @@ def _child_main(raw):
             raise _DeadlineExpired("observation timebox expired before startup")
         core_cls = getattr(_load_leaf("placenta_lifelong_core", config["core_path"]), CORE_CLASS)
         stream_mod = _load_leaf("body_stream", config["stream_path"])
+        deadline_wall = None if deadline_dt is None else deadline_dt.timestamp()
+        pinned = _startup_ledger(config["state_dir"], deadline_wall=deadline_wall)
         if deadline_dt is not None and datetime.now(timezone.utc) >= deadline_dt:
             raise _DeadlineExpired("observation timebox expired before sensor discovery")
         stream = stream_mod.BodyStream(
+            pinned_ledger=pinned,
             sys_root=config["sys_root"],
             proc_root=config["proc_root"],
             include_nvml=config["include_nvml"],
@@ -1282,7 +2110,7 @@ def _child_main(raw):
                     os.close(fd)
                 except OSError:
                     pass
-        for shared in (register, board, stream):
+        for shared in (register, board, stream, trajectory):
             if shared is not None:
                 try:
                     shared.close()
@@ -1297,13 +2125,13 @@ def _child_main(raw):
                     os.close(fd)
                 except OSError:
                     pass
-        for shared in (register, board, stream):
+        for shared in (register, board, stream, trajectory):
             if shared is not None:
                 try:
                     shared.close()
                 except Exception:
                     pass
-        return EXIT_SETUP
+        return EXIT_BIOGRAPHY if isinstance(exc, BiographyError) else EXIT_SETUP
 
     def _should_stop():
         if stop_requested[0] or os.getppid() != parent:
@@ -1323,11 +2151,12 @@ def _child_main(raw):
             stream,
             register=register,
             board=board,
+            trajectory=trajectory,
             segment_records=config["segment_records"],
             checkpoint_records=config["checkpoint_records"],
             abandon=_should_stop,
             started_ns=config.get("register_born_ns"),
-            deadline_wall=None if deadline_dt is None else deadline_dt.timestamp(),
+            deadline_wall=deadline_wall,
         )
     except _DeadlineExpired:
         stream.close()
@@ -1395,6 +2224,7 @@ class LiveContinuousBodyOrgan:
         stderr_path=None,
         enabled_until=None,
     ):
+        self._trajectory = None
         here = Path(__file__).resolve()
         self.state_dir = Path(state_dir)
         self._stderr_path = stderr_path
@@ -1417,11 +2247,12 @@ class LiveContinuousBodyOrgan:
         if self._proc is not None:
             return self
         life_r = life_w = stderr = None
-        register = board = None
+        register = board = trajectory = None
         try:
             register = ActivityRegister.create()
             register_born_ns = _mono_ns()
             board = SnapshotBoard.create()
+            trajectory = TrajectoryRing.create(readonly=True)
             life_r, life_w = os.pipe()
             config = dict(
                 self._config,
@@ -1429,6 +2260,7 @@ class LiveContinuousBodyOrgan:
                 register_fd=register.fd,
                 register_born_ns=register_born_ns,
                 board_fd=board.fd,
+                trajectory_fd=trajectory.fd,
                 lifeline_fd=life_r,
             )
             env = dict(
@@ -1450,7 +2282,7 @@ class LiveContinuousBodyOrgan:
                     str(Path(__file__).resolve()),
                     json.dumps(config),
                 ],
-                pass_fds=(register.fd, board.fd, life_r),
+                pass_fds=(register.fd, board.fd, trajectory.fd, life_r),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -1462,7 +2294,7 @@ class LiveContinuousBodyOrgan:
             for fd in (life_r, life_w):
                 if fd is not None:
                     os.close(fd)
-            for shared in (register, board):
+            for shared in (register, board, trajectory):
                 if shared is not None:
                     shared.close()
             self.register = self._board = self._lifeline = self._proc = None
@@ -1470,6 +2302,7 @@ class LiveContinuousBodyOrgan:
         if stderr is not None:
             stderr.close()
         os.close(life_r)  # child owns the read end; parent holds write end until exit/stop
+        self._trajectory = trajectory
         self.register, self._board, self._lifeline, self._proc = register, board, life_w, proc
         return self
 
@@ -1477,10 +2310,10 @@ class LiveContinuousBodyOrgan:
         if self._lifeline is not None:
             os.close(self._lifeline)
             self._lifeline = None
-        for shared in (self.register, self._board):
+        for shared in (self.register, self._board, self._trajectory):
             if shared is not None:
                 shared.close()
-        self.register = self._board = None
+        self.register = self._board = self._trajectory = None
 
     @property
     def pid(self):
@@ -1632,6 +2465,22 @@ def peek_live_continuous_body():
         return None
 
 
+def peek_live_trajectory(*, as_of_seq=None, max_rows=None, include_structural: bool = True):
+    """Read a consistent detached cut. Recheck authorization after the copy."""
+    organ = _ORGAN
+    if organ is None or not continuous_body_posture()["permitted"] or not organ.alive():
+        return None
+    ring = organ._trajectory
+    cut = (
+        ring.read(as_of_seq=as_of_seq, max_rows=max_rows, include_structural=include_structural)
+        if ring is not None
+        else None
+    )
+    if cut and organ is _ORGAN and organ.alive() and continuous_body_posture()["permitted"]:
+        return dict(cut, state_dir=str(organ.state_dir))
+    return None
+
+
 def get_live_continuous_body_status():
     organ = _ORGAN
     return {"running": False} if organ is None else organ.status()
@@ -1765,6 +2614,10 @@ __all__ = [
     "LiveContinuousBodyOrgan",
     "Record",
     "SnapshotBoard",
+    "TrajectoryRing",
+    "peek_live_trajectory",
+    "read_biography_window",
+    "read_ledger",
     "Transition",
     "activity_span",
     "build_continuous_body_manifest",

@@ -94,8 +94,35 @@ def _garden(jobs):
     )
 
 
+def _continuous(raw):
+    """The continuous body's numbers, or None when it is off or the file predates them."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    return dict(
+        lived_ticks=_count(raw.get("lived_ticks")),
+        hardware_epoch=_count(raw.get("hardware_epoch")),
+        channels=_count(raw.get("channels")),
+        arrived=_count(raw.get("arrived")),
+        last_look_age_s=_number(raw.get("last_look_age_s")),
+        with_own_activity=_number(raw.get("with_own_activity"), low=-(2**53)),
+        with_own_activity_rank=_number(raw.get("with_own_activity_rank"), 0, 1),
+        without_own_activity=_number(raw.get("without_own_activity"), low=-(2**53)),
+        without_own_activity_rank=_number(raw.get("without_own_activity_rank"), 0, 1),
+    )
+
+
 def _project(
-    *, cycle_count, observed_cycle_s, stage, sensory, regulator, jobs, learning, heartbeat_ts, state
+    *,
+    cycle_count,
+    observed_cycle_s,
+    stage,
+    sensory,
+    regulator,
+    jobs,
+    learning,
+    heartbeat_ts,
+    state,
+    continuous_body=None,
 ):
     # Never pass through a dict, even an ostensibly safe cached one.
     ring = sensory.get("ring", {})
@@ -134,6 +161,7 @@ def _project(
             consolidation_pressure=_number(regulator.get("consolidation_pressure"), 0, 1),
         ),
         workshop=_garden(jobs),
+        continuous_body=_continuous(continuous_body),
         learning=dict(
             attention_updates=_count(learning.get("attention_updates")),
             recall_updates=_count(learning.get("recall_updates")),
@@ -182,6 +210,7 @@ class PresencePublisher:
         jobs,
         learning,
         observed_cycle_s=None,
+        continuous_body=None,
         now=None,
     ):
         data = _project(
@@ -194,6 +223,7 @@ class PresencePublisher:
             regulator=regulator,
             jobs=jobs,
             learning=learning,
+            continuous_body=continuous_body,
         )
         with self._lock:
             if not self._closed:
@@ -259,6 +289,7 @@ def read_presence(*, now=None) -> dict:
             regulator=raw["regulator"],
             jobs=raw["workshop"]["jobs"],
             learning=raw["learning"],
+            continuous_body=raw.get("continuous_body"),
         )
         target = data["regulator"]["target_cycle_s"]
         if target is None:

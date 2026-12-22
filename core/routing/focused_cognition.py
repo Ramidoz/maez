@@ -601,6 +601,8 @@ class FocusedResult:
     investigation_interrupted: bool = False
     # Complete prefix of the expected felt block in the selected call. No recalled text.
     delivered_felt_chars: int = 0
+    # How the brain said the selected reply ended. None if it did not, or if no brain wrote it.
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2551,6 +2553,7 @@ def focused_synthesize(
         call["experience"] = experience
     response = chat_fn(**call)
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+    finish_reason = getattr(response, "finish_reason", None)
     investigation = getattr(experience, "investigation", None)
     explicit_quiet = False
     investigation_interrupted = False
@@ -2569,11 +2572,13 @@ def focused_synthesize(
             investigation.step = None
         if getattr(response, "experience_quiet", False):
             reply = ""
+            finish_reason = getattr(response, "finish_reason", None)
             explicit_quiet = True
             break
         revised_reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
         if revised_reply:
             reply = revised_reply
+            finish_reason = getattr(response, "finish_reason", None)
     _t2 = _time.monotonic()
     cited_ids = cited_labels(reply)
     return FocusedResult(
@@ -2590,6 +2595,7 @@ def focused_synthesize(
             messages[-1], role="user", prefix=(working_set.owner_question or "") + "\n\n",
             block=expected_felt_block,
         ),
+        finish_reason=finish_reason,
     )
 
 
@@ -2607,7 +2613,7 @@ def _measurement_chat(chat_fn, model, *, system, owner_text, measurements, num_p
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
     return reply, delivered_block_chars(
         messages[0], role="system", prefix=prefix, block=measurements,
-    )
+    ), getattr(response, "finish_reason", None)
 
 
 def build_honest_empty_reply(
@@ -2655,14 +2661,14 @@ def build_honest_empty_reply(
         "Want me to try a different source or rephrase the query?"
     )
 
-    raw_reply, delivered = "", 0
+    raw_reply, delivered, finish_reason = "", 0, None
     try:
         system = (
             f"{_voice_card(surface)}\n\n"
             f"{_HONEST_EMPTY_INSTRUCTION}\n\n"
             f"=== FACT ===\n{empty_fact}"
         )
-        raw_reply, delivered = _measurement_chat(
+        raw_reply, delivered, finish_reason = _measurement_chat(
             chat_fn, model, system=system, owner_text=query,
             measurements=felt_measurements, num_predict=256,
         )
@@ -2687,6 +2693,7 @@ def build_honest_empty_reply(
             cited_ids=[],
             working_set_chars=working_set_chars,
             delivered_felt_chars=delivered if mode == "focused" else 0,
+            finish_reason=finish_reason if mode == "focused" else None,
         ),
         verdict=GroundednessVerdict(
             verdict="empty_but_honest",
@@ -2922,7 +2929,7 @@ def synthesize_photo_turn(
                 measurements=felt_measurements, num_predict=1024,
             )
         except Exception:
-            return "", 0
+            return "", 0, None
 
     def _valid_photo_citation(text: str) -> bool:
         # Valid only if it cites the photo evidence and no labels outside the
@@ -2933,12 +2940,14 @@ def synthesize_photo_turn(
 
     _t0 = _time.monotonic()
     _t1 = _time.monotonic()
-    first_raw, delivered = _run(base_system)
+    first_raw, delivered, finish_reason = _run(base_system)
     if first_raw and _valid_photo_citation(first_raw):
         reply, receipt_reason = first_raw, "cited_ok"
     elif first_raw:
         # Brain produced an ungrounded reply. One forced-citation retry.
-        retry_raw, delivered = _run(base_system + "\n\n" + _PHOTO_VISION_RETRY_INSTRUCTION)
+        retry_raw, delivered, finish_reason = _run(
+            base_system + "\n\n" + _PHOTO_VISION_RETRY_INSTRUCTION
+        )
         if retry_raw and _valid_photo_citation(retry_raw):
             reply, receipt_reason = retry_raw, "retry_recovered"
         else:
@@ -2972,7 +2981,7 @@ def synthesize_photo_turn(
                 verifier=verifier,
             )
             if contradiction.reason == "trust_demoted" and contradiction.sense_note:
-                revision_raw, revision_delivered = _run(
+                revision_raw, revision_delivered, revision_finish = _run(
                     base_system
                     + "\n\n"
                     + contradiction.sense_note
@@ -2988,7 +2997,7 @@ def synthesize_photo_turn(
                         verifier=verifier,
                     )
                     reply = revision_raw
-                    delivered = revision_delivered
+                    delivered, finish_reason = revision_delivered, revision_finish
                     contradiction = revision_check
                     if revision_check.reason == "clear":
                         contradiction = replace(revision_check, reason="revised_clear")
@@ -3020,6 +3029,7 @@ def synthesize_photo_turn(
         reply_token_est=len(reply) // 4,
         receipt_reason=receipt_reason,
         delivered_felt_chars=delivered if receipt_reason != "deterministic_fallback" else 0,
+        finish_reason=finish_reason if receipt_reason != "deterministic_fallback" else None,
         contradiction_receipt=contradiction_receipt,
         contradiction_claim_count=contradiction_claim_count,
         contradiction_count=contradiction_count,

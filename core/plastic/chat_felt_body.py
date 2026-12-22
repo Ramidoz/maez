@@ -198,8 +198,12 @@ def _garden(jobs, budget):
     return "\n".join(lines)
 
 
-def chat_felt_body(daemon, recalled, *, delivered_ids=None) -> tuple[str, str]:
-    """Return (measurements, associations). No singleton construction or disk reads."""
+def chat_felt_body(daemon, recalled, *, delivered_ids=None, looks=None) -> tuple[str, str]:
+    """Return (measurements, associations). No singleton construction or disk reads.
+
+    ``looks`` collects the continuous-body line prepared here. The caller marks it
+    delivered once a reply really used it; this projection never does.
+    """
     from core.plastic.bridge import live_plastic_active
 
     if not live_plastic_active():
@@ -229,14 +233,14 @@ def chat_felt_body(daemon, recalled, *, delivered_ids=None) -> tuple[str, str]:
     # Reserve space for one whole preview before filling with recent exits.
     reserve = len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16 if query is not None else 0
     try:
-        # The continuous body's own numbers: whole, or not at all, inside the same budget.
-        from core.plastic import placenta_live_body as _continuous
+        # The continuous body's one line: whole, or not at all, inside the same budget.
+        from core.plastic.body_inquiry import prepare_look
 
         room = MAX_CHARS - len("\n".join(parts)) - reserve - 1
-        if block := _continuous.format_continuous_body_facts(
-            _continuous.peek_live_continuous_body(), max_chars=room
-        ):
-            parts.append(block)
+        if look := prepare_look(max_chars=room):
+            parts.append(look.line)
+            if looks is not None:
+                looks.append(look)
     except Exception:
         logger.debug("Chat continuous body unavailable")
     try:

@@ -575,3 +575,108 @@ class ProbeHarnessTests(unittest.TestCase):
         self.assertTrue(log["stop"].is_set())
         self.assertEqual(log["joined"], log["started"])
         self.assertEqual(life.woke, [("pulse", 1.0)])
+
+
+class PinnedLedgerTests(unittest.TestCase):
+    def test_normalize_flat_nested_and_already_masked(self):
+        bs, _ = _leaf()
+        for fmt in ("hwmon2", "hwmon/hwmon77", "hwmon/*"):
+            self.assertEqual(
+                bs.normalize_sysfs_anchor(f"/dev/path/{fmt}/a_input"), "/dev/path/hwmon/*/a_input"
+            )
+
+    def test_physical_reopen_survives_renumbering_loop_drop_and_new_channels(self):
+        bs, _ = _leaf()
+        with tempfile.TemporaryDirectory() as td:
+            sysroot, procroot = Path(td) / "sys", Path(td) / "proc"
+            klass = sysroot / "class/hwmon"
+            klass.mkdir(parents=True)
+            procroot.mkdir()
+            for i, owner in enumerate(("a", "b")):
+                dev = sysroot / "devices" / owner / f"hwmon{i}"
+                dev.mkdir(parents=True)
+                (dev / "name").write_text("same")
+                (dev / "x_input").write_text(str(30 + i))
+                (klass / dev.name).symlink_to(dev)
+            disk = procroot / "diskstats"
+            disk.write_text("loop1 8\nloop7 3\n")
+            clock = Clock()
+
+            def open_stream(**kw):
+                return bs.BodyStream(sys_root=sysroot, proc_root=procroot, clock=clock, **kw)
+
+            stream = open_stream()
+            entries = stream.ledger_entries()
+            for i, owner in enumerate(("a", "b")):
+                dev = sysroot / "devices" / owner / f"hwmon{i}"
+                (klass / dev.name).unlink()
+                dev.rename(dev.with_name(f"hwmon{1 - i}"))
+            for i, owner in enumerate(("a", "b")):
+                (klass / f"hwmon{1 - i}").symlink_to(sysroot / "devices" / owner / f"hwmon{1 - i}")
+            disk.write_text("loop7 4\nloop3 11\n")
+            reopened = open_stream(pinned_ledger=entries, budget=1)
+            self.assertEqual(reopened.ledger_digest(), stream.ledger_digest())
+            self.assertEqual(reopened.unfelt_channels, 1)
+            for _ in range(6):
+                clock.t += 1
+                values, _ = reopened.sample()
+            np.testing.assert_equal(values, [np.nan, 4, 30, 31])
+            self.assertEqual(reopened.ledger_entries(), entries)
+
+    def test_hwmon_name_disambiguates_shared_device_or_abstains(self):
+        bs, _ = _leaf()
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "class/hwmon"
+            for i in range(2):
+                obj = base / f"hwmon{i}"
+                obj.mkdir(parents=True)
+                (obj / "name").write_text(str(i))
+                (obj / "x_input").write_text(str(80 + i))
+
+            def open_stream(**kw):
+                return bs.BodyStream(sys_root=td, proc_root=td, clock=Clock(), **kw)
+
+            entries = open_stream().ledger_entries()
+            for i in range(2):
+                (base / f"hwmon{i}" / "name").write_text(str(1 - i))
+            pinned = open_stream(pinned_ledger=entries)
+            for _ in range(2):
+                v, _ = pinned.sample()
+            np.testing.assert_equal(v, [81, 80])
+            for i in range(2):
+                (base / f"hwmon{i}" / "name").write_text("same")
+            v, _ = open_stream(pinned_ledger=entries).sample()
+            self.assertTrue(np.isnan(v).all())
+
+    def test_unique_anchor_still_requires_the_saved_name(self):
+        bs, _ = _leaf()
+        for replacement in (("iwlwifi_1", "acpitz"), ("other", "iwlwifi_1"), (None, "iwlwifi_1")):
+            with self.subTest(replacement=replacement), tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                links = base / "class/hwmon"
+                links.mkdir(parents=True)
+                dirs = []
+                for j, (zone, name) in enumerate(((0, "acpitz"), (5, "iwlwifi_1"))):
+                    hw = base / f"devices/virtual/thermal/thermal_zone{zone}/hwmon{j}"
+                    hw.mkdir(parents=True)
+                    (hw / "name").write_text(name)
+                    (hw / "x_input").write_text(str(10 + j))
+                    (links / hw.name).symlink_to(hw)
+                    dirs.append(hw)
+                saved = bs.BodyStream(sys_root=td, proc_root=td, clock=Clock())
+                ledger = saved.ledger_entries()
+                for j, (hw, name) in enumerate(zip(dirs, replacement, strict=True)):
+                    (hw / "name").unlink()
+                    if name:
+                        (hw / "name").write_text(name)
+                    (hw / "x_input").write_text(str(90 + j))
+                reopened = bs.BodyStream(
+                    sys_root=td, proc_root=td, clock=Clock(), pinned_ledger=ledger
+                )
+                values, _ = reopened.sample()
+                assert reopened.ledger_digest() == saved.ledger_digest()
+                gone = sum(
+                    e["hwmon_name"] != name for e, name in zip(ledger, replacement, strict=True)
+                )
+                self.assertEqual(reopened.unfelt_channels, gone)
+                np.testing.assert_equal(values, [np.nan, np.nan if gone == 2 else 91])
