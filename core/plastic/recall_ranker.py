@@ -33,10 +33,29 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from core.infra.env_flags import strict_env_flag
 from core.memory.recall_provenance import capture_ranked_batch, external_untrusted
 from core.plastic.belief_ledger import BeliefLedger, Calibration
 
 logger = logging.getLogger("maez.plastic.recall_ranker")
+
+# Step 1 (2026-12-23): ConsequenceRecallRanker defaults to SHADOW mode
+# (preserves security partitioning & external-untrusted labeling and computes
+# shadow rankings/diagnostics without reordering live recall), and body-trained
+# PlasticHippocampus text-hash scoring defaults OFF. Opt-in via strict env flags.
+# See docs/superpowers/specs/2026-09-10-developmental-nervous-system-architecture-design.md (Ruling 5).
+RECALL_RANKER_LIVE_FLAG = "MAEZ_RECALL_RANKER_LIVE"
+HIPPOCAMPUS_TEXT_RECALL_FLAG = "MAEZ_HIPPOCAMPUS_TEXT_RECALL"
+
+
+def recall_ranker_live_enabled() -> bool:
+    """Return True iff live recall reordering & outcome writes are explicitly enabled."""
+    return strict_env_flag(RECALL_RANKER_LIVE_FLAG)
+
+
+def hippocampus_text_recall_enabled() -> bool:
+    """Return True iff body-trained Hippocampus text-hash scoring is explicitly enabled."""
+    return strict_env_flag(HIPPOCAMPUS_TEXT_RECALL_FLAG)
 
 RECALL_RANKER_SCHEMA_VERSION: int = 3
 _NEUTRAL_ACCURACY = Calibration().accuracy
@@ -192,6 +211,11 @@ class ConsequenceRecallRanker:
         # Bounded LRU of real ranking-time features & untrusted flags observed per memory_id
         self._feat_lock = threading.Lock()
         self._last_features: OrderedDict[str, tuple[list[float], bool, int | None]] = OrderedDict()
+        # Non-blocking shadow-mode telemetry (Step 1: quiet practice without live distortion).
+        self._shadow_lock = threading.Lock()
+        self._shadow_calls: int = 0
+        self._shadow_top1_disagreements: int = 0
+        self._shadow_order_disagreements: int = 0
 
         self._init_db()
         self._load_or_rebuild_locked(save_if_caught_up=False)
@@ -428,11 +452,20 @@ class ConsequenceRecallRanker:
             return self.status_summary()
 
     def status_summary(self) -> dict[str, Any]:
+        with self._shadow_lock:
+            shadow_calls = self._shadow_calls
+            shadow_top1 = self._shadow_top1_disagreements
+            shadow_order = self._shadow_order_disagreements
         return {
             "schema_version": RECALL_RANKER_SCHEMA_VERSION,
+            "mode": "live" if recall_ranker_live_enabled() else "shadow",
+            "hippocampus_text_recall": hippocampus_text_recall_enabled(),
             "total_updates": self.total_updates,
             "last_seq": self.last_seq,
             "tracked_memories": len(self._utility_cache),
+            "shadow_calls": shadow_calls,
+            "shadow_top1_disagreements": shadow_top1,
+            "shadow_order_disagreements": shadow_order,
         }
 
     def utility_of(self, memory_id: str) -> float:
@@ -658,17 +691,30 @@ class ConsequenceRecallRanker:
         query: str,
         candidates: Sequence[dict[str, Any]],
         now_ts: float | None = None,
-        use_hippocampus: bool = True,
+        use_hippocampus: bool | None = None,
+        apply_order: bool | None = None,
     ) -> list[dict[str, Any]]:
-        """Read-only evidence and learned utility using non-blocking inference."""
+        """Read-only evidence and learned utility using non-blocking inference.
+
+        By default (``apply_order=None`` with ``MAEZ_RECALL_RANKER_LIVE`` unset),
+        runs in **shadow mode**: preserves identity-anchor priority and
+        ``external_untrusted`` security partitioning/labeling, computes shadow
+        scores & disagreement counters, and returns internal candidates in their
+        original upstream order without live reordering.
+
+        By default (``use_hippocampus=None`` with ``MAEZ_HIPPOCAMPUS_TEXT_RECALL``
+        unset), skips body-trained ``PlasticHippocampus`` text-hash scoring.
+        """
         items = list(candidates)
         if not items:
             return items
+        use_hipp = hippocampus_text_recall_enabled() if use_hippocampus is None else bool(use_hippocampus)
+        live_order = recall_ranker_live_enabled() if apply_order is None else bool(apply_order)
         epistemic = self.belief_ledger.snapshot_memory_epistemic() if self.belief_ledger else {}
         ts = time.time() if now_ts is None else float(now_ts)
         hipp_map = (
             self._hippocampus_weights(query, items, now_ts=ts)
-            if use_hippocampus and len(items) > 1
+            if use_hipp and len(items) > 1
             else {}
         )
         util_snap = self._utility_cache  # atomic reference read
@@ -789,7 +835,24 @@ class ConsequenceRecallRanker:
             )
             for p, i in zip(positions, indices, strict=True):
                 order[p] = i
-        ranked = [items[i] for i in order]
+
+        if live_order:
+            ranked = [items[i] for i in order]
+        else:
+            # Shadow mode: preserve security boundaries (identity anchors first,
+            # external_untrusted last & labeled) while keeping internal candidates
+            # in their exact upstream semantic/recency order (Timsort is stable).
+            safe_order = sorted(
+                range(len(items)),
+                key=lambda i: (not anchors[i], is_untrusted_flags[i]),
+            )
+            with self._shadow_lock:
+                self._shadow_calls += 1
+                if order != safe_order:
+                    self._shadow_order_disagreements += 1
+                if order and safe_order and order[0] != safe_order[0]:
+                    self._shadow_top1_disagreements += 1
+            ranked = [items[i] for i in safe_order]
         capture_ranked_batch(ranked)
         return ranked
 

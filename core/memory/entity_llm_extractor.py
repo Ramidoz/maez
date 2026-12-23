@@ -212,8 +212,9 @@ def _parse_json_array(raw: str) -> list[dict] | None:
 @dataclass
 class ExtractedEntity:
     """One LLM-produced entity that passed parse + validation +
-    grounding. ``aliases`` is the LLM-supplied list filtered to
-    strings; ``confidence`` is clamped to [0, 1]."""
+    grounding. ``aliases`` is the deduplicated list of aliases
+    grounded in ``source_text`` (excluding self-aliases equal to
+    ``canonical_name``); ``confidence`` is clamped to [0, 1]."""
     canonical_name: str
     kind: str
     aliases: list[str]
@@ -269,15 +270,22 @@ def _validate_and_ground(
     confidence = max(0.0, min(1.0, confidence))
     if confidence < min_confidence:
         return None, "low_confidence"
-    grounded = _word_boundary_in_text(canonical, source_text) or any(
-        _word_boundary_in_text(a, source_text) for a in aliases
-    )
-    if not grounded:
+    canonical_grounded = _word_boundary_in_text(canonical, source_text)
+    seen_aliases = {canonical.casefold()}
+    grounded_aliases: list[str] = []
+    for a in aliases:
+        key = a.casefold()
+        if key in seen_aliases:
+            continue
+        if _word_boundary_in_text(a, source_text):
+            seen_aliases.add(key)
+            grounded_aliases.append(a)
+    if not canonical_grounded and not grounded_aliases:
         return None, "hallucinated"
     return ExtractedEntity(
         canonical_name=canonical,
         kind=kind,
-        aliases=aliases,
+        aliases=grounded_aliases,
         evidence_quote=evidence_quote,
         confidence=confidence,
     ), "ok"

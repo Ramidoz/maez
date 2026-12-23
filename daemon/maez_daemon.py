@@ -10643,13 +10643,14 @@ class MaezDaemon:
             except Exception:
                 logger.debug("body_evidence receipt skipped", exc_info=True)
         messages.append({"role": "user", "content": prompt})
-        # The meaning line lives in the bounded frame. Without one, nothing is rerouted.
-        _meaning_speaks = False
+        # A cue already bound in the meaning ledger addresses its date window without
+        # injecting scripted status prose.
+        _meaning_dated = False
         if meaning_turn is not None:
             try:
-                _meaning_speaks = meaning_turn.status(recall_items or ()) is not None
+                _meaning_dated = meaning_turn.window is not None
             except Exception as _meaning_exc:
-                logger.warning("meaning line unavailable: %s", type(_meaning_exc).__name__)
+                logger.warning("meaning window unavailable: %s", type(_meaning_exc).__name__)
                 meaning_turn = None
         _focused_candidate = (
             _focused_cognition_enabled(recall_stack_config=_recall_stack_config)
@@ -10659,7 +10660,7 @@ class MaezDaemon:
                 _evidence_state.evidence_present
                 or _dialogue_needs_or_uncertain
                 or _date_addressed_turn
-                or _meaning_speaks
+                or _meaning_dated
             )
         )
         _honest_empty_candidate = (
@@ -11811,7 +11812,7 @@ class MaezDaemon:
         )
         if _claim_receipt_outcome.needs_redo:
             _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
-            meaning_turn = None  # its line was in the withdrawn frame, not in the next one
+            meaning_turn = None  # withdrawn reply must not stage a pick
             try:
                 from core import llm_client as _llm_client
                 from core.routing.brain_gateway import with_purpose as _brain_purpose
@@ -15447,25 +15448,30 @@ class MaezDaemon:
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
             # Slice B: feed verified background-cycle consequences to ConsequenceRecallRanker
             # (strictly background cycles only — never owner_reply per ADR 0024).
+            # Step 1 (2026-12-23): only write cycle-spray outcomes when live ranker is opted in;
+            # in default shadow mode, stop polluting recall_utility.db with pre-audit whole-cycle credit.
             _recalled_ids_cycle = getattr(self, "_last_cycle_recalled_ids", None) or []
             if _cycle_doorman_gate.wake and _recalled_ids_cycle and not cycle_preempted:
                 try:
-                    from core.plastic.recall_ranker import get_live_recall_ranker as _get_rr
+                    from core.plastic.recall_ranker import (
+                        get_live_recall_ranker as _get_rr,
+                        recall_ranker_live_enabled as _rr_live_on,
+                    )
 
-                    _rr_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
-                    if _rr_tools.get("preempted"):
-                        _rr_kind, _rr_ok = "preempted", False
-                    elif result is None:
-                        _rr_kind, _rr_ok = "error", False
-                    elif str(result).strip() == _HEARTBEAT_OK:
-                        _rr_kind, _rr_ok = "heartbeat_ok", False
-                    elif int(_rr_tools.get("tool_total", 0)) > 0:
-                        _rr_ok = int(_rr_tools.get("tool_succeeded", 0)) > 0
-                        _rr_kind = "productive_tool" if _rr_ok else "tool_failed"
-                    else:
-                        _rr_kind, _rr_ok = "grounded_reflection", False
-                    _rr_live = _get_rr()
+                    _rr_live = _get_rr() if _rr_live_on() else None
                     if _rr_live is not None:
+                        _rr_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
+                        if _rr_tools.get("preempted"):
+                            _rr_kind, _rr_ok = "preempted", False
+                        elif result is None:
+                            _rr_kind, _rr_ok = "error", False
+                        elif str(result).strip() == _HEARTBEAT_OK:
+                            _rr_kind, _rr_ok = "heartbeat_ok", False
+                        elif int(_rr_tools.get("tool_total", 0)) > 0:
+                            _rr_ok = int(_rr_tools.get("tool_succeeded", 0)) > 0
+                            _rr_kind = "productive_tool" if _rr_ok else "tool_failed"
+                        else:
+                            _rr_kind, _rr_ok = "grounded_reflection", False
                         _rr_live.record_outcome(
                             delivered_ids=_recalled_ids_cycle,
                             outcome_kind=_rr_kind,

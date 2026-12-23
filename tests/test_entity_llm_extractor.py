@@ -218,6 +218,82 @@ class TestHallucinationCheck(unittest.TestCase):
             self.assertEqual(report.entities_new, 1)
             self.assertEqual(report.rejected_hallucinated, 0)
 
+    def test_ungrounded_extra_aliases_stripped_when_canonical_grounded(self):
+        from core.memory.entity_index import EntityIndex
+        from core.memory.entity_llm_extractor import batch_extract
+
+        with tempfile.TemporaryDirectory() as td:
+            ep, _ = _episodes(Path(td), [
+                ("Maya Ananthan started school", "Maya seemed nervous"),
+            ])
+            ix = EntityIndex(Path(td) / "ix.db")
+            response = json.dumps([
+                {
+                    "canonical_name": "Maya Ananthan",
+                    "kind": "person",
+                    "aliases": ["Maya", "HallucinatedNickname", "GhostAlias"],
+                    "evidence_quote": "Maya seemed nervous",
+                    "confidence": 0.9,
+                },
+            ])
+            extract_fn = _fake_extractor({
+                "Maya Ananthan started school": response,
+            })
+            report = batch_extract(
+                episodes=ep, ix=ix, extract_fn=extract_fn, write=True,
+            )
+            self.assertEqual(report.entities_new, 1)
+            with ix._connect() as con:
+                aliases = [r["alias"] for r in con.execute("SELECT alias FROM aliases").fetchall()]
+            self.assertEqual(aliases, ["Maya"])
+
+    def test_ungrounded_extra_aliases_stripped_when_only_one_alias_grounded(self):
+        from core.memory.entity_index import EntityIndex
+        from core.memory.entity_llm_extractor import batch_extract
+
+        with tempfile.TemporaryDirectory() as td:
+            ep, _ = _episodes(Path(td), [
+                ("classroom dynamics", "Maya seemed nervous"),
+            ])
+            ix = EntityIndex(Path(td) / "ix.db")
+            response = json.dumps([
+                {
+                    "canonical_name": "Maya Ananthan",
+                    "kind": "person",
+                    "aliases": ["Maya", "PhantomAlias"],
+                    "evidence_quote": "Maya seemed nervous",
+                    "confidence": 0.9,
+                },
+            ])
+            extract_fn = _fake_extractor({
+                "classroom dynamics": response,
+            })
+            report = batch_extract(
+                episodes=ep, ix=ix, extract_fn=extract_fn, write=True,
+            )
+            self.assertEqual(report.entities_new, 1)
+            with ix._connect() as con:
+                aliases = [r["alias"] for r in con.execute("SELECT alias FROM aliases").fetchall()]
+            self.assertEqual(aliases, ["Maya"])
+
+    def test_duplicate_and_self_aliases_are_deduplicated_case_insensitively(self):
+        from core.memory.entity_llm_extractor import _validate_and_ground
+
+        entity, reason = _validate_and_ground(
+            {
+                "canonical_name": "Maya",
+                "kind": "person",
+                "aliases": ["Maya", "maya", "Mimi", "mimi", "MIMI", "Ghost"],
+                "evidence_quote": "Maya (Mimi) arrived",
+                "confidence": 0.9,
+            },
+            source_text="Maya also goes by Mimi around family.",
+            min_confidence=0.5,
+        )
+        self.assertEqual(reason, "ok")
+        assert entity is not None
+        self.assertEqual(entity.aliases, ["Mimi"])
+
 
 # ── low-confidence rejection ─────────────────────────────────────
 

@@ -39,14 +39,31 @@ def _trusted(meta):
 
 
 def unbidden_associations(
-    organ, query, recalled, *, max_chars=500, cached_body=False, delivered_ids=None
+    organ,
+    query,
+    recalled,
+    *,
+    max_chars=500,
+    cached_body=False,
+    delivered_ids=None,
+    allow_text_hash: bool | None = None,
 ):
-    """One provenance filter and learned associative read for both reply and wake."""
+    """One provenance filter and learned associative read for both reply and wake.
+
+    Decoupled by default (Step 1): body-trained ``PlasticHippocampus`` no longer
+    scores ASCII-hashed text prose unless ``MAEZ_HIPPOCAMPUS_TEXT_RECALL=1`` or
+    ``allow_text_hash=True`` is explicitly requested.
+    """
     from core.memory.recall_provenance import external_untrusted
-    from core.plastic.recall_ranker import _parse_timestamp, text_to_sketch_12
+    from core.plastic.recall_ranker import (
+        _parse_timestamp,
+        hippocampus_text_recall_enabled,
+        text_to_sketch_12,
+    )
     from core.llm_client import sanitize_prompt_text
 
-    if query is None or organ is None:
+    enabled = hippocampus_text_recall_enabled() if allow_text_hash is None else bool(allow_text_hash)
+    if not enabled or query is None or organ is None:
         return ""
     packed = []
     by_id = {}
@@ -230,8 +247,15 @@ def chat_felt_body(daemon, recalled, *, delivered_ids=None, looks=None) -> tuple
         logger.debug("Chat regulation unavailable")
     if telemetry := live_reasoning_telemetry():
         parts.append("COGNITION " + " ".join(f"{k}={str(v).lower()}" for k, v in telemetry.items()))
-    # Reserve space for one whole preview before filling with recent exits.
-    reserve = len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16 if query is not None else 0
+    # Reserve space for one whole preview before filling with recent exits
+    # only when hippocampus text-hash associations are explicitly enabled.
+    from core.plastic.recall_ranker import hippocampus_text_recall_enabled
+
+    reserve = (
+        len(_ASSOCIATION_HEADER) + _PREVIEW_CHARS + 16
+        if query is not None and hippocampus_text_recall_enabled()
+        else 0
+    )
     try:
         # The continuous body's one line: whole, or not at all, inside the same budget.
         from core.plastic.body_inquiry import prepare_look

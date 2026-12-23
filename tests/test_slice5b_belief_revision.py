@@ -62,7 +62,11 @@ def check(ledger, cid, right, **kwargs):
 
 def rank(ranker, *rows):
     return ranker.rank_candidates(
-        query="measurement", candidates=rows, use_hippocampus=False, now_ts=1000
+        query="measurement",
+        candidates=rows,
+        use_hippocampus=False,
+        apply_order=True,
+        now_ts=1000,
     )
 
 

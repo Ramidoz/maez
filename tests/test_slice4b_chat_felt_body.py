@@ -68,6 +68,7 @@ def organs(tmp_path, monkeypatch):
     recent.started_mono, recent.finished_mono = 10.0, 14.5
     supervisor._recent.append(recent)
     monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "1")
+    monkeypatch.setenv("MAEZ_HIPPOCAMPUS_TEXT_RECALL", "1")
     recalled = {
         "raw": [
             dict(id="web", content=SECRET, metadata={"provenance_source": "external_web"}),
@@ -129,6 +130,28 @@ def check_measurements(facts):
     ):
         assert name in facts
     assert SECRET not in facts and SAFE not in facts
+
+
+def test_unbidden_associations_disabled_by_default_while_body_facts_stay_live(organs, monkeypatch):
+    from core.plastic.chat_felt_body import unbidden_associations
+
+    monkeypatch.delenv("MAEZ_HIPPOCAMPUS_TEXT_RECALL", raising=False)
+    o = organs
+    with patch.object(
+        o.organ,
+        "rank_memory_candidates_nonblocking",
+        side_effect=AssertionError("body-trained hippocampus must not score text hashes by default"),
+    ):
+        facts, associations = render(o)
+        direct = unbidden_associations(
+            o.organ,
+            o.bus.world.project_to_hippocampus_query(),
+            o.recalled,
+            cached_body=True,
+        )
+    check_measurements(facts)
+    assert associations == ""
+    assert direct == ""
 
 
 def test_projection_is_bounded_and_never_ranks_web_or_reads_output(organs):

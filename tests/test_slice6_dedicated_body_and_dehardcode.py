@@ -529,7 +529,9 @@ def test_recall_ordinary_labels_are_exchangeable_and_real_utility_beats_similari
     ]
 
     def rank(items):
-        return rr.rank_candidates(query="reading", candidates=items, use_hippocampus=False)
+        return rr.rank_candidates(
+            query="reading", candidates=items, use_hippocampus=False, apply_order=True
+        )
 
     assert rank(rows) == rows
     assert rank(rows[::-1]) == rows[::-1]
@@ -662,11 +664,18 @@ def test_recall_associative_signal_can_change_selection(tmp_path, monkeypatch):
     near = {"id": "near", "content": "reading", "distance": 0.2}
     far = {"id": "far", "content": "reading", "distance": 0.6}
     assert (
-        rr.rank_candidates(query="reading", candidates=[near, far], use_hippocampus=False)[0]
+        rr.rank_candidates(
+            query="reading", candidates=[near, far], use_hippocampus=False, apply_order=True
+        )[0]
         is near
     )
     monkeypatch.setattr(rr, "_hippocampus_weights", lambda *a, **kw: {"near": 0.1, "far": 0.9})
-    assert rr.rank_candidates(query="reading", candidates=[near, far])[0] is far
+    assert (
+        rr.rank_candidates(
+            query="reading", candidates=[near, far], use_hippocampus=True, apply_order=True
+        )[0]
+        is far
+    )
 
 
 def test_prompt_boundary_covers_singletons_and_forged_anchors_without_ranking():
@@ -721,9 +730,12 @@ def test_refuted_external_claim_cannot_outrank_its_verified_correction(tmp_path)
             cid, verdict=verdict, verifier_kind="tool_execution", evidence_ref="lab:" + mid
         )
         rows.append(row)
-    ranked = ranker.rank_candidates(query="result", candidates=rows, use_hippocampus=False)
-    assert [r["id"] for r in ranked] == ["b", "a"]
-    assert ranked[-1]["metadata"]["trust_tier"] == "untrusted"
+    for apply_order in (True, False):
+        ranked = ranker.rank_candidates(
+            query="result", candidates=rows, use_hippocampus=False, apply_order=apply_order
+        )
+        assert [r["id"] for r in ranked] == ["b", "a"]
+        assert ranked[-1]["metadata"]["trust_tier"] == "untrusted"
     ranker.record_outcome(delivered_ids=["a"], outcome_kind="productive_tool", tool_succeeded=True)
     assert ranker.total_updates == 0
 
@@ -888,7 +900,9 @@ def test_external_marker_on_row_survives_list_and_association_paths(monkeypatch)
     engine.memory.get_all_core.return_value = [row]
     organ = Mock()
     organ.rank_memory_candidates_nonblocking.return_value = [("note", 1.0)]
-    text = unbidden_associations(organ, [0.0] * 12, {"daily": [row]})
+    text = unbidden_associations(
+        organ, [0.0] * 12, {"daily": [row]}, allow_text_hash=True
+    )
     listing = engine._do_remember_fact(action="list")
     assert "injected" not in text + listing
     organ.rank_memory_candidates_nonblocking.assert_not_called()
@@ -986,12 +1000,16 @@ def test_external_partition_survives_verdict_sort_and_daily_selection(tmp_path, 
     ]
     rows = web + internal
 
-    def order():
+    def order(apply_order=True):
         return ranker.rank_candidates(
-            query="remember our experiment?", candidates=rows, use_hippocampus=False
+            query="remember our experiment?",
+            candidates=rows,
+            use_hippocampus=False,
+            apply_order=apply_order,
         )
 
-    assert order()[:3] == internal
+    assert order(True)[:3] == internal
+    assert order(False)[:3] == internal
     for row, kind in ((web[0], "external_web"), (internal[0], "owner")):
         cid = ledger.record_claim(
             "result",
@@ -1004,7 +1022,8 @@ def test_external_partition_survives_verdict_sort_and_daily_selection(tmp_path, 
             assert ledger.record_verification(
                 cid, verdict="confirmed", verifier_kind="tool_execution", evidence_ref="lab:1"
             )
-    assert order()[:3] == internal
+    assert order(True)[:3] == internal
+    assert order(False)[:3] == internal
     mm = MemoryManager.__new__(MemoryManager)
     mm.daily, mm.raw = object(), object()
     mm._query_collection = lambda col, q, n: rows if col is mm.daily else []

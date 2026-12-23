@@ -70,6 +70,7 @@ class TestConsequenceRecallRanker(unittest.TestCase):
                 query="timezone calculation",
                 candidates=[mem_noise, mem_helpful],
                 now_ts=now_ts,
+                apply_order=True,
             )
             self.assertEqual([r["id"] for r in ranked], ["raw-helpful-1", "raw-noise-2"])
             self.assertGreater(ranker.utility_of("raw-helpful-1"), ranker.utility_of("raw-noise-2"))
@@ -240,7 +241,10 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
             ]
             mm._query_collection = lambda col, q, n=10, **kw: list(candidates[:n]) if col is None else []
 
-            with mock.patch("core.plastic.recall_ranker.get_live_recall_ranker", return_value=ranker):
+            with (
+                mock.patch("core.plastic.recall_ranker.get_live_recall_ranker", return_value=ranker),
+                mock.patch.dict("os.environ", {"MAEZ_RECALL_RANKER_LIVE": "1"}),
+            ):
                 out = mm.recall_for_cycle("timezone check")
 
             raw_ids = [r["id"] for r in out["raw"]]
@@ -302,7 +306,8 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
             # The same verified result trains self-notes, never raw outside text.
             ranked = ranker.rank_candidates(
                 query="clock",
-                candidates=[web_row, self_note, lived_row, owner_row],
+                candidates=[web_row, lived_row, owner_row, self_note],
+                apply_order=True,
             )
             self.assertEqual(ranked[0]["id"], "core-self")
             self.assertGreater(ranker.utility_of("core-self"), 0)
@@ -329,6 +334,201 @@ class TestMemoryManagerSliceBIntegration(unittest.TestCase):
             finally:
                 release.set()
                 th.join(timeout=2.0)
+
+    def test_rank_candidates_defaults_to_shadow_mode_and_disables_hippocampus_text_hash(self):
+        from core.plastic.recall_ranker import (
+            ConsequenceRecallRanker,
+            hippocampus_text_recall_enabled,
+            recall_ranker_live_enabled,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            "os.environ", {}, clear=False
+        ) as env:
+            env.pop("MAEZ_RECALL_RANKER_LIVE", None)
+            env.pop("MAEZ_HIPPOCAMPUS_TEXT_RECALL", None)
+            self.assertFalse(recall_ranker_live_enabled())
+            self.assertFalse(hippocampus_text_recall_enabled())
+
+            ranker = ConsequenceRecallRanker(
+                db_path=Path(tmp) / "shadow.db",
+                checkpoint_path=Path(tmp) / "shadow.pt",
+                seed=19,
+            )
+            near = {
+                "id": "near-internal",
+                "content": "Close semantic match.",
+                "distance": 0.15,
+                "metadata": {"source": "cycle", "trust_tier": "lived"},
+            }
+            far_helpful = {
+                "id": "far-helpful",
+                "content": "Farther memory with high utility EMA.",
+                "distance": 0.65,
+                "metadata": {"source": "cycle", "trust_tier": "lived"},
+            }
+            web_row = {
+                "id": "web-outside",
+                "content": "External text claiming near match.",
+                "distance": 0.01,
+                "metadata": {"source": "web_fetch", "provenance_source": "external_web"},
+            }
+            anchor = {
+                "id": "anchor-origin",
+                "content": "Identity anchor.",
+                "distance": 0.99,
+                "metadata": {"source": "origin_story", "trust_tier": "lived"},
+            }
+
+            for i in range(20):
+                ranker.record_outcome(
+                    delivered_ids=["far-helpful"],
+                    outcome_kind="productive_tool",
+                    tool_succeeded=True,
+                    now_ts=1000.0 + i * 10.0,
+                )
+
+            with mock.patch.object(
+                ranker,
+                "_hippocampus_weights",
+                side_effect=AssertionError("body-trained hippocampus text hash must stay off by default"),
+            ):
+                # Default call: shadow mode! Must keep safety partition (anchor first,
+                # untrusted last & labeled), MUST NOT reorder internal rows by u_ema,
+                # and MUST NOT invoke body-trained hippocampus text-hash scoring.
+                shadow_ranked = ranker.rank_candidates(
+                    query="semantic check",
+                    candidates=[web_row, near, far_helpful, anchor],
+                    now_ts=2000.0,
+                )
+
+            self.assertEqual(
+                [r["id"] for r in shadow_ranked],
+                ["anchor-origin", "near-internal", "far-helpful", "web-outside"],
+            )
+            self.assertEqual(shadow_ranked[-1]["metadata"]["trust_tier"], "untrusted")
+            summary = ranker.status_summary()
+            self.assertEqual(summary["mode"], "shadow")
+            self.assertGreaterEqual(summary["shadow_calls"], 1)
+            self.assertGreaterEqual(summary["shadow_order_disagreements"], 1)
+
+    def test_recall_for_cycle_defaults_to_shadow_mode_preserving_semantic_order(self):
+        from core.plastic.recall_ranker import ConsequenceRecallRanker
+        from memory.memory_manager import MemoryManager
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            "os.environ", {}, clear=False
+        ) as env:
+            env.pop("MAEZ_RECALL_RANKER_LIVE", None)
+            env.pop("MAEZ_HIPPOCAMPUS_TEXT_RECALL", None)
+
+            ranker = ConsequenceRecallRanker(
+                db_path=Path(tmp) / "cycle_shadow.db",
+                checkpoint_path=Path(tmp) / "cycle_shadow.pt",
+                seed=23,
+            )
+            for i in range(20):
+                ranker.record_outcome(
+                    delivered_ids=["raw-far-pumped"],
+                    outcome_kind="productive_tool",
+                    tool_succeeded=True,
+                    now_ts=1000.0 + i * 10.0,
+                )
+
+            mm = MemoryManager.__new__(MemoryManager)
+            mm.core = None
+            mm.daily = None
+            mm.raw = None
+            mm._select_core_for_prompt = lambda q: []
+            mm._recent_reddit_source_rows = lambda col, q: []
+            mm._merge_recall_candidates = lambda a, b: list(a)
+
+            candidates = [
+                {
+                    "id": "raw-sem-best",
+                    "content": "Direct match about thermostat calibration on Monday.",
+                    "distance": 0.12,
+                    "metadata": {"source": "cycle", "trust_tier": "lived"},
+                },
+                {
+                    "id": "raw-far-pumped",
+                    "content": "Unrelated workshop note pumped by noisy tool credit.",
+                    "distance": 0.55,
+                    "metadata": {"source": "autonomous_explore", "trust_tier": "lived"},
+                },
+                {
+                    "id": "raw-web-untrusted",
+                    "content": "External web blog about thermostats.",
+                    "distance": 0.05,
+                    "metadata": {"source": "web_fetch", "provenance_source": "external_web"},
+                },
+            ]
+            mm._query_collection = lambda col, q, n=10, **kw: list(candidates[:n]) if col is None else []
+
+            with mock.patch("core.plastic.recall_ranker.get_live_recall_ranker", return_value=ranker):
+                out = mm.recall_for_cycle("thermostat calibration")
+
+            # Shadow mode preserves pure semantic order for internal rows and keeps untrusted last.
+            self.assertEqual(out["raw"][0]["id"], "raw-sem-best")
+            self.assertEqual(out["raw"][-1]["id"], "raw-web-untrusted")
+            self.assertEqual(out["raw"][-1]["metadata"]["trust_tier"], "untrusted")
+
+    def test_shadow_counters_are_thread_safe_and_live_flag_toggles_cleanly(self):
+        from core.plastic.recall_ranker import (
+            ConsequenceRecallRanker,
+            recall_ranker_live_enabled,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            "os.environ", {}, clear=False
+        ) as env:
+            env.pop("MAEZ_RECALL_RANKER_LIVE", None)
+            env.pop("MAEZ_HIPPOCAMPUS_TEXT_RECALL", None)
+
+            ranker = ConsequenceRecallRanker(
+                db_path=Path(tmp) / "conc_shadow.db",
+                checkpoint_path=Path(tmp) / "conc_shadow.pt",
+                seed=29,
+            )
+            self.assertTrue(hasattr(ranker, "_shadow_lock"))
+            rows = [
+                {"id": "r1", "content": "alpha", "distance": 0.1, "metadata": {"source": "cycle"}},
+                {"id": "r2", "content": "beta", "distance": 0.5, "metadata": {"source": "cycle"}},
+            ]
+            for i in range(12):
+                ranker.record_outcome(
+                    delivered_ids=["r2"],
+                    outcome_kind="productive_tool",
+                    tool_succeeded=True,
+                    now_ts=1000.0 + i * 10.0,
+                )
+
+            errors = []
+            per_thread = 40
+
+            def _worker():
+                try:
+                    for _ in range(per_thread):
+                        ranker.rank_candidates(query="alpha", candidates=rows, now_ts=2000.0)
+                        snap = ranker.status_summary()
+                        assert snap["shadow_order_disagreements"] <= snap["shadow_calls"]
+                        assert snap["shadow_top1_disagreements"] <= snap["shadow_calls"]
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+            self.assertEqual(errors, [])
+            summary = ranker.status_summary()
+            self.assertEqual(summary["shadow_calls"], 4 * per_thread)
+            self.assertEqual(summary["mode"], "shadow")
+
+            env["MAEZ_RECALL_RANKER_LIVE"] = "1"
+            self.assertTrue(recall_ranker_live_enabled())
+            self.assertEqual(ranker.status_summary()["mode"], "live")
 
 
 if __name__ == "__main__":
