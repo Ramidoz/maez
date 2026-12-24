@@ -123,12 +123,19 @@ class HttpIntakeBackendTests(unittest.TestCase):
     def test_http_backend_errors_become_backend_error(self):
         backend = inf.HttpIntakeBackend()
 
-        with patch("core.cognition.intake_faculty._call_judge", side_effect=TimeoutError("slow")):
+        with patch("core.cognition.intake_faculty._call_judge", side_effect=RuntimeError("boom")):
             read, latency = backend.read("proceed", {}, timeout_s=0.01)
 
         self.assertEqual(read.turn_kind, "ambiguous")
         self.assertEqual(read.status, "backend_error")
         self.assertGreaterEqual(latency, 0.0)
+
+        with patch("core.cognition.intake_faculty._call_judge", side_effect=TimeoutError("slow")):
+            to_read, to_latency = backend.read("proceed", {}, timeout_s=0.01)
+
+        self.assertEqual(to_read.turn_kind, "ambiguous")
+        self.assertEqual(to_read.status, "timeout")
+        self.assertGreaterEqual(to_latency, 0.0)
 
     def test_prompt_names_faculty_as_read_not_permission(self):
         prompt = inf.build_prompt("proceed", {"pending_offer": {"action_type": "web_search"}})

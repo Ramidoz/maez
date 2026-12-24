@@ -667,6 +667,31 @@ class ForbiddenActionError(Exception):
     pass
 
 
+from core.actions.os_witness import (
+    FileTransitionWitness,
+    ProcessChannelWitness,
+    ProcessExecutionError,
+    is_sealed_process_witness,
+    unwrap_channel,
+    unwrap_state_transition,
+)
+
+_TL_HOOK_LOSSES: dict[str, int] = {}
+
+
+def _note_tl_hook_loss(stage: str, exc: BaseException) -> None:
+    """Count and log transition_learner hook failures without stalling action execution."""
+    first = stage not in _TL_HOOK_LOSSES
+    _TL_HOOK_LOSSES[stage] = _TL_HOOK_LOSSES.get(stage, 0) + 1
+    (logger.warning if first else logger.debug)(
+        "transition_learner hook %s failed (%s: %s); losses=%d",
+        stage,
+        type(exc).__name__,
+        exc,
+        _TL_HOOK_LOSSES[stage],
+    )
+
+
 class ExecutionOutput(str):
     """A primitive's returned text carrying ITS OWN execution's channel answer (R2b).
 
@@ -700,7 +725,9 @@ class PostExecutionError(Exception):
     action failed; it is never turned into "no exit code".
     """
 
-    def __init__(self, stage: str, cause: BaseException, channel: dict):
+    def __init__(self, stage: str, cause: BaseException, channel: ProcessChannelWitness):
+        if not is_sealed_process_witness(channel):
+            raise TypeError("PostExecutionError.channel must be a sealed ProcessChannelWitness")
         self.stage = stage
         self.cause = cause
         self.channel = channel
@@ -1322,7 +1349,6 @@ class ActionEngine:
         if (_trial := _technical_trial()) is not None:
             _trial.before_dispatch(action, params)
         del s7_authorized
-        start = time.time()
         # Generate ID for Tier 0 direct executions (not queued)
         if not action_id:
             action_id = _new_root_id()
@@ -1354,8 +1380,12 @@ class ActionEngine:
                         fingerprint=_tl_fp(action, params),
                         body_vec=_tl_sense(include_gpu=False).to_vector(),
                     )
-            except Exception:
-                pass  # E1 learner observation never stalls or raises into action execution.
+            except Exception as _tl_exc:
+                _note_tl_hook_loss("predict_before_action", _tl_exc)
+        # Capture execution start AFTER pre-execution framing/prediction so
+        # fsync/body-sense overhead is never mischarged as execution time or
+        # misclassified as a retrospective prediction.
+        start = time.time()
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
         # closed actions use the lease authority check; S7 enrollment is consumed
@@ -1423,7 +1453,6 @@ class ActionEngine:
                     # diff --name-only at snapshot time. Other shapes
                     # provide concrete paths already.
                     if _files == ["<git-modified-tracked>"]:
-                        import subprocess
                         import re as _re
                         _cwd_match = _re.search(r"git\s+-C\s+(\S+)", _cmd_str)
                         _cwd = _cwd_match.group(1) if _cwd_match else str(BASE_DIR)
@@ -1530,12 +1559,13 @@ class ActionEngine:
                     )
                 except Exception:
                     pass  # Plastic body-brain observation never blocks action execution.
-            # This execution's own channel answer, carried by the value its
+            # This execution's own OS-boundary witness, carried by the value its
             # primitive returned (R2b) — never read from shared engine state.
-            channel = getattr(output, "channel", None)
+            raw_channel = getattr(output, "channel", None)
+            raw_state_transition = getattr(output, "state_transition", None)
             recorded = self._receipt(
-                action_id, action, params, tier, start, channel=channel,
-                state_transition=getattr(output, "state_transition", None),
+                action_id, action, params, tier, start, channel=raw_channel,
+                state_transition=raw_state_transition,
                 authority_decision=AUTHORITY_PERMITTED, execution_started=True,
                 execution_completed=True, result_status=RESULT_SUCCESS, output=str(output))
             result = ActionResult(
@@ -1546,7 +1576,7 @@ class ActionEngine:
                 execution_started=True,
                 execution_completed=True,
                 result_status=RESULT_SUCCESS,
-                returncode=(channel or {}).get("returncode"),
+                returncode=(unwrap_channel(raw_channel) or {}).get("returncode"),
             )
             if action in ("web_search", "fetch_url"):
                 result._public_return = (recorded, getattr(output, "public_status", None))
@@ -1612,11 +1642,19 @@ class ActionEngine:
         except Exception as e:
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"ERROR: {e} ({action_id})", duration)
-            # A PostExecutionError carries the real channel of a process that
-            # did return; every other exception carries none (R2: None).
-            channel = getattr(e, "channel", None) if isinstance(e, PostExecutionError) else None
+            # A PostExecutionError or sealed OS ProcessChannelWitness carries
+            # the real channel of a process that ran; every other exception carries none.
+            raw_channel = getattr(e, "channel", None)
+            if isinstance(e, PostExecutionError) or is_sealed_process_witness(raw_channel):
+                channel = raw_channel
+            else:
+                channel = None
+            process_timed_out = (
+                is_sealed_process_witness(raw_channel) and bool(raw_channel.timed_out)
+            )
             self._receipt(action_id, action, params, tier, start,
                           channel=channel,
+                          process_timed_out=process_timed_out,
                           authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
                           execution_completed=False,
                           result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
@@ -1665,6 +1703,7 @@ class ActionEngine:
 
     def _receipt(self, action_id, action, params, tier, start, *,
                  channel: "dict | None" = None, state_transition: "dict | None" = None,
+                 process_timed_out: bool = False,
                  **fields) -> "tuple | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
@@ -1674,13 +1713,18 @@ class ActionEngine:
         is read from shared engine state. Never raises into the execution path.
         """
         try:
-            shell = channel or {}
+            shell = unwrap_channel(channel) or {}
+            st_dict = (
+                state_transition
+                if action in SCOPED_ACTIONS and isinstance(state_transition, dict)
+                else unwrap_state_transition(state_transition)
+            )
             row = _build_execution_receipt(
                 execution_root_id=action_id, action=action, params=params, tier=tier,
                 started_at=start, ended_at=time.time(),
                 returncode=shell.get("returncode"),
                 stdout=shell.get("stdout"), stderr=shell.get("stderr"),
-                state_transition=state_transition,
+                state_transition=st_dict,
                 **fields,
             )
             from core.learning.attended_workbench_trial import current as _workbench_current
@@ -1700,9 +1744,9 @@ class ActionEngine:
                     )
 
                     if _tl_active():
-                        _get_tl().record_outcome_and_learn(row)
-                except Exception:
-                    pass  # E1 learner scoring/update never raises into receipt handling.
+                        _get_tl().record_outcome_and_learn(row, process_timed_out=process_timed_out)
+                except Exception as _tl_exc:
+                    _note_tl_hook_loss("record_outcome_and_learn", _tl_exc)
             observer = getattr(self, "technical_experience", None)
             if observer is not None:
                 try:
@@ -1776,11 +1820,22 @@ class ActionEngine:
         # Quick covenant check on the command string itself
         self._check_covenant_command(cmd)
         _timeout = self._shell_timeout_for(cmd)
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True, text=True, timeout=_timeout,
-            env=sanitize_env(),
-        )
+        try:
+            result = subprocess.run(
+                ["bash", "-c", cmd],
+                capture_output=True, text=True, timeout=_timeout,
+                env=sanitize_env(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            _out = exc.output.decode("utf-8", errors="replace") if isinstance(exc.output, (bytes, bytearray)) else str(exc.output or "")
+            _err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, (bytes, bytearray)) else str(exc.stderr or "")
+            exc.channel = ProcessChannelWitness.from_timeout(
+                exc,
+                stdout=_out,
+                stderr=_err,
+                substrate="run_shell",
+            )
+            raise
         # R3 hardening (Codex review of 017022d, 2026-05-04):
         # Detect failures on the FULL stdout/stderr BEFORE truncation.
         # Truncation at 4000 chars (output) and 1500 chars (stderr) is
@@ -1790,13 +1845,9 @@ class ActionEngine:
         # the marker truncated away and slip through the rail.
         full_out = result.stdout or ""
         full_err = result.stderr or ""
-        # Identity Spine V0: the execution channel's own answer, kept whole
-        # for the receipt regardless of what the returned string keeps.
-        channel = {
-            "returncode": int(result.returncode),
-            "stdout": full_out,
-            "stderr": full_err,
-        }
+        # Identity Spine V0 / OS Witness: sealed channel minted directly from
+        # subprocess.CompletedProcess, kept whole regardless of string truncation.
+        channel = ProcessChannelWitness.from_completed_process(result, substrate="run_shell")
         out = full_out.strip()[:4000]
         err = full_err.strip()[:1500]
         if result.returncode != 0:
@@ -1965,15 +2016,15 @@ class ActionEngine:
             self._backup_file(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
-        # WC3: the exact target with pre/post content identity, recorded
-        # by the hand that changed it.
+        # WC3 / OS Witness: sealed file transition minted strictly after write.
         return ExecutionOutput(
             f"Written: {p} ({len(content)} chars)",
-            state_transition={
-                "target_path": str(p),
-                "pre_sha256": pre_sha,
-                "post_sha256": _sha256_file(p),
-            },
+            state_transition=FileTransitionWitness.mint(
+                target_path=str(p),
+                pre_sha256=pre_sha,
+                post_sha256=_sha256_file(p),
+                substrate="write_any_file",
+            ),
         )
 
     # ------------------------------------------------------------------ #
@@ -2673,7 +2724,10 @@ class ActionEngine:
         )
         if rec.get("web_tainted"):
             _REMEMBER_TURN_STATE.saw_external_web = True
-        return json.dumps({"web_tainted": rec["web_tainted"], **rec})
+        return ExecutionOutput(
+            json.dumps({"web_tainted": rec["web_tainted"], **rec}),
+            state_transition=getattr(rec, "witness", None),
+        )
 
     def workshop_read(
         self, path: str, offset: int = 0, limit: int | None = None, reasoning: str = ""
@@ -2763,11 +2817,19 @@ class ActionEngine:
             reason_err = res.stderr.strip() or (
                 "timed_out" if res.timed_out else ("cancelled" if res.cancelled else f"exit={res.returncode}")
             )
-            raise RuntimeError(
+            msg = (
                 ('"web_tainted": true ' if tainted else "")
                 + f"workshop_exec exit={res.returncode}\nstderr: {reason_err[:2000]}\nstdout: {res.stdout[:4000]}"
             )
-        return json.dumps({"web_tainted": tainted, **res.to_dict()})
+            if res.timed_out:
+                raise ProcessExecutionError(
+                    msg, channel=getattr(res, "witness", None), timed_out=True
+                ) from subprocess.TimeoutExpired(cmd=command or str(argv or ""), timeout=int(timeout_s or 30))
+            raise ProcessExecutionError(msg, channel=getattr(res, "witness", None))
+        return ExecutionOutput(
+            json.dumps({"web_tainted": tainted, **res.to_dict()}),
+            channel=getattr(res, "witness", None),
+        )
 
     def workshop_process(
         self, action: str, argv: list[str] | None = None, process_id: str = "", reasoning: str = ""

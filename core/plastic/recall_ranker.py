@@ -80,6 +80,7 @@ except Exception:
 
 DEFAULT_RECALL_DB: Path = DEFAULT_RECALL_DIR / "recall_utility.db"
 DEFAULT_RECALL_CKPT: Path = DEFAULT_RECALL_DIR / "recall_utility.pt"
+DEFAULT_RECALL_SHADOW_LOG: Path = DEFAULT_RECALL_DIR / "recall_ranker_shadow.jsonl"
 
 
 def _clip(val: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -184,12 +185,22 @@ class ConsequenceRecallRanker:
         *,
         db_path: Path | None = None,
         checkpoint_path: Path | None = None,
+        shadow_log_path: Path | None = None,
+        shadow_rotate_bytes: int = 2_000_000,
+        shadow_rotate_keep: int = 2,
         seed: int = 2026,
         lr: float = 0.02,
         belief_ledger: BeliefLedger | None = None,
     ) -> None:
         self.db_path = Path(db_path or DEFAULT_RECALL_DB)
         self.checkpoint_path = Path(checkpoint_path or DEFAULT_RECALL_CKPT)
+        self.shadow_log_path = Path(
+            shadow_log_path
+            if shadow_log_path is not None
+            else (self.db_path.parent / DEFAULT_RECALL_SHADOW_LOG.name)
+        )
+        self._shadow_rotate_bytes = max(1024, int(shadow_rotate_bytes))
+        self._shadow_rotate_keep = max(1, int(shadow_rotate_keep))
         self._lock_path = self.checkpoint_path.with_suffix(".lock")
         self._seed = int(seed)
         self._lr = float(lr)
@@ -213,6 +224,8 @@ class ConsequenceRecallRanker:
         self._last_features: OrderedDict[str, tuple[list[float], bool, int | None]] = OrderedDict()
         # Non-blocking shadow-mode telemetry (Step 1: quiet practice without live distortion).
         self._shadow_lock = threading.Lock()
+        self._shadow_io_lock = threading.Lock()
+        self._shadow_dir_ready: bool = False
         self._shadow_calls: int = 0
         self._shadow_top1_disagreements: int = 0
         self._shadow_order_disagreements: int = 0
@@ -685,6 +698,45 @@ class ConsequenceRecallRanker:
         except Exception:
             return {}
 
+    def _rotate_shadow_log_locked(self) -> None:
+        try:
+            if not self.shadow_log_path.exists():
+                return
+            if self.shadow_log_path.stat().st_size < self._shadow_rotate_bytes:
+                return
+            for idx in range(self._shadow_rotate_keep, 0, -1):
+                src = self.shadow_log_path.with_name(self.shadow_log_path.name + f".{idx}")
+                dst = self.shadow_log_path.with_name(self.shadow_log_path.name + f".{idx + 1}")
+                if idx == self._shadow_rotate_keep:
+                    if src.exists():
+                        src.unlink()
+                    continue
+                if src.exists():
+                    src.rename(dst)
+            self.shadow_log_path.rename(self.shadow_log_path.with_name(self.shadow_log_path.name + ".1"))
+        except Exception:
+            pass
+
+    def _emit_shadow_telemetry_nonblocking(self, rec: dict[str, Any]) -> None:
+        """Append content-light count/mode-only shadow telemetry without stalling live recall."""
+        if not self._shadow_io_lock.acquire(blocking=False):
+            return
+        try:
+            if not self._shadow_dir_ready:
+                self.shadow_log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._shadow_dir_ready = True
+            self._rotate_shadow_log_locked()
+            with self.shadow_log_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
+                fh.flush()
+        except Exception:
+            logger.debug("Recall ranker shadow telemetry write skipped", exc_info=True)
+        finally:
+            try:
+                self._shadow_io_lock.release()
+            except Exception:
+                pass
+
     def rank_candidates(
         self,
         *,
@@ -846,12 +898,29 @@ class ConsequenceRecallRanker:
                 range(len(items)),
                 key=lambda i: (not anchors[i], is_untrusted_flags[i]),
             )
+            order_disagreed = order != safe_order
+            top1_disagreed = bool(order and safe_order and order[0] != safe_order[0])
             with self._shadow_lock:
                 self._shadow_calls += 1
-                if order != safe_order:
+                if order_disagreed:
                     self._shadow_order_disagreements += 1
-                if order and safe_order and order[0] != safe_order[0]:
+                if top1_disagreed:
                     self._shadow_top1_disagreements += 1
+                telemetry_rec = {
+                    "ts": int(ts),
+                    "mode": "shadow",
+                    "candidate_count": len(items),
+                    "anchor_count": sum(1 for a in anchors if a),
+                    "untrusted_count": sum(1 for u in is_untrusted_flags if u),
+                    "verified_claim_count": sum(1 for c in claims if c is not None),
+                    "order_disagreed": order_disagreed,
+                    "top1_disagreed": top1_disagreed,
+                    "total_updates": self.total_updates,
+                    "shadow_calls": self._shadow_calls,
+                    "shadow_order_disagreements": self._shadow_order_disagreements,
+                    "shadow_top1_disagreements": self._shadow_top1_disagreements,
+                }
+            self._emit_shadow_telemetry_nonblocking(telemetry_rec)
             ranked = [items[i] for i in safe_order]
         capture_ranked_batch(ranked)
         return ranked
@@ -865,6 +934,21 @@ def recall_update_count() -> int | None:
     """Return the daemon's in-memory update count without refreshing the ledger."""
     ranker = _LIVE_RANKER
     return ranker.status_summary()["total_updates"] if ranker is not None else None
+
+
+def recall_shadow_summary() -> dict[str, Any] | None:
+    """Return count/mode-only shadow summary for presence telemetry when available."""
+    ranker = _LIVE_RANKER
+    if ranker is None:
+        return None
+    summary = ranker.status_summary()
+    if not isinstance(summary, dict) or "mode" not in summary or "shadow_calls" not in summary:
+        return None
+    return {
+        "recall_mode": summary["mode"],
+        "recall_shadow_calls": summary["shadow_calls"],
+        "recall_shadow_disagreements": summary.get("shadow_order_disagreements", 0),
+    }
 
 
 def get_live_recall_ranker() -> ConsequenceRecallRanker | None:

@@ -72,7 +72,7 @@ class SinkAuthority(unittest.TestCase):
         refuse = block.index("and not _inventory_frozen()")
         self.assertLess(refuse, block.index("_set_transition_sink(_transition_db())"))
         from core.transitions import witness_inventory as wi
-        self.assertTrue(wi.frozen(), "Witness Inventory V1 is frozen by the owner")
+        self.assertTrue(wi.frozen(), "Witness Inventory V2 is frozen by the owner")
         self.assertIn('os.environ.get("MAEZ_TRANSITION_SHADOW") == "1"', block, "arming still needs the flag")
 
     def test_only_the_daemon_names_the_live_store_and_only_behind_the_flag(self):
@@ -116,33 +116,49 @@ class BoundaryProducersArePinned(unittest.TestCase):
                  and n.func.attr in ("run", "Popen", "call", "check_call", "check_output", "system", "spawnv", "execv")]
         self.assertEqual(len(calls), 1, "a probe spawn before the effect would make a timeout ambiguous")
 
-    def test_only_run_shell_builds_a_channel_and_only_write_any_file_a_state_transition(self):
-        channel_builders, transition_builders = set(), set()
+    def test_only_os_substrate_producers_build_witnessed_boundaries_and_never_raw_dicts(self):
+        channel_builders, transition_builders, raw_dict_builders = set(), set(), set()
+        witness_minters = set()
         for name, fn in _engine_functions().items():
             for n in ast.walk(fn):
-                if isinstance(n, ast.Call) and any(k.arg == "channel" for k in n.keywords):
+                if isinstance(n, ast.Call):
                     fname = getattr(n.func, "id", getattr(n.func, "attr", ""))
-                    if fname in ("ExecutionOutput", "ShellCommandError", "PostExecutionError"):
-                        channel_builders.add(name)
-                if isinstance(n, ast.Call) and any(k.arg == "state_transition" and isinstance(k.value, ast.Dict)
-                                                   for k in n.keywords):
-                    transition_builders.add(name)
-        self.assertEqual(channel_builders, {"_do_run_shell"})
-        self.assertEqual(transition_builders, {"_do_write_any_file"})
+                    if fname in ("ExecutionOutput", "ShellCommandError", "PostExecutionError", "ProcessExecutionError"):
+                        # Inspect keyword arguments
+                        for k in n.keywords:
+                            if k.arg == "channel":
+                                channel_builders.add(name)
+                                if isinstance(k.value, ast.Dict):
+                                    raw_dict_builders.add((name, "channel"))
+                            if k.arg == "state_transition":
+                                transition_builders.add(name)
+                                if isinstance(k.value, ast.Dict):
+                                    raw_dict_builders.add((name, "state_transition"))
+                        # Inspect positional channel arg on PostExecutionError(stage, cause, channel)
+                        if fname == "PostExecutionError" and len(n.args) >= 3:
+                            channel_builders.add(name)
+                            if isinstance(n.args[2], ast.Dict):
+                                raw_dict_builders.add((name, "channel_pos"))
+                    if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+                        if n.func.value.id == "ProcessChannelWitness" and n.func.attr.startswith("from_"):
+                            witness_minters.add((name, "process"))
+                        if n.func.value.id == "FileTransitionWitness" and n.func.attr == "mint":
+                            witness_minters.add((name, "file"))
+        self.assertEqual(raw_dict_builders, set(), "handlers must mint sealed OS witnesses, never raw dicts")
+        self.assertEqual(channel_builders, {"_do_run_shell", "_do_workshop_exec"})
+        self.assertEqual(transition_builders, {"_do_write_any_file", "_do_workshop_write"})
+        self.assertEqual(witness_minters, {("_do_run_shell", "process"), ("_do_write_any_file", "file")})
 
-    def test_the_channel_action_sets_are_exactly_what_the_engine_routes(self):
+    def test_v2_witnessing_has_zero_hardcoded_action_name_allowlists(self):
         from core.transitions import schema
-        routes = {"run_shell"}
-        for name, fn in _engine_functions().items():
-            if name.startswith("_do_") and name != "_do_run_shell" and any(
-                    isinstance(n, ast.Attribute) and n.attr == "_do_run_shell" for n in ast.walk(fn)):
-                routes.add(name[len("_do_"):])
-        self.assertEqual(set(schema.PROCESS_CHANNEL_ACTIONS), routes)
-        self.assertEqual(set(schema.STATE_TRANSITION_ACTIONS), {"write_any_file"})
+        self.assertFalse(hasattr(schema, "PROCESS_CHANNEL_ACTIONS"))
+        self.assertFalse(hasattr(schema, "STATE_TRANSITION_ACTIONS"))
         import json
-        doc = json.loads((REPO / "docs/provenance/transition_witness_inventory_v1.json").read_text())
-        self.assertEqual(set(doc["process_channel_actions"]), routes)
-        self.assertEqual(set(doc["state_transition_actions"]), {"write_any_file"})
+        doc = json.loads((REPO / "docs/provenance/transition_witness_inventory_v2.json").read_text())
+        self.assertEqual(doc["schema"], "transition-witness-inventory-v2")
+        self.assertEqual(doc["witnessing_model"], "os_substrate_boundary_no_tool_allowlist")
+        self.assertNotIn("process_channel_actions", doc)
+        self.assertNotIn("state_transition_actions", doc)
 
 
 class StructuralZeroEffect(unittest.TestCase):

@@ -31,6 +31,37 @@ def _bucket_latency(latency_s: float) -> float:
     return round(max(0.0, latency_s) * 1000.0, 1)
 
 
+def _offer_for_model(offer) -> dict[str, Any] | None:
+    """Verbatim OfferReceipt projection for the local 4B judge (Locked Decision #1).
+
+    Disk telemetry ALWAYS passes this through offer_snapshot(), so offered_query
+    is hashed before leaving memory.
+    """
+    if offer is None:
+        return None
+    if isinstance(offer, dict):
+        out: dict[str, Any] = {
+            "action_type": offer.get("action_type"),
+            "stakes": offer.get("stakes"),
+            "egress_class": offer.get("egress_class"),
+            "executor": offer.get("executor"),
+        }
+        if "offered_query" in offer:
+            out["offered_query"] = str(offer.get("offered_query") or "")
+        elif "query" in offer:
+            out["offered_query"] = str(offer.get("query") or "")
+        elif "offered_query_hash" in offer:
+            out["offered_query_hash"] = offer.get("offered_query_hash")
+        return out
+    return {
+        "action_type": getattr(offer, "action_type", None),
+        "stakes": getattr(offer, "stakes", None),
+        "egress_class": getattr(offer, "egress_class", None),
+        "executor": getattr(offer, "executor", None),
+        "offered_query": str(getattr(offer, "offered_query", "") or ""),
+    }
+
+
 def offer_snapshot(offer) -> dict[str, Any] | None:
     if offer is None:
         return None
@@ -125,6 +156,15 @@ def gate_verdicts(text: str, *, controller, channel: str, chat_id: str) -> dict[
 
 
 def _agreement(faculty_read: IntakeRead, gate_verdicts: dict[str, str]) -> dict[str, str]:
+    if faculty_read.status != "ok":
+        return {
+            "commitment_response": "n_a",
+            "boundary": "n_a",
+            "continuity": "n_a",
+            "recall": "n_a",
+            "search": "n_a",
+        }
+
     def cmp(name: str, faculty_bool: bool | None, gate_key: str) -> str:
         del name
         gate = gate_verdicts.get(gate_key)
@@ -135,7 +175,7 @@ def _agreement(faculty_read: IntakeRead, gate_verdicts: dict[str, str]) -> dict[
     return {
         "commitment_response": cmp(
             "commitment_response",
-            faculty_read.turn_kind == "commitment_response",
+            faculty_read.turn_kind == "commitment_response" and faculty_read.stance == "yes",
             "is_clear_yes",
         ),
         "boundary": cmp(
@@ -212,13 +252,15 @@ class IntakeShadow:
         self._worker = None
         self._stop = threading.Event()
         self._in_flight = threading.Lock()
+        self._emit_lock = threading.Lock()
 
     def enqueue(self, job: dict) -> str:
         try:
             self._q.put_nowait(dict(job or {}))
             return "enqueued"
         except queue.Full:
-            self._emit({"ts": int(time.time()), "status": "enqueue_failed"})
+            # Overflow runs on the live owner-turn thread: never block on worker fsync.
+            self._emit({"ts": int(time.time()), "status": "enqueue_failed"}, sync=False, blocking=False)
             return "enqueue_failed"
         except Exception:
             return "enqueue_failed"
@@ -300,14 +342,27 @@ class IntakeShadow:
         except Exception:
             pass
 
-    def _emit(self, rec: dict):
+    def _emit(self, rec: dict, *, sync: bool = True, blocking: bool = True):
+        acquired = False
         try:
+            acquired = self._emit_lock.acquire(blocking=blocking)
+            if not acquired:
+                return
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._rotate_if_needed()
             with self._path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, sort_keys=True) + "\n")
+                f.flush()
+                if sync:
+                    os.fsync(f.fileno())
         except Exception:
             pass
+        finally:
+            if acquired:
+                try:
+                    self._emit_lock.release()
+                except Exception:
+                    pass
 
 
 _SHADOW_SINGLETON = None
@@ -402,7 +457,7 @@ def observe_owner_turn(
             "surface": surface,
             "chat_id": chat_id,
             "context_provider": _context_provider(memory),
-            "pending_offer": offer_snapshot(offer),
+            "pending_offer": _offer_for_model(offer),
             "gate_verdicts": gate_verdicts(
                 message or "",
                 controller=controller,

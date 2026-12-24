@@ -113,7 +113,7 @@ def frame_before_action(*, execution_root_id: str, action: str, tier: int, param
 
 def _make_join(frame: dict, frame_id: str, outcome: dict, outcome_id: str):
     if not wi.pinned():
-        return None, "witness inventory is not the pinned v1 bytes"
+        return None, "witness inventory is not the pinned v2 bytes"
     if not wi.frozen():
         return None, "witness inventory is not frozen by the owner (no standing from unfrozen rules)"
     rule, join_class = wi.admit(frame, outcome)

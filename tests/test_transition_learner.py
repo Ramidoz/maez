@@ -61,7 +61,11 @@ class TestTransitionLearner(unittest.TestCase):
                     root="r1",
                     action="write_any_file",
                     tier=2,
-                    state_transition={"pre_sha256": "aaa", "post_sha256": "bbb"},
+                    state_transition={
+                        "target_path": "/home/rohit/x.txt",
+                        "pre_sha256": "a" * 64,
+                        "post_sha256": "b" * 64,
+                    },
                 )
             ),
             ("WITNESSED_CHANGE", "lived_witnessed", None),

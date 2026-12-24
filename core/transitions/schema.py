@@ -48,12 +48,13 @@ STANDING = {JOIN_WITNESSED: "lived_witnessed", JOIN_ATTEMPT: "attempt_only", JOI
 # What each standing asserts (Witness Inventory V1). attempt_only is an absence of admissible
 # evidence, never evidence of absence.
 STANDING_MEANING = {
-    "lived_witnessed": "the execution channel itself mechanically evidences that the effectful primitive began "
-                       "(process exit code or timeout under a process-channel action, or a WC3 write)",
+    "lived_witnessed": "the OS execution substrate itself mechanically evidences that the effectful boundary was crossed "
+                       "(real process exit code/timeout or verified file state transition), regardless of tool name",
     "attempt_only": "Stage 1 has no admissible mechanical evidence establishing a world consequence. This standing does not assert that no external effect occurred.",
     "hypothesis": "an attributed, rule-derived join; never minted in Stage 1",
 }
 V1_LIMITATION = ("V1 limitation: successful non-process actions without a frozen execution-boundary marker, and effectful operations that fail before producing such a marker (e.g. a write_any_file that fails partway, before WC3), are deliberately undercounted as attempt_only.")
+V2_LIMITATION = ("V2 limitation: actions without an OS process or file-write boundary marker (e.g. read-only queries, cancelled runs, or writes that fail partway before atomic commit) remain deliberately classified as attempt_only.")
 
 # attempt_class: a closed vocabulary derived mechanically from copied receipt fields and
 # the in-process exception CLASS (never its message). Cancellation never reaches a
@@ -103,31 +104,40 @@ OUTCOME_FIELDS = ENVELOPE + (
     "stderr_sha256", "receipt_started_wall", "receipt_ended_wall", "raised_exception", "attempt_class",
     "execution_boundary",
 )
-# Mechanical evidence that the effectful primitive crossed its execution boundary (inventory
-# A2). The receipt's execution_started flag is set when the handler is entered, before any
-# guard inside it, so it is never boundary evidence on its own.
-# A normal return is NOT boundary evidence: many handlers return a refusal, skip or error
-# string without raising, and the engine records that as success.
+# Mechanical evidence that the execution crossed a real OS boundary (Witness Inventory V2).
+# Zero hardcoded tool-name allowlists: ActionEngine only forwards sealed ProcessChannelWitness
+# and FileTransitionWitness objects minted by real OS process/write substrates (core/actions/os_witness.py).
+# The receipt's execution_started flag is set when the handler is entered, before any guard inside it,
+# so it is never boundary evidence on its own; plain string returns remain attempt_only.
 EXECUTION_BOUNDARIES = ("state_transition", "process_returncode", "process_timeout", "none")
 _PROCESS_TIMEOUT = "subprocess.TimeoutExpired"
-# Actions whose primitive is ActionEngine._do_run_shell, which spawns exactly one process and is
-# the only producer of an execution channel (pinned by tests/test_transition_shadow_authority).
-PROCESS_CHANNEL_ACTIONS = frozenset(("run_shell", "query_system", "run_readonly_command", "run_safe_command", "run_script"))
-STATE_TRANSITION_ACTIONS = frozenset(("write_any_file",))   # the only producer of a WC3 state_transition
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def execution_boundary(o: dict) -> str:
-    """Derived only from copied receipt facts and the in-process exception class."""
+    """Derived strictly from copied OS-boundary receipt facts and in-process exception class."""
     if o["authority_decision"] != "permitted" or not o["execution_started"]:
         return "none"
-    if o["state_transition"] is not None and o["action"] in STATE_TRANSITION_ACTIONS:
+    st = o.get("state_transition")
+    if (
+        isinstance(st, dict)
+        and isinstance(st.get("target_path_sha256"), str)
+        and _HEX64.fullmatch(st["target_path_sha256"]) is not None
+        and isinstance(st.get("post_sha256"), str)
+        and _HEX64.fullmatch(st["post_sha256"]) is not None
+        and (
+            st.get("pre_sha256") is None
+            or (isinstance(st.get("pre_sha256"), str) and _HEX64.fullmatch(st["pre_sha256"]) is not None)
+        )
+    ):
         return "state_transition"
-    if o["action"] not in PROCESS_CHANNEL_ACTIONS:
-        return "none"
     if o["returncode_origin"] == "channel":
         return "process_returncode"
     raised = o["raised_exception"] or {}
-    if _PROCESS_TIMEOUT in (raised.get("class"), raised.get("cause_class")):
+    if (
+        raised.get("origin") == "os_process_channel_timeout"
+        and _PROCESS_TIMEOUT in (raised.get("class"), raised.get("cause_class"))
+    ):
         return "process_timeout"
     return "none"
 JOIN_FIELDS = ENVELOPE + ("frame_atom_id", "outcome_atom_id", "join_class", "witness_rule",
@@ -162,7 +172,7 @@ def receipt_line_sha256(row: dict) -> str:
     return hashlib.sha256((json.dumps(row, sort_keys=True, default=str) + "\n").encode("utf-8")).hexdigest()
 
 
-def validate(content: dict) -> dict:
+def validate(content: dict, *, check_boundary: bool = True) -> dict:
     kind = content.get("kind")
     if kind not in FIELDS:
         raise AtomRefused(f"unknown atom kind {kind!r}")
@@ -191,7 +201,9 @@ def validate(content: dict) -> dict:
             raise AtomRefused("an outcome is admissible only from an in-process execution receipt")
         if content["attempt_class"] not in ATTEMPT_CLASSES:
             raise AtomRefused("attempt_class outside the closed vocabulary")
-        if content["execution_boundary"] != execution_boundary(content):
+        if content["execution_boundary"] not in EXECUTION_BOUNDARIES:
+            raise AtomRefused("execution_boundary outside the closed vocabulary")
+        if check_boundary and content["execution_boundary"] != execution_boundary(content):
             raise AtomRefused("execution_boundary must be the one derived from the copied receipt facts")
         if content["returncode_origin"] not in ("channel", "absent") or (
                 (content["returncode"] is None) != (content["returncode_origin"] == "absent")):
@@ -224,15 +236,25 @@ def _exc_name(cls) -> str | None:
 def raised_exception_fact(exc: BaseException | None) -> dict | None:
     """The in-process exception's CLASS facts only (no message: it may hold params/output).
     timeout_family describes this exception chain (the exception or its __cause__), never the
-    attempt: a post-execution failure whose cause was a timeout is still post_execution_failed."""
+    attempt: a post-execution failure whose cause was a timeout is still post_execution_failed.
+    origin is 'os_process_channel_timeout' iff exc carries a sealed ProcessChannelWitness(timed_out=True)
+    minted by an OS process substrate (distinguishing real process-channel timeouts from stray
+    internal subprocess timeouts without any hardcoded tool-name allowlist)."""
     if exc is None:
         return None
     import subprocess
+    from core.actions.os_witness import is_sealed_process_witness
     cause = exc.__cause__
     timeouts = (subprocess.TimeoutExpired, TimeoutError)
+    raw_channel = getattr(exc, "channel", None)
+    witnessed_timeout = bool(
+        is_sealed_process_witness(raw_channel)
+        and getattr(raw_channel, "timed_out", False)
+        and (isinstance(exc, subprocess.TimeoutExpired) or isinstance(cause, subprocess.TimeoutExpired))
+    )
     return {"class": _exc_name(type(exc)), "cause_class": _exc_name(type(cause)) if cause is not None else None,
             "timeout_family": isinstance(exc, timeouts) or isinstance(cause, timeouts),
-            "origin": "in_process_exc_info"}
+            "origin": "os_process_channel_timeout" if witnessed_timeout else "in_process_exc_info"}
 
 
 def classify_attempt(row: dict, raised: dict | None) -> str:

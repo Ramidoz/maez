@@ -286,7 +286,7 @@ class WitnessDiscipline(_Organ):
     def test_a_state_transition_is_wi2(self):
         self.frame(root(1), action="write_any_file", params={"path": "/home/rohit/x", "content": "c"})
         self.outcome(receipt(root(1), action="write_any_file", params={"path": "/home/rohit/x", "content": "c"},
-                             state_transition={"target_path": "/home/rohit/x", "pre_sha256": None, "post_sha256": "ab"}))
+                             state_transition={"target_path": "/home/rohit/x", "pre_sha256": None, "post_sha256": "a" * 64}))
         (j,) = pj.joins_of_class(self.atoms(), sc.JOIN_WITNESSED)
         self.assertEqual((j["witness_rule"], j["standing"]), (wi.RULE_WI2, "lived_witnessed"))
         o = next(a for a in self.atoms() if a["kind"] == sc.KIND_OUTCOME)
@@ -379,7 +379,7 @@ class WitnessDiscipline(_Organ):
         """A2: refusal before the primitive's boundary is always attempt_only, whatever else the
         receipt carries (a return code, a state transition, a completed flag)."""
         for i, extra in enumerate(({"returncode": 1},
-                                   {"state_transition": {"target_path": "/home/rohit/x", "pre_sha256": None, "post_sha256": "ab"}},
+                                   {"state_transition": {"target_path": "/home/rohit/x", "pre_sha256": None, "post_sha256": "a" * 64}},
                                    {"execution_completed": True}), start=1):
             with self.subTest(extra=sorted(extra)):
                 fields = dict(authority_decision="refused", execution_started=True, execution_completed=False,
@@ -446,17 +446,20 @@ class WitnessDiscipline(_Organ):
                 self.assertEqual(o["execution_boundary"], "none")
                 self.assertEqual(self.status()[root(i)], "ATTEMPT_RESOLVED")
 
-    def test_the_inventory_is_witness_inventory_v1_frozen(self):
+    def test_the_inventory_is_witness_inventory_v2_frozen_with_v1_supersession(self):
         doc = json.loads(wi.INVENTORY_PATH.read_text())
         self.assertTrue(wi.pinned())
         self.assertTrue(_real_frozen())
+        self.assertEqual(doc["schema"], "transition-witness-inventory-v2")
         self.assertEqual(doc["freeze_status"], "frozen")
+        self.assertEqual(doc["witnessing_model"], "os_substrate_boundary_no_tool_allowlist")
+        self.assertEqual(doc["supersedes_inventory_sha256"], wi.INVENTORY_V1_SHA256)
         self.assertEqual(doc["standing_meaning"]["attempt_only"], sc.STANDING_MEANING["attempt_only"])
-        self.assertEqual(doc["v1_limitations"], [sc.V1_LIMITATION])
+        self.assertTrue(doc["v2_limitations"])
         self.assertIn("126/127", doc["execution_boundary_evidence"]["process_returncode"])
         self.assertIn("NOT execution of the requested inner command", doc["execution_boundary_evidence"]["process_returncode"])
-        self.assertEqual(set(doc["process_channel_actions"]),
-                         {"run_shell", "query_system", "run_readonly_command", "run_safe_command", "run_script"})
+        self.assertNotIn("process_channel_actions", doc)
+        self.assertNotIn("state_transition_actions", doc)
 
     def test_pinned_is_not_frozen_without_the_owners_status(self):
         import hashlib

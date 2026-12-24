@@ -1,0 +1,79 @@
+{
+ "schema": "transition-witness-inventory-v2",
+ "freeze_status": "frozen",
+ "supersedes_inventory_sha256": "020533746b438ec7d54c2049e38eb78017dd8f2ef2ebe59d222a9c32312866f0",
+ "witnessing_model": "os_substrate_boundary_no_tool_allowlist",
+ "source": "Owner-approved upgrade (2026-12-23) retiring V1 hardcoded tool-name allowlists in favor of substrate-minted OS-boundary witnessing (core/actions/os_witness.py). Any permitted action — existing or future capability — is lived_witnessed iff the OS process runner or atomic file-write substrate itself produced mechanical boundary evidence (ProcessChannelWitness / subprocess.TimeoutExpired or FileTransitionWitness). Refusal before or inside a handler, non-process errors, and plain text returns remain attempt_only.",
+ "admissible_origin": "in_process_receipt",
+ "execution_boundary_evidence": {
+  "process_returncode": "any permitted started action whose OS process substrate returned a real kernel exit code (returncode_origin = channel, minted from subprocess.CompletedProcess or terminated subprocess.Popen); covers exit success, exit failure, and post-execution failure after the process returned. A shell's own 126/127 is admissible: the witnessed fact is the OS process-channel result (the process began and returned), NOT execution of the requested inner command",
+  "process_timeout": "any permitted started action whose OS process substrate minted a sealed ProcessChannelWitness(timed_out=True) on subprocess.TimeoutExpired (raised_exception.origin = os_process_channel_timeout); stray unsealed timeouts outside a process-channel substrate remain attempt_only",
+  "state_transition": "any permitted started action whose atomic file-write substrate minted a sealed FileTransitionWitness with validated 64-hex SHA-256 digests {target_path_sha256, pre_sha256, post_sha256} strictly after the write succeeded",
+  "none": "no mechanical OS-boundary evidence: any refusal (gate or in-handler), execution not started, dispatch rejection, unavailable tool, cancellation without completion, non-process Python TimeoutError/OSError, and any handler that returned without a substrate-minted process channel or file state transition (a normal return is NOT boundary evidence: many handlers return a refusal/error string)"
+ },
+ "rules": [
+  {
+   "rule_id": "WI1:same_root_same_process_primitive_boundary",
+   "join_class": "witnessed",
+   "standing": "lived_witnessed",
+   "requires": [
+    "an execution-receipt-v1 row written by ActionEngine._receipt and durably appended",
+    "the same execution_root_id as exactly one frame",
+    "the same process_instance and clock_domain as that frame",
+    "frame.recorded_mono_ns < outcome.recorded_mono_ns",
+    "the same action and execution_fingerprint as the frame",
+    "authority_decision = permitted",
+    "execution_started = true (necessary, never sufficient: it is set when the handler is entered)",
+    "execution_boundary in {process_returncode, process_timeout} from the OS process substrate (no hardcoded action-name allowlist)"
+   ]
+  },
+  {
+   "rule_id": "WI2:wc3_state_transition",
+   "join_class": "witnessed",
+   "standing": "lived_witnessed",
+   "requires": [
+    "everything WI1 requires except the boundary set",
+    "execution_boundary = state_transition from the OS file-write substrate (no hardcoded action-name allowlist)"
+   ]
+  },
+  {
+   "rule_id": "WA:same_root_same_process_attempt",
+   "join_class": "attempt_outcome",
+   "standing": "attempt_only",
+   "requires": [
+    "the same pairing requirements as WI1",
+    "authority_decision != permitted OR execution_boundary = none"
+   ],
+   "meaning": "the attempt is first-class (refusal before or inside the handler, unavailable tool, dispatch rejection, cancellation, a handler that returned without OS-boundary evidence). Stage 1 has no admissible mechanical evidence establishing a world consequence. This standing does not assert that no external effect occurred."
+  }
+ ],
+ "never_witnessed": [
+  "temporal proximity",
+  "body events without an identity the action minted",
+  "any LLM, classifier, judge or owner text",
+  "consequence_memory feedback",
+  "routing outcome_quality",
+  "audit or quality verdicts",
+  "synthetic return codes",
+  "cross-process ingestion of historical receipts",
+  "the receipt's execution_started flag on its own (it is set when the handler is entered, before the OS boundary)",
+  "unsealed handler-fabricated dicts bypassing core/actions/os_witness.py"
+ ],
+ "defined_never_minted_in_stage1": [
+  {
+   "join_class": "attributed",
+   "standing": "hypothesis",
+   "requires": [
+    "rule_id",
+    "rule_version"
+   ]
+  }
+ ],
+ "standing_meaning": {
+  "lived_witnessed": "the OS execution substrate itself mechanically evidences that the effectful boundary was crossed (real process exit code/timeout or verified file state transition), regardless of tool name",
+  "attempt_only": "Stage 1 has no admissible mechanical evidence establishing a world consequence. This standing does not assert that no external effect occurred."
+ },
+ "v2_limitations": [
+  "V2 limitation: actions without an OS process or file-write boundary marker (e.g. read-only queries, cancelled runs, or writes that fail partway before atomic commit) remain deliberately classified as attempt_only."
+ ]
+}

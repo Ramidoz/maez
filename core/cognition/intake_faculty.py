@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import socket
 import time
 from typing import Any
+import urllib.error
 import urllib.request
 
 from core.model_config import JUDGE_BASE_URL
@@ -213,7 +215,10 @@ def build_prompt(message: str, context: dict) -> str:
         "The deterministic substrate decides permissions later. Output only JSON with keys: "
         "turn_kind, stance, boundary_signal, needs, referent_kind, confidence, rationale. "
         "Allowed turn_kind values: commitment_response, boundary, continuity_reference, "
-        "recall_request, search_request, topic_shift, ordinary, ambiguous. Do not create "
+        "recall_request, search_request, topic_shift, ordinary, ambiguous. "
+        "Use commitment_response ONLY when responding to a non-null pending_offer or an "
+        "explicit unanswered offer in recent turns; otherwise classify ordinary conversation "
+        "as ordinary (or the best other turn_kind). Do not create "
         "a refusal category: a no to an offer is commitment_response with stance=no; Maez's "
         "capacity to refuse is a separate sacred axis. Allowed stance: yes, no, ambiguous, n_a. "
         "Allowed boundary_signal: none, soft, hard. Allowed needs: search, recall, none. "
@@ -273,6 +278,13 @@ class HttpIntakeBackend:
         try:
             raw = _call_judge(build_prompt(message, context or {}), timeout_s=timeout_s)
             read = parse_json_read(raw)
+        except (TimeoutError, socket.timeout):
+            read = IntakeRead.ambiguous(status="timeout")
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+                read = IntakeRead.ambiguous(status="timeout")
+            else:
+                read = IntakeRead.ambiguous(status="backend_error")
         except Exception:
             read = IntakeRead.ambiguous(status="backend_error")
         return read, time.monotonic() - started

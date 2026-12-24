@@ -14658,7 +14658,7 @@ class MaezDaemon:
             from core.plastic.attention_controller import attention_update_count
             from core.plastic.body_inquiry import presence_summary
             from core.plastic.chat_felt_body import live_reasoning_telemetry
-            from core.plastic.recall_ranker import recall_update_count
+            from core.plastic.recall_ranker import recall_shadow_summary, recall_update_count
             from core.self_dev.living_workshop import SUPERVISOR
 
             targets = self._body_regulator.snapshot() if regulated else {
@@ -14686,6 +14686,7 @@ class MaezDaemon:
                     attention_updates=attention_update_count(),
                     recall_updates=recall_update_count(),
                     recent_wake_posture="preempted" if preempted else posture,
+                    **(recall_shadow_summary() or {}),
                     **live_reasoning_telemetry(),
                 ),
                 continuous_body=presence_summary(),

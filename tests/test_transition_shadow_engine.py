@@ -224,7 +224,9 @@ class OutcomeCases(_Engine):
         cause = subprocess.TimeoutExpired("bash", 1)
 
         def raise_like_the_engine(*a, **k):                  # action_engine: raise PostExecutionError(...) from det_exc
-            raise _ae.PostExecutionError("detector", cause, {"returncode": 0, "stdout": "", "stderr": ""}) from cause
+            from core.actions.os_witness import ProcessChannelWitness
+            ch = ProcessChannelWitness.from_completed_process(_cp(0, "", ""), substrate="run_shell")
+            raise _ae.PostExecutionError("detector", cause, ch) from cause
         with mock.patch.object(_ae.ActionEngine, "_do_run_shell", side_effect=raise_like_the_engine, autospec=True):
             r = self.engine._execute_action("run_shell", {"cmd": "x", "reason": "r"}, "r", tier=0)
         o = self.only(sc.KIND_OUTCOME, r.execution_root_id)
@@ -299,7 +301,9 @@ class ExecutionBoundary(_Engine):
         cause = RuntimeError("detector broke")
 
         def raise_like_the_engine(*a, **k):
-            raise _ae.PostExecutionError("detector", cause, {"returncode": 0, "stdout": "ok", "stderr": ""}) from cause
+            from core.actions.os_witness import ProcessChannelWitness
+            ch = ProcessChannelWitness.from_completed_process(_cp(0, "ok", ""), substrate="run_shell")
+            raise _ae.PostExecutionError("detector", cause, ch) from cause
         with mock.patch.object(_ae.ActionEngine, "_do_run_shell", side_effect=raise_like_the_engine, autospec=True):
             r = self.engine._execute_action("run_shell", {"cmd": "x", "reason": "r"}, "r", tier=0)
         self.assertEqual(self.only(sc.KIND_OUTCOME, r.execution_root_id)["attempt_class"], "post_execution_failed")
@@ -433,7 +437,8 @@ class FramePhase(_Engine):
         spec = " ".join((REPO / "docs/superpowers/specs/2026-09-30-stage1-transition-shadow-design.md").read_text().split())
         self.assertIn("cannot be evidence of what information existed when that decision was made", spec)
         organ = " ".join(" ".join(p.read_text().split()) for p in (REPO / "core" / "transitions").glob("*.py"))
-        inventory = (REPO / "docs/provenance/transition_witness_inventory_v1.json").read_text()
+        inventory_v1 = (REPO / "docs/provenance/transition_witness_inventory_v1.json").read_text()
+        inventory_v2 = (REPO / "docs/provenance/transition_witness_inventory_v2.json").read_text()
         for claim in ("evidence-at-decision", "decision-time commitment", "that is the decision",
                       "decision-time snapshot of", "a permitted primitive that returned", "primitive_returned",
                       "`execution_started = true`", "the only class Stage 1 mints", "same_root_same_process_receipt'",
@@ -441,7 +446,8 @@ class FramePhase(_Engine):
             with self.subTest(claim=claim):
                 self.assertNotIn(claim, spec)
                 self.assertNotIn(claim, organ)
-                self.assertNotIn(claim, inventory)
+                self.assertNotIn(claim, inventory_v1)
+                self.assertNotIn(claim, inventory_v2)
 
 
 class RestartReplay(_Engine):

@@ -175,6 +175,15 @@ def _project(
             recent_wake_posture=_label(
                 learning.get("recent_wake_posture"), {"quiet", "wake", "preempted"}
             ),
+            **(
+                {
+                    "recall_mode": _label(learning.get("recall_mode"), {"shadow", "live"}),
+                    "recall_shadow_calls": _count(learning.get("recall_shadow_calls")),
+                    "recall_shadow_disagreements": _count(learning.get("recall_shadow_disagreements")),
+                }
+                if _label(learning.get("recall_mode"), {"shadow", "live"}) != "unknown"
+                else {}
+            ),
             **reasoning_telemetry(stream=learning, posture=learning),
         ),
         **({} if meaning_ledger is None else {"meaning_ledger": _meaning(meaning_ledger)}),

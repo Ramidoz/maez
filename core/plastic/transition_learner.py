@@ -39,6 +39,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -55,17 +56,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from core.infra.env_flags import strict_env_flag
+
 logger = logging.getLogger("maez.transition_learner")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATE_DIR = Path(os.environ.get("MAEZ_HOME") or REPO_ROOT) / "memory" / "plastic"
-
-# Mirror frozen Witness Inventory V1 channel-action families locally without
-# importing core.transitions.* (preserving Stage 1's closed importer boundary).
-PROCESS_CHANNEL_ACTIONS = frozenset(
-    ("run_shell", "query_system", "run_readonly_command", "run_safe_command", "run_script")
-)
-STATE_TRANSITION_ACTIONS = frozenset(("write_any_file",))
 
 WITNESSED_CLASSES: tuple[str, ...] = (
     "WITNESSED_CHANGE",
@@ -80,11 +76,14 @@ ATTEMPT_CLASSES: tuple[str, ...] = (
 )
 OUTCOME_CLASSES: tuple[str, ...] = WITNESSED_CLASSES + ATTEMPT_CLASSES
 OUTCOME_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(OUTCOME_CLASSES)}
+WITNESSED_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(WITNESSED_CLASSES)}
+ATTEMPT_TO_IDX: dict[str, int] = {name: i for i, name in enumerate(ATTEMPT_CLASSES)}
 NUM_CLASSES = len(OUTCOME_CLASSES)
 
 _NON_TERMINAL_STATUSES = frozenset({"pending", "duplicate_suppressed", "cancelled", "skipped"})
 _BODY_DIM = 12
-_NEURAL_IN_DIM = 8 + 1 + (NUM_CLASSES + 1) + 2 + _BODY_DIM  # 30-D
+_WITNESSED_IN_DIM = 8 + 1 + (len(WITNESSED_CLASSES) + 1) + 2 + _BODY_DIM  # 28-D
+_ATTEMPT_IN_DIM = 8 + 1 + (len(ATTEMPT_CLASSES) + 1) + 2 + _BODY_DIM      # 27-D
 
 
 def _boot_id() -> str:
@@ -111,20 +110,27 @@ def live_transition_learner_active() -> bool:
 
 
 def lived_priors_prompt_enabled() -> bool:
-    """Toggle for surfacing calibrated mechanical priors to Qwen (default on; set '0' for non-performative E1 holdout)."""
-    raw = os.environ.get("MAEZ_LIVED_PRIORS_IN_PROMPT")
-    if raw is None:
-        return True
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    """Toggle for surfacing calibrated mechanical priors to Qwen (default OFF / shadow-first per Rev 2.1 Ruling #5)."""
+    return strict_env_flag("MAEZ_LIVED_PRIORS_IN_PROMPT")
 
 
-def classify_receipt_outcome(receipt: dict) -> tuple[str | None, str | None, str | None]:
-    """Derive closed mechanical (outcome_class, standing, exclusion_reason) strictly from receipt.
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
+
+def classify_receipt_outcome(
+    receipt: dict,
+    *,
+    process_timed_out: bool = False,
+) -> tuple[str | None, str | None, str | None]:
+    """Derive closed mechanical (outcome_class, standing, exclusion_reason) strictly from OS-boundary receipt facts.
+
+    Zero hardcoded tool-name allowlists: any permitted started action carrying
+    a substrate-minted file state_transition (WC3 with target_path + 64-hex SHA-256)
+    or OS process returncode / sealed timeout is classified as lived_witnessed;
+    plain returns, lease metadata dicts, non-process timeouts, and refusals stay attempt_only.
     Returns (None, None, exclusion_reason) when a record must be excluded rather than
     misclassified (e.g. pending approval card, duplicate_suppressed, unknown channel field).
     """
-    action = str(receipt.get("action") or "")
     auth = str(receipt.get("authority_decision") or "")
     status = str(receipt.get("result_status") or "")
     started = bool(receipt.get("execution_started"))
@@ -140,32 +146,40 @@ def classify_receipt_outcome(receipt: dict) -> tuple[str | None, str | None, str
     if auth == "refused" or status == "authority_refused":
         return "ATTEMPT_REFUSED", "attempt_only", None
 
-    # WC3: verified file state transition on STATE_TRANSITION_ACTIONS.
-    if started and isinstance(st, dict) and action in STATE_TRANSITION_ACTIONS:
-        pre = st.get("pre_sha256")
-        post = st.get("post_sha256")
-        if isinstance(pre, str) and isinstance(post, str) and pre and post:
-            if pre != post:
-                return "WITNESSED_CHANGE", "lived_witnessed", None
-            return "WITNESSED_NO_CHANGE", "lived_witnessed", None
-        return None, None, "unknown_field"
+    # WC3: verified OS file state transition on ANY permitted started action.
+    # Require non-empty target_path (excluding workspace_lease metadata/read dicts)
+    # and validated 64-hex SHA-256 digests matching V2 schema.execution_boundary().
+    if auth == "permitted" and started and isinstance(st, dict) and "target_path" in st:
+        if st.get("operation") == "read":
+            pass  # Read-only lease metadata is never a file mutation witness.
+        else:
+            target_path = st.get("target_path")
+            pre = st.get("pre_sha256")
+            post = st.get("post_sha256")
+            path_valid = isinstance(target_path, str) and bool(target_path.strip())
+            pre_valid = pre is None or (isinstance(pre, str) and _HEX64_RE.fullmatch(pre) is not None)
+            post_valid = isinstance(post, str) and _HEX64_RE.fullmatch(post) is not None
+            if path_valid and pre_valid and post_valid:
+                if pre != post:
+                    return "WITNESSED_CHANGE", "lived_witnessed", None
+                return "WITNESSED_NO_CHANGE", "lived_witnessed", None
+            return None, None, "unknown_field"
 
-    # WC1: real process channel returncode or channel timeout on PROCESS_CHANNEL_ACTIONS.
-    if started and action in PROCESS_CHANNEL_ACTIONS:
-        if rc is not None:
-            if isinstance(rc, bool):
-                return None, None, "unknown_field"
-            try:
-                rc_int = int(rc)
-            except (TypeError, ValueError):
-                return None, None, "unknown_field"
-            if rc_int == 0 and completed:
-                return "CHANNEL_SUCCESS", "lived_witnessed", None
-            return "CHANNEL_FAILURE", "lived_witnessed", None
-        if status == "timeout":
-            return "CHANNEL_FAILURE", "lived_witnessed", None
-        # Runtime error before a process exit code existed is NOT lived_witnessed.
-        return "ATTEMPT_ERROR", "attempt_only", None
+    # WC1: real OS process channel returncode on ANY permitted started action.
+    if auth == "permitted" and started and rc is not None:
+        if isinstance(rc, bool):
+            return None, None, "unknown_field"
+        try:
+            rc_int = int(rc)
+        except (TypeError, ValueError):
+            return None, None, "unknown_field"
+        if rc_int == 0 and completed:
+            return "CHANNEL_SUCCESS", "lived_witnessed", None
+        return "CHANNEL_FAILURE", "lived_witnessed", None
+
+    # WC1: real OS process timeout on ANY permitted started action (strictly sealed process timeout).
+    if auth == "permitted" and started and process_timed_out:
+        return "CHANNEL_FAILURE", "lived_witnessed", None
 
     if completed and status == "success":
         return "ATTEMPT_SUCCESS", "attempt_only", None
@@ -242,16 +256,16 @@ class TransitionScore:
 
 
 class _NeuralTransitionHead(nn.Module):
-    """Lightweight deterministic-seed residual online classifier + duration head."""
+    """Lightweight deterministic-seed residual online classifier + duration head (one per standing)."""
 
-    def __init__(self, in_dim: int = _NEURAL_IN_DIM, hidden: int = 48) -> None:
+    def __init__(self, in_dim: int, num_classes: int, hidden: int = 48) -> None:
         super().__init__()
-        self.skip = nn.Linear(in_dim, NUM_CLASSES)
+        self.skip = nn.Linear(in_dim, num_classes)
         self.mlp = nn.Sequential(
             nn.Linear(in_dim, hidden),
             nn.LayerNorm(hidden),
             nn.SiLU(),
-            nn.Linear(hidden, NUM_CLASSES),
+            nn.Linear(hidden, num_classes),
         )
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
@@ -450,12 +464,20 @@ class TransitionLearner:
         self._con: sqlite3.Connection | None = None
         self._init_db()
 
-        torch.manual_seed(self.seed)
-        self._net = _NeuralTransitionHead()
-        self._opt = torch.optim.AdamW(self._net.parameters(), lr=8e-3, weight_decay=1e-4)
+        # Rev 2.1 Ruling #2: TWO completely isolated neural heads with zero shared parameters.
+        self._witnessed_net, self._witnessed_opt, self._attempt_net, self._attempt_opt = self._make_fresh_nets()
 
         self._rebuild_empirical_from_db()
         self._load_or_rebuild_neural()
+
+    def _make_fresh_nets(self):
+        torch.manual_seed(self.seed)
+        w_net = _NeuralTransitionHead(in_dim=_WITNESSED_IN_DIM, num_classes=len(WITNESSED_CLASSES))
+        w_opt = torch.optim.AdamW(w_net.parameters(), lr=8e-3, weight_decay=1e-4)
+        torch.manual_seed(self.seed + 1009)
+        a_net = _NeuralTransitionHead(in_dim=_ATTEMPT_IN_DIM, num_classes=len(ATTEMPT_CLASSES))
+        a_opt = torch.optim.AdamW(a_net.parameters(), lr=8e-3, weight_decay=1e-4)
+        return w_net, w_opt, a_net, a_opt
 
     @contextmanager
     def _file_lock(self):
@@ -491,9 +513,11 @@ class TransitionLearner:
         con.executescript(_DDL + _APPEND_ONLY_TRIGGERS)
 
     def _partition_for_action(self, action: str) -> _StandingPartition:
-        if action in PROCESS_CHANNEL_ACTIONS or action in STATE_TRANSITION_ACTIONS:
-            return self._witnessed
-        return self._attempt
+        w_c = self._witnessed.action_counts.get(action)
+        a_c = self._attempt.action_counts.get(action)
+        w_n = float(w_c.sum()) if w_c is not None else 0.0
+        a_n = float(a_c.sum()) if a_c is not None else 0.0
+        return self._witnessed if w_n > a_n else self._attempt
 
     def _partition_for_standing(self, standing: str) -> _StandingPartition:
         return self._witnessed if standing == "lived_witnessed" else self._attempt
@@ -509,21 +533,31 @@ class TransitionLearner:
             """
         ).fetchall()
         for action, tier, prev_out, actual_cls, standing, dur_ms in rows:
-            part = self._partition_for_standing(str(standing))
+            act_s = str(action)
+            st_s = str(standing)
+            part = self._partition_for_standing(st_s)
+            part_prev = part.last_action_outcome.get(act_s, "NONE")
             if str(actual_cls) in part.idx:
-                part.update(str(action), int(tier), str(prev_out), str(actual_cls), float(dur_ms))
-            self._all_last_action_outcome[str(action)] = str(actual_cls)
+                part.update(act_s, int(tier), part_prev, str(actual_cls), float(dur_ms))
+            self._all_last_action_outcome[act_s] = str(actual_cls)
             self._total_scored += 1
 
     def _load_or_rebuild_neural(self) -> None:
-        """Load neural checkpoint if its score count matches DB; else deterministically rebuild from DB (Ruling #6)."""
+        """Load isolated neural checkpoints if score count matches DB; else deterministically rebuild from DB (Ruling #6)."""
         with self._file_lock():
             if self.neural_ckpt_path.exists():
                 try:
                     data = torch.load(str(self.neural_ckpt_path), map_location="cpu", weights_only=False)
-                    if int(data.get("total_scored", -1)) == self._total_scored:
-                        self._net.load_state_dict(data["model_state"])
-                        self._opt.load_state_dict(data["opt_state"])
+                    if (
+                        int(data.get("schema_version", -1)) == 3
+                        and int(data.get("total_scored", -1)) == self._total_scored
+                        and "witnessed_model_state" in data
+                        and "attempt_model_state" in data
+                    ):
+                        self._witnessed_net.load_state_dict(data["witnessed_model_state"])
+                        self._witnessed_opt.load_state_dict(data["witnessed_opt_state"])
+                        self._attempt_net.load_state_dict(data["attempt_model_state"])
+                        self._attempt_opt.load_state_dict(data["attempt_opt_state"])
                         return
                 except Exception as exc:
                     quarantine = self.neural_ckpt_path.with_name(
@@ -535,39 +569,76 @@ class TransitionLearner:
                     except OSError:
                         pass
             # Deterministically replay from immutable predictions + scores (exact reproducibility!).
-            torch.manual_seed(self.seed)
-            self._net = _NeuralTransitionHead()
-            self._opt = torch.optim.AdamW(self._net.parameters(), lr=8e-3, weight_decay=1e-4)
+            self._witnessed_net, self._witnessed_opt, self._attempt_net, self._attempt_opt = self._make_fresh_nets()
+            replay_w = _StandingPartition(WITNESSED_CLASSES)
+            replay_a = _StandingPartition(ATTEMPT_CLASSES)
             rows = self._conn().execute(
                 """
-                SELECT p.feature_json, s.actual_class, s.duration_ms
+                SELECT s.action, s.tier, p.feature_json, s.actual_class, s.standing, s.duration_ms
                 FROM scores s
                 JOIN predictions p ON p.execution_root_id = s.execution_root_id
                 ORDER BY s.seq ASC
                 """
             ).fetchall()
-            for feat_json, actual_cls, dur_ms in rows:
-                self._neural_step(np.asarray(json.loads(feat_json), dtype=np.float32), str(actual_cls), float(dur_ms))
+            for action, tier, feat_json, actual_cls, standing, dur_ms in rows:
+                act_s = str(action)
+                st_s = str(standing)
+                raw = json.loads(feat_json)
+                if isinstance(raw, dict):
+                    key = "w" if st_s == "lived_witnessed" else "a"
+                    feat_arr = np.asarray(raw[key], dtype=np.float32)
+                else:
+                    # Legacy schema_version<=2 flat 30-D feature vector: extract tail body_vec
+                    # and rebuild partition-pure feature vector without cross-standing leakage.
+                    legacy = np.asarray(raw, dtype=np.float32).reshape(-1)
+                    b_vec = legacy[-_BODY_DIM:] if legacy.size >= _BODY_DIM else np.zeros(_BODY_DIM, dtype=np.float32)
+                    part_r = replay_w if st_s == "lived_witnessed" else replay_a
+                    feat_arr = self._build_partition_feature_vec_from(
+                        part_r,
+                        standing=st_s,
+                        action=act_s,
+                        tier=int(tier),
+                        prev_same_action=part_r.last_action_outcome.get(act_s, "NONE"),
+                        body_vec=b_vec,
+                    )
+                self._neural_step(st_s, feat_arr, str(actual_cls), float(dur_ms))
+                part_r = replay_w if st_s == "lived_witnessed" else replay_a
+                if str(actual_cls) in part_r.idx:
+                    part_r.update(
+                        act_s,
+                        int(tier),
+                        part_r.last_action_outcome.get(act_s, "NONE"),
+                        str(actual_cls),
+                        float(dur_ms),
+                    )
             if rows:
                 self._save_neural_locked()
 
-    def _neural_step(self, feat_arr: np.ndarray, actual_class: str, dur_ms: float) -> None:
+    def _neural_step(self, standing: str, feat_arr: np.ndarray, actual_class: str, dur_ms: float) -> None:
+        if standing == "lived_witnessed":
+            net, opt, idx_map = self._witnessed_net, self._witnessed_opt, WITNESSED_TO_IDX
+        else:
+            net, opt, idx_map = self._attempt_net, self._attempt_opt, ATTEMPT_TO_IDX
+        if actual_class not in idx_map:
+            return
         x_t = torch.from_numpy(feat_arr)
-        y_idx = torch.tensor(OUTCOME_TO_IDX[actual_class], dtype=torch.long)
+        y_idx = torch.tensor(idx_map[actual_class], dtype=torch.long)
         y_dur = torch.tensor(math.log1p(max(0.0, dur_ms)), dtype=torch.float32)
-        self._opt.zero_grad(set_to_none=True)
-        logits, pred_ldur = self._net(x_t)
+        opt.zero_grad(set_to_none=True)
+        logits, pred_ldur = net(x_t)
         loss = F.cross_entropy(logits.unsqueeze(0), y_idx.unsqueeze(0)) + 0.1 * F.mse_loss(pred_ldur, y_dur)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(self._net.parameters(), 2.0)
-        self._opt.step()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 2.0)
+        opt.step()
 
     def _save_neural_locked(self) -> None:
         payload = {
-            "schema_version": 2,
+            "schema_version": 3,
             "seed": self.seed,
-            "model_state": self._net.state_dict(),
-            "opt_state": self._opt.state_dict(),
+            "witnessed_model_state": self._witnessed_net.state_dict(),
+            "witnessed_opt_state": self._witnessed_opt.state_dict(),
+            "attempt_model_state": self._attempt_net.state_dict(),
+            "attempt_opt_state": self._attempt_opt.state_dict(),
             "total_scored": self._total_scored,
         }
         fd, tmp = tempfile.mkstemp(prefix=".tneural_", suffix=".pt", dir=str(self.neural_ckpt_path.parent))
@@ -591,33 +662,39 @@ class TransitionLearner:
         except Exception:
             logger.debug("transition exclusion log skipped", exc_info=True)
 
+    def _standing_weights(self, action: str) -> tuple[float, float]:
+        """Data-driven Bayesian standing split (zero hardcoded tool-name allowlists)."""
+        w_c = self._witnessed.action_counts.get(action)
+        a_c = self._attempt.action_counts.get(action)
+        w_cnt = float(w_c.sum()) if w_c is not None else 0.0
+        a_cnt = float(a_c.sum()) if a_c is not None else 0.0
+        w_prior = (w_cnt + 0.5) / (w_cnt + a_cnt + 1.0)
+        return w_prior, 1.0 - w_prior
+
     def _combined_probs_for_prediction(
         self,
         action: str,
         tier: int,
-        prev_same_action: str,
     ) -> tuple[dict[str, float], dict[str, float]]:
         """Produce normalized 7-class distributions preserving strict per-standing partitions."""
-        # Weight witnessed vs attempt partition cleanly by observed standing ratio for this action.
-        w_cnt = float(self._witnessed.action_counts.get(action, np.zeros(len(WITNESSED_CLASSES))).sum())
-        a_cnt = float(self._attempt.action_counts.get(action, np.zeros(len(ATTEMPT_CLASSES))).sum())
-        if action in PROCESS_CHANNEL_ACTIONS or action in STATE_TRANSITION_ACTIONS:
-            w_prior = (w_cnt + 1.0) / (w_cnt + a_cnt + 1.25)
-        else:
-            w_prior = 0.01  # Non-channel actions cannot produce WC1/WC3 witnessed classes.
-        a_prior = 1.0 - w_prior
+        w_prior, a_prior = self._standing_weights(action)
+        prev_w = self._witnessed.last_action_outcome.get(action, "NONE")
+        prev_a = self._attempt.last_action_outcome.get(action, "NONE")
 
         w_m = self._witnessed.marginal()
         a_m = self._attempt.marginal()
-        w_e = self._witnessed.empirical(action, tier, prev_same_action)
-        a_e = self._attempt.empirical(action, tier, prev_same_action)
+        w_e = self._witnessed.empirical(action, tier, prev_w)
+        a_e = self._attempt.empirical(action, tier, prev_a)
 
         marg_all = {**{c: w_prior * w_m[c] for c in WITNESSED_CLASSES}, **{c: a_prior * a_m[c] for c in ATTEMPT_CLASSES}}
         emp_all = {**{c: w_prior * w_e[c] for c in WITNESSED_CLASSES}, **{c: a_prior * a_e[c] for c in ATTEMPT_CLASSES}}
         return marg_all, emp_all
 
-    def _build_feature_vec(
-        self,
+    @staticmethod
+    def _build_partition_feature_vec_from(
+        part: _StandingPartition,
+        *,
+        standing: str,
         action: str,
         tier: int,
         prev_same_action: str,
@@ -625,28 +702,25 @@ class TransitionLearner:
     ) -> np.ndarray:
         ah = _encode_action_hash(action)
         t_feat = np.array([min(1.0, max(0.0, float(tier) / 3.0))], dtype=np.float32)
-        prev_oh = np.zeros(NUM_CLASSES + 1, dtype=np.float32)
-        if prev_same_action in OUTCOME_TO_IDX:
-            prev_oh[OUTCOME_TO_IDX[prev_same_action]] = 1.0
+        prev_oh = np.zeros(part.k + 1, dtype=np.float32)
+        if prev_same_action in part.idx:
+            prev_oh[part.idx[prev_same_action]] = 1.0
         else:
             prev_oh[-1] = 1.0
 
-        a_c = self._attempt.action_counts.get(action)
-        w_c = self._witnessed.action_counts.get(action)
-        tot = float((a_c.sum() if a_c is not None else 0.0) + (w_c.sum() if w_c is not None else 0.0))
-        if tot > 0:
-            ref_rate = float((a_c[self._attempt.idx["ATTEMPT_REFUSED"]] if a_c is not None else 0.0) / tot)
-            fail_rate = float(
-                (
-                    (w_c[self._witnessed.idx["CHANNEL_FAILURE"]] if w_c is not None else 0.0)
-                    + (a_c[self._attempt.idx["ATTEMPT_ERROR"]] if a_c is not None else 0.0)
-                )
-                / tot
-            )
+        c_arr = part.action_counts.get(action)
+        tot = float(c_arr.sum()) if c_arr is not None else 0.0
+        if tot > 0 and c_arr is not None:
+            if standing == "lived_witnessed":
+                r1 = float(c_arr[part.idx["CHANNEL_FAILURE"]] / tot)
+                r2 = float(c_arr[part.idx["WITNESSED_CHANGE"]] / tot)
+            else:
+                r1 = float(c_arr[part.idx["ATTEMPT_REFUSED"]] / tot)
+                r2 = float(c_arr[part.idx["ATTEMPT_ERROR"]] / tot)
         else:
-            ref_rate = 0.0
-            fail_rate = 0.0
-        rate_feat = np.array([ref_rate, fail_rate], dtype=np.float32)
+            r1 = 0.0
+            r2 = 0.0
+        rate_feat = np.array([r1, r2], dtype=np.float32)
 
         if body_vec is not None:
             bv = np.asarray(body_vec, dtype=np.float32).reshape(-1)
@@ -660,11 +734,24 @@ class TransitionLearner:
         return np.concatenate([ah, t_feat, prev_oh, rate_feat, b_arr], axis=0).astype(np.float32)
 
     @torch.no_grad()
-    def _neural_predict(self, feat: np.ndarray) -> tuple[dict[str, float], float]:
-        logits, log_dur = self._net(torch.from_numpy(feat))
-        probs = torch.softmax(logits, dim=-1).numpy()
-        p_dict = {c: float(probs[i]) for i, c in enumerate(OUTCOME_CLASSES)}
-        return p_dict, float(math.expm1(max(0.0, min(12.0, float(log_dur.item())))))
+    def _neural_predict(
+        self,
+        action: str,
+        w_feat: np.ndarray,
+        a_feat: np.ndarray,
+    ) -> tuple[dict[str, float], float]:
+        w_prior, a_prior = self._standing_weights(action)
+        w_logits, w_ldur = self._witnessed_net(torch.from_numpy(w_feat))
+        a_logits, a_ldur = self._attempt_net(torch.from_numpy(a_feat))
+        w_probs = torch.softmax(w_logits, dim=-1).numpy()
+        a_probs = torch.softmax(a_logits, dim=-1).numpy()
+        p_dict = {
+            **{c: float(w_prior * w_probs[i]) for i, c in enumerate(WITNESSED_CLASSES)},
+            **{c: float(a_prior * a_probs[i]) for i, c in enumerate(ATTEMPT_CLASSES)},
+        }
+        w_dur = float(math.expm1(max(0.0, min(12.0, float(w_ldur.item())))))
+        a_dur = float(math.expm1(max(0.0, min(12.0, float(a_ldur.item())))))
+        return p_dict, float(w_prior * w_dur + a_prior * a_dur)
 
     def predict_before_action(
         self,
@@ -680,9 +767,16 @@ class TransitionLearner:
             act = str(action or "unknown")
             t_int = int(tier)
             prev_same = self._all_last_action_outcome.get(act, "NONE")
-            marg, emp = self._combined_probs_for_prediction(act, t_int, prev_same)
-            feat = self._build_feature_vec(act, t_int, prev_same, body_vec=body_vec)
-            neur, neur_dur = self._neural_predict(feat)
+            prev_w = self._witnessed.last_action_outcome.get(act, "NONE")
+            prev_a = self._attempt.last_action_outcome.get(act, "NONE")
+            marg, emp = self._combined_probs_for_prediction(act, t_int)
+            w_feat = self._build_partition_feature_vec_from(
+                self._witnessed, standing="lived_witnessed", action=act, tier=t_int, prev_same_action=prev_w, body_vec=body_vec
+            )
+            a_feat = self._build_partition_feature_vec_from(
+                self._attempt, standing="attempt_only", action=act, tier=t_int, prev_same_action=prev_a, body_vec=body_vec
+            )
+            neur, neur_dur = self._neural_predict(act, w_feat, a_feat)
 
             part = self._partition_for_action(act)
             durs = part.action_durations.get(act)
@@ -690,6 +784,10 @@ class TransitionLearner:
             wall_ns = time.time_ns()
             mono_ns = time.monotonic_ns()
 
+            feat_payload = {
+                "w": [round(float(v), 5) for v in w_feat],
+                "a": [round(float(v), 5) for v in a_feat],
+            }
             con = self._conn()
             cur = con.execute(
                 """
@@ -708,7 +806,7 @@ class TransitionLearner:
                     self._boot,
                     wall_ns,
                     mono_ns,
-                    json.dumps([round(float(v), 5) for v in feat]),
+                    json.dumps(feat_payload, sort_keys=True),
                     json.dumps(marg, sort_keys=True),
                     json.dumps(emp, sort_keys=True),
                     json.dumps(neur, sort_keys=True),
@@ -739,6 +837,7 @@ class TransitionLearner:
         *,
         allow_non_ordinary: bool = False,
         enforce_started_at_wall: bool = True,
+        process_timed_out: bool = False,
     ) -> TransitionScore | None:
         """Score pre-execution predictions strictly BEFORE update; disqualify any causal violation."""
         if not isinstance(receipt, dict):
@@ -753,7 +852,7 @@ class TransitionLearner:
             self._record_exclusion(root, act_raw, "not_ordinary_life")
             return None
 
-        actual_class, standing, excl = classify_receipt_outcome(receipt)
+        actual_class, standing, excl = classify_receipt_outcome(receipt, process_timed_out=process_timed_out)
         if excl is not None or actual_class is None or standing is None:
             self._record_exclusion(root, act_raw, excl or "unknown_field")
             return None
@@ -888,12 +987,26 @@ class TransitionLearner:
 
             # ONLY AFTER durable pre-update scoring do we update lived predictors!
             part = self._partition_for_standing(standing)
-            part.update(str(action), int(tier), str(prev_out), actual_class, dur_ms)
+            part_prev = part.last_action_outcome.get(str(action), "NONE")
+            raw_feat = json.loads(feat_json)
+            if isinstance(raw_feat, dict):
+                feat_arr = np.asarray(raw_feat["w" if standing == "lived_witnessed" else "a"], dtype=np.float32)
+            else:
+                legacy = np.asarray(raw_feat, dtype=np.float32).reshape(-1)
+                b_vec = legacy[-_BODY_DIM:] if legacy.size >= _BODY_DIM else np.zeros(_BODY_DIM, dtype=np.float32)
+                feat_arr = self._build_partition_feature_vec_from(
+                    part,
+                    standing=standing,
+                    action=str(action),
+                    tier=int(tier),
+                    prev_same_action=part_prev,
+                    body_vec=b_vec,
+                )
+            part.update(str(action), int(tier), part_prev, actual_class, dur_ms)
             self._all_last_action_outcome[str(action)] = actual_class
             self._total_scored += 1
 
-            feat_arr = np.asarray(json.loads(feat_json), dtype=np.float32)
-            self._neural_step(feat_arr, actual_class, dur_ms)
+            self._neural_step(standing, feat_arr, actual_class, dur_ms)
             with self._file_lock():
                 try:
                     self._save_neural_locked()

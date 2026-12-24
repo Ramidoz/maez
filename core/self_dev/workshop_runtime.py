@@ -92,6 +92,14 @@ class WorkshopError(ValueError):
     """Raised on invalid paths, quota breaches, symlink escapes, or sandbox failure."""
 
 
+class WorkshopWriteResult(dict):
+    """Plain dict return carrying an optional sealed OS FileTransitionWitness."""
+
+    def __init__(self, data: dict[str, object], *, witness: object = None) -> None:
+        super().__init__(data)
+        self.witness = witness
+
+
 @contextmanager
 def background_workshop_scope():
     """Mark workshop executions in this thread as preemptible background work."""
@@ -464,6 +472,7 @@ def workshop_write(
     data = str(content if content is not None else "").encode("utf-8")
 
     new_sha = hashlib.sha256(data).hexdigest()
+    pre_sha256: str | None = None
     prior_version: str | None = None
     filename = parts[-1]
 
@@ -506,6 +515,9 @@ def workshop_write(
                         ):
                             raise WorkshopError("workshop quota insufficient for revision")
                         prior_version = _archive_prior_file(root_p, rfh, st, norm_rel, len(data))
+                        pre_sha256 = prior_version.split("__", 1)[0]
+                    else:
+                        pre_sha256 = new_sha
 
             # Publish provenance before a guest can observe even a temporary file.
             if web_tainted:
@@ -519,12 +531,57 @@ def workshop_write(
             if mode == "append":
                 # Clean suffixes cannot clear the provenance of an existing prefix.
                 tainted = is_workshop_path_tainted(root_p, norm_rel)
+                append_hasher = hashlib.sha256()
+                expected_pre_size = 0
+                if existed:
+                    try:
+                        rfd = os.open(
+                            filename,
+                            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                            dir_fd=parent_fd,
+                        )
+                    except OSError as exc:
+                        raise WorkshopError(f"cannot read existing file safely: {exc}") from exc
+                    with os.fdopen(rfd, "rb") as rfh:
+                        _check_revision(st, os.fstat(rfd))
+                        while chunk := rfh.read(65536):
+                            append_hasher.update(chunk)
+                    pre_sha256 = append_hasher.hexdigest()
+                    expected_pre_size = st.st_size
                 size = _append_chunk(parent_fd, filename, data, st if existed else None)
-                return {
-                    "ok": True, "mode": mode, "path": norm_rel, "bytes": len(data),
-                    "total_bytes": size, "chunk_sha256": new_sha[:16],
-                    "prior_version": None, "web_tainted": tainted,
-                }
+                if size == expected_pre_size + len(data):
+                    append_hasher.update(data)
+                    post_sha256 = append_hasher.hexdigest()
+                else:
+                    # Fallback if an external writer intervened: hash the exact fsync'd file.
+                    pfd = os.open(
+                        filename,
+                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=parent_fd,
+                    )
+                    with os.fdopen(pfd, "rb") as pfh:
+                        post_sha256 = hashlib.file_digest(pfh, "sha256").hexdigest()
+                from core.actions.os_witness import FileTransitionWitness
+
+                witness = FileTransitionWitness.mint(
+                    target_path=str(root_p / norm_rel),
+                    pre_sha256=pre_sha256,
+                    post_sha256=post_sha256,
+                    substrate="workshop_write",
+                )
+                return WorkshopWriteResult(
+                    {
+                        "ok": True,
+                        "mode": mode,
+                        "path": norm_rel,
+                        "bytes": len(data),
+                        "total_bytes": size,
+                        "chunk_sha256": new_sha[:16],
+                        "prior_version": None,
+                        "web_tainted": tainted,
+                    },
+                    witness=witness,
+                )
             tmp_name = f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
             wfd = os.open(
                 tmp_name,
@@ -549,14 +606,25 @@ def workshop_write(
 
             if not web_tainted:
                 _set_path_taint(root_p, norm_rel, False)
-    return {
-        "ok": True,
-        "path": norm_rel,
-        "bytes": len(data),
-        "sha256": new_sha[:16],
-        "prior_version": prior_version,
-        "web_tainted": bool(web_tainted),
-    }
+    from core.actions.os_witness import FileTransitionWitness
+
+    witness = FileTransitionWitness.mint(
+        target_path=str(root_p / norm_rel),
+        pre_sha256=pre_sha256,
+        post_sha256=new_sha,
+        substrate="workshop_write",
+    )
+    return WorkshopWriteResult(
+        {
+            "ok": True,
+            "path": norm_rel,
+            "bytes": len(data),
+            "sha256": new_sha[:16],
+            "prior_version": prior_version,
+            "web_tainted": bool(web_tainted),
+        },
+        witness=witness,
+    )
 
 
 def workshop_read(
@@ -718,6 +786,7 @@ class ExecResult:
     cancelled: bool
     duration_ms: float
     truncated: bool
+    witness: object = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1022,15 +1091,37 @@ def workshop_exec(
 
     dur_ms = (time.monotonic() - started) * 1000.0
     rc = int(proc.returncode if proc.returncode is not None else -9)
+    stdout_str = bytes(out_buf).decode("utf-8", errors="replace")
+    stderr_str = bytes(err_buf).decode("utf-8", errors="replace")
+    witness = None
+    if not cancelled and proc is not None:
+        from core.actions.os_witness import ProcessChannelWitness
+
+        if timed_out:
+            witness = ProcessChannelWitness.from_timeout(
+                subprocess.TimeoutExpired(full_cmd, t_clamped),
+                stdout=stdout_str,
+                stderr=stderr_str,
+                substrate="workshop_bwrap",
+            )
+        else:
+            witness = ProcessChannelWitness.from_popen(
+                proc,
+                stdout=stdout_str,
+                stderr=stderr_str,
+                timed_out=False,
+                substrate="workshop_bwrap",
+            )
     return ExecResult(
         ok=(rc == 0 and not timed_out and not cancelled),
         returncode=rc,
-        stdout=bytes(out_buf).decode("utf-8", errors="replace"),
-        stderr=bytes(err_buf).decode("utf-8", errors="replace"),
+        stdout=stdout_str,
+        stderr=stderr_str,
         timed_out=timed_out,
         cancelled=cancelled,
         duration_ms=dur_ms,
         truncated=truncated,
+        witness=witness,
     )
 
 

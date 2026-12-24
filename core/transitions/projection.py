@@ -34,7 +34,13 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
             continue
         by_id[aid] = a
         try:                                     # replay re-checks every atom; nothing is trusted
-            sc.validate(a)
+            # Non-boundary closed-schema invariants are always enforced up front; an outcome's
+            # execution_boundary is checked per-root against the exact frozen inventory referenced
+            # by its join (current V2 by default, historical V1 only for valid V1 joins).
+            if isinstance(a, dict) and a.get("kind") == sc.KIND_OUTCOME:
+                sc.validate(a, check_boundary=False)
+            else:
+                sc.validate(a)
         except Exception:
             invalid.add(aid)
     slot = {sc.KIND_FRAME: "frames", sc.KIND_OUTCOME: "outcomes", sc.KIND_JOIN: "joins"}
@@ -58,19 +64,44 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
             reasons.append("more than one decision frame for this root")
         if len(o) > 1:
             reasons.append("more than one distinct outcome for this root")
+        is_v1_joined = (
+            not reasons
+            and len(f) == 1
+            and len(o) == 1
+            and len(j) == 1
+            and str(by_id[j[0]].get("witness_inventory_sha256") or "") == wi.INVENTORY_V1_SHA256
+        )
+        if not is_v1_joined:
+            for oid in o:
+                if oid not in invalid:
+                    oc = by_id[oid]
+                    if oc.get("execution_boundary") != sc.execution_boundary(oc):
+                        reasons.append("an atom fails the closed schema (e.g. phase or boundary)")
+                        break
         if not reasons and f and o:
             frame, outcome = by_id[f[0]], by_id[o[0]]
-            rule, join_class = wi.admit(frame, outcome)
             stored = [by_id[x] for x in j]
-            ok = [x for x in stored if x["frame_atom_id"] == f[0] and x["outcome_atom_id"] == o[0]
-                  and x["witness_rule"] == rule and x["join_class"] == join_class
-                  and x["witness_inventory_sha256"] == wi.INVENTORY_SHA256 and x["standing"] == sc.STANDING.get(join_class)]
-            if rule is None:
-                reasons.append(f"outcome not admissible for its frame: {join_class}")
-            elif len(stored) != 1 or not ok:
-                reasons.append("stored join absent or not re-admitted by the frozen inventory")
+            if len(stored) != 1:
+                rule, join_class = wi.admit(frame, outcome)
+                if rule is None:
+                    reasons.append(f"outcome not admissible for its frame: {join_class}")
+                else:
+                    reasons.append("stored join absent or not re-admitted by the frozen inventory")
             else:
-                status = "WITNESSED" if join_class == sc.JOIN_WITNESSED else "ATTEMPT_RESOLVED"
+                jn = stored[0]
+                rule, join_class = wi.admit_for_replay(frame, outcome, str(jn.get("witness_inventory_sha256") or ""))
+                if rule is None:
+                    reasons.append(f"outcome not admissible for its frame: {join_class}")
+                elif (
+                    jn["frame_atom_id"] != f[0]
+                    or jn["outcome_atom_id"] != o[0]
+                    or jn["witness_rule"] != rule
+                    or jn["join_class"] != join_class
+                    or jn["standing"] != sc.STANDING.get(join_class)
+                ):
+                    reasons.append("stored join absent or not re-admitted by the frozen inventory")
+                else:
+                    status = "WITNESSED" if join_class == sc.JOIN_WITNESSED else "ATTEMPT_RESOLVED"
         elif not reasons and j:
             reasons.append("join without both a frame and an outcome")
         elif not reasons and f:
