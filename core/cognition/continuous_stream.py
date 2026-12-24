@@ -112,6 +112,8 @@ class ContinuousStream:
         self._last_fit = None
         self._excerpt = None
         self._counter_key = None
+        self._wake_active = 0
+        self._pending_clean_epoch_cycle: int | None = None
         self._fd = os.open(self.db_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -196,6 +198,88 @@ class ContinuousStream:
         source_window: StreamWindow | None = None,
     ) -> None:
         self._append("handoff", cycle, visible, [], web_tainted, None, source_window)
+
+    @property
+    def has_pending_clean_epoch(self) -> bool:
+        with self._mutex:
+            return self._pending_clean_epoch_cycle is not None
+
+    def _begin_clean_epoch_locked(self, *, cycle: int) -> bool:
+        marker = "Rested after memory consolidation. Fresh clean stream."
+        self._check_owner()
+        seq, epoch = self._head
+        if seq == 0 or not self._tainted:
+            return False
+        next_epoch = epoch + 1
+        self._db.execute(
+            "INSERT INTO stream VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                seq + 1,
+                next_epoch,
+                "handoff",
+                int(cycle),
+                marker,
+                "[]",
+                0,
+                None,
+                time.time_ns(),
+            ),
+        )
+        self._row_tokens.clear()
+        self._last_fit = None
+        self._excerpt = None
+        self._tainted = False
+        self._head = (seq + 1, next_epoch)
+        return True
+
+    def enter_wake(self, *, cycle: int | None = None) -> None:
+        """Mark a waking cycle as in flight; flush any deferred clean epoch first."""
+        with self._mutex:
+            if self._wake_active == 0 and self._pending_clean_epoch_cycle is not None:
+                target_cycle = (
+                    int(cycle) if cycle is not None else self._pending_clean_epoch_cycle
+                )
+                self._pending_clean_epoch_cycle = None
+                self._begin_clean_epoch_locked(cycle=target_cycle)
+            self._wake_active += 1
+
+    def exit_wake(self, *, cycle: int | None = None) -> bool:
+        """Complete a waking cycle and immediately open any deferred clean epoch."""
+        with self._mutex:
+            if self._wake_active > 0:
+                self._wake_active -= 1
+            if self._wake_active == 0 and self._pending_clean_epoch_cycle is not None:
+                target_cycle = (
+                    int(cycle) if cycle is not None else self._pending_clean_epoch_cycle
+                )
+                self._pending_clean_epoch_cycle = None
+                return self._begin_clean_epoch_locked(cycle=target_cycle)
+            return False
+
+    def begin_clean_epoch(self, *, cycle: int) -> bool:
+        """Start a fresh untainted epoch after sleep consolidation.
+
+        Writes only a fixed deterministic structural marker (zero LLM prose,
+        zero bytes from any prior tainted row), so no external prompt-injection
+        payload can cross the epoch boundary while breaking the eternal
+        web-taint ratchet.
+
+        If a waking cycle is currently in flight on the reasoning thread,
+        defers the clean epoch until ``exit_wake()`` so in-flight handoffs
+        never see a stale ``_head`` and pre-sleep tainted turns cannot land in
+        the freshly opened clean epoch. Returns True iff a new clean epoch was
+        opened immediately.
+        """
+        with self._mutex:
+            self._check_owner()
+            seq, _ = self._head
+            if seq == 0 or not self._tainted:
+                return False
+            if self._wake_active > 0:
+                self._pending_clean_epoch_cycle = int(cycle)
+                return False
+            self._pending_clean_epoch_cycle = None
+            return self._begin_clean_epoch_locked(cycle=cycle)
 
     def _append(self, kind, cycle, visible, tools, web_tainted, self_shift, source_window=None):
         visible = visible_content(visible)

@@ -212,6 +212,13 @@ class WakingThought:
 
     def __init__(self, daemon, policy, stream, desk, tainted):
         self.daemon, self.policy, self.stream = daemon, policy, stream
+        self._wake_held = False
+        if self.stream is not None and hasattr(self.stream, "enter_wake"):
+            self.stream.enter_wake(
+                cycle=int(getattr(daemon, "cycle_count", 0) or 0)
+            )
+            self._wake_held = True
+            daemon._active_waking_thought = self
         self.tainted = tainted
         self.open_threads = getattr(desk, "open_thread_count", None)
         self.capacity = boundary.context_window()
@@ -367,39 +374,62 @@ class WakingThought:
                 external=getattr(receipt, "provenance_source", None) == "external_provider",
             )
 
-    def finish(self, visible, *, tainted, interrupted=False):
-        self.tainted |= tainted
-        complete = self.finished and not interrupted
-        text = str(visible or "") if complete else ""
-        shift = self.shift if complete and not self.tainted else None
-        if self.stream is not None and (text or self.tools or shift is not None):
-            self.stream.append_turn(
-                cycle=self.daemon.cycle_count,
-                visible=text,
-                tools=self.tools,
-                web_tainted=self.tainted,
-                self_shift=shift,
+    def release_wake(self) -> bool:
+        """Idempotently release the active-wake guard on ContinuousStream.
+
+        If sleep consolidation requested a clean epoch while this wake was in
+        flight, releasing the wake immediately opens that clean epoch now that
+        handoffs and turn writes for the pre-sleep wake have settled.
+        """
+        if not getattr(self, "_wake_held", False):
+            return False
+        self._wake_held = False
+        if getattr(self.daemon, "_active_waking_thought", None) is self:
+            self.daemon._active_waking_thought = None
+        if self.stream is not None and hasattr(self.stream, "exit_wake"):
+            return bool(
+                self.stream.exit_wake(
+                    cycle=int(getattr(self.daemon, "cycle_count", 0) or 0)
+                )
             )
-        if interrupted:
-            return
-        if self.finished and not self.limited:
-            self.daemon._wake_history_budget = None
-        episode = getattr(self.daemon, "_effort_episode", None)
-        for i, effort in enumerate(self.efforts):
-            if effort.decision is None:
-                continue
-            if (
-                i == 0
-                and episode
-                and text
-                and text.strip() != "HEARTBEAT_OK"
-                and not effort.truncated
-                and (not self.tools or any(t["ok"] for t in self.tools))
-            ):
-                # One contrast belongs to the original wake, never every continuation.
-                self.daemon._pending_effort = (episode, self.policy, effort)
-            elif effort.truncated or effort.verified is not None:
-                effort.report(self.policy)
+        return False
+
+    def finish(self, visible, *, tainted, interrupted=False):
+        try:
+            self.tainted |= tainted
+            complete = self.finished and not interrupted
+            text = str(visible or "") if complete else ""
+            shift = self.shift if complete and not self.tainted else None
+            if self.stream is not None and (text or self.tools or shift is not None):
+                self.stream.append_turn(
+                    cycle=self.daemon.cycle_count,
+                    visible=text,
+                    tools=self.tools,
+                    web_tainted=self.tainted,
+                    self_shift=shift,
+                )
+            if interrupted:
+                return
+            if self.finished and not self.limited:
+                self.daemon._wake_history_budget = None
+            episode = getattr(self.daemon, "_effort_episode", None)
+            for i, effort in enumerate(self.efforts):
+                if effort.decision is None:
+                    continue
+                if (
+                    i == 0
+                    and episode
+                    and text
+                    and text.strip() != "HEARTBEAT_OK"
+                    and not effort.truncated
+                    and (not self.tools or any(t["ok"] for t in self.tools))
+                ):
+                    # One contrast belongs to the original wake, never every continuation.
+                    self.daemon._pending_effort = (episode, self.policy, effort)
+                elif effort.truncated or effort.verified is not None:
+                    effort.report(self.policy)
+        finally:
+            self.release_wake()
 
     def _window(self, base, *, handoff=False):
         return self.stream.window(

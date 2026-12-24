@@ -372,6 +372,13 @@
       "comment": "Daily consolidator state"
     },
     {
+      "type": "file",
+      "path": "memory/last_external_consolidation.txt",
+      "required": false,
+      "class": "required_continuity",
+      "comment": "Shelf 2 outside-exploration notebook consolidator watermark"
+    },
+    {
       "type": "sqlite_db",
       "path": "memory/ledger.db",
       "required": false,

@@ -4894,6 +4894,7 @@ class MaezDaemon:
                 "raw": int(memory_stats.get("raw", 0) or 0),
                 "daily": int(memory_stats.get("daily", 0) or 0),
                 "core": int(memory_stats.get("core", 0) or 0),
+                "external_digests": int(memory_stats.get("external_digests", 0) or 0),
                 "total": int(memory_stats.get("total", 0) or 0),
                 **episode_counts,
             },
@@ -8270,6 +8271,12 @@ class MaezDaemon:
                 _history_ordinary_prompt += t_block
 
         def _requeue_due_wakes_on_abort() -> None:
+            active_thought = getattr(self, "_active_waking_thought", None)
+            if active_thought is not None:
+                try:
+                    active_thought.release_wake()
+                except Exception:
+                    pass
             if not _due_wakes_now:
                 return
             try:
@@ -8383,6 +8390,10 @@ class MaezDaemon:
             except Exception as exc:
                 logger.warning("Cycle %d: continuity unavailable (%s)", self.cycle_count, type(exc).__name__)
                 _wake_web_tainted |= _thought.tainted
+                try:
+                    _thought.release_wake()
+                except Exception:
+                    pass
                 chat_messages, ordinary_chat_messages = _history_message_pair(
                     system_content, _history_ordinary_prompt, prompt)
                 _thought = None
@@ -13532,19 +13543,141 @@ class MaezDaemon:
         allow_expand_48h: bool = True,
         emit_owner_digests: bool = True,
     ) -> str | None:
-        """Execute one memory consolidation & maintenance pass (shared by organic and legacy loops)."""
+        """Execute one two-shelf memory consolidation & maintenance pass.
+
+        Shelf 1 (``consolidate_daily``) distills trusted lived/self-observed rows
+        into ``self.daily`` (preserving Step 5x.E anti-laundering).
+        Shelf 2 (``consolidate_external_exploration``) distills untrusted
+        web-touched rows into ``self.external_digests`` (strictly untrusted,
+        never promoted to core or written into ``PROGRESS.md``).
+        Returns the Shelf 1 lived summary only so downstream autobiography
+        callers never mistake Shelf 2 untrusted digests for lived history.
+        """
         summary = None
+        ext_summary = None
+        self._last_consolidation_external_summary = None
+        pre_pass_cutoff = None
+        if hasattr(self.memory, "_get_last_consolidation"):
+            try:
+                pre_pass_cutoff = self.memory._get_last_consolidation()
+            except Exception:
+                pre_pass_cutoff = None
+        ext_watermark_existed = False
+        ext_wm_path = getattr(self.memory, "_LAST_EXTERNAL_CONSOLIDATION_FILE", None)
+        if ext_wm_path is not None:
+            try:
+                ext_watermark_existed = bool(ext_wm_path.exists())
+            except Exception:
+                ext_watermark_existed = False
+
         try:
             summary = self.memory.consolidate_daily(allow_expand_48h=allow_expand_48h)
             if summary:
                 logger.info("Memory consolidation complete: %d chars", len(summary))
-                if emit_owner_digests:
-                    send_dev(
-                        f"Memory consolidation complete.\n"
-                        f"Stats: {self.memory.memory_stats()}"
-                    )
         except Exception as e:
             logger.error("Memory consolidation error: %s", e)
+
+        was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
+        lived_ok = bool(summary) and not was_stub
+        if lived_ok and emit_owner_digests:
+            send_dev(
+                f"Memory consolidation complete.\n"
+                f"Stats: {self.memory.memory_stats()}"
+            )
+
+        if hasattr(self.memory, "consolidate_external_exploration"):
+            try:
+                ext_summary = self.memory.consolidate_external_exploration(
+                    allow_expand_48h=False,
+                    fallback_since=pre_pass_cutoff,
+                )
+                if ext_summary:
+                    self._last_consolidation_external_summary = ext_summary
+                    logger.info(
+                        "External exploration digest complete: %d chars",
+                        len(ext_summary),
+                    )
+                    if emit_owner_digests and not lived_ok:
+                        send_dev(
+                            f"Outside exploration notebook digest complete.\n"
+                            f"Stats: {self.memory.memory_stats()}"
+                        )
+            except Exception as e:
+                logger.error("External exploration consolidation error: %s", e)
+
+        # First-run Shelf 2 failure protection: if Shelf 1 advanced
+        # last_consolidation.txt while Shelf 2 failed on a first-ever run
+        # (no last_external_consolidation.txt yet), anchor Shelf 2's watermark
+        # at pre_pass_cutoff so the [T0, T1] untrusted backlog is preserved
+        # for the next retry instead of silently skipped.
+        if (
+            not ext_watermark_existed
+            and pre_pass_cutoff is not None
+            and summary is not None
+            and ext_summary is None
+            and hasattr(self.memory, "_save_last_external_consolidation")
+        ):
+            try:
+                self.memory._save_last_external_consolidation(pre_pass_cutoff)
+            except TypeError:
+                pass
+            except Exception as e:
+                logger.warning(
+                    "Failed to anchor Shelf 2 watermark at pre-pass cutoff: %s", e
+                )
+
+        # If Shelf 1 skipped solely because every raw row in the window was
+        # untrusted AND Shelf 2 digested those untrusted rows, advance Shelf 1's
+        # watermark ONLY to Shelf 1's pre-scan timestamp so lived Telegram rows
+        # arriving during Shelf 2's LLM call are never dropped.
+        if (
+            summary is None
+            and getattr(self.memory, "_last_consolidation_skip_reason", None)
+            == "all_untrusted"
+            and ext_summary
+            and hasattr(self.memory, "_save_last_consolidation")
+        ):
+            scan_ts = getattr(self.memory, "_last_consolidation_scan_utc", None)
+            try:
+                if scan_ts is not None:
+                    try:
+                        self.memory._save_last_consolidation(scan_ts)
+                    except TypeError:
+                        self.memory._save_last_consolidation()
+                else:
+                    self.memory._save_last_consolidation()
+                logger.info(
+                    "Shelf 1 watermark advanced past all-untrusted backlog digested on Shelf 2"
+                )
+            except Exception as e:
+                logger.warning(
+                    "Failed to advance Shelf 1 watermark after Shelf 2 digest: %s", e
+                )
+
+        # Break Half 1 of the eternal web-taint ratchet: after any productive
+        # sleep consolidation (never on a quiet-day stub with failed Shelf 2),
+        # open (or defer until active wake finishes) a fresh untainted stream
+        # epoch using fixed deterministic text (zero prior LLM/external bytes).
+        if lived_ok or ext_summary:
+            try:
+                from core.cognition.continuous_stream import get_live_continuous_stream
+
+                stream = get_live_continuous_stream()
+                cycle_now = int(getattr(self, "cycle_count", 0) or 0)
+                if stream is not None:
+                    opened = stream.begin_clean_epoch(cycle=cycle_now)
+                    if opened:
+                        logger.info(
+                            "ContinuousStream: started clean post-sleep epoch at cycle %d",
+                            cycle_now,
+                        )
+                    elif getattr(stream, "has_pending_clean_epoch", False):
+                        logger.info(
+                            "ContinuousStream: deferred clean post-sleep epoch until active wake completes (cycle %d)",
+                            cycle_now,
+                        )
+            except Exception as e:
+                logger.debug("Post-sleep clean stream epoch skipped: %s", e)
 
         # Migrate untagged memories with wing labels on every consolidation pass
         try:
@@ -13675,9 +13808,17 @@ class MaezDaemon:
             if getattr(self, "_missed_consolidation", False):
                 logger.info("=== Running missed daily consolidation ===")
                 try:
-                    summary = self.memory.consolidate_daily()
-                    if summary:
-                        logger.info("Missed consolidation complete: %d chars", len(summary))
+                    summary = self._run_consolidation_pass(
+                        allow_expand_48h=True,
+                        emit_owner_digests=False,
+                    )
+                    ext_summary = getattr(self, "_last_consolidation_external_summary", None)
+                    if summary or ext_summary:
+                        logger.info(
+                            "Missed consolidation complete (lived=%d chars, ext=%d chars)",
+                            len(summary or ""),
+                            len(ext_summary or ""),
+                        )
                         send_dev(
                             f"Missed consolidation recovered.\nStats: {self.memory.memory_stats()}"
                         )
@@ -13770,16 +13911,25 @@ class MaezDaemon:
                         emit_owner_digests=emit_digests,
                     )
                     was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
+                    ext_summary = getattr(self, "_last_consolidation_external_summary", None)
+                    lived_ok = bool(summary) and not was_stub
+                    ext_ok = bool(ext_summary)
+                    any_ok = lived_ok or ext_ok
+                    total_chars = (
+                        (len(summary) if lived_ok else 0)
+                        + (len(ext_summary) if ext_ok else 0)
+                    )
                     fruitful = rhythm.record_consolidation_result(
                         raw_count=dec.raw_since_last,
-                        produced_summary=bool(summary),
-                        summary_chars=len(summary or ""),
-                        is_quiet_stub=was_stub,
+                        produced_summary=bool(any_ok or summary),
+                        summary_chars=total_chars if any_ok else len(summary or ""),
+                        is_quiet_stub=bool(was_stub and not ext_ok),
                     )
                     logger.info(
-                        "Organic consolidation adapted: fruitful=%s stub=%s fail_streak=%d new_threshold=%.3f new_scale=%.1f",
+                        "Organic consolidation adapted: fruitful=%s stub=%s ext_digest=%s fail_streak=%d new_threshold=%.3f new_scale=%.1f",
                         fruitful,
                         was_stub,
+                        ext_ok,
                         rhythm.consecutive_failures,
                         rhythm.threshold,
                         rhythm.backlog_scale,
@@ -14058,6 +14208,13 @@ class MaezDaemon:
                 include=["documents", "metadatas"],
             )
             for i, meta in enumerate(daily_results.get("metadatas", [])):
+                if not isinstance(meta, dict):
+                    continue
+                if (
+                    meta.get("trust_tier") == "untrusted"
+                    or meta.get("type") == "external_exploration_digest"
+                ):
+                    continue
                 if meta.get("date") == date_str:
                     consolidation_text = daily_results["documents"][i]
         except Exception:
@@ -14614,6 +14771,12 @@ class MaezDaemon:
         try:
             return self._reason(snap, stale_fields=stale_fields)
         finally:
+            active_thought = getattr(self, "_active_waking_thought", None)
+            if active_thought is not None:
+                try:
+                    active_thought.release_wake()
+                except Exception:
+                    pass
             self._reason_bus = self._reason_period_s = None
 
     def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False, wake=None):
@@ -16161,6 +16324,13 @@ class MaezDaemon:
                 try:
                     daily_results = self.memory.daily.get(include=["metadatas"])
                     for meta in daily_results.get("metadatas", []):
+                        if not isinstance(meta, dict):
+                            continue
+                        if (
+                            meta.get("trust_tier") == "untrusted"
+                            or meta.get("type") == "external_exploration_digest"
+                        ):
+                            continue
                         if meta.get("date") == missed_date:
                             has_consolidation = True
                             break

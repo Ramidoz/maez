@@ -18,6 +18,7 @@ REAL_HOME = Path("/home/rohit/maez").resolve()
 _ORIGINAL_BASE_DB = None
 _ORIGINAL_SCORING_DB = None
 _ORIGINAL_LAST_CONSOLIDATION_FILE = None
+_ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE = None
 _PATH_ENV_ALLOWLIST = {
     "MAEZ_HOME",
     "MAEZ_DATA",
@@ -116,15 +117,22 @@ def patch_memory_manager_base_db(root: str | os.PathLike):
     assert_no_real_path_overrides(sandbox_root)
     import memory.memory_manager as mm_mod
 
-    global _ORIGINAL_BASE_DB, _ORIGINAL_LAST_CONSOLIDATION_FILE
+    global _ORIGINAL_BASE_DB, _ORIGINAL_LAST_CONSOLIDATION_FILE, _ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE
     if _ORIGINAL_BASE_DB is None:
         _ORIGINAL_BASE_DB = mm_mod.BASE_DB
     if _ORIGINAL_LAST_CONSOLIDATION_FILE is None:
         _ORIGINAL_LAST_CONSOLIDATION_FILE = mm_mod.MemoryManager._LAST_CONSOLIDATION_FILE
+    if _ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE is None:
+        _ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE = (
+            mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE
+        )
     mm_mod.BASE_DB = sandbox_root / "memory" / "db"
     mm_mod.BASE_DB.mkdir(parents=True, exist_ok=True)
     mm_mod.MemoryManager._LAST_CONSOLIDATION_FILE = (
         sandbox_root / "memory" / "last_consolidation.txt"
+    )
+    mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE = (
+        sandbox_root / "memory" / "last_external_consolidation.txt"
     )
     _patch_loaded_path_modules(sandbox_root)
     _reset_dispatcher_memory_manager()
@@ -182,6 +190,12 @@ def assert_sandbox(root: str | os.PathLike | None = None) -> None:
             raise NotSandboxError(
                 "memory_manager._LAST_CONSOLIDATION_FILE outside sandbox: "
                 f"{last_consolidation}"
+            )
+        last_ext = mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE
+        if not _under(_resolve(last_ext), sandbox_root):
+            raise NotSandboxError(
+                "memory_manager._LAST_EXTERNAL_CONSOLIDATION_FILE outside sandbox: "
+                f"{last_ext}"
             )
 
     scoring = sys.modules.get("core.memory.memory_scoring")
@@ -357,6 +371,9 @@ def memory_patch_snapshot() -> dict:
         snapshot["last_consolidation_file"] = (
             mm_mod.MemoryManager._LAST_CONSOLIDATION_FILE
         )
+        snapshot["last_external_consolidation_file"] = (
+            mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE
+        )
     scoring = sys.modules.get("core.memory.memory_scoring")
     if scoring is not None:
         snapshot["scoring_db_path"] = scoring._DB_PATH
@@ -372,6 +389,10 @@ def restore_memory_patch_snapshot(snapshot: dict) -> None:
             mm_mod.MemoryManager._LAST_CONSOLIDATION_FILE = snapshot[
                 "last_consolidation_file"
             ]
+        if "last_external_consolidation_file" in snapshot:
+            mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE = snapshot[
+                "last_external_consolidation_file"
+            ]
     scoring = sys.modules.get("core.memory.memory_scoring")
     if scoring is not None and "scoring_db_path" in snapshot:
         scoring._DB_PATH = snapshot["scoring_db_path"]
@@ -386,6 +407,10 @@ def restore_memory_patches() -> None:
         mm_mod.BASE_DB = _ORIGINAL_BASE_DB
     if _ORIGINAL_LAST_CONSOLIDATION_FILE is not None:
         mm_mod.MemoryManager._LAST_CONSOLIDATION_FILE = _ORIGINAL_LAST_CONSOLIDATION_FILE
+    if _ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE is not None:
+        mm_mod.MemoryManager._LAST_EXTERNAL_CONSOLIDATION_FILE = (
+            _ORIGINAL_LAST_EXTERNAL_CONSOLIDATION_FILE
+        )
     scoring = sys.modules.get("core.memory.memory_scoring")
     if scoring is not None and _ORIGINAL_SCORING_DB is not None:
         scoring._DB_PATH = _ORIGINAL_SCORING_DB

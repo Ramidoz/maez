@@ -146,7 +146,15 @@ class IsolatedMemoryHarness:
         # the tmpdir disappears on Linux.
         try:
             if self.mm is not None:
-                for attr in ("_raw_client", "_daily_client", "_core_client"):
+                close = getattr(self.mm, "close", None)
+                if callable(close):
+                    close()
+                for attr in (
+                    "_raw_client",
+                    "_daily_client",
+                    "_core_client",
+                    "_external_digests_client",
+                ):
                     setattr(self.mm, attr, None)
         except Exception:  # pragma: no cover - defensive
             pass

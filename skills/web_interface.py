@@ -8327,6 +8327,7 @@ def api_maez_state():
                 "raw": stats.get("raw", 0),
                 "daily": stats.get("daily", 0),
                 "core": stats.get("core", 0),
+                "external_digests": stats.get("external_digests", 0),
                 "total": stats.get("total", 0),
             },
             "model": _model_state(),
