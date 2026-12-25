@@ -2085,6 +2085,89 @@ def _owner_focused_reply(synthesize, working_set, source, *, experience_owner, b
                 pass
 
 
+def _correction_span_synthesis_kwargs(*, source, chat_id, memory, experience_owner) -> dict:
+    """Step 3B-3 post-budget seam context; {} (call unchanged) unless SHADOW is on.
+
+    Owner corrections are the authenticated bonded owner's own words; they
+    meet only that owner's turns (ADR 0039). Anything but ``True`` is {}.
+    """
+    if experience_owner is not True:
+        return {}
+    try:
+        from core.routing.focused_cognition import correction_span_shadow_enabled
+
+        if not correction_span_shadow_enabled():
+            return {}
+    except Exception:
+        return {}
+    return {"correction_span_context": {
+        "speaker_id": "owner", "surface": source,
+        "chat_id": chat_id, "memory": memory,
+    }}
+
+
+def _correction_span_owner_offset(raw_document, *, source, owner_text):
+    """Where the owner's words begin in the stored record, or None if not certain.
+
+    Both `decide_turn_storage` shapes open the owner record with
+    ``the owner ({source}): {text}``; the offset is claimed only when the
+    stored bytes are verified to carry exactly that prefix and text.
+    """
+    prefix = f"the owner ({source}): "
+    if isinstance(raw_document, str) and owner_text and raw_document.startswith(prefix + owner_text):
+        return len(prefix)
+    return None
+
+
+def _settle_correction_span_raw_memory(*, event_identity, raw_memory_id, raw_document, owner_text,
+                                       source, experience_owner) -> None:
+    """Bind the persisted owner record to its meaning-ledger event (3B-2 contract).
+
+    Authenticated owner turns only (ADR 0039). Runs after storage has
+    committed; any failure is logged by type only and can touch neither the
+    reply nor what was stored.
+    """
+    if experience_owner is not True:
+        return
+    if not (event_identity and raw_memory_id and strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")):
+        return
+    try:
+        from core.plastic import meaning_grounding as _mg
+
+        settle = getattr(_mg, "settle_turn_raw_memory", None)
+        if settle is None:
+            return
+        settle(
+            event_identity=event_identity, raw_memory_id=str(raw_memory_id),
+            raw_document=raw_document, owner_text=owner_text,
+            owner_offset=_correction_span_owner_offset(
+                raw_document, source=source, owner_text=owner_text,
+            ),
+        )
+    except Exception as exc:
+        logger.warning("correction_span_settle_failed error=%s", type(exc).__name__)
+
+
+def _correction_span_trace_withholder(experience_owner):
+    """How a SHADOW owner turn without a meaning turn keeps the owner's words out of traces.
+
+    With a meaning turn, `MeaningTurn.withhold` removes exactly the covered
+    phrases. Without one (meaning ledger off) nothing says which phrases a
+    stored correction covers, so the whole text is withheld behind its hash.
+    Layer 0 storage is untouched; only logs and traces change.
+    """
+    if experience_owner is not True or not strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW"):
+        return None
+    try:
+        from core.plastic.meaning_grounding import withheld
+
+        return withheld
+    except Exception:
+        return lambda text: (
+            f"[withheld utterance_sha256={hashlib.sha256(str(text).encode()).hexdigest()}]"
+        )
+
+
 def _log_focused_cognition_prompt_shape(
     *,
     surface: str,
@@ -9185,6 +9268,10 @@ class MaezDaemon:
         # Step 5B: what this message means under the owner's teaching. Unified owner
         # ingress only; it shaped the recall_items above and states itself in the frame.
         meaning_turn=None,
+        # Step 3B-3: the owner-ingress event this turn answers. Lets the
+        # correction-span shadow bind the stored owner record (Layer 0) to
+        # the meaning-ledger event. "" (every legacy caller) settles nothing.
+        event_identity: str = "",
     ) -> str:
         """Process an incoming message through full reasoning context. Returns reply string.
 
@@ -9305,10 +9392,16 @@ class MaezDaemon:
         # its hash. This outlives meaning_turn, which a withdrawn reply gives up below. As
         # long as it does, no log line on any thread repeats his words either.
         _phrase_turn, _withheld_text = meaning_turn, None
+        # Step 3B-3: the same privacy without a meaning turn, for SHADOW owner turns.
+        _span_withhold = (
+            None if meaning_turn is not None else _correction_span_trace_withholder(experience_owner)
+        )
         if meaning_turn is not None:
             from core.plastic.meaning_grounding import withheld
 
             _withheld_text = withheld(_record_text)
+        elif _span_withhold is not None:
+            _withheld_text = _span_withhold(_record_text)
         _trace = Trace.start(surface=source, user_text=_withheld_text or _record_text)
         _trace_t_start = time.time()
         # 2026-09-02 cognitive ancestry. The v2 inbound core opens the
@@ -11033,6 +11126,10 @@ class MaezDaemon:
                                 turn_kind=_rk_turn_kind,
                                 inner_continuity_block=inner_continuity_block,
                                 measurement_attempt=_owner_measurement_attempt(experience_owner, source),
+                                **_correction_span_synthesis_kwargs(
+                                    source=source, chat_id=chat_id, memory=self.memory,
+                                    experience_owner=experience_owner,
+                                ),
                             )   # off unless MEASUREMENT_ENABLE.json binds the packaged digest
                             logger.info(
                                 "focused_synthesis_timing prompt_build_ms=%s "
@@ -11635,12 +11732,18 @@ class MaezDaemon:
             except Exception as _trace_exc:
                 logger.debug("trace audit capture skipped: %s", _trace_exc)
         except Exception as _aud_exc:
-            logger.warning("handle_message audit fail-open: %s", _aud_exc)
+            # Without a meaning turn, a SHADOW owner turn has nothing to cover
+            # the record: the exception may quote what was said, so its class only.
+            logger.warning(
+                "handle_message audit fail-open: %s",
+                _aud_exc if _span_withhold is None else type(_aud_exc).__name__,
+            )
             try:
                 _trace.audit = AuditInfo(
                     ran=False,
                     # The class only on a turn about a phrase: an error may quote what was said.
-                    error=str(_aud_exc)[:200] if _phrase_turn is None else type(_aud_exc).__name__,
+                    error=(str(_aud_exc)[:200] if _phrase_turn is None and _span_withhold is None
+                           else type(_aud_exc).__name__),
                 )
             except Exception:
                 pass
@@ -12132,6 +12235,8 @@ class MaezDaemon:
             _reply_shown = reply or ""
             if _phrase_turn is not None:
                 _reply_shown = _phrase_turn.withhold(_reply_shown)
+            elif _span_withhold is not None:
+                _reply_shown = _span_withhold(_reply_shown)
             _reply_excerpt = _reply_shown[:60]
             if len(_reply_shown) > 60:
                 _reply_excerpt = _reply_excerpt[:59] + "…"
@@ -12201,6 +12306,7 @@ class MaezDaemon:
             ),
         )
         _m1_raw_memory_id = None
+        _owner_spec_content = ""
         _reply_memory_id = None
         _stored_ids: list = []
         for _spec in _specs:
@@ -12216,6 +12322,7 @@ class MaezDaemon:
             _stored_ids.append(_stored_id)
             if _spec.is_owner_record:
                 _m1_raw_memory_id = _stored_id
+                _owner_spec_content = _spec.content
             else:
                 _reply_memory_id = _stored_id
         # Speaker-atomic dual write. The combined row above is untouched and
@@ -12266,6 +12373,14 @@ class MaezDaemon:
         # self_web_claim reply id can NEVER enter a lived episode's source_memory_ids.
         _m1_raw_memory_id = m1_raw_memory_id_for_promotion(
             owner_id=_m1_raw_memory_id, reply_id=_reply_memory_id,
+        )
+        _settle_correction_span_raw_memory(
+            # The meaning turn was opened under the ingress event identity (or
+            # its own minted id) — the identity the ledger holds for this turn.
+            event_identity=event_identity or str(getattr(_phrase_turn, "turn_id", "") or ""),
+            raw_memory_id=_m1_raw_memory_id,
+            raw_document=_owner_spec_content, owner_text=_record_text,
+            source=source, experience_owner=experience_owner,
         )
         if len(_specs) == 2:
             logger.info(
@@ -12359,7 +12474,9 @@ class MaezDaemon:
             except Exception:
                 logger.debug("delivered origin receipt skipped", exc_info=True)
             _trace.set_final_text(
-                _phrase_turn.withhold(reply or "") if _phrase_turn is not None else reply or "",
+                _phrase_turn.withhold(reply or "") if _phrase_turn is not None
+                else _span_withhold(reply or "") if _span_withhold is not None
+                else reply or "",
                 origin=str(_delivered_text_origin or ""),
             )
             # Owner-bridge /message: the reply is sent (returned to
@@ -12571,9 +12688,15 @@ class MaezDaemon:
                     ]
             except Exception:
                 logger.debug("inference_passes not attached", exc_info=True)
-            default_writer().write(
-                _trace if _phrase_turn is None else _phrase_turn.withhold(_trace.to_dict())
-            )
+            if _phrase_turn is not None:
+                _trace_out = _phrase_turn.withhold(_trace.to_dict())
+            elif _span_withhold is not None:
+                from core.plastic.meaning_grounding import withhold_record as _withhold_rec
+
+                _trace_out = _withhold_rec(_trace.to_dict(), _record_text or "", reply or "")
+            else:
+                _trace_out = _trace
+            default_writer().write(_trace_out)
         except Exception as _trace_exc:
             logger.warning("trace emission failed (skipping): %s", _trace_exc)
 

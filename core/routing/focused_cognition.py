@@ -2255,6 +2255,258 @@ def delivered_block_chars(message, *, role: str, prefix: str, block: str) -> int
     return end - len(prefix)
 
 
+# Step 3B-3 (Decision 23 / ADR 0024; docs/governance/MEMORY_PROJECTION_RULES.md
+# "Correction-span surfacing"). Strictly additive: the annotation may only
+# occupy headroom left AFTER the working set has been allocated, finalized and
+# rendered; it never enters the item list, so no baseline EvidenceItem can be
+# dropped, truncated, reordered or re-scored by it (safe side of H7).
+_CORRECTION_SPAN_SAFETY_MARGIN_CHARS = 256
+_CORRECTION_SPAN_SEPARATOR = "\n\n"
+_CORRECTION_SPAN_COUNT_KEYS = ("candidate_count", "verified_count", "mismatch_count")
+_CORRECTION_SPAN_PREREQ_WARNED = False
+# The generation ceiling focused synthesis asks for (the `num_predict` of
+# its call below). The downstream fit check charges it against the frame.
+_FOCUSED_NUM_PREDICT = 4096
+# Room kept free for a packet the brain client may append AFTER the focused
+# prompt is built (llm_client's ordinary-experience frame). That module is
+# never imported here; its fit rule and wrapper are restated and pinned by
+# source-parsing cross-tests (tests/test_step3b3_span_surfacing.py):
+#   packet <= PROMPT_BYTES_CAP and
+#   frame_bytes + packet + max_tokens + 1024 <= 40960
+# and CapabilityNotice.messages appends WRAPPER + packet to the user turn.
+# An optional annotation is admitted only if the LARGEST admissible packet,
+# wrapped, would still fit after it, in bytes and in tokens, so it can never
+# turn a fitting packet into a non-fitting one.
+_DOWNSTREAM_PACKET_MAX_BYTES = 7000
+_DOWNSTREAM_PACKET_WRAPPER = "\n\n[Private ordinary experience]\n"
+_DOWNSTREAM_PACKET_RESERVE_BYTES = (
+    _DOWNSTREAM_PACKET_MAX_BYTES + len(_DOWNSTREAM_PACKET_WRAPPER.encode())
+)
+_DOWNSTREAM_FRAME_BYTE_CEILING = 40960
+_DOWNSTREAM_FRAME_SLACK_BYTES = 1024
+# Worst-case tokens for the wrapped largest packet at prompt_budget's
+# conservative fallback ratio (3 chars/token, deliberately over-counting),
+# plus 128 for template scaffolding and tokenizer drift at the join.
+_DOWNSTREAM_PACKET_RESERVE_TOKENS = -(-_DOWNSTREAM_PACKET_RESERVE_BYTES // 3) + 128
+
+
+def _sanitize_correction_span(text: str) -> str:
+    """The annotation as the wire will carry it: control/framing tokens gone.
+
+    Run to a fixed point (stripping can join the halves of a token) so the
+    later llama.cpp wire strip is a no-op on these bytes, and what is
+    measured, hashed and receipted is exactly what the model receives.
+    """
+    from core.routing.llm_client import sanitize_prompt_text
+
+    for _ in range(len(text) + 1):
+        clean = sanitize_prompt_text(text)
+        if clean == text:
+            return clean
+        text = clean
+    return ""
+
+
+def _correction_span_wire_stable(system: str, text: str) -> bool:
+    """True iff the wire strip leaves the appended annotation byte-intact."""
+    from core.routing.llm_client import _strip_special_tokens
+
+    return _strip_special_tokens(system + _CORRECTION_SPAN_SEPARATOR + text) == (
+        _strip_special_tokens(system) + _CORRECTION_SPAN_SEPARATOR + text
+    )
+
+
+def _downstream_frame_room(messages) -> bool:
+    frame = sum(len(str(m.get("content") or "").encode()) for m in messages)
+    return (frame + _DOWNSTREAM_PACKET_RESERVE_BYTES + _FOCUSED_NUM_PREDICT
+            + _DOWNSTREAM_FRAME_SLACK_BYTES) <= _DOWNSTREAM_FRAME_BYTE_CEILING
+
+
+def correction_span_shadow_enabled() -> bool:
+    """MAEZ_CORRECTION_SPAN_SHADOW (default OFF).
+
+    SURFACE without SHADOW is OFF, and says so once: surfacing is only ever
+    permitted on top of a shadow that has been observing the same computation.
+    """
+    global _CORRECTION_SPAN_PREREQ_WARNED
+    from core.infra.env_flags import strict_env_flag
+
+    shadow = strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")
+    if (
+        not shadow
+        and not _CORRECTION_SPAN_PREREQ_WARNED
+        and strict_env_flag("MAEZ_CORRECTION_SPAN_SURFACE")
+    ):
+        _CORRECTION_SPAN_PREREQ_WARNED = True
+        logger.warning(
+            "MAEZ_CORRECTION_SPAN_SURFACE is set without its prerequisite "
+            "MAEZ_CORRECTION_SPAN_SHADOW; correction-span surfacing stays OFF"
+        )
+    return shadow
+
+
+def correction_span_surface_enabled() -> bool:
+    """MAEZ_CORRECTION_SPAN_SURFACE (default OFF, owner-enabled, needs SHADOW)."""
+    from core.infra.env_flags import strict_env_flag
+
+    return correction_span_shadow_enabled() and strict_env_flag(
+        "MAEZ_CORRECTION_SPAN_SURFACE"
+    )
+
+
+def _resolve_correction_span(
+    *, speaker_id, surface, chat_id, memory, spare_chars, ledger, resolver,
+) -> tuple[str, dict]:
+    """One resolution, no logging: (text it would surface now, content-free stats)."""
+    surface_on = correction_span_surface_enabled()
+    spare = max(0, int(spare_chars))
+    text, counts = "", {}
+    try:
+        if resolver is None:
+            from core.plastic import meaning_grounding as _mg
+
+            resolver = getattr(_mg, "resolve_span_annotations", None)
+        if resolver is not None:
+            text, counts = resolver(
+                speaker_id=speaker_id, surface=surface, chat_id=chat_id,
+                memory=memory, spare_chars=spare, ledger=ledger,
+            )
+    except Exception as exc:
+        # Type only: an exception message may quote the owner.
+        logger.warning("correction_span_resolve_failed error=%s", type(exc).__name__)
+        text, counts = "", {}
+    text = text if isinstance(text, str) else ""
+    counts = counts if isinstance(counts, dict) else {}
+    fits = bool(text) and len(text) <= spare
+    # In shadow mode 3B-2 withholds the text but still reports that it WOULD
+    # surface; that report is the shadow's whole point and is kept.
+    would = fits or counts.get("would_surface") is True
+    rendered = len(text)
+    if not text and isinstance(counts.get("rendered_chars"), int):
+        rendered = counts["rendered_chars"]
+    stats = {
+        "enabled": True,
+        "surface_enabled": surface_on,
+        "would_surface": would,
+        "surfaced": bool(surface_on and fits),
+        "rendered_chars": rendered,
+        "spare_chars": spare,
+    }
+    for key in _CORRECTION_SPAN_COUNT_KEYS:
+        value = counts.get(key, 0)
+        stats[key] = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return (text if stats["surfaced"] else ""), stats
+
+
+def _log_correction_span(surface, stats: dict, *, reason: str = "") -> None:
+    logger.info(
+        "correction_span_shadow surface=%s would_surface=%s surfaced=%s "
+        "candidate_count=%d verified_count=%d mismatch_count=%d "
+        "rendered_chars=%d spare_chars=%d%s",
+        surface, stats["would_surface"], stats["surfaced"],
+        stats["candidate_count"], stats["verified_count"],
+        stats["mismatch_count"], stats["rendered_chars"], stats["spare_chars"],
+        f" dropped={reason}" if reason else "",
+    )
+
+
+def correction_annotations(
+    *,
+    speaker_id: str,
+    surface: str,
+    chat_id: str,
+    memory,
+    spare_chars: int,
+    ledger=None,
+    resolver=None,
+) -> tuple[str, dict]:
+    """Re-sliced, SHA-verified owner correction spans that fit ``spare_chars``.
+
+    Returns ``(text, stats)``. ``text`` is "" unless SURFACE is on and the
+    whole rendered annotation fits; ``stats`` are content-free counts only.
+    With SHADOW off nothing below the flag check runs: no resolver, memory
+    or ledger call.
+    """
+    if not correction_span_shadow_enabled():
+        return "", {
+            "enabled": False, "surface_enabled": False,
+            "would_surface": False, "surfaced": False,
+        }
+    text, stats = _resolve_correction_span(
+        speaker_id=speaker_id, surface=surface, chat_id=chat_id, memory=memory,
+        spare_chars=spare_chars, ledger=ledger, resolver=resolver,
+    )
+    _log_correction_span(surface, stats)
+    return text, stats
+
+
+def _correction_span_spare_chars(working_set, char_budget=None) -> int:
+    """Headroom left by the FINAL rendered working set, minus a safety margin."""
+    budget = char_budget or _DEFAULT_WORKING_SET_CHAR_BUDGET
+    used = int(getattr(working_set, "working_set_chars", 0) or 0)
+    return max(
+        0,
+        int(budget) - used - _CORRECTION_SPAN_SAFETY_MARGIN_CHARS
+        - len(_CORRECTION_SPAN_SEPARATOR),
+    )
+
+
+def _admit_correction_span(working_set, context, *, system, user_content, surface,
+                           measure):
+    """THE admission decision for the optional annotation, made once.
+
+    Returns ``(text, verdict)``: the annotation and the verdict measured on
+    the exact final messages that carry it, or ``("", None)``. ``measure`` is
+    the caller's own budget measurement, so the verdict it returns IS the
+    turn's budget verdict — the prompt is never measured twice, and the
+    receipt, the log and the bytes sent all follow this one decision.
+    """
+    if not context or not correction_span_shadow_enabled():
+        return "", None
+    try:
+        text, stats = _resolve_correction_span(
+            speaker_id=context.get("speaker_id", "owner"),
+            surface=context.get("surface", surface),
+            chat_id=context.get("chat_id", ""),
+            memory=context.get("memory"),
+            spare_chars=_correction_span_spare_chars(
+                working_set, context.get("char_budget")
+            ),
+            ledger=context.get("ledger"),
+            resolver=context.get("resolver"),
+        )
+    except Exception as exc:
+        logger.warning("correction_span_seam_failed error=%s", type(exc).__name__)
+        return "", None
+    verdict, reason = None, ""
+    if text:
+        # The char headroom is the evidence budget; the context window is a
+        # second, independent limit, and a downstream packet (the brain
+        # client may append one after this function) must still fit after
+        # the annotation. Not leaving that room is a drop, never a squeeze.
+        try:
+            text = _sanitize_correction_span(text)
+            candidate = [
+                {"role": "system", "content": system + _CORRECTION_SPAN_SEPARATOR + text},
+                {"role": "user", "content": user_content},
+            ]
+            if not text or not _correction_span_wire_stable(system, text):
+                reason = "control_tokens"
+            elif not _downstream_frame_room(candidate):
+                reason = "downstream_bytes"
+            else:
+                verdict = measure(candidate)
+                if verdict.prompt_tokens + _DOWNSTREAM_PACKET_RESERVE_TOKENS > verdict.available:
+                    reason = "context_window"
+        except Exception as exc:
+            reason = f"budget_unmeasured_{type(exc).__name__}"
+        if reason:
+            text, verdict = "", None
+            stats["surfaced"] = False
+    _log_correction_span(context.get("surface", surface), stats, reason=reason)
+    return text, verdict
+
+
 def focused_synthesize(
     working_set: WorkingSet,
     *,
@@ -2270,6 +2522,7 @@ def focused_synthesize(
     expected_felt_block: str = "",
     temporal_packet: str = "",
     experience=None,
+    correction_span_context: dict | None = None,
 ) -> FocusedResult:
     import time as _time
 
@@ -2448,8 +2701,98 @@ def focused_synthesize(
     # the speaking stage and the acting stage must hold the same "now".
     if temporal_packet:
         system = f"{temporal_packet}\n\n{system}"
+    # The owner's words plus the substrate's body packet (see below for why
+    # the packet rides the user message tail). Computed here so the
+    # correction-span seam can measure the exact pair it would extend.
+    _user_content = working_set.owner_question or ""
+    _body_evidence = (body_evidence or "").strip()
+    if _body_evidence:
+        _user_content = f"{_user_content}\n\n{_body_evidence}"
+    # Step 3B-3: strictly AFTER the working set's final allocation and the
+    # renderer choice. Appended at the system tail into measured spare
+    # headroom only; "" (off / shadow-only / void / no fit) leaves `system`
+    # untouched byte for byte. Admission is decided ONCE, here, on the
+    # exact final messages, before the receipt below is built.
+    _correction_text, _admitted_verdict = "", None
+    if correction_span_context:
+
+        def _measure_prompt(candidate):
+            from core.routing import prompt_budget as _pb
+
+            if (getattr(experience, "bind_prompt_budget", None)
+                    if surface == "telegram_surface" else None):
+                return _pb.evaluate(candidate, capture_context=True)
+            return _pb.evaluate(candidate)
+
+        _correction_text, _admitted_verdict = _admit_correction_span(
+            working_set, correction_span_context,
+            system=system, user_content=_user_content, surface=surface,
+            measure=_measure_prompt,
+        )
+        if _correction_text:
+            system = f"{system}{_CORRECTION_SPAN_SEPARATOR}{_correction_text}"
+    # D1 defect A (2026-08-30). The working set is assembled from
+    # dispatcher markers only, so the JARVIS transcript — the record of
+    # what this body actually attempted this turn — never became an
+    # evidence item and never reached this call. The substrate's own
+    # body packet is appended to the TAIL of the user message: last
+    # position, immediately before generation, and template-safe (a
+    # trailing system message is not reliably honoured, which is why
+    # `_consolidate_system_messages` exists on the legacy path).
+    #
+    # `working_set.owner_question` is not mutated — storage and the
+    # groundedness check keep reading the owner's real words.
+    # (`_user_content` is composed above, before the correction-span seam.)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _user_content},
+    ]
+    if _body_evidence:
+        logger.info(
+            "body_evidence_in_prompt path=focused surface=%s block_chars=%d "
+            "position=user_message_tail chars_after_block=%d "
+            "system_chars=%d",
+            surface,
+            len(_body_evidence),
+            0,
+            len(system or ""),
+        )
+    # 2026-08-30. The bounded path is the fallback for an oversized
+    # legacy composite, so it must verify its own fit rather than assume
+    # it. If even this does not fit, fail explicitly — arbitrary chopping
+    # would silently drop owner text, recent dialogue or body evidence,
+    # and none of those are safe to lose without saying so.
+    try:
+        from core.routing import prompt_budget as _prompt_budget
+
+        bind_budget = getattr(experience, "bind_prompt_budget", None) if surface == "telegram_surface" else None
+        if _admitted_verdict is not None:
+            # Already measured on these exact messages by the admission.
+            _verdict = _admitted_verdict
+        elif bind_budget:
+            _verdict = _prompt_budget.evaluate(messages, capture_context=True)
+        else:
+            _verdict = _prompt_budget.evaluate(messages)
+        logger.info(
+            "focused_prompt_budget surface=%s prompt_tokens=%d available=%d "
+            "context_limit=%d exceeded=%s measured_by=%s",
+            surface,
+            _verdict.prompt_tokens,
+            _verdict.available,
+            _verdict.context_limit,
+            _verdict.exceeded,
+            _verdict.measured_by,
+        )
+        if _verdict.exceeded:
+            raise _prompt_budget.PromptTooLargeError(_verdict, path="focused")
+        if bind_budget:
+            bind_budget(surface, _verdict)
+    except ImportError:
+        logger.debug("focused prompt budget unavailable", exc_info=True)
     # 2026-08-31. One receipt for the prompt that was actually built,
-    # emitted after every branch has chosen its renderer. It records what
+    # emitted after every branch has chosen its renderer AND the budget has
+    # admitted the final messages: a prompt too large to send raises above
+    # and is never certified as `used`. It records what
     # crossed the seam into the model's context — assembled is not
     # delivered — and hashes rather than prompt bytes, so the log stays a
     # log. Never allowed to break a turn.
@@ -2475,6 +2818,10 @@ def focused_synthesize(
             _components = {
                 "evidence_block": working_set.ordered_evidence_text or "",
             }
+        if _correction_text:
+            # Hashed like every component: the trace can say WHICH bytes a
+            # surfaced correction span added, never what they quote.
+            _components["correction_span"] = _correction_text
         _used = _pdr.build_receipt(
             renderer=renderer_used,
             prompt=system,
@@ -2497,64 +2844,6 @@ def focused_synthesize(
         _pdr.emit(_used, surface=surface, turn_kind=turn_kind)
     except Exception:  # pragma: no cover - a receipt must never break a turn
         logger.debug("prompt_delivery_receipt skipped", exc_info=True)
-    # D1 defect A (2026-08-30). The working set is assembled from
-    # dispatcher markers only, so the JARVIS transcript — the record of
-    # what this body actually attempted this turn — never became an
-    # evidence item and never reached this call. The substrate's own
-    # body packet is appended to the TAIL of the user message: last
-    # position, immediately before generation, and template-safe (a
-    # trailing system message is not reliably honoured, which is why
-    # `_consolidate_system_messages` exists on the legacy path).
-    #
-    # `working_set.owner_question` is not mutated — storage and the
-    # groundedness check keep reading the owner's real words.
-    _user_content = working_set.owner_question or ""
-    _body_evidence = (body_evidence or "").strip()
-    if _body_evidence:
-        _user_content = f"{_user_content}\n\n{_body_evidence}"
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": _user_content},
-    ]
-    if _body_evidence:
-        logger.info(
-            "body_evidence_in_prompt path=focused surface=%s block_chars=%d "
-            "position=user_message_tail chars_after_block=%d "
-            "system_chars=%d",
-            surface,
-            len(_body_evidence),
-            0,
-            len(system or ""),
-        )
-    # 2026-08-30. The bounded path is the fallback for an oversized
-    # legacy composite, so it must verify its own fit rather than assume
-    # it. If even this does not fit, fail explicitly — arbitrary chopping
-    # would silently drop owner text, recent dialogue or body evidence,
-    # and none of those are safe to lose without saying so.
-    try:
-        from core.routing import prompt_budget as _prompt_budget
-
-        bind_budget = getattr(experience, "bind_prompt_budget", None) if surface == "telegram_surface" else None
-        if bind_budget:
-            _verdict = _prompt_budget.evaluate(messages, capture_context=True)
-        else:
-            _verdict = _prompt_budget.evaluate(messages)
-        logger.info(
-            "focused_prompt_budget surface=%s prompt_tokens=%d available=%d "
-            "context_limit=%d exceeded=%s measured_by=%s",
-            surface,
-            _verdict.prompt_tokens,
-            _verdict.available,
-            _verdict.context_limit,
-            _verdict.exceeded,
-            _verdict.measured_by,
-        )
-        if _verdict.exceeded:
-            raise _prompt_budget.PromptTooLargeError(_verdict, path="focused")
-        if bind_budget:
-            bind_budget(surface, _verdict)
-    except ImportError:
-        logger.debug("focused prompt budget unavailable", exc_info=True)
     if surface == "telegram_surface" and hasattr(experience, "bind_focused_history"):
         try:
             experience.bind_focused_history(surface, (
@@ -2567,7 +2856,7 @@ def focused_synthesize(
             logger.debug("earlier_exploration_binding_skipped", exc_info=False)
     _t1 = _time.monotonic()
     call = dict(model=model, messages=messages, think=False,
-                options={"temperature":0.7,"num_predict":4096})
+                options={"temperature":0.7,"num_predict":_FOCUSED_NUM_PREDICT})
     if experience is not None:
         call["experience"] = experience
     response = chat_fn(**call)

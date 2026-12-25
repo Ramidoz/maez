@@ -1,26 +1,48 @@
 """Intake Understanding Faculty shadow telemetry.
 
-Default-off, observation-only. The live path may enqueue a job; all model work
-and context fetching happen in the background worker.
+Default-off, observation-only. Ingress supplies frozen exchanges or a UTC cutoff.
+The background worker handles all archive reads and model work.
 """
+
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import queue
 import threading
 import time
 from typing import Any
+from urllib.error import URLError
 
 from core.infra.env_flags import strict_env_flag
-from core.cognition.intake_faculty import HttpIntakeBackend, IntakeRead
+from core.cognition.intake_faculty import (
+    HttpIntakeBackend,
+    IntakeRead,
+    budget_context,
+    correction_enabled,
+)
 from core.search.search_commitment import is_clear_yes, is_search_offer_worthy
 
 
-def _hash(text: str) -> str:
-    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+logger = logging.getLogger(__name__)
+_OFFER_KEY = os.urandom(32)
+
+
+@dataclass(frozen=True)
+class IntakeExchange:
+    exchange_id: str
+    content: str = field(repr=False)
+
+
+def _hash(query: str) -> str:
+    """Legacy offer correlation is local to this process."""
+    return hmac.digest(_OFFER_KEY, query.encode("utf-8"), "sha256").hex()[:16]
 
 
 def _bool(value: bool) -> str:
@@ -34,8 +56,8 @@ def _bucket_latency(latency_s: float) -> float:
 def _offer_for_model(offer) -> dict[str, Any] | None:
     """Verbatim OfferReceipt projection for the local 4B judge (Locked Decision #1).
 
-    Disk telemetry ALWAYS passes this through offer_snapshot(), so offered_query
-    is hashed before leaving memory.
+    Disk telemetry retains only offer presence during correction observation.
+    Legacy intake uses a process-keyed digest for the offered query.
     """
     if offer is None:
         return None
@@ -63,33 +85,15 @@ def _offer_for_model(offer) -> dict[str, Any] | None:
 
 
 def offer_snapshot(offer) -> dict[str, Any] | None:
-    if offer is None:
+    snapshot = _offer_for_model(offer)
+    if snapshot is None:
         return None
-    if isinstance(offer, dict):
-        if "offered_query_hash" in offer:
-            return {
-                "action_type": offer.get("action_type"),
-                "stakes": offer.get("stakes"),
-                "egress_class": offer.get("egress_class"),
-                "executor": offer.get("executor"),
-                "offered_query_hash": offer.get("offered_query_hash"),
-            }
-        query = offer.get("offered_query") or offer.get("query") or ""
-        return {
-            "action_type": offer.get("action_type"),
-            "stakes": offer.get("stakes"),
-            "egress_class": offer.get("egress_class"),
-            "executor": offer.get("executor"),
-            "offered_query_hash": _hash(str(query)),
-        }
-    query = getattr(offer, "offered_query", "") or ""
-    return {
-        "action_type": getattr(offer, "action_type", None),
-        "stakes": getattr(offer, "stakes", None),
-        "egress_class": getattr(offer, "egress_class", None),
-        "executor": getattr(offer, "executor", None),
-        "offered_query_hash": _hash(query),
-    }
+    if correction_enabled():
+        return {"present": True}
+    query = snapshot.pop("offered_query", None)
+    if query is not None:
+        snapshot["offered_query_hash"] = _hash(query)
+    return snapshot
 
 
 def _hard_want_verdict(text: str) -> str:
@@ -199,12 +203,20 @@ def build_telemetry(
     status: str,
     latency_s: float,
     debug: bool = False,
+    event_identity: str = "",
+    exchange_ids: tuple[str, ...] = (),
+    surface: str = "",
+    context_complete: bool = False,
 ) -> dict[str, Any]:
-    context_blob = "\n".join(context_turns or [])
+    correction = faculty_read.correction
+    observing = correction_enabled() or correction is not None
+    debug = debug and not observing
     rec = {
         "ts": int(time.time()),
-        "turn_hash": _hash(message),
-        "context_hash": _hash(context_blob),
+        "event_identity": event_identity,
+        "exchange_ids": exchange_ids,
+        "surface": surface,
+        "context_complete": context_complete,
         "turn_len": len(message or ""),
         "context_turn_count": len(context_turns or []),
         "pending_offer": offer_snapshot(pending_offer),
@@ -214,7 +226,14 @@ def build_telemetry(
         "faculty_latency_ms": _bucket_latency(latency_s),
         "status": status,
     }
+    if observing:
+        rec.update(
+            correction_present=correction is not None,
+            correction_relation=correction.relation if correction else None,
+            antecedent_resolved=bool(correction and correction.prior_exchange_id),
+        )
     if debug:
+        context_blob = "\n".join(context_turns or [])
         rec["turn_excerpt"] = (message or "")[:160]
         rec["context_summary"] = context_blob[:360]
     return rec
@@ -301,29 +320,63 @@ class IntakeShadow:
                     pass
 
     def _process(self, job: dict):
-        provider = job.get("context_provider")
+        exchanges = job.get("exchanges")
+        complete = exchanges is not None
+        if exchanges is None:
+            exchanges, complete = _context_provider(
+                job.get("memory"), job.get("surface"), job.get("chat_id"), job.get("cutoff_ts")
+            )
+        turns = [_exchange_text(ex.content) for ex in exchanges]
+        context, visible = budget_context(
+            {
+                "turns": turns,
+                "exchanges": exchanges,
+                "pending_offer": job.get("pending_offer"),
+                "surface": job.get("surface"),
+            }
+        )
+        # The only legal antecedents are the turns actually visible to the judge.
+        start = len(turns) - len(context["turns"])
+        context.update(
+            exchanges=visible,
+            event_identity=job.get("event_identity", ""),
+            chat_id=job.get("chat_id", ""),
+        )
+        started = time.monotonic()
         try:
-            context_turns = list(provider()) if callable(provider) else []
-        except Exception:
-            context_turns = []
-        context = {
-            "turns": context_turns,
-            "pending_offer": job.get("pending_offer"),
-            "surface": job.get("surface"),
-        }
-        read, latency_s = self._backend.read(job.get("message", ""), context, self._timeout_s)
-        status = read.status if read.status != "ok" else "ok"
+            read, latency_s = self._backend.read(job.get("message", ""), context, self._timeout_s)
+        except Exception as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            status = "timeout" if isinstance(reason, TimeoutError) else "backend_error"
+            read = IntakeRead.ambiguous(status=status)
+            latency_s = time.monotonic() - started
         rec = build_telemetry(
             message=job.get("message", ""),
-            context_turns=context_turns,
-            pending_offer=job.get("pending_offer"),
+            context_turns=turns[start:],
+            pending_offer=context["pending_offer"],
             faculty_read=read,
             gate_verdicts=job.get("gate_verdicts") or {},
-            status=status,
+            status=read.status,
             latency_s=latency_s,
-            debug=self._debug,
+            debug=self._debug and not job.get("correction_mode"),
+            event_identity=context["event_identity"],
+            exchange_ids=tuple(ex.exchange_id for ex in visible),
+            surface=context["surface"],
+            context_complete=(
+                complete
+                and start == 0
+                and all(len(ex.content) <= 1200 for ex in visible)
+                and context["pending_offer"] == job.get("pending_offer")
+            ),
         )
         self._emit(rec)
+        callback = job.get("on_read")
+        if callback is not None:
+            try:
+                callback(read)
+            except Exception:
+                # Exception messages and tracebacks can contain bonded content.
+                logger.warning("intake shadow read callback failed")
 
     def _rotate_if_needed(self):
         try:
@@ -356,7 +409,10 @@ class IntakeShadow:
                 if sync:
                     os.fsync(f.fileno())
         except Exception:
-            pass
+            if rec.get("status") == "timeout":
+                logger.warning("intake shadow timeout telemetry write failed")
+            else:
+                logger.warning("intake shadow telemetry write failed")
         finally:
             if acquired:
                 try:
@@ -410,25 +466,58 @@ def reset_shadow_singleton():
     _SHADOW_SINGLETON = None
 
 
-def _context_provider(memory):
-    def _load() -> list[str]:
-        if memory is None:
-            return []
-        try:
-            rows = memory.get_telegram_exchanges(limit=6)
-        except Exception:
-            return []
-        out = []
-        for row in rows or []:
-            if isinstance(row, dict):
-                content = row.get("content") or ""
-            else:
-                content = str(row or "")
-            if content:
-                out.append(str(content)[:1200])
-        return out[:6]
+def _exchange_text(content: str) -> str:
+    if len(content) <= 1200:
+        return content
+    return content[:397] + "..." + content[-800:]
 
-    return _load
+
+def _context_provider(
+    memory, surface: str, chat_id: str, cutoff_ts: str
+) -> tuple[tuple[IntakeExchange, ...], bool]:
+    """Read only scoped exchanges demonstrably older than the enqueue cutoff."""
+    if memory is None or not surface or not chat_id or not cutoff_ts:
+        return (), False
+    try:
+        cutoff = datetime.fromisoformat(cutoff_ts)
+        coalesced = getattr(memory, "get_telegram_exchanges_coalesced", None)
+        if callable(coalesced):
+            rows = coalesced(limit=None, origin_surface=surface, chat_id=chat_id)
+        else:
+            rows = memory.get_telegram_exchanges(limit=None)
+        # Both readers return oldest first. Only eligible rows consume a slot.
+        scoped = []
+        for row in reversed(rows):
+            if not isinstance(row, dict):
+                continue
+            meta = row.get("metadata")
+            if (
+                not isinstance(meta, dict)
+                or meta.get("origin_surface") != surface
+                or meta.get("chat_id") is None
+                or str(meta["chat_id"]) != chat_id
+            ):
+                continue
+            try:
+                timestamp = datetime.fromisoformat(meta.get("timestamp"))
+            except (TypeError, ValueError):
+                continue
+            if timestamp.tzinfo is None or timestamp >= cutoff:
+                continue
+            exchange_id = row.get("id")
+            content = row.get("content")
+            if (
+                isinstance(exchange_id, str)
+                and exchange_id
+                and isinstance(content, str)
+                and content
+            ):
+                scoped.append(IntakeExchange(exchange_id, content))
+                if len(scoped) == 6:
+                    break
+        return tuple(reversed(scoped)), len(scoped) == min(6, len(rows))
+    except Exception:
+        return (), False
 
 
 def observe_owner_turn(
@@ -439,8 +528,11 @@ def observe_owner_turn(
     controller,
     memory,
     channel: str = "telegram_text",
+    event_identity: str = "",
+    exchanges: tuple[IntakeExchange, ...] | None = None,
+    on_read: Callable[[IntakeRead], None] | None = None,
 ) -> str:
-    """Default-off, non-blocking owner-turn observation hook.
+    """Record the pre-turn cutoff without reading the archive on the caller thread.
 
     Returns disabled/enqueued/enqueue_failed. Never raises into the surface.
     """
@@ -448,15 +540,23 @@ def observe_owner_turn(
         shadow = _get_shadow()
         if shadow is None:
             return "disabled"
+        cutoff_ts = datetime.now(timezone.utc).isoformat() if exchanges is None else None
         try:
-            offer = controller.get_search_offer(channel, chat_id) if controller is not None else None
+            offer = (
+                controller.get_search_offer(channel, chat_id) if controller is not None else None
+            )
         except Exception:
             offer = None
         job = {
             "message": message or "",
             "surface": surface,
             "chat_id": chat_id,
-            "context_provider": _context_provider(memory),
+            "event_identity": event_identity,
+            "exchanges": exchanges,
+            "cutoff_ts": cutoff_ts,
+            "memory": memory if exchanges is None else None,
+            "on_read": on_read,
+            "correction_mode": correction_enabled(),
             "pending_offer": _offer_for_model(offer),
             "gate_verdicts": gate_verdicts(
                 message or "",

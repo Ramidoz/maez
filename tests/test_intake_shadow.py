@@ -7,9 +7,18 @@ import tempfile
 import time
 import unittest
 
+import pytest
+
 from core.cognition.intake_faculty import FakeIntakeBackend, IntakeRead
 from core.cognition import intake_shadow as shadow
 from core.search.search_commitment import OfferReceipt
+
+
+@pytest.fixture(autouse=True)
+def isolate_shadow(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("MAEZ_CORRECTION_SPAN_SHADOW", raising=False)
 
 
 class _Controller:
@@ -58,8 +67,10 @@ class TelemetryTests(unittest.TestCase):
         )
 
         blob = json.dumps(rec)
-        self.assertIn("turn_hash", rec)
-        self.assertIn("context_hash", rec)
+        self.assertNotIn("turn_hash", rec)
+        self.assertNotIn("context_hash", rec)
+        self.assertNotIn("latency_ms", rec)
+        self.assertEqual(rec["faculty_latency_ms"], 12.0)
         self.assertNotIn("Proceed", blob)
         self.assertNotIn("private prior text", blob)
         self.assertNotIn("llama.cpp release", blob)
@@ -359,7 +370,20 @@ class HookTests(unittest.TestCase):
             surface="telegram_surface",
             chat_id="c",
             controller=_Controller(),
-            memory=_Memory(turns=[{"content": f"turn-{i}"} for i in range(8)]),
+            memory=_Memory(
+                turns=[
+                    {
+                        "id": f"ex-{i}",
+                        "content": f"turn-{i}",
+                        "metadata": {
+                            "origin_surface": "telegram_surface",
+                            "chat_id": "c",
+                            "timestamp": f"2020-01-01T00:00:0{i}Z",
+                        },
+                    }
+                    for i in range(8)
+                ]
+            ),
         )
 
         deadline = time.time() + 2.0

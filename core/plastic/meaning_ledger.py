@@ -3,13 +3,18 @@
 The host authenticates the owner and records delivered picks. Only corrections
 change standing. A reader can hold one immutable snapshot across lookup and
 resolution, including while a different turn is committing a correction.
+
+Span bookmarks (``SpanAdvice``) sit beside standing, never in it: their own
+append-only table in the same file, their own sequence, zero weight, and no
+owner text. A corrupt bookmark row is quarantined and counted on replay; it
+can never stop corrections from loading.
 """
 
 from calendar import monthrange
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, field, fields
-from datetime import date
+from datetime import date, datetime, timedelta
 import fcntl
 import json
 import os
@@ -220,6 +225,35 @@ class Resolution:
     ledger_seq: int
 
 
+@dataclass(frozen=True)
+class SpanAdvice:
+    """Bookmark one span of a Layer-0 raw document. It carries no owner text.
+
+    ``span_start``/``span_end`` are half-open character offsets into the raw
+    document named by ``raw_turn_id``; ``span_sha256`` is the SHA-256 of that
+    exact slice encoded as UTF-8. The ledger never sees the document, so it
+    cannot check the digest; a reader holding the raw text can.
+    """
+
+    event_id: str
+    speaker_id: str  # from AuthorityContext / host, never the model
+    surface: str
+    chat_id: str
+    raw_turn_id: str
+    span_start: int
+    span_end: int
+    span_sha256: str
+    recorded_at: str  # extended ISO-8601, UTC
+    advisor_id: Literal["intake_faculty"] = "intake_faculty"
+    prior_exchange_id: str | None = None
+    relation: Literal["reject", "qualify", "replace"] = "qualify"
+    evidential_weight: float = 0.0
+
+
+_SPAN_FIELDS = frozenset(f.name for f in fields(SpanAdvice))
+_UTC_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?(Z|\+00:00)")
+
+
 def _ref(value: TargetRef) -> TargetRef:
     if type(value) is not TargetRef:
         raise ValueError("expected TargetRef")
@@ -234,6 +268,57 @@ def _write_ref(value: TargetRef) -> None:
 def _zero_weight(weight) -> None:
     if type(weight) not in (int, float) or weight != 0.0:
         raise ValueError("advice must have zero evidential weight")
+
+
+def _utc(value: str) -> None:
+    # Python's fromisoformat is laxer than ISO-8601 (any separator, 24:00).
+    if not _UTC_STAMP.fullmatch(_text(value)):
+        raise ValueError("expected an extended ISO-8601 UTC timestamp")
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("expected an ISO-8601 timestamp") from exc
+    if moment.utcoffset() != timedelta(0):
+        raise ValueError("expected a UTC timestamp")
+
+
+def _validate_span(event: SpanAdvice) -> None:
+    _zero_weight(event.evidential_weight)
+    if type(event.advisor_id) is not str or event.advisor_id != "intake_faculty":
+        raise ValueError("span advice comes only from the intake faculty")
+    for value in (event.event_id, event.speaker_id, event.surface, event.chat_id):
+        _text(value)
+    _text(event.raw_turn_id)
+    _utc(event.recorded_at)
+    start, end = event.span_start, event.span_end
+    if type(start) is not int or type(end) is not int or not 0 <= start < end:
+        raise ValueError("expected a nonempty half-open span with 0 <= start < end")
+    if type(event.span_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", event.span_sha256):
+        raise ValueError("expected a lowercase hex SHA-256 of the span")
+    if type(event.relation) is not str or event.relation not in ("reject", "qualify", "replace"):
+        raise ValueError("unknown span relation")
+    if event.prior_exchange_id is not None:
+        _text(event.prior_exchange_id)
+
+
+def _span_from_row(event_id: bytes, raw: bytes) -> SpanAdvice | None:
+    """A valid bookmark, or None for a row that must be quarantined.
+
+    Both columns arrive as bytes: the driver's own TEXT decoding would raise
+    on invalid UTF-8 before this quarantine could see the row.
+    """
+    if type(event_id) is not bytes or type(raw) is not bytes:
+        return None
+    try:
+        event_id = event_id.decode("utf-8")
+        data = json.loads(raw.decode("utf-8"))
+        if type(data) is not dict or set(data) != _SPAN_FIELDS or data["event_id"] != event_id:
+            return None
+        event = SpanAdvice(**data)
+        _validate_span(event)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return event
 
 
 def _items(values: tuple, check) -> None:
@@ -403,6 +488,23 @@ CREATE TRIGGER IF NOT EXISTS meaning_no_replace BEFORE INSERT ON meaning_events
     WHEN EXISTS(SELECT 1 FROM meaning_events WHERE seq=NEW.seq OR event_id=NEW.event_id)
     BEGIN SELECT RAISE(ABORT, 'append only'); END;
 """
+# Bookmarks: same file, so the same 0600 mode and Decision 22 backup, but a
+# separate table and sequence. meaning_events and older readers never see them.
+_SPAN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS span_advice_events(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL,
+    recorded_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS span_advice_no_update BEFORE UPDATE ON span_advice_events
+    BEGIN SELECT RAISE(ABORT, 'append only'); END;
+CREATE TRIGGER IF NOT EXISTS span_advice_no_delete BEFORE DELETE ON span_advice_events
+    BEGIN SELECT RAISE(ABORT, 'append only'); END;
+CREATE TRIGGER IF NOT EXISTS span_advice_no_replace BEFORE INSERT ON span_advice_events
+    WHEN EXISTS(SELECT 1 FROM span_advice_events WHERE seq=NEW.seq OR event_id=NEW.event_id)
+    BEGIN SELECT RAISE(ABORT, 'append only'); END;
+"""
 _COUNT_KEYS = {"pick_receipt": "picks", "owner_correction": "corrections", "advice": "advice"}
 
 
@@ -464,9 +566,11 @@ class MeaningLedger:
         self._lock = threading.Lock()
         with self._writer(initialize=True) as db:
             db.executescript(
-                f"BEGIN IMMEDIATE;\n{_SCHEMA}\nPRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;"
+                f"BEGIN IMMEDIATE;\n{_SCHEMA}\n{_SPAN_SCHEMA}\n"
+                f"PRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;"
             )
             self._refresh(db, rebuild=True)
+            self._refresh_spans(db, rebuild=True)
 
     def _check_live(self):
         if self._live and _live_path() != self.db_path:
@@ -568,6 +672,38 @@ class MeaningLedger:
             )
         self._head, self._counts = head, counts
 
+    def _refresh_spans(self, db, *, rebuild=False):
+        # Never raises for a bad row: an advisory bookmark must not be able to
+        # stop standing from loading. Lists grow in place (no tuple copies);
+        # readers take a bounded tuple slice.
+        head = 0 if rebuild else self._span_head
+        corrupt = 0 if rebuild else self._corrupt_spans
+        seen = set() if rebuild else self._span_ids
+        added, fresh = [], set()
+        for head, types, event_id, raw in db.execute(
+            "SELECT seq,typeof(event_id)||'/'||typeof(payload),"
+            "CAST(event_id AS BLOB),CAST(payload AS BLOB)"
+            " FROM span_advice_events WHERE seq>? ORDER BY seq",
+            (head,),
+        ):
+            # Our writer stores TEXT only, and one decoded id is one bookmark:
+            # the first valid row wins, any later row with its id is foreign.
+            event = _span_from_row(event_id, raw) if types == "text/text" else None
+            if event is None or event.event_id in seen or event.event_id in fresh:
+                corrupt += 1
+                continue
+            fresh.add(event.event_id)
+            if event.speaker_id == self.speaker_id:
+                added.append(event)
+        # Publish only after the whole read succeeded, so a failed read can
+        # never leave half-applied appends to be repeated next time.
+        spans = {} if rebuild else self._spans
+        for event in added:
+            spans.setdefault((event.surface, event.chat_id), []).append(event)
+        seen.update(fresh)
+        self._spans, self._span_head, self._corrupt_spans = spans, head, corrupt
+        self._span_ids = seen
+
     def _record(self, kind, event) -> int:
         _text(event.event_id)
         _text(event.speaker_id)
@@ -592,6 +728,11 @@ class MeaningLedger:
                     (event.event_id,),
                 ).fetchone()
                 if row is None:
+                    if db.execute(
+                        "SELECT 1 FROM span_advice_events WHERE event_id IN (?,CAST(? AS BLOB))",
+                        (event.event_id, event.event_id),
+                    ).fetchone():
+                        raise ValueError("event_id already used by span_advice")
                     seq = db.execute(
                         "INSERT INTO meaning_events(event_id,kind,payload,recorded_at) VALUES(?,?,?,?)",
                         (event.event_id, kind, encoded, time.time()),
@@ -638,10 +779,74 @@ class MeaningLedger:
             _write_ref(event.proposed)
         return self._record("advice", event)
 
+    def record_span_advice(self, event: SpanAdvice) -> int:
+        """Append one content-free bookmark; return its span_advice_events seq.
+
+        Standing, ledger_seq and meaning_events are never touched.
+        """
+        if type(event) is not SpanAdvice:
+            raise ValueError("expected SpanAdvice")
+        _validate_span(event)
+        if event.speaker_id != self.speaker_id:
+            raise ValueError("span advice belongs to a different speaker")
+        payload = asdict(event)
+        payload["evidential_weight"] = 0.0
+        encoded = json.dumps(payload, sort_keys=True, allow_nan=False)
+        with self._writer() as db:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                self._check_live()
+                # A BLOB-stored copy of the id still occupies it.
+                rows = db.execute(
+                    "SELECT seq,typeof(event_id)||'/'||typeof(payload),CAST(payload AS BLOB)"
+                    " FROM span_advice_events WHERE event_id IN (?,CAST(? AS BLOB)) ORDER BY seq",
+                    (event.event_id, event.event_id),
+                ).fetchall()
+                if not rows:
+                    if db.execute(
+                        "SELECT 1 FROM meaning_events WHERE event_id IN (?,CAST(? AS BLOB))",
+                        (event.event_id, event.event_id),
+                    ).fetchone():
+                        raise ValueError("event_id already used by meaning_events")
+                    seq = db.execute(
+                        "INSERT INTO span_advice_events(event_id,payload,recorded_at) VALUES(?,?,?)",
+                        (event.event_id, encoded, time.time()),
+                    ).lastrowid
+                else:
+                    # Idempotent only against the row replay would keep.
+                    kept = next((r for r in rows if r[1] == "text/text"), None)
+                    if kept is None or kept[2] != encoded.encode("utf-8"):
+                        raise ValueError("conflicting replay of event_id")
+                    seq = kept[0]
+            self._refresh_spans(db)
+            return seq
+
+    def span_advices(
+        self, *, speaker_id: str, surface: str, chat_id: str, limit: int = 8
+    ) -> tuple[SpanAdvice, ...]:
+        """This speaker's bookmarks in one surface and chat, newest first."""
+        self._check_live()
+        key = _text(surface), _text(chat_id)
+        if type(limit) is not int or limit < 0:
+            raise ValueError("invalid limit")
+        if _text(speaker_id) != self.speaker_id or limit == 0:
+            return ()
+        return tuple(reversed(self._spans.get(key, ())[-limit:]))
+
+    @property
+    def corrupt_span_advice_count(self) -> int:
+        """Bookmark rows quarantined on replay (any speaker). Standing is unaffected."""
+        self._check_live()
+        return self._corrupt_spans
+
     def rebuild_from_ledger(self) -> int:
-        """Return the physical high-water sequence, including receipts and advice."""
+        """Return the meaning_events high-water sequence, including receipts and advice.
+
+        Bookmarks are replayed too, but have their own sequence.
+        """
         with self._writer() as db:
             self._refresh(db, rebuild=True)
+            self._refresh_spans(db, rebuild=True)
             return self._head
 
     def snapshot(self) -> MeaningSnapshot:

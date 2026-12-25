@@ -362,6 +362,108 @@ path consumes projection:
 - future kill switches must log the toggle's exact identifier verbatim
   in WARN-level disabled-state logs, not only the current state.
 
+## Correction-Span Surfacing (Step 3B-3)
+
+Per ADR 0024 / Decision 23, the owner's own past corrections may become
+visible to Maez only as recorded conditions beside the evidence it already
+has, never as a projection that changes that evidence.
+
+Flags (`core.infra.env_flags.strict_env_flag`, both default OFF):
+
+- `MAEZ_CORRECTION_SPAN_SHADOW` computes the would-be annotation and logs
+  one content-free line (`correction_span_shadow surface=… would_surface=…
+  surfaced=… candidate_count=… verified_count=… mismatch_count=…
+  rendered_chars=… spare_chars=…`), written once per turn AFTER the
+  final admission decision. It adds zero prompt bytes. `would_surface`
+  keeps the resolver's own report (in shadow mode 3B-2 withholds the text
+  but says it would surface); `surfaced` is what was actually sent, and a
+  context-window drop appends `dropped=context_window`.
+- `MAEZ_CORRECTION_SPAN_SURFACE` is owner-enabled only and requires
+  SHADOW. SURFACE without SHADOW is OFF and logs one warning naming the
+  missing prerequisite flag.
+
+Rule:
+
+- **Authenticated owner only (ADR 0039).** Corrections are the bonded
+  owner's own words. Both resolution and settlement run only when the
+  turn's `experience_owner is True`; any other speaker gets zero resolver
+  calls, zero ledger writes and zero added bytes.
+- **Strictly additive, post-budget only.** The annotation is computed
+  after the working set's final allocation, standing finalization and
+  render, and may occupy only the measured spare headroom
+  (char budget − rendered working set − safety margin). It is appended
+  at the system-prompt tail and dropped whole, never trimmed, when it
+  does not fit the char headroom or would push the turn over the
+  context-window budget.
+- **Downstream packet reserve.** The brain client may append a packet
+  after the focused prompt is built (the ordinary-experience frame). The
+  annotation is admitted only if the LARGEST admissible packet, together
+  with the 32-byte `\n\n[Private ordinary experience]\n` wrapper that
+  frame appends it under, would still fit after it, in both units:
+  bytes — frame bytes + 7032 (its `PROMPT_BYTES_CAP` 7000 + wrapper) +
+  4096 (the focused `num_predict`) + 1024 ≤ 40960 — and tokens — the
+  measured prompt leaves `_DOWNSTREAM_PACKET_RESERVE_TOKENS` (2472 =
+  ⌈7032 / 3⌉ at prompt_budget's conservative 3 chars/token, + 128 for
+  template scaffolding and tokenizer drift) of the window free. An
+  optional annotation can therefore never turn a fitting packet into a
+  non-fitting one. That module is never imported; its constants and
+  wrapper are restated and pinned by tests that parse its source.
+- **The annotation adds no wire divergence.** The correction annotation
+  itself is sanitized of control and framing tokens
+  (`llm_client.sanitize_prompt_text`, to a fixed point) before it is
+  measured, hashed or sent, and refused if the llama.cpp wire strip would
+  still alter it at the seam (a token fusing across the separator). So
+  the annotation introduces zero receipt-to-wire divergence. This rule
+  covers the annotation only: how baseline evidence is sanitized on the
+  wire, and any divergence that already causes, is unchanged by this
+  slice.
+- **One admission, one receipt.** Admission is decided once, on the exact
+  final messages, before the prompt-delivery receipt is built; the
+  turn's budget check reuses that same measurement. The receipt's
+  `prompt_sha256` and `correction_span` component therefore match the
+  exact finalized messages handed to `chat_fn` (with the annotation
+  itself guaranteed to add no wire divergence under llama.cpp
+  control-token sanitization); a dropped annotation leaves no trace in
+  the receipt. The `used` receipt is emitted only after the final
+  messages pass the budget check: a prompt too large to send raises
+  `PromptTooLargeError` and is never certified as used.
+- **H7 (safe side).** Every baseline `EvidenceItem` id, order and text is
+  byte-identical with SURFACE on vs off. No baseline memory is evicted,
+  truncated, reordered, re-scored or weakened, and no fading rule is
+  introduced. When the annotation is void, shadow-only, flag-off or does
+  not fit, the whole prompt is byte-identical to the no-seam prompt.
+- **Pointers, not copies.** The meaning ledger holds content-free,
+  zero-weight bookmark pointers into Layer 0 (the stored owner record).
+  The span is re-sliced from Layer 0 at render time and SHA-256-verified
+  against the pointer; a mismatch renders nothing.
+- **Recorded conditions, never verdicts.** The rendering says who wrote
+  it, when, and how it was read (`intake read (model, zero weight) · owner
+  wrote at <recorded_at>: "<span>"`). It never says whether the correction
+  is right, current or binding.
+- **Privacy.** Logs carry counts and the surface name only, never an
+  owner quote; resolver errors are logged by exception type only. On an
+  authenticated owner turn with SHADOW on and no meaning turn (meaning
+  ledger off), the owner text and the reply are withheld whole behind
+  their SHA-256 (`meaning_grounding.withheld`) in the turn trace and
+  turn logs, and an audit failure is logged by exception class only,
+  because nothing then says which phrases a stored correction covers.
+  Layer 0 storage is unchanged.
+- **Receipted by hash.** A surfaced annotation is named as the
+  `correction_span` component of the prompt-delivery receipt (SHA-256
+  only), so a trace can show which bytes it added.
+- **Not audit evidence.** The annotation is a conversation surface and is
+  not read by the grounding judge or the evidence envelope.
+
+Settlement: after `store_telegram` persists the owner record, and only
+on an authenticated owner turn with SHADOW on, the daemon calls
+`settle_turn_raw_memory(...)` with the stored owner record id. The event
+identity is the caller's `event_identity`, else the identity the turn's
+meaning turn was opened under; with neither, nothing is settled.
+`owner_offset` is the length of `the owner ({source}): ` only when the
+stored bytes are verified to start with that prefix and the owner's
+text; otherwise it is `None` and 3B-2 locates the span itself.
+Failure is logged by type and cannot affect the reply or storage.
+
 ## Forbidden Rule Shapes
 
 Per ADR 0024 / Decision 23, projection rules must not become settings

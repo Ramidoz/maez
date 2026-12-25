@@ -18,6 +18,21 @@ from pathlib import Path
 from typing import Any
 
 
+# Closed report vocabulary. Never print arbitrary keys or values from historical
+# telemetry, even when a debug or corrupt row supplies a new category.
+_TURN_KINDS = {
+    "commitment_response",
+    "boundary",
+    "continuity_reference",
+    "recall_request",
+    "search_request",
+    "topic_shift",
+    "ordinary",
+    "ambiguous",
+}
+_AGREEMENT_AXES = {"commitment_response", "boundary", "continuity", "recall", "search"}
+
+
 def default_intake_shadow_path() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     return Path(base) / "maez" / "intake_shadow.jsonl"
@@ -46,6 +61,12 @@ def summarize_intake_shadow(path: Path | str | None = None) -> dict[str, Any]:
     commitment_without_offer = 0
     agreements: dict[str, dict[str, int]] = {}
     latencies: list[float] = []
+    observations = dict(
+        correction_present=0,
+        correction_null_or_abstain=0,
+        antecedent_resolved=0,
+        context_complete=0,
+    )
 
     if target.exists():
         with target.open("r", encoding="utf-8", errors="replace") as fh:
@@ -65,17 +86,30 @@ def summarize_intake_shadow(path: Path | str | None = None) -> dict[str, Any]:
                 valid_rows += 1
                 status = str(rec.get("status") or "unknown")
                 statuses[status] += 1
+                if rec.get("context_complete") is True:
+                    observations["context_complete"] += 1
                 # Exclude failed judge calls (timeout/backend_error/parse_error/judge_busy)
                 # from agreement, turn-kind, and latency summaries so errors never skew metrics.
                 if status != "ok":
                     continue
-                lat = rec.get("faculty_latency_ms")
-                if isinstance(lat, (int, float)) and not isinstance(lat, bool) and math.isfinite(lat):
+                # Missing fields on historical or disabled rows are not abstentions.
+                if rec.get("correction_present") is True:
+                    observations["correction_present"] += 1
+                    if rec.get("antecedent_resolved") is True:
+                        observations["antecedent_resolved"] += 1
+                elif rec.get("correction_present") is False:
+                    observations["correction_null_or_abstain"] += 1
+                lat = rec.get("latency_ms", rec.get("faculty_latency_ms"))
+                if (
+                    isinstance(lat, (int, float))
+                    and not isinstance(lat, bool)
+                    and math.isfinite(lat)
+                ):
                     latencies.append(float(lat))
                 fr = rec.get("faculty_read")
                 if isinstance(fr, dict):
                     tk = str(fr.get("turn_kind") or "unknown")
-                    turn_kinds[tk] += 1
+                    turn_kinds[tk if tk in _TURN_KINDS else "unknown"] += 1
                     if tk == "commitment_response":
                         if rec.get("pending_offer") is not None:
                             commitment_with_offer += 1
@@ -84,12 +118,21 @@ def summarize_intake_shadow(path: Path | str | None = None) -> dict[str, Any]:
                 ag = rec.get("agreements")
                 if isinstance(ag, dict):
                     for cat, verdict in ag.items():
-                        bucket = agreements.setdefault(str(cat), {"agree": 0, "disagree": 0, "n_a": 0})
-                        v = str(verdict)
-                        bucket[v] = bucket.get(v, 0) + 1
+                        if cat not in _AGREEMENT_AXES or verdict not in (
+                            "agree",
+                            "disagree",
+                            "n_a",
+                        ):
+                            continue
+                        bucket = agreements.setdefault(cat, {"agree": 0, "disagree": 0, "n_a": 0})
+                        bucket[verdict] += 1
 
     latencies.sort()
     return {
+        "total": valid_rows,
+        "ok": statuses["ok"],
+        "timeout": statuses["timeout"],
+        **observations,
         "path": str(target),
         "total_lines": total_lines,
         "valid_rows": valid_rows,
@@ -116,21 +159,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
     report = summarize_intake_shadow(args.path)
-    if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True))
-    else:
-        print(f"Intake Shadow Telemetry: {report['path']}")
-        print(
-            f"Lines: {report['total_lines']} (valid={report['valid_rows']}, corrupt={report['corrupt_lines']})"
+    # No path, arbitrary keys, or values from old debug rows on either CLI surface.
+    counts = {
+        key: report[key]
+        for key in (
+            "total",
+            "ok",
+            "timeout",
+            "correction_present",
+            "correction_null_or_abstain",
+            "antecedent_resolved",
+            "context_complete",
+            "corrupt_lines",
         )
-        print(f"Statuses: {report['statuses']}")
-        print(f"Commitment split: {report['commitment_response_offer_split']}")
-        print(f"Latency ms: {report['latency_ms']}")
-        print("Agreements:")
-        for cat, counts in sorted(report["agreements"].items()):
-            a, d = counts.get("agree", 0), counts.get("disagree", 0)
-            pct = f"{(100.0 * a / (a + d)):.1f}%" if (a + d) else "n/a"
-            print(f"  {cat:22s} agree={a:4d} disagree={d:4d} n_a={counts.get('n_a', 0):4d} ({pct})")
+    }
+    latency = report["latency_ms"]
+    tables = {
+        key: report[key] for key in ("turn_kinds", "commitment_response_offer_split", "agreements")
+    }
+    if args.json:
+        print(json.dumps(dict(counts, latency_ms=latency, **tables), indent=2, sort_keys=True))
+    else:
+
+        def show(values):
+            return " ".join(f"{key}={count}" for key, count in sorted(values.items()))
+
+        print(show(counts))
+        print(f"latency_ms p50={latency['p50']} p95={latency['p95']}")
+        print("Turn kinds", show(tables["turn_kinds"]))
+        print("Commitment split", show(tables["commitment_response_offer_split"]))
+        print("Agreements")
+        for axis, values in sorted(tables["agreements"].items()):
+            print(f"  {axis:22s} {show(values)}")
     return 0
 
 

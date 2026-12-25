@@ -9,25 +9,31 @@ Step 1 (2026-12-23): All hardcoded English phrasebooks, regex correction/reply
 parsers, and scripted ``meaning_status`` prompt lines were removed. Natural
 English text never auto-writes bindings or rejections here (Sept 10 Ruling 3).
 
-Everything is off unless ``MAEZ_MEANING_LEDGER`` is enabled. An open pick lives
+Meaning picks require ``MAEZ_MEANING_LEDGER``. Zero-weight span bookmarks
+have independent shadow and surface switches. An open pick lives
 in this process only, and only until the owner's next message. No phrase is
 ever logged. ADR 0019/0024/0039.
 """
 
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, time, datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
 import html
+import json
 import logging
 import re
 import threading
 import traceback
 import unicodedata
 import weakref
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from core.infra.env_flags import strict_env_flag
+from core.plastic import meaning_ledger
 from core.plastic.meaning_ledger import (
     CorrectionEvent,
     PickReceipt,
@@ -291,12 +297,60 @@ _IN_HAND: tuple[weakref.ref, ...] = ()
 _HAND = threading.Lock()
 
 
+def _span_shadow() -> bool:
+    return strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")
+
+
+_WORD_CHAR = re.compile(r"\w")
+
+
+def _whole_token(text: str, start: int, end: int) -> bool:
+    return not (start and _WORD_CHAR.match(text, start - 1)) and not _WORD_CHAR.match(text, end)
+
+
+class _SpanCover(_Private):
+    """Cover whole tokens only. A span can also have no words at all."""
+
+    def __init__(self, text: str):
+        super().__init__(text, ())
+        self.literal = "".join(map(_bare, text)).strip()
+
+    def _quotes(self, text: str, run: list[_Piece]) -> bool:
+        # A single token is too little evidence for a truncated prefix match.
+        if self.size == 1 and len(run) == 1:
+            return (run[0][2],) in self.runs
+        return super()._quotes(text, run)
+
+    def _found(self, text: str):
+        for start, end, label in super()._found(text):
+            if _whole_token(text, start, end):
+                yield start, end, label
+        if len(self.literal) < 4:
+            return
+        # Equivalent to (?<!\w)literal(?!\w), without caching private regexes.
+        pos = text.find(self.literal)
+        while pos >= 0:
+            end = pos + len(self.literal)
+            if _whole_token(text, pos, end):
+                yield pos, end, "[withheld]"
+            pos = text.find(self.literal, pos + 1)
+
+    def withhold(self, text: str) -> str:
+        return self.without(text)
+
+
+# Downstream prompt assembly can copy an annotation and drop the original.
+_recent_spans = deque(maxlen=8)
+
+
 def _cover(record: logging.LogRecord) -> None:
     turns = [turn for ref in _IN_HAND if (turn := ref()) is not None]
     if not turns:
         return
     try:
-        if not meaning_ledger_enabled():
+        meaning = meaning_ledger_enabled()
+        turns = [t for t in turns if (_span_shadow() if isinstance(t, _SpanCover) else meaning)]
+        if not turns:
             return  # switched off since
         said = record.getMessage()
         error = record.exc_text or ""
@@ -332,12 +386,11 @@ class _Covering:
 _HOOK: _Covering | None = None  # the one that is ours now
 
 
-def _hold(turn: "MeaningTurn") -> None:
+def _hold(turn: "MeaningTurn | _SpanCover") -> None:
     """From here until nothing holds this turn any more, no log line on any thread quotes it.
 
     Memory and the web search write their query out, and so does many an error. Whatever
     factory is there now is the one to go around: somebody may have put in their own since.
-    With the ledger off there is never one of ours: ``let_go``.
     """
     global _IN_HAND, _HOOK
     with _HAND:
@@ -349,6 +402,13 @@ def _hold(turn: "MeaningTurn") -> None:
         logging.setLogRecordFactory(_HOOK)
         if before is not None:
             before.active = False
+
+
+def _cover_spans(literals: Iterable[str]) -> None:
+    covers = tuple(_SpanCover(text) for text in literals)
+    for cover in covers:
+        _hold(cover)
+    _recent_spans.append(covers)
 
 
 # ---- one owner turn ------------------------------------------------------------------
@@ -393,6 +453,15 @@ def let_go() -> None:
         for held in (_RAM.picks, _RAM.turns, _RAM.staged, _RAM.closed, _RAM.last, _RAM.kept):
             held.clear()
         with _HAND:  # in the same step, or a message right after this would lose its cover
+            # The adapter calls let_go on *every* turn with Step 5B off.
+            if _span_shadow():
+                _IN_HAND = tuple(ref for ref in _IN_HAND if isinstance(ref(), _SpanCover))
+                if _IN_HAND:
+                    return
+            else:
+                _recent_spans.clear()
+                with _span_lock:
+                    _span_waiting.clear()
             _IN_HAND = ()
             if _HOOK is not None:
                 if logging.getLogRecordFactory() is _HOOK:
@@ -458,6 +527,27 @@ def _digest(text: str) -> str:
 def withheld(text: str) -> str:
     """What a log or a trace keeps of an owner message about a phrase."""
     return f"[withheld utterance_sha256={_digest(text)}]"
+
+
+def withhold_record(value, *texts: str):
+    """Recursively withhold covered owner/reply phrases from a serialized trace dict."""
+    covers = tuple(_SpanCover(t) for t in texts if isinstance(t, str) and t.strip())
+    if not covers:
+        return value
+
+    def _scrub(node):
+        if isinstance(node, str):
+            out = node
+            for cov in covers:
+                out = cov.without(out)
+            return out
+        if isinstance(node, dict):
+            return {k: _scrub(v) for k, v in node.items()}
+        if isinstance(node, (list, tuple)):
+            return [_scrub(v) for v in node]
+        return node
+
+    return _scrub(value)
 
 
 @dataclass(eq=False, repr=False)
@@ -791,3 +881,293 @@ def presence_counts() -> dict[str, int] | None:
         logger.debug("meaning counts unavailable: %s", type(exc).__name__)
         return None
     return counts and {key: counts[key] for key in ("bindings", "corrections", "picks")}
+
+
+# ---- Intake bookmarks. No pick, judgment, or correction authority. -------------------
+
+
+@dataclass(frozen=True, repr=False)
+class OwnerTurnSpanContext:
+    event_identity: str
+    speaker_id: str
+    surface: str
+    chat_id: str
+    raw_text: str
+    observed_at: str
+    owner_authenticated: bool
+
+    def __post_init__(self):
+        if self.owner_authenticated is True and _span_shadow() and self.raw_text.strip():
+            cover = _SpanCover(self.raw_text.strip())
+            object.__setattr__(self, "_cover", cover)
+            _hold(cover)
+
+
+@lru_cache(maxsize=1)
+def _span_ledger(path):
+    return meaning_ledger.MeaningLedger(db_path=path)
+
+
+def get_span_advice_ledger():
+    """Same private file as the plastic bridge. The explicit path bypasses the pick flag."""
+    # Don't initialize a database through a pre-span ledger.
+    if not _span_shadow() or not hasattr(meaning_ledger.MeaningLedger, "record_span_advice"):
+        return None
+    from core.infra.paths import home
+
+    return _span_ledger(home() / "memory" / "plastic" / "meaning_ledger.db")
+
+
+@dataclass(frozen=True)
+class _Settlement:
+    raw_id: str
+    offset: int
+    length: int
+    digest: str
+
+
+@dataclass(frozen=True, repr=False)
+class _Proposal:
+    turn: OwnerTurnSpanContext
+    start: int
+    end: int
+    prior: str | None
+    relation: str
+    cover: _SpanCover
+
+
+_span_lock = threading.RLock()
+_span_waiting: dict[str, tuple[_Settlement | _Proposal, object]] = {}
+_span_refused = 0
+
+
+def span_custody_counts() -> dict[str, int]:
+    """Process-local refusal total and current queue depth. No turn identifiers."""
+    with _span_lock:
+        return {"refused": _span_refused, "waiting": len(_span_waiting)}
+
+
+def _refuse_span(identity) -> None:
+    global _span_refused
+    with _span_lock:
+        if isinstance(identity, str):
+            _span_waiting.pop(identity, None)
+        _span_refused += 1
+
+
+def _valid_span(start, end, text) -> bool:
+    return type(start) is int and type(end) is int and 0 <= start < end <= len(text)
+
+
+def register_pending_span_proposal(
+    turn_ctx: OwnerTurnSpanContext, proposal, *, ledger=None
+) -> int | None:
+    if not _span_shadow() or turn_ctx.owner_authenticated is not True or proposal is None:
+        return _refuse_span(turn_ctx.event_identity)
+    start, end = getattr(proposal, "span_start", None), getattr(proposal, "span_end", None)
+    relation = getattr(proposal, "relation", None)
+    if (
+        not isinstance(turn_ctx.event_identity, str)
+        or not turn_ctx.event_identity.strip()
+        or getattr(proposal, "raw_turn_id", None) != turn_ctx.event_identity
+        or getattr(proposal, "surface", None) != turn_ctx.surface
+        or getattr(proposal, "chat_id", None) != turn_ctx.chat_id
+        or not _valid_span(start, end, turn_ctx.raw_text)
+        or relation not in ("reject", "qualify", "replace")
+    ):
+        return _refuse_span(turn_ctx.event_identity)
+    cover = _SpanCover(turn_ctx.raw_text[start:end])
+    _hold(cover)
+    pending = _Proposal(
+        turn_ctx, start, end, getattr(proposal, "prior_exchange_id", None), relation, cover
+    )
+    return _join_span(turn_ctx.event_identity, pending, ledger)
+
+
+def _owner_position(document: str, text: str, offset: int | None) -> int | None:
+    if offset is not None:
+        if type(offset) is int and offset >= 0 and document.startswith(text, offset):
+            return offset
+        return None
+    # core.memory.turn_storage.decide_turn_storage emits a split owner record
+    # or a combined exchange. The same words may occur in the header or reply.
+    prefix = "the owner ("
+    if document.startswith(prefix):
+        header = document.find("): ", len(prefix))
+        if header <= len(prefix) or "\n" in document[:header] or "\r" in document[:header]:
+            return None
+        pos = header + len("): ")
+        end = pos + len(text)
+        if document.startswith(text, pos) and (
+            end == len(document) or document.startswith("\nMaez:", end)
+        ):
+            return pos
+        return None
+    pos = document.find(text)
+    return pos if pos >= 0 and document.rfind(text) == pos else None
+
+
+def settle_turn_raw_memory(
+    event_identity: str,
+    *,
+    raw_memory_id: str,
+    raw_document: str,
+    owner_text: str,
+    owner_offset: int | None = None,
+    ledger=None,
+) -> int | None:
+    if (
+        not _span_shadow()
+        or not isinstance(raw_document, str)
+        or not all(
+            isinstance(s, str) and s.strip() for s in (event_identity, raw_memory_id, owner_text)
+        )
+    ):
+        return _refuse_span(event_identity)
+    pos = _owner_position(raw_document, owner_text, owner_offset)
+    if pos is None:
+        return _refuse_span(event_identity)
+    settled = _Settlement(raw_memory_id, pos, len(owner_text), _digest(owner_text))
+    return _join_span(event_identity, settled, ledger)
+
+
+def _join_span(identity, half, ledger):
+    """Claim both halves under one lock. Never hold it across ledger I/O."""
+    with _span_lock:
+        other, previous = _span_waiting.get(identity, (None, None))
+        if other is None:
+            if len(_span_waiting) >= 128:
+                _refuse_span(next(iter(_span_waiting)))
+            _span_waiting[identity] = half, ledger
+            return None
+        if type(half) is type(other):
+            return _refuse_span(identity)
+        del _span_waiting[identity]
+    pending, settled = (half, other) if isinstance(half, _Proposal) else (other, half)
+    ctx = pending.turn
+    # Equality of the complete owner interval proves every contained slice,
+    # including repeated phrases. No Layer-0 document stays in the waiting map.
+    text = ctx.raw_text
+    left = 0
+    if len(text) != settled.length:
+        left = len(text) - len(text.lstrip())
+        text = text.strip()
+    start, end = pending.start - left, pending.end - left
+    if (
+        len(text) != settled.length
+        or _digest(text) != settled.digest
+        or not _valid_span(start, end, text)
+    ):
+        return _refuse_span(identity)
+    try:
+        if ledger is None:
+            ledger = previous
+        if ledger is None:
+            ledger = get_span_advice_ledger()
+        if not _span_shadow() or not hasattr(ledger, "record_span_advice"):
+            return _refuse_span(identity)
+        advice = getattr(meaning_ledger, "SpanAdvice", SimpleNamespace)(
+            event_id=f"span:{identity}",
+            advisor_id="intake_faculty",
+            speaker_id=ctx.speaker_id,
+            surface=ctx.surface,
+            chat_id=ctx.chat_id,
+            raw_turn_id=settled.raw_id,
+            span_start=settled.offset + start,
+            span_end=settled.offset + end,
+            span_sha256=_digest(text[start:end]),
+            recorded_at=ctx.observed_at,
+            prior_exchange_id=pending.prior,
+            relation=pending.relation,
+            evidential_weight=0.0,
+        )
+        seq = ledger.record_span_advice(advice)
+        if seq is None:
+            return _refuse_span(identity)
+        _recent_spans.append((pending.cover,))
+        return seq
+    except Exception:
+        return _refuse_span(identity)  # Errors can quote private text.
+
+
+def _verified_literal(memory, advice, scope):
+    try:
+        if (
+            (advice.speaker_id, advice.surface, advice.chat_id) != scope
+            or advice.advisor_id != "intake_faculty"
+            or advice.evidential_weight != 0.0
+            or not isinstance(advice.recorded_at, str)
+        ):
+            return None
+        result = memory.raw.get(ids=[advice.raw_turn_id], include=["documents"])
+        if "ids" in result and list(result["ids"]) != [advice.raw_turn_id]:
+            return None
+        (doc,) = result["documents"]
+        start, end = advice.span_start, advice.span_end
+        if isinstance(doc, str) and _valid_span(start, end, doc):
+            literal = doc[start:end]
+            if _digest(literal) == advice.span_sha256:
+                return literal
+    except Exception:
+        pass
+    return None
+
+
+def resolve_span_annotations(
+    *,
+    speaker_id: str,
+    surface: str,
+    chat_id: str,
+    memory,
+    spare_chars: int,
+    ledger=None,
+    limit: int = 2,
+) -> tuple[str, dict]:
+    """All verified lines fit together or none are offered. Shadow can measure fit alone."""
+    stats = dict(
+        candidate_count=0,
+        verified_count=0,
+        mismatch_count=0,
+        would_surface=False,
+        rendered_chars=0,
+        spare_chars=spare_chars,
+        fit=False,
+    )
+    if not _span_shadow() or memory is None or spare_chars <= 0 or limit <= 0:
+        return "", stats
+    try:
+        if ledger is None:
+            ledger = get_span_advice_ledger()
+        entries = tuple(
+            ledger.span_advices(
+                speaker_id=speaker_id, surface=surface, chat_id=chat_id, limit=limit
+            )
+        )
+    except Exception:
+        return "", stats
+
+    lines, literals = [], []
+    for advice in entries:
+        stats["candidate_count"] += 1
+        literal = _verified_literal(memory, advice, (speaker_id, surface, chat_id))
+        if literal is None:
+            stats["mismatch_count"] += 1
+            continue
+        literals.append(literal)
+        stats["verified_count"] += 1
+        quoted = json.dumps(re.sub(r"[\r\n\x85\u2028\u2029]+", " ", literal), ensure_ascii=False)
+        lines.append(
+            f"intake read (model, zero weight) · owner wrote at {advice.recorded_at}: {quoted}"
+        )
+    if literals:
+        _cover_spans(literals)
+    rendered = "\n".join(lines)
+    stats["would_surface"] = stats["fit"] = bool(lines) and len(rendered) <= spare_chars
+    if (
+        not stats["fit"]
+        or not _span_shadow()
+        or not strict_env_flag("MAEZ_CORRECTION_SPAN_SURFACE")
+    ):
+        return "", stats
+    stats["rendered_chars"] = len(rendered)
+    return rendered, stats

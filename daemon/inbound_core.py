@@ -411,6 +411,21 @@ def _effect_frontier(observation, report, *args, **kwargs):
         pass
 
 
+def _accepts_keywords(function, *names: str) -> bool:
+    """Check before dispatch. A TypeError inside the call must never cause a retry."""
+    from inspect import Parameter, signature
+
+    try:
+        params = signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind == Parameter.VAR_KEYWORD for p in params.values()) or all(
+        name in params
+        and params[name].kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+        for name in names
+    )
+
+
 async def run_inbound_turn(
     *,
     daemon: Any,
@@ -489,6 +504,7 @@ async def run_inbound_turn(
         and text == getattr(raw_platform_metadata, "text", None)
         and getattr(raw_platform_metadata, "external_reply", None) is None
     )
+    _original_text = text
     text = (text or "").strip()
     if not text:
         return None
@@ -504,6 +520,40 @@ async def run_inbound_turn(
     )
     if not (_experience_direct and owner_surface_label == "telegram_surface"):
         attention_frontier = None
+
+    _span_ingress = None
+    if (
+        strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")
+        and _experience_direct
+        and (_owner_typed_this or owner_surface_label == "cockpit")
+        and not is_photo_turn
+        and photo_analysis is None
+        and not any(
+            _truthy_raw(raw_platform_metadata, field)
+            for field in (
+                "forward_origin",
+                "forward_from",
+                "forward_from_chat",
+                "forward_date",
+                "forward_sender_name",
+                "is_automatic_forward",
+                "via_bot",
+            )
+        )
+    ):
+        from uuid import uuid4
+        from core.plastic.meaning_grounding import SPEAKER, OwnerTurnSpanContext
+
+        _span_identity = event_identity if (event_identity or "").strip() else f"turn:{uuid4().hex}"
+        _span_ingress = OwnerTurnSpanContext(
+            event_identity=_span_identity,
+            speaker_id=SPEAKER,
+            surface=owner_surface_label,
+            chat_id=chat_id,
+            raw_text=_original_text,
+            observed_at=datetime.now(UTC).isoformat(),
+            owner_authenticated=True,
+        )
 
     # Step 5B: a reading Maez put to the owner is open for this message only. Every
     # owner message uses it up here, whichever branch below goes on to answer it.
@@ -829,19 +879,36 @@ async def run_inbound_turn(
         except Exception:
             logger.debug("d20 gap detection enqueue failed", exc_info=True)
 
-    if strict_env_flag("MAEZ_INTAKE_FACULTY_SHADOW"):
+    # Keep the full record covered, but never send a governed claim back into intake.
+    _span_ctx = _span_ingress if _s4_record_text is None else None
+    _intake_shadow = strict_env_flag("MAEZ_INTAKE_FACULTY_SHADOW")
+    if _intake_shadow or _span_ctx is not None:
         try:
             from core.cognition.intake_shadow import observe_owner_turn
 
-            observe_owner_turn(
-                text,
-                surface=owner_surface_label,
-                chat_id=chat_id,
-                controller=search_commitment_controller(),
-                memory=getattr(daemon, "memory", None),
-            )
+            _span_kwargs = {}
+            if _span_ctx is not None and _accepts_keywords(
+                observe_owner_turn, "event_identity", "on_read"
+            ):
+                from core.plastic.meaning_grounding import register_pending_span_proposal
+
+                def _on_read(read):
+                    correction = getattr(read, "correction", None)
+                    if correction is not None:
+                        register_pending_span_proposal(_span_ctx, correction)
+
+                _span_kwargs = dict(event_identity=_span_ctx.event_identity, on_read=_on_read)
+            if _intake_shadow or _span_kwargs:
+                observe_owner_turn(
+                    _span_ctx.raw_text if _span_kwargs else text,
+                    surface=owner_surface_label,
+                    chat_id=chat_id,
+                    controller=search_commitment_controller(),
+                    memory=getattr(daemon, "memory", None),
+                    **_span_kwargs,
+                )
         except Exception:
-            logger.debug("intake faculty shadow enqueue failed", exc_info=True)
+            logger.debug("intake faculty shadow enqueue failed", exc_info=_span_ingress is None)
 
     # Card-reply intent check — if there's an open approval card
     # and this message looks like a yes/no/defer, route through
@@ -1160,12 +1227,12 @@ async def run_inbound_turn(
     )
 
     _observed_text, _observed_reply = text, str
-    if _meaning_kwargs:
+    if _span_ingress is not None or _meaning_kwargs:
         # What he says about a phrase is kept in memory, not in a trace.
         from core.plastic.meaning_grounding import withheld
 
         _observed_text = withheld(text)
-        _observed_reply = _meaning_kwargs["meaning_turn"].withhold
+        _observed_reply = withheld if _span_ingress is not None else _meaning_kwargs["meaning_turn"].withhold
 
     with observe_turn(
         observe_turn_label,
@@ -1538,6 +1605,9 @@ async def run_inbound_turn(
                     "subjective duration auth construction failed",
                     exc_info=True,
                 )
+        _span_dispatch = {}
+        if _span_ctx is not None and _accepts_keywords(daemon.handle_message, "event_identity"):
+            _span_dispatch["event_identity"] = _span_ctx.event_identity
         try:
             with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.handle_message_dispatch"):
                 reply = await loop.run_in_executor(
@@ -1568,6 +1638,7 @@ async def run_inbound_turn(
                             temporal_receipt=_temporal_receipt,
                             **({"message_arrival": message_arrival} if message_arrival else {}),
                             **_meaning_kwargs,
+                            **_span_dispatch,
                             experience_owner=_experience_direct,
                             frontier_feedback=tuple(_frontier_feedback or ()),
                             checkpoint_outcome=checkpoint_outcome,
