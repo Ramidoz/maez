@@ -54,7 +54,7 @@ _FORM_TAGGED = re.compile(
     r'(?:call\s*:\s*)?'
     r'(?:[a-zA-Z_]\w*\.)?'
     r'([a-zA-Z_]\w*)'
-    r'\s*(\{.*?\})',
+    r'\s*(\{.*)',
     re.DOTALL,
 )
 _PASS_ID_RE = re.compile(r'^ip_[0-9a-f]{16}$')
@@ -99,26 +99,76 @@ def _balanced(blob: str) -> str:
 
 def _candidates(text: str):
     """Every syntactic nomination in the output, in order. No interpretation."""
+    from core.search.query import (
+        ambiguous_search_call,
+        ambiguous_search_params,
+        loads_strict_json,
+        trailing_search_declaration,
+    )
+
     m = _FORM_LITERAL.search(text)
     if m:
         blob = _balanced(m.group(1))
         if blob:
+            duplicate_key = False
             try:
-                obj = json.loads(blob)
+                obj = loads_strict_json(blob)
+            except ValueError as exc:
+                if "duplicate_" in str(exc):
+                    duplicate_key = True
+                    try:
+                        obj = json.loads(blob)
+                    except Exception:
+                        obj = None
+                else:
+                    obj = None
             except Exception:
                 obj = None
             if isinstance(obj, dict) and obj.get("action"):
-                yield (str(obj["action"]),
-                       obj.get("params") or obj.get("arguments") or {},
+                # The history preflight reads names only. Defer the refusal
+                # to parse_nomination where the cycle can record it.
+                raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
+                cand_params = {} if raw_params is None else raw_params
+                rest = m.group(1)[len(blob):]
+                trailing_ambiguous = str(obj["action"]) == "web_search" and (
+                    trailing_search_declaration(text[:m.start()])
+                    or trailing_search_declaration(rest)
+                )
+                params = (
+                    None
+                    if duplicate_key
+                    or trailing_ambiguous
+                    or ambiguous_search_call(obj)
+                    or ambiguous_search_params(obj["action"], cand_params)
+                    else cand_params
+                )
+                yield (str(obj["action"]), params,
                        m.group(0)[:len("TOOL_CALL: ") + len(blob)])
+                return
+            if isinstance(obj, dict):
                 return
     m = _FORM_TAGGED.search(text)
     if m:
+        blob = _balanced(m.group(2))
+        rest = m.group(2)[len(blob):] if blob else m.group(2)
+        duplicate_key = False
         try:
-            params = json.loads(m.group(2))
+            params = loads_strict_json(blob) if blob else {}
+        except ValueError as exc:
+            if "duplicate_" in str(exc):
+                duplicate_key = True
+            params = {}
         except Exception:
             params = {}
-        yield str(m.group(1)), params, m.group(0)
+        trailing_ambiguous = m.group(1) == "web_search" and (
+            not blob
+            or trailing_search_declaration(text[:m.start()])
+            or trailing_search_declaration(rest, inside_tag=True)
+        )
+        if duplicate_key or trailing_ambiguous or ambiguous_search_params(m.group(1), params):
+            params = None
+        span_end = m.start(2) + (len(blob) if blob else len(m.group(2)))
+        yield str(m.group(1)), params, text[m.start(0):span_end]
 
 
 def parse_nomination(text: str, *, manifest_capabilities,
@@ -151,6 +201,8 @@ def parse_nomination(text: str, *, manifest_capabilities,
                 f"({producer_pass_id!r}); a nomination that cannot name the "
                 "pass that made it cannot be shown to be a choice"
             )
+        if action == "web_search" and not isinstance(params, dict):
+            raise NominationRefused("ambiguous search subject or argument location")
         if action == "technical_history" and params != {"operation":"recorded_ram_window_v1"}:
             raise NominationRefused("closed history operation required; model cannot supply scope")
         return Nomination(

@@ -278,30 +278,14 @@ class DaemonHandleMessageContract(unittest.TestCase):
                 return
         self.fail("handle_message not found in maez_daemon.py")
 
-    def test_dispatcher_enabled_transcript_gates_daemon_parallel_web_search(self):
-        """Dispatcher transcripts are the fresh-evidence authority.
+    def test_daemon_cannot_start_a_search_during_synthesis(self):
+        import inspect
+        from daemon.maez_daemon import MaezDaemon
 
-        The daemon synthesis layer must not also run its legacy
-        needs_web_search branch after the dispatcher already produced a
-        transcript. That was the active-path sibling of the legacy
-        Telegram Pipeline A gate.
-        """
-        from daemon.maez_daemon import _daemon_parallel_web_search_enabled
-
-        with mock.patch.dict("os.environ", {"MAEZ_RECALL_TRIAD_ENABLED": "1"}):
-            self.assertFalse(
-                _daemon_parallel_web_search_enabled(
-                    "[fresh evidence] LIVE_REDDIT: recent posts"
-                )
-            )
-            self.assertTrue(_daemon_parallel_web_search_enabled(""))
-
-        with mock.patch.dict("os.environ", {"MAEZ_RECALL_TRIAD_ENABLED": "0"}):
-            self.assertTrue(
-                _daemon_parallel_web_search_enabled(
-                    "[fresh evidence] LIVE_REDDIT: recent posts"
-                )
-            )
+        body = inspect.getsource(MaezDaemon.handle_message)
+        self.assertNotIn("needs_web_search", body)
+        self.assertNotIn("web_search(", body)
+        self.assertNotIn("search_rss(", body)
 
     def test_dispatcher_transcript_prompt_consolidates_to_one_system_message(self):
         """Dispatcher transcript context must be one system message, transcript last."""
@@ -464,8 +448,8 @@ class DaemonHandleMessageContract(unittest.TestCase):
                 })
                 return self.living_recall
 
-            def format_for_prompt(self, _recalled, max_chars=None):
-                return "MEMORY BLOCK"
+            def format_for_prompt_with_receipt(self, _recalled, max_chars=None):
+                return "MEMORY BLOCK", None
 
             def store_telegram(self, *_args, **_kwargs):
                 return "raw-memory-id"
@@ -498,8 +482,6 @@ class DaemonHandleMessageContract(unittest.TestCase):
         maez_daemon,
         captured: dict[str, list[dict]],
         *,
-        needs_web_search: bool = False,
-        web_context: str = "",
         reply: str = "grounded reply",
         audit_side_effect=None,
     ):
@@ -509,7 +491,7 @@ class DaemonHandleMessageContract(unittest.TestCase):
             lived_recall_ids=[],
         )
 
-        def fake_chat(*, model, messages, think, options):
+        def fake_chat(*, messages, **_kwargs):
             captured["messages"] = messages
             return types.SimpleNamespace(
                 message=types.SimpleNamespace(content=reply)
@@ -591,31 +573,8 @@ class DaemonHandleMessageContract(unittest.TestCase):
                 "core.cognition.envelope_builder.resolve_recall_cap_chars",
                 return_value=1000,
             ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.needs_web_search",
-                return_value=needs_web_search,
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.is_news_query",
-                return_value=False,
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.search",
-                return_value={
-                    "query": "local llm",
-                    "success": bool(web_context),
-                    "results": [{"title": "Post"}] if web_context else [],
-                    "result_count": 1 if web_context else 0,
-                },
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.format_for_context",
-                return_value=web_context,
-            ))
-            stack.enter_context(mock.patch(
-                "core.routing.observation.record_legacy_web_search_observation",
-                return_value=None,
-            ))
+            captured["web_search"] = stack.enter_context(mock.patch("skills.web_search.search"))
+            captured["rss"] = stack.enter_context(mock.patch("skills.web_search.search_rss"))
             audit_mock = stack.enter_context(mock.patch(
                 "core.safety.audited_output.audit_assistant_text",
                 side_effect=(
@@ -2093,43 +2052,20 @@ class DaemonHandleMessageContract(unittest.TestCase):
         )
         self.assertNotIn("HARD INSTRUCTION", seen["transcript"])
 
-    def test_directive_general_on_legacy_web_turn(self):
-        """Legacy web results should get the same final-tail evidence steer."""
+    def test_search_words_cannot_supply_evidence_to_synthesis(self):
         from daemon import maez_daemon
 
-        captured: dict[str, list[dict]] = {}
+        captured = {}
         daemon = self._build_daemon_for_handle_message()
-        web_context = (
-            "[WEB SEARCH: 'local llm'] 2 results - 2026\n"
-            "  1. Post\n"
-            "     body"
-        )
-
-        with self._handle_message_mock_stack(
-            maez_daemon,
-            captured,
-            needs_web_search=True,
-            web_context=web_context,
-        ):
+        with self._handle_message_mock_stack(maez_daemon, captured):
             maez_daemon.MaezDaemon.handle_message(
-                daemon,
-                "what's the latest on local llms",
-                source="telegram_surface",
-                transcript="",
+                daemon, "what's the latest on local llms", source="telegram_surface", transcript="",
             )
-
-        system_messages = [
-            message
-            for message in captured["messages"]
-            if message.get("role") == "system"
-        ]
-        self.assertEqual(len(system_messages), 1)
-        self.assertIn("web search results", system_messages[0]["content"])
-        self.assertTrue(
-            system_messages[0]["content"].rstrip().endswith(
-                "the evidence above contradicts that."
-            )
-        )
+        captured["web_search"].assert_not_called()
+        captured["rss"].assert_not_called()
+        for message in captured["messages"]:
+            self.assertNotIn("Real search results above", message["content"])
+            self.assertNotIn("web search results", message["content"])
 
     def test_no_directive_when_no_evidence(self):
         """No evidence means the steer stays absent."""
@@ -2814,7 +2750,7 @@ class DaemonHandleMessageContract(unittest.TestCase):
                 mock.patch.object(maez_daemon, "default_writer")
             )
             needs_web = stack.enter_context(
-                mock.patch("skills.web_search.needs_web_search")
+                mock.patch("skills.web_search.search")
             )
             llm_chat = stack.enter_context(mock.patch("core.llm_client.chat"))
             audit = stack.enter_context(
@@ -2878,7 +2814,7 @@ class DaemonHandleMessageContract(unittest.TestCase):
                 mock.patch.object(maez_daemon, "default_writer")
             )
             needs_web = stack.enter_context(
-                mock.patch("skills.web_search.needs_web_search")
+                mock.patch("skills.web_search.search")
             )
             llm_chat = stack.enter_context(mock.patch("core.llm_client.chat"))
             audit = stack.enter_context(
@@ -2959,8 +2895,6 @@ class DaemonHandleMessageContract(unittest.TestCase):
             self._handle_message_mock_stack(
                 maez_daemon,
                 captured,
-                needs_web_search=True,
-                web_context="",
                 reply="I searched and found nothing.",
             ),
             mock.patch.dict(
@@ -3027,49 +2961,8 @@ class DaemonHandleMessageContract(unittest.TestCase):
         self.assertIn("focused_cognition_prompt_shape", joined)
         self.assertNotIn("call_purpose=llm_synthesis", joined)
 
-    def test_focused_links_legacy_routing_observation_id_only(self):
+    def test_focused_does_not_attach_a_legacy_search_observation(self):
         from daemon import maez_daemon
-
-        captured: dict[str, list[dict]] = {}
-        daemon = self._build_daemon_for_handle_message()
-        web_context = (
-            "[WEB SEARCH: 'local llm'] 2 results - 2026\n"
-            "  1. Post\n"
-            "     body"
-        )
-
-        with self._handle_message_mock_stack(
-            maez_daemon,
-            captured,
-            needs_web_search=True,
-            web_context=web_context,
-        ), mock.patch.dict(
-            os.environ,
-            {"MAEZ_RECALL_TRIAD_ENABLED": "1"},
-        ), mock.patch(
-            "core.routing.observation.record_legacy_web_search_observation",
-            return_value="legacy-routing-row",
-        ), mock.patch(
-            "core.routing.focused_cognition.focused_synthesize",
-        ) as fsyn, mock.patch(
-            "core.routing.focused_cognition.record_focused_cognition_run",
-            return_value="focused-row-1",
-        ) as rec:
-            from core.routing.focused_cognition import FocusedResult
-
-            fsyn.return_value = FocusedResult("web answer [E1]", ["E1"], 800)
-            maez_daemon.MaezDaemon.handle_message(
-                daemon,
-                "what's the latest on local llms",
-                source="telegram_surface",
-                transcript="",
-                chat_history=[],
-            )
-
-        self.assertEqual(
-            rec.call_args.kwargs["routing_observation_id"],
-            "legacy-routing-row",
-        )
 
         captured = {}
         daemon = self._build_daemon_for_handle_message()
@@ -3320,164 +3213,26 @@ class DaemonHandleMessageContract(unittest.TestCase):
             joined,
         )
 
-    def test_zero_result_web_search_uses_honest_empty_path(self):
-        """A real zero-result search is anchored without the legacy false premise."""
+    def test_no_search_is_not_a_zero_result_search(self):
         from daemon import maez_daemon
 
-        class FakeMemory:
-            def recall_for_telegram(self, _text):
-                return {}
-
-            def format_for_prompt(self, _recalled, max_chars=None):
-                return ""
-
-            def store_telegram(self, *_args, **_kwargs):
-                return "raw-memory-id"
-
-        class FreshState:
-            def with_freshness(self):
-                return self
-
-        captured: dict[str, list[dict]] = {}
-
-        def fake_chat(*, model, messages, think, options):
-            captured["messages"] = messages
-            return types.SimpleNamespace(
-                message=types.SimpleNamespace(content="I searched and found nothing.")
+        captured = {}
+        daemon = self._build_daemon_for_handle_message()
+        with self._handle_message_mock_stack(maez_daemon, captured):
+            maez_daemon.MaezDaemon.handle_message(
+                daemon, "What is the latest Linux release?", source="telegram_surface"
             )
+        captured["web_search"].assert_not_called()
+        prompt = "\n".join(m["content"] for m in captured["messages"])
+        self.assertNotIn("returned no usable results.", prompt)
+        self.assertNotIn("[WEB SEARCH:", prompt)
 
-        daemon = object.__new__(maez_daemon.MaezDaemon)
-        daemon.system_prompt = "DAEMON SYSTEM"
-        daemon.memory = FakeMemory()
-        daemon.lived_episodes = types.SimpleNamespace(add=lambda *args, **kwargs: None)
-        daemon.lived_graph = object()
-        daemon._camera_presence_state = FreshState()
-        daemon._last_screen_obs = None
-        daemon._last_calendar_snap = None
-        daemon.m1_promoter = None
-        daemon._get_public_context = lambda: ""
-        daemon._trf_apply_fragment_guard = lambda **kwargs: kwargs["reply"]
-        daemon._ws_broadcast = lambda _payload: None
-
-        trace = types.SimpleNamespace(
-            audit=types.SimpleNamespace(),
-            lived_recall_ids=[],
-        )
-
-        with mock.patch.dict(
-            os.environ,
-            {
-                "MAEZ_LIVED_RECALL": "0",
-                "MAEZ_AMBIENT_BRIEF": "0",
-                "MAEZ_WORKING_SELF": "0",
-                "MAEZ_WONDERING_PURSUIT": "0",
-            },
-            clear=False,
-        ), mock.patch.object(
-            maez_daemon,
-            "guard_owner_text",
-            return_value=types.SimpleNamespace(matched=False, answer_text=None),
-        ), mock.patch.object(
-            maez_daemon,
-            "answer_camera_presence_question",
-            return_value=None,
-        ), mock.patch.object(
-            maez_daemon,
-            "perception_snapshot",
-            return_value=object(),
-        ), mock.patch.object(
-            maez_daemon,
-            "format_snapshot",
-            return_value="SYSTEM_STATE",
-        ), mock.patch.object(
-            maez_daemon,
-            "Trace",
-            types.SimpleNamespace(start=lambda **_kwargs: trace),
-        ), mock.patch.object(
-            maez_daemon,
-            "default_writer",
-            return_value=types.SimpleNamespace(write=lambda _trace: None),
-        ), mock.patch.object(
-            maez_daemon,
-            "_trace_hash_text",
-            return_value="hash",
-        ), mock.patch.object(
-            maez_daemon,
-            "_trace_extract_evidence_ids",
-            return_value=[],
-        ), mock.patch.object(
-            maez_daemon,
-            "build_temporal_anchor_recall_brief",
-            return_value=types.SimpleNamespace(
-                anchor_detected=False,
-                brief_text="",
-                evidence_ids=[],
-            ),
-        ), mock.patch(
-            "core.cognition.envelope_builder.build_envelope",
-            return_value=None,
-        ), mock.patch(
-            "core.cognition.envelope_builder.render_envelope_for_prompt",
-            return_value="",
-        ), mock.patch(
-            "core.cognition.envelope_builder.resolve_recall_cap_chars",
-            return_value=1000,
-        ), mock.patch(
-            "skills.web_search.needs_web_search",
-            return_value=True,
-        ), mock.patch(
-            "skills.web_search.is_news_query",
-            return_value=False,
-        ), mock.patch(
-            "skills.web_search.search",
-            return_value={
-                "query": "Search r/LocalLLaMA right now",
-                "success": False,
-                "results": [],
-                "result_count": 0,
-            },
-        ), mock.patch(
-            "skills.web_search.format_for_context",
-            return_value="[WEB SEARCH: 'Search r/LocalLLaMA right now'] No results found.",
-        ), mock.patch(
-            "core.safety.audited_output.audit_assistant_text",
-            side_effect=lambda text, **_kwargs: text,
-        ), mock.patch(
-            "core.ledger.writer.try_write_turn",
-            return_value="turn-1",
-        ), mock.patch(
-            "core.ledger.model_reply_persistence.persist_model_reply",
-            return_value=None,
-        ), mock.patch(
-            "core.llm_client.chat",
-            side_effect=fake_chat,
-        ):
-            reply = maez_daemon.MaezDaemon.handle_message(
-                daemon,
-                "Search r/LocalLLaMA right now",
-                source="telegram_surface",
-            )
-
-        self.assertEqual(reply, "I searched and found nothing.")
-        prompt_material = "\n\n".join(
-            str(message.get("content") or "") for message in captured["messages"]
-        )
-        self.assertIn(
-            'A web_search search for "Search r/LocalLLaMA right now" '
-            "returned no usable results.",
-            prompt_material,
-        )
-        self.assertNotIn("[WEB SEARCH:", prompt_material)
-        self.assertNotIn("Real search results above", prompt_material)
-
-    def test_soul_web_search_section_matches_inline_search_reality(self):
-        """Soul must not teach the stale Telegram-interceptor architecture."""
+    def test_soul_web_search_section_does_not_promise_an_interceptor(self):
         soul = (_REPO / "config" / "soul.base.md").read_text()
-
+        self.assertIn("## Internet Access and Web Search", soul)
         self.assertNotIn("Telegram interceptor", soul)
         self.assertNotIn("do not yet have the ability to invoke web_search", soul)
-        self.assertIn("web_search.py runs inline", soul)
-        self.assertIn("[WEB SEARCH: '<query>'] No results found.", soul)
+        self.assertNotIn("web_search.py runs inline", soul)
 
     def test_authoritative_currency_tool_reply_bypasses_llm_synthesis(self):
         """A deterministic currency tool result must not be re-synthesized.

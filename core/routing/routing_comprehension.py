@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
@@ -14,6 +15,8 @@ from ..dispatcher.spec import (
     CompositionSpec,
     ExternalSource,
     ProvenanceFraming,
+    SourceAvailability,
+    SubstrateSource,
 )
 
 log = logging.getLogger(__name__)
@@ -217,9 +220,26 @@ def default_judge() -> EligibilityJudge:
 def apply_web_search_veto(
     spec: CompositionSpec,
     decision: JudgeDecision,
+    *,
+    fallback_substrates: Sequence[SubstrateSource] = (),
+    fallback_availability: dict | None = None,
 ) -> CompositionSpec:
     if not decision.vetoes_web_search:
         return spec
+    return without_web_search(
+        spec,
+        fallback_substrates=fallback_substrates,
+        fallback_availability=fallback_availability,
+    )
+
+
+def without_web_search(
+    spec: CompositionSpec,
+    *,
+    fallback_substrates: Sequence[SubstrateSource] = (),
+    fallback_availability: dict | None = None,
+) -> CompositionSpec:
+    """Keep local recall and independent sources when deferring search to the planner."""
     if ExternalSource.WEB_SEARCH not in list(spec.external_sources or []):
         return spec
 
@@ -237,12 +257,28 @@ def apply_web_search_veto(
             hint=spec.composition_hint,
             framing=spec.provenance_framing,
         )
+    merged_availability = dict(spec.source_availability or {})
+    if not substrate_sources and fallback_substrates:
+        avail_lookup = (
+            fallback_availability
+            if fallback_availability is not None
+            else merged_availability
+        )
+        for source in fallback_substrates:
+            status = avail_lookup.get(source)
+            if status in {
+                SourceAvailability.EXECUTABLE_PRESENT,
+                SourceAvailability.EXECUTABLE_UNKNOWN,
+            }:
+                substrate_sources.append(source)
+                merged_availability[source] = status
     return _copy_spec(
         spec,
         substrate_sources=substrate_sources,
         external_sources=[],
         hint=CompositionHint.SUBSTRATE_ONLY,
         framing=ProvenanceFraming.SUBSTRATE_ONLY_NO_FRESH_VALIDATION,
+        source_availability=merged_availability,
     )
 
 
@@ -323,6 +359,7 @@ def _copy_spec(
     external_sources: list,
     hint: CompositionHint,
     framing: ProvenanceFraming,
+    source_availability: dict | None = None,
 ) -> CompositionSpec:
     return CompositionSpec(
         substrate_sources=substrate_sources,
@@ -330,7 +367,11 @@ def _copy_spec(
         composition_hint=hint,
         provenance_framing=framing,
         inventory_witness=spec.inventory_witness,
-        source_availability=dict(spec.source_availability or {}),
+        source_availability=(
+            dict(source_availability)
+            if source_availability is not None
+            else dict(spec.source_availability or {})
+        ),
         availability_limitations=list(spec.availability_limitations or []),
         freshness_window=spec.freshness_window,
         trust_scope_union=spec.trust_scope_union,

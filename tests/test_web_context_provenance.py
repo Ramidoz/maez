@@ -11,9 +11,8 @@ provenance_source both absent** — indistinguishable from Maez's own thought.
     …[PROACTIVE SEARCH: 'what else is worth mentioning right now']
        "It is worth mentioning" is a…
 
-This repairs provenance ONLY. It does not touch _should_search, query
-extraction, cadence or any autonomous behaviour, and it rewrites no
-historical row.
+Ambient web results are now delivered only on the nomination path.
+Historical records retain their original provenance.
 """
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ from pathlib import Path
 import pytest
 
 from core.cognition.cycle_packet import (
-    CycleEvidenceCandidate,
     ProvenanceRefused,
     candidates_from_text,
 )
@@ -95,12 +93,7 @@ def test_the_daemon_declares_provenance_at_the_web_call_site():
         assert kw.get("trust_tier") == "untrusted", kw
 
 
-def test_the_repair_does_not_touch_the_search_reflex():
-    """_should_search, its signals and cadence must be untouched by this work."""
+def test_ambient_thought_text_is_never_sliced_into_queries():
     src = (ROOT / "daemon/maez_daemon.py").read_text()
-    tree = ast.parse(src)
-    fn = next(n for n in ast.walk(tree)
-              if isinstance(n, ast.FunctionDef) and n.name == "_should_search")
-    dumped = ast.dump(fn)
-    for banned in ("provenance_source", "trust_tier", "external_web"):
-        assert banned not in dumped, "provenance repair must not alter the reflex"
+    assert "UNCERTAINTY_SIGNALS" not in src
+    assert "_should_search" not in src

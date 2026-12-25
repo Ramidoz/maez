@@ -25,8 +25,8 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
             def recall_for_telegram_living(self, _text, *, record_recalls=True):
                 return {}, {}
 
-            def format_for_prompt(self, _recalled, max_chars=None):
-                return ""
+            def format_for_prompt_with_receipt(self, _recalled, max_chars=None):
+                return "", None
 
             def store_telegram(self, *_args, **_kwargs):
                 return "raw-id"
@@ -133,7 +133,7 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
                 "core.cognition.envelope_builder.resolve_recall_cap_chars",
                 return_value=1000,
             ))
-            stack.enter_context(mock.patch("skills.web_search.needs_web_search", return_value=False))
+            stack.enter_context(mock.patch("skills.web_search.search", return_value=False))
             stack.enter_context(mock.patch("skills.web_search.is_news_query", return_value=False))
             stack.enter_context(mock.patch(
                 "core.safety.audited_output.audit_assistant_text",
@@ -351,7 +351,7 @@ class TelegramIdentityRefusalDaemonTests(unittest.TestCase):
         guard_src = body_src[start: body_src.index("logger.info(", start)]
 
         self.assertIn("not authoritative_tool_reply", guard_src)
-        self.assertIn('not (web_context or "").strip()', guard_src)
+        self.assertIn("not _web_grounded", guard_src)
         self.assertNotIn("transcript_context", guard_src)
 
     def test_casual_presence_status_dispatch_precedes_focused(self):

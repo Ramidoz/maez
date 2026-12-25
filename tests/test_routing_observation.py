@@ -303,15 +303,15 @@ class RoutingObservationHookTests(unittest.TestCase):
         self.assertIs(record.call_args.kwargs["original_spec"], spec)
         self.assertIs(record.call_args.kwargs["rendered_turn"], rendered_turn)
 
-    def test_daemon_legacy_web_search_records_observation_without_behavior_change(self):
+    def test_daemon_does_not_search_or_record_an_attempt_after_planner_done(self):
         from daemon import maez_daemon
 
         class FakeMemory:
             def recall_for_telegram(self, _text):
                 return {}
 
-            def format_for_prompt(self, _recalled, max_chars=None):
-                return ""
+            def format_for_prompt_with_receipt(self, _recalled, max_chars=None):
+                return "", None
 
             def store_telegram(self, *_args, **_kwargs):
                 return "raw-memory-id"
@@ -320,9 +320,9 @@ class RoutingObservationHookTests(unittest.TestCase):
             def with_freshness(self):
                 return self
 
-        def fake_chat(*, model, messages, think, options):
+        def fake_chat(**_kwargs):
             return types.SimpleNamespace(
-                message=types.SimpleNamespace(content="I searched and found nothing.")
+                message=types.SimpleNamespace(content="Goodnight.")
             )
 
         daemon = object.__new__(maez_daemon.MaezDaemon)
@@ -400,7 +400,7 @@ class RoutingObservationHookTests(unittest.TestCase):
                     evidence_ids=[],
                 ),
             ))
-            stack.enter_context(mock.patch(
+            envelope = stack.enter_context(mock.patch(
                 "core.cognition.envelope_builder.build_envelope",
                 return_value=None,
             ))
@@ -412,27 +412,8 @@ class RoutingObservationHookTests(unittest.TestCase):
                 "core.cognition.envelope_builder.resolve_recall_cap_chars",
                 return_value=1000,
             ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.needs_web_search",
-                return_value=True,
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.is_news_query",
-                return_value=False,
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.search",
-                return_value={
-                    "query": "Search r/LocalLLaMA right now",
-                    "success": False,
-                    "results": [],
-                    "result_count": 0,
-                },
-            ))
-            stack.enter_context(mock.patch(
-                "skills.web_search.format_for_context",
-                return_value="[WEB SEARCH: 'Search r/LocalLLaMA right now'] No results found.",
-            ))
+            search = stack.enter_context(mock.patch("skills.web_search.search", return_value={}))
+            rss = stack.enter_context(mock.patch("skills.web_search.search_rss", return_value={}))
             stack.enter_context(mock.patch(
                 "core.safety.audited_output.audit_assistant_text",
                 side_effect=lambda text, **_kwargs: text,
@@ -452,19 +433,58 @@ class RoutingObservationHookTests(unittest.TestCase):
             record = stack.enter_context(mock.patch(
                 "core.routing.observation.record_legacy_web_search_observation"
             ))
-            reply = maez_daemon.MaezDaemon.handle_message(
-                daemon,
-                "Search r/LocalLLaMA right now",
-                source="telegram_surface",
-                chat_id="chat-1",
-            )
+            storage = stack.enter_context(mock.patch.object(
+                maez_daemon, "decide_turn_storage", wraps=maez_daemon.decide_turn_storage,
+            ))
+            for text, triad in (
+                ("Glad I got to know you. Goodnight.", "1"),
+                ("I'm here with you right now.", "0"),
+                ("Can I tell you my news today?", "1"),
+                ("Search for that later, I'm heading to bed.", "0"),
+            ):
+                with self.subTest(text=text), mock.patch.dict(
+                    os.environ, {"MAEZ_RECALL_TRIAD_ENABLED": triad}
+                ):
+                    reply = maez_daemon.MaezDaemon.handle_message(
+                        daemon, text, source="telegram_surface", chat_id="chat-1",
+                        transcript="", tool_calls=[],
+                    )
+                    search.assert_not_called()
+                    rss.assert_not_called()
+                    record.assert_not_called()
+                    self.assertTrue(reply.strip())
+                    self.assertFalse(storage.call_args.kwargs["web_grounded"])
 
-        self.assertEqual(reply, "I searched and found nothing.")
-        record.assert_called_once()
-        self.assertEqual(record.call_args.kwargs["user_text"], "Search r/LocalLLaMA right now")
-        self.assertEqual(record.call_args.kwargs["surface"], "telegram_surface")
-        self.assertEqual(record.call_args.kwargs["chat_id"], "chat-1")
-        self.assertEqual(record.call_args.kwargs["chosen_tool"], "web_search")
+            from core.safety.action_receipts import build_search_tool_result
+
+            self.assertEqual(envelope.call_args.kwargs["tool_results"], [])
+            stack.enter_context(mock.patch("core.search.sense_flag.sense_enabled", return_value=True))
+            retain = stack.enter_context(mock.patch("core.routing.attribution_render.retain_receipt"))
+            receipt = build_search_tool_result(
+                query="Linux CPU accounting", source="planner_web_search",
+                result={"success": True, "result_count": 1, "source": "searxng"},
+            )
+            # A native search already completed. Its output is in the tool
+            # transcript even when there are no dispatcher evidence markers.
+            maez_daemon.MaezDaemon.handle_message(
+                daemon, "Can you check the kernel docs?", source="telegram_surface", chat_id="chat-1",
+                transcript="✓ web_search(...)\n  → CPU counters",
+                tool_calls=[{
+                    "name": "web_search", "status": "ok", "call_id": "root-1",
+                    "output_summary": "CPU counters\n     Source: https://example.test/stat",
+                    "exec_state": {
+                        "execution_root_id": "root-1", "authority_decision": "permitted",
+                        "execution_started": True, "execution_completed": True,
+                        "result_status": "success", "search_receipt": receipt,
+                    },
+                }],
+            )
+            search.assert_not_called()
+            rss.assert_not_called()
+            self.assertTrue(storage.call_args.kwargs["web_grounded"])
+            self.assertEqual(envelope.call_args.kwargs["tool_results"], [dict(receipt, tool_call_id="root-1")])
+            self.assertEqual(retain.call_args.kwargs["sources"], ["https://example.test/stat"])
+            self.assertEqual(retain.call_args.kwargs["observation"]["query"], "Linux CPU accounting")
 
 
 if __name__ == "__main__":

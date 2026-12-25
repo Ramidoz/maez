@@ -166,9 +166,27 @@ def _parse_tool_call(text: str) -> dict | None:
     if end == -1:
         return None
     try:
-        obj = json.loads(blob[:end])
-        if "action" in obj:
-            return {"action": str(obj["action"]), "params": dict(obj.get("params", {}))}
+        from core.search.query import (
+            ambiguous_search_call,
+            ambiguous_search_params,
+            loads_strict_json,
+            trailing_search_declaration,
+        )
+
+        obj = loads_strict_json(blob[:end])
+        if isinstance(obj, dict) and "action" in obj:
+            raw_params = obj.get("params", {})
+            if (
+                ambiguous_search_call(obj)
+                or not isinstance(raw_params, dict)
+                or ambiguous_search_params(obj["action"], raw_params)
+                or (
+                    str(obj["action"]) == "web_search"
+                    and (trailing_search_declaration(text[:m.start()]) or trailing_search_declaration(blob[end:]))
+                )
+            ):
+                return None
+            return {"action": str(obj["action"]), "params": dict(raw_params)}
     except Exception:
         pass
     return None
@@ -192,7 +210,9 @@ def _execute(actions, action: str, params: dict):
         "read_file":      lambda: actions.read_file(path=params.get("path", ""), reasoning=reason),
         "search_files":   lambda: actions.search_files(
             pattern=params.get("pattern", "*"), directory=params.get("directory", "."), reasoning=reason),
-        "web_search":     lambda: actions.web_search(query=params.get("query", ""), reasoning=reason),
+        "web_search":     lambda: actions.web_search(
+            query=params.get("query", ""), reasoning=reason,
+            subject_kind=params.get("subject_kind", "public_topic")),
         "fetch_url":      lambda: actions.fetch_url(url=params.get("url", ""), reasoning=reason),
     }
     fn = dispatch.get(action)
@@ -263,7 +283,7 @@ TOOLS (running on the owner's machine at {MAEZ_ROOT}):
 3. edit_file      {{"path":"/abs/path","old":"exact string","new":"replacement"}}
 4. read_file      {{"path":"/abs/path"}}
 5. search_code    {{"pattern":"regex","directory":"/abs/path","file_type":"py"}}
-6. web_search     {{"query":"..."}}
+6. web_search     {{"query":"<minimal public topic>"}}  Omit private text and third-party identities.
 7. fetch_url      {{"url":"https://...","max_chars":3000}}
 
 SYSTEM PATH WRITES — always use run_shell with sudo tee:
@@ -291,7 +311,7 @@ INSTALLATION RECOVERY — follow this order automatically, never ask the owner w
 # ── Jarvis loop ───────────────────────────────────────────────────────────────
 
 def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
-                     history: list, consent_fn) -> list:
+                     history: list, consent_fn, *, search_receipts=None) -> list:
     """consent_fn(what, impact) -> bool — called for Lane 2 actions."""
     transcript = []
     denied_actions = set()
@@ -352,7 +372,8 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
             continue
 
         # Detect repeat loops — same command 3+ times means the model is stuck
-        cmd_key = params.get("cmd", params.get("path", params.get("query", "")))[:80]
+        command = params.get("cmd", params.get("path", params.get("query", "")))
+        cmd_key = command[:80] if isinstance(command, str) else ""
         seen_commands[cmd_key] = seen_commands.get(cmd_key, 0) + 1
         if seen_commands[cmd_key] >= 3:
             loop_history.append(
@@ -367,6 +388,16 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
         if lane == 0:
             try:
                 result = _execute(actions, action, params)
+                if action == "web_search" and result.success and search_receipts is not None:
+                    receipt = getattr(result, "search_receipt", None)
+                    if receipt:
+                        search_receipts.append(receipt)
+                elif action == "fetch_url" and result.success and getattr(result, "web_grounded", False) and search_receipts is not None:
+                    from core.safety.action_receipts import build_fetch_tool_result
+
+                    search_receipts.append(
+                        build_fetch_tool_result(ok=True, has_text=True, source="gui_fetch_url")
+                    )
                 ok  = result.success
                 out = (result.output or "").strip()[:2000] or "(no output)"
                 if not ok:
@@ -653,9 +684,10 @@ class MaezApp:
 
             # Run Jarvis loop
             self._set_status("Running tools…")
+            search_receipts = []
             transcript = _run_jarvis_loop(
                 user_text, self.actions, self.llm, soul_with_mem,
-                self.history, self._consent,
+                self.history, self._consent, search_receipts=search_receipts,
             )
 
             # Show tool summary in chat
@@ -681,13 +713,11 @@ class MaezApp:
             # Store in memory
             if self.memory:
                 try:
-                    # 5x.B Pass 1: bond transcript; mixed-origin (see 5x.D).
-                    self.memory.store_telegram(
-                        f"the owner asked: {user_text}\nMaez replied: {reply}",
-                        provenance_source="user_utterance",
-                        trust_tier="lived",
-                        origin_surface="gui",
-                        chat_id="gui",
+                    from core.memory.turn_storage import store_surface_turn
+
+                    store_surface_turn(
+                        self.memory, source="gui", text=user_text, reply=reply,
+                        chat_id="gui", search_receipts=search_receipts,
                     )
                 except Exception:
                     pass

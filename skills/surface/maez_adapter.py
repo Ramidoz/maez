@@ -48,7 +48,7 @@ from core.ledger.recorder import OrganProvenance, ProducedReply
 from daemon.dialogue import inbound_dialogue
 from daemon.inbound_core import _checkpoint_work_boundary, inbound_core_v2_enabled, run_inbound_turn
 from core.search.sense_flag import sense_enabled
-from core.search.search_commitment import is_clear_yes, is_search_offer_worthy
+from core.search.search_commitment import is_clear_yes
 from core.safety.clinical_boundary import PrivateThoughtsCrisisSignalWriter, guard_owner_text
 from skills.surface.platform_base import MessageEvent, MessageType
 from skills.surface.platform_config import PlatformConfig
@@ -615,30 +615,21 @@ class MaezMessageHandler:
         which branch spoke. It therefore EXPORTS the shape; the seam
         binds the taint set.
         """
-        if not _search_commitment_enabled():
+        if not _search_commitment_enabled() or sense_enabled():
             return None
         ctrl = self._search_commitment_controller()
         if ctrl is None:
             return None
 
+        # Only resolve an existing typed commitment. Ordinary chat, including
+        # requests for current information, continues to Maez's planner.
         channel = "telegram_text"
-        backend = self._search_commitment_backend()
-        if sense_enabled():
-            if not is_search_offer_worthy(text):
-                return None
-            health = backend.health()
-            if health == "healthy":
-                return None
-            return ProducedReply(
-                "My web sense is degraded right now, so I can't check the live web "
-                "for this. I can answer from what I already hold if you ask again, "
-                "or we can retry the web later.",
-                OrganProvenance.CANNED,
-            )
-
         receipt = ctrl.get_search_offer(channel, chat_id)
-        query = getattr(receipt, "offered_query", "") if receipt is not None else ""
-        if receipt is not None and is_clear_yes(text) and backend.health() != "healthy":
+        if receipt is None or not is_clear_yes(text) or ctrl.has_awaiting_card(channel, chat_id):
+            return None
+        query = receipt.offered_query
+        backend = self._search_commitment_backend()
+        if backend.health() != "healthy":
             return ProducedReply(
                 "My web search is unavailable right now, so I can't follow through "
                 "on that search honestly. I'm not going to make up an answer.",
@@ -665,22 +656,6 @@ class MaezMessageHandler:
                 else OrganProvenance.CANNED,
             )
 
-        if not is_search_offer_worthy(text):
-            return None
-
-        health = backend.health()
-        query = (text or "").strip()
-        if ctrl.store_search_offer(channel, chat_id, query, health=health):
-            return ProducedReply(
-                f"I can search for this through my local web sense: {query}. Want me to?",
-                OrganProvenance.CANNED,
-            )
-        if health in {"degraded", "down"}:
-            return ProducedReply(
-                "My web search is degraded right now, so I shouldn't promise a search. "
-                "I can answer from what I already know, or we can try again later.",
-                OrganProvenance.CANNED,
-            )
         return None
 
     @staticmethod

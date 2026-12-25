@@ -1,49 +1,28 @@
-from __future__ import annotations
+"""The planner must distinguish no attempt from an empty or unavailable search."""
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from pathlib import Path
-import unittest
+import pytest
 
-
-class DaemonModeAWiring(unittest.TestCase):
-    def setUp(self):
-        self.src = Path("daemon/maez_daemon.py").read_text(encoding="utf-8")
-        self.reply_mode_src = Path("core/routing/reply_mode.py").read_text(
-            encoding="utf-8"
-        )
-
-    def test_empty_search_flag_computed(self):
-        self.assertIn("_empty_web_search", self.src)
-        self.assertIn("is_empty_search_result", self.src)
-
-    def test_false_premise_block_guarded_on_empty(self):
-        self.assertIn("if web_context and not _empty_web_search:", self.src)
-
-    def test_honest_empty_branch_and_telemetry(self):
-        self.assertIn('ReplyMode.HONEST_EMPTY: "honest_empty"', self.reply_mode_src)
-        self.assertIn("build_honest_empty_reply", self.src)
-        self.assertIn("honest_empty_reply", self.src)
+from core.search.searxng_client import FakeSearchBackend
+from skills import web_search
 
 
-class VoiceModeBWiring(unittest.TestCase):
-    def setUp(self):
-        self.src = Path("skills/telegram_voice.py").read_text(encoding="utf-8")
+@pytest.mark.parametrize("outcome", ["zero_results", "zero_results_unconfirmed", "unavailable"])
+def test_deliberate_search_preserves_empty_and_unavailable_outcomes(outcome):
+    from core.actions.action_engine import ActionEngine
 
-    def test_detects_empty_search(self):
-        self.assertIn("is_empty_search_result", self.src)
-        self.assertIn("_tv_empty_search", self.src)
+    def respond(query, max_results):
+        result = FakeSearchBackend(results=[]).search_detailed(query, max_results)
+        return dict(result, backend="searxng", outcome=outcome)
 
-    def test_routes_to_honest_empty(self):
-        self.assertIn("build_honest_empty_reply", self.src)
-
-
-class CliModeBWiring(unittest.TestCase):
-    def setUp(self):
-        self.src = Path("cli/maez_chat.py").read_text(encoding="utf-8")
-
-    def test_detects_empty_and_routes(self):
-        self.assertIn("is_empty_search_result", self.src)
-        self.assertIn("build_honest_empty_reply", self.src)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    with (
+        patch.object(web_search, "_cache", {}),
+        patch.object(web_search, "sense_enabled", return_value=True),
+        patch.object(web_search, "_sense_backend", return_value=SimpleNamespace(search_detailed=respond)),
+    ):
+        output = ActionEngine._do_web_search(None, "Linux CPU time")
+    assert output.search_receipt["outcome"] == outcome
+    assert output.public_status == (outcome, False, 0)
+    assert f"outcome={outcome}" in output
+    assert "Real search results above" not in output

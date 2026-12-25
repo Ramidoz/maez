@@ -377,18 +377,24 @@ def chat(
                 "core.routing.focused_cognition._photo_contradiction_sense_requested",
                 return_value=False,
             )
+        tools = []
         if special == "empty_search":
-            from core.routing.reply_mode import ReplyDecisionSignals, resolve_reply_mode
+            from core.safety.action_receipts import build_search_tool_result
 
-            stub(
-                "core.routing.reply_mode.resolve_reply_mode",
-                side_effect=[
-                    resolve_reply_mode(ReplyDecisionSignals()),
-                    resolve_reply_mode(ReplyDecisionSignals(honest_empty_candidate=True)),
-                ],
+            receipt = build_search_tool_result(
+                query="experiment status", source="planner_web_search",
+                result={"organ": {"outcome": "zero_results"}, "result_count": 0, "source": "searxng"},
             )
+            tools.append({
+                "name": "web_search", "status": "ok", "call_id": "search-1",
+                "exec_state": {
+                    "execution_root_id": "search-1", "execution_started": True,
+                    "execution_completed": True, "result_status": "success", "authority_decision": "permitted",
+                    "search_receipt": receipt,
+                },
+            })
         captured["reply"] = daemon.handle_message(
-            question,
+            question, tool_calls=tools,
             source="telegram_surface",
             experience_owner=owner,
             photo_analysis="A photo of a garden" if special == "photo" else None,
@@ -451,7 +457,8 @@ def test_truly_empty_continuity_remains_empty(organs):
 def test_specialized_owner_calls_keep_observation_out_of_photo_or_search_evidence(organs, special):
     result = chat(organs, special=special)
     system, user = result["messages"]
-    assert user == {"role": "user", "content": "How are the experiments running?"}
+    question = "How are the experiments running?" if special == "photo" else "experiment status"
+    assert user == {"role": "user", "content": question}
     assert system["role"] == "system"
     evidence, measurements = system["content"].split("\n\n[OWN PROGRAM MEASUREMENTS]\n")
     assert ("A photo of a garden" if special == "photo" else "no usable results") in evidence

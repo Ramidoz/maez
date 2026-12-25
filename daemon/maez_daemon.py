@@ -7,7 +7,6 @@ Maez Daemon — Always-on system-level AI agent.
 Runs a continuous reasoning loop and exposes a health check endpoint.
 """
 
-import collections
 import hashlib
 import hmac
 import json
@@ -84,6 +83,7 @@ from core.infra.env_flags import strict_env_flag
 # (__init__ safety net, _loop reset, post-recall capture), and
 # scattering local imports invited a future rename to break in
 # two places without breaking in the third.
+from core.memory.turn_storage import decide_turn_storage
 from core.memory.cycle_recall_context import (
     capture as _crc_capture,
     make_empty as _crc_empty,
@@ -214,17 +214,6 @@ from core.cognition.delivered_origin import (
 # is never delivered, so `_DELIVERED_*` would name the wrong fact.
 _ORIGIN_UNKNOWN = _DELIVERED_UNKNOWN
 
-StoreSpec = collections.namedtuple(
-    "StoreSpec",
-    ["content", "provenance_source", "trust_tier", "turn_link_id",
-     "is_owner_record", "delivered_text_origin"],
-    # `delivered_text_origin` defaults to model_output so every existing
-    # construction keeps its meaning: unless a producer says otherwise,
-    # the reply is Maez's own words.
-    defaults=("model_output",),
-)
-
-
 def _current_git_head() -> str:
     return subprocess.check_output(
         ["git", "rev-parse", "HEAD"],
@@ -273,33 +262,6 @@ def _read_repo_green_receipt() -> tuple[bool, str]:
         f"unexpected_errors={int(unexpected_errors)}; "
         f"worktree_clean={worktree_clean}; {floor_note}",
     )
-
-
-def decide_turn_storage(*, source, text, reply, web_grounded, hygiene_enabled,
-                        delivered_text_origin="model_output"):
-    """Decide how to persist a finished Telegram turn.
-
-    Web-grounded turns (flag on) split into two linked records so Maez's reply is
-    stored untrusted under self_web_claim WITHOUT the owner's words inheriting that
-    downgrade — and WITHOUT writing the old combined record (no duplicate). All other
-    cases keep the single combined lived record."""
-    # 2026-08-30: the delivered text is stored verbatim either way — what
-    # the owner saw is history and is never rewritten. What travels with
-    # it now is WHO produced it, so dialogue rendering can stop
-    # attributing substrate output to Maez.
-    if hygiene_enabled and web_grounded:
-        import uuid as _uuid
-        link = _uuid.uuid4().hex
-        return [
-            StoreSpec(f"the owner ({source}): {text}", "user_utterance", "lived",
-                      link, True, "model_output"),
-            StoreSpec(f"Maez: {reply}", "self_web_claim", "untrusted", link,
-                      False, delivered_text_origin),
-        ]
-    return [
-        StoreSpec(f"the owner ({source}): {text}\nMaez: {reply}",
-                  "user_utterance", "lived", None, True, delivered_text_origin),
-    ]
 
 
 def m1_raw_memory_id_for_promotion(*, owner_id, reply_id=None):
@@ -1287,21 +1249,6 @@ def _authoritative_tool_reply(tool_calls: "list[dict] | None") -> str:
         if output:
             return f"I could not get a live {noun}: {output}"
     return ""
-
-
-def _daemon_parallel_web_search_enabled(
-    transcript: str = "",
-    *,
-    recall_stack_config=None,
-) -> bool:
-    """Return whether daemon synthesis may run its legacy web-search side path."""
-    if recall_stack_config is None:
-        from core.routing.recall_stack_config import resolve_recall_stack
-
-        recall_stack_config = resolve_recall_stack()
-    return not (
-        recall_stack_config.triad_on and bool((transcript or "").strip())
-    )
 
 
 def _routing_quality_from_gate(*, caveated_unsupported, web_quality, result_count):
@@ -4636,7 +4583,6 @@ class MaezDaemon:
         except Exception:
             pass
         self._last_reddit_block = ""
-        self._proactive_search_context = ""
         # Maez-nominated capability results, delivered on the next cycle.
         # A SEPARATE channel from the reflex above: that one is the
         # substrate guessing, this one is what Maez actually asked for.
@@ -5898,31 +5844,6 @@ class MaezDaemon:
                 pass
             time.sleep(10)
 
-    UNCERTAINTY_SIGNALS = [
-        "i'm not sure",
-        "i don't know",
-        "unclear to me",
-        "i can't confirm",
-        "i wonder",
-        "i should check",
-        "not certain",
-        "i'll look into",
-        "need to verify",
-    ]
-
-    def _should_search(self, thought: str) -> str:
-        """Returns search query ONLY if thought contains explicit uncertainty. Strict."""
-        thought_lower = thought.lower()
-        if not any(sig in thought_lower for sig in self.UNCERTAINTY_SIGNALS):
-            return ""
-        # Extract topic after the uncertainty signal
-        for sig in self.UNCERTAINTY_SIGNALS:
-            if sig in thought_lower:
-                idx = thought_lower.index(sig)
-                topic = thought[idx + len(sig) : idx + 100].strip(" .,;:").split(".")[0]
-                if len(topic) > 5:
-                    return topic[:80]
-        return ""
 
     @staticmethod
     def _telegram_notice_content(text: str, *, source_ref: str) -> ProvenancedText:
@@ -7822,22 +7743,6 @@ class MaezDaemon:
                 salience=45,
             )
 
-        # Add proactive search results if available
-        if self._proactive_search_context:
-            prompt += f"\n{self._proactive_search_context}\n"
-            _extend_cycle_candidates(
-                "web_context",
-                self._proactive_search_context,
-                durable_prefix="cycle_proactive_search",
-                salience=70,
-                # External to Maez and to the owner. Previously this entered
-                # bare and became a durable row of type=reasoning with no
-                # trust tier — indistinguishable from Maez's own thought.
-                provenance_source="external_web",
-                trust_tier="untrusted",
-            )
-            self._proactive_search_context = ""  # Clear after use
-
         # A result Maez asked for on an earlier cycle. It arrives labelled and
         # carrying the provenance it was fetched under, because an unlabelled
         # block of fetched text is indistinguishable, in a prompt, from
@@ -9389,15 +9294,6 @@ class MaezDaemon:
                 _hn_holder["final_reply_path"] = "camera"
                 return camera_answer or ""
 
-        from skills.web_search import (
-            search as web_search,
-            format_for_context as web_format,
-            needs_web_search,
-            search_rss,
-            is_news_query,
-            is_generic_news_query,
-        )
-
         # Trace harness Slice 1 — start a trace at handle_message entry
         # so every owner-bridge /message turn produces a structured
         # JSONL record in logs/traces/. Trace failures must NEVER break
@@ -9737,298 +9633,24 @@ class MaezDaemon:
         ):
             # ≤30 chars: fits the envelope's per-signal cap (§2) untruncated.
             _chat_signals_present.append("owner-sent photo vision")
-        _daemon_tool_results = []
+        from core.safety.action_receipts import (
+            planner_fetch_grounded,
+            planner_search_receipts,
+        )
+
+        _daemon_tool_results = planner_search_receipts(tool_calls)
+        _web_returns = {r["tool_call_id"]: r for r in _daemon_tool_results if r["status"] == "ok"}
+        _fetch_web_grounded = planner_fetch_grounded(tool_calls)
         _daemon_claimable = []
         if _screen_perception_claimable is not None:
             _daemon_claimable.append(_screen_perception_claimable)
         _evidence_envelope = None
         _envelope_block = ""
 
-        # Web search if needed. If a deterministic tool already answered
-        # a volatile fact (e.g. currency conversion), do not add web
-        # snippets that can override the tool result during synthesis.
+        # Empty transcripts and photo captions cannot trigger searches here.
         from core.routing.recall_stack_config import resolve_recall_stack
 
         _recall_stack_config = resolve_recall_stack()
-        web_context = ""
-        _photo_freshness_query = None
-        _legacy_routing_observation_id = None
-        _empty_web_search = False
-        _routing_obs_tool = None
-        _wb_web_quality = "adequate"
-        _wb_result_count = 0
-        _prior = None
-        _belief_cmp = None
-        _cls = None
-        _override_event_id = None
-        _ledger = None
-        _routing_turn_outcome_quality = None
-        if _routing_prior_consult_enabled():
-            try:
-                from core.routing.observation import _default_store
-                from core.routing.observation.priors import learn_priors
-                from core.routing.observation_class import classify_request_class
-                _cls = classify_request_class(text)[0]
-                _prior = learn_priors(_default_store()).get((_cls, "web_search"))
-                if os.environ.get("MAEZ_ROUTING_PRIORS_SHADOW") == "1" \
-                   or os.environ.get("MAEZ_ROUTING_PRIORS_ENABLED") == "1":
-                    logger.info("routing_prior_shadow class=%s prior=%s would_veto=%s",
-                                _cls, _prior, _prior_vetoes_reflex(_prior))
-                if _routing_beta_shadow_enabled() or _routing_beta_veto_enabled():
-                    from core.routing.observation.priors import compare_beliefs
-                    _belief_cmp = compare_beliefs(_default_store()).get((_cls, "web_search"))
-                    if _belief_cmp is not None:
-                        logger.info("routing_belief_compare class=%s n=%s usable=%s n8_veto=%s beta_veto=%s "
-                                    "n8_conf=%.3f beta_p=%.3f", _cls, _belief_cmp.n, _belief_cmp.usable,
-                                    _belief_cmp.n8_would_veto, _belief_cmp.beta_would_veto,
-                                    _belief_cmp.n8_confidence, _belief_cmp.beta_p_below)
-            except Exception as _pe:
-                logger.debug("routing prior/belief consult skipped: %s", _pe)
-        _reflex = needs_web_search(text)
-        _would_web_search = None
-        if _veto_ledger_enabled() and os.environ.get("MAEZ_ROUTING_PRIORS_ENABLED") == "1":
-            _would_web_search = bool(
-                not authoritative_tool_reply
-                and _daemon_parallel_web_search_enabled(transcript, recall_stack_config=_recall_stack_config)
-                and _reflex
-            )
-            if _cls is not None and _would_web_search and _prior_vetoes_reflex(_prior):
-                try:  # seam 2: open same-class veto in window -> lift the veto ONCE (re-ask)
-                    _ledger = _veto_ledger_get(_ledger)
-                    _open = _ledger.find_open_for_class(_cls, "web_search", now=time.time())
-                    _override_event_id = _open.id if _open is not None else None
-                except Exception as _le:
-                    logger.debug("veto ledger override check skipped: %s", _le)
-        _veto_decision = _prior_vetoes_reflex(_prior)
-        if _routing_beta_veto_enabled() and _belief_cmp is not None:
-            _veto_decision = _belief_cmp.beta_would_veto  # graduation: Beta replaces n/8 (owner-flipped)
-        if os.environ.get("MAEZ_ROUTING_PRIORS_ENABLED") == "1" and _veto_decision \
-           and _override_event_id is None:
-            _reflex = False  # learned veto
-            if _veto_ledger_enabled() and _cls is not None and _would_web_search:
-                try:
-                    _ledger = _veto_ledger_get(_ledger)
-                    _ledger.record_veto(
-                        class_id=_cls, tool="web_search", prior_n=_prior.n,
-                        prior_success_rate=_prior.success_rate, prior_confidence=_prior.confidence,
-                        turn_id=_user_msg_turn_id, surface=source, now=time.time())
-                except Exception as _re:
-                    logger.debug("veto event record skipped: %s", _re)
-        if (
-            not authoritative_tool_reply
-            and _daemon_parallel_web_search_enabled(
-                transcript,
-                recall_stack_config=_recall_stack_config,
-            )
-            and _reflex
-        ):
-            logger.info("Web search triggered for: %s", _withheld_text or text[:80])
-            _routing_obs_started = time.monotonic()
-            # Only a GENERIC 'give me the news' request uses the category-feed RSS
-            # reader; a news query naming a subject ('news about Elon') goes to the
-            # real keyword search, because search_rss never searches for the subject.
-            _use_rss = is_news_query(text) and is_generic_news_query(text)
-            _routing_obs_tool = "search_rss" if _use_rss else "web_search"
-            if _use_rss:
-                sr = search_rss(text, max_results=5)
-            else:
-                sr = web_search(text, max_results=3)
-            try:
-                from core.safety.action_receipts import build_search_tool_result
-
-                _daemon_tool_results.append(
-                    build_search_tool_result(
-                        query=text,
-                        result=sr,
-                        source="daemon_web_search",
-                    )
-                )
-            except Exception as _receipt_exc:
-                logger.debug(
-                    "daemon web search receipt build skipped: %s",
-                    _receipt_exc,
-                )
-            web_context = web_format(sr, include_quality=True)
-            from skills.web_search import _compute_quality
-            if web_context:
-                _wb_web_quality, _wb_result_count = _compute_quality(sr)[:2]
-            from core.routing.focused_cognition import (
-                is_empty_search_result as _is_empty_search_result,
-            )
-
-            _empty_web_search = _is_empty_search_result(sr)
-            logger.info(
-                "Web search: %d results injected (%s)",
-                sr.get("result_count", 0),
-                sr.get("source_type", "web"),
-            )
-            try:
-                from core.routing.observation import record_legacy_web_search_observation
-
-                _cls_id = _cls_score = _cls_ver = None
-                if os.environ.get("MAEZ_ROUTING_CLASS_CAPTURE") == "1":
-                    try:
-                        from core.routing.observation_class import classify_request_class
-                        _cls_id, _cls_score, _cls_ver = classify_request_class(text)
-                    except Exception as _ce:
-                        logger.debug("request-class capture skipped: %s", _ce)
-
-                _routing_obs_count = int(sr.get("result_count", 0) or 0)
-                _legacy_routing_observation_id = record_legacy_web_search_observation(
-                    user_text=text,
-                    surface=source,
-                    chat_id=chat_id,
-                    chosen_tool=_routing_obs_tool,
-                    execution_status="success" if _routing_obs_count > 0 else "empty",
-                    evidence_block_count=1 if web_context else 0,
-                    outcome_quality=(
-                        "structured_evidence"
-                        if _routing_obs_count > 0
-                        else "empty_but_honest"
-                    ),
-                    latency_ms=(time.monotonic() - _routing_obs_started) * 1000,
-                    request_class_id=_cls_id,
-                    request_class_score=_cls_score,
-                    request_class_version=_cls_ver,
-                )
-                _routing_turn_outcome_quality = (
-                    "structured_evidence"
-                    if _routing_obs_count > 0
-                    else "empty_but_honest"
-                )
-            except Exception as _routing_obs_exc:
-                logger.debug(
-                    "routing observation legacy web search skipped: %s",
-                    _routing_obs_exc,
-                )
-
-        if (
-            photo_analysis
-            and not authoritative_tool_reply
-            and _daemon_parallel_web_search_enabled(
-                transcript,
-                recall_stack_config=_recall_stack_config,
-            )
-        ):
-            try:
-                from core.routing.focused_cognition import (
-                    photo_freshness_web_search_enabled,
-                )
-            except Exception as _photo_freshness_exc:
-                logger.debug(
-                    "photo freshness web search gate unavailable: %s",
-                    _photo_freshness_exc,
-                )
-                _photo_freshness_allowed = False
-            else:
-                _photo_freshness_allowed = photo_freshness_web_search_enabled()
-        else:
-            _photo_freshness_allowed = False
-        if (
-            photo_analysis
-            and _photo_freshness_allowed
-            and not authoritative_tool_reply
-            and _daemon_parallel_web_search_enabled(
-                transcript,
-                recall_stack_config=_recall_stack_config,
-            )
-            and (not web_context or _empty_web_search)
-        ):
-            try:
-                from core.routing.focused_cognition import (
-                    photo_freshness_search_query,
-                )
-
-                _photo_freshness_query = photo_freshness_search_query(
-                    caption=text,
-                    analysis_text=photo_analysis,
-                )
-            except Exception as _photo_freshness_exc:
-                logger.debug(
-                    "photo freshness search query skipped: %s",
-                    _photo_freshness_exc,
-                )
-                _photo_freshness_query = None
-            if _photo_freshness_query:
-                logger.info(
-                    "Photo freshness search triggered for: %s",
-                    _photo_freshness_query[:80],
-                )
-                _routing_obs_started = time.monotonic()
-                _routing_obs_tool = "photo_freshness_web_search"
-                sr = web_search(_photo_freshness_query, max_results=3)
-                try:
-                    from core.safety.action_receipts import build_search_tool_result
-
-                    _daemon_tool_results.append(
-                        build_search_tool_result(
-                            query=_photo_freshness_query,
-                            result=sr,
-                            source="daemon_photo_freshness_web_search",
-                        )
-                    )
-                except Exception as _receipt_exc:
-                    logger.debug(
-                        "daemon photo freshness receipt build skipped: %s",
-                        _receipt_exc,
-                    )
-                web_context = web_format(sr)
-                from skills.web_search import _compute_quality
-                if web_context:
-                    _wb_web_quality, _wb_result_count = _compute_quality(sr)[:2]
-                from core.routing.focused_cognition import (
-                    is_empty_search_result as _is_empty_search_result,
-                )
-
-                _empty_web_search = _is_empty_search_result(sr)
-                logger.info(
-                    "Photo freshness search: %d results injected (%s)",
-                    sr.get("result_count", 0),
-                    sr.get("source_type", "web"),
-                )
-                try:
-                    from core.routing.observation import (
-                        record_legacy_web_search_observation,
-                    )
-
-                    _cls_id = _cls_score = _cls_ver = None
-                    if os.environ.get("MAEZ_ROUTING_CLASS_CAPTURE") == "1":
-                        try:
-                            from core.routing.observation_class import (
-                                classify_request_class,
-                            )
-                            _cls_id, _cls_score, _cls_ver = classify_request_class(text)
-                        except Exception as _ce:
-                            logger.debug("request-class capture skipped: %s", _ce)
-
-                    _routing_obs_count = int(sr.get("result_count", 0) or 0)
-                    _legacy_routing_observation_id = (
-                        record_legacy_web_search_observation(
-                            user_text=text,
-                            surface=source,
-                            chat_id=chat_id,
-                            chosen_tool=_routing_obs_tool,
-                            execution_status=(
-                                "success" if _routing_obs_count > 0 else "empty"
-                            ),
-                            evidence_block_count=1 if web_context else 0,
-                            outcome_quality=(
-                                "structured_evidence"
-                                if _routing_obs_count > 0
-                                else "empty_but_honest"
-                            ),
-                            latency_ms=(time.monotonic() - _routing_obs_started)
-                            * 1000,
-                            request_class_id=_cls_id,
-                            request_class_score=_cls_score,
-                            request_class_version=_cls_ver,
-                        )
-                    )
-                except Exception as _routing_obs_exc:
-                    logger.debug(
-                        "routing observation photo freshness search skipped: %s",
-                        _routing_obs_exc,
-                    )
 
         try:
             _evidence_envelope = _build_envelope(
@@ -10066,20 +9688,8 @@ class MaezDaemon:
 
         if memory_block:
             prompt += memory_block + "\n\n"
-        # Slice 3 wiring: envelope block sits between recall and
-        # web_context. Empty string when envelope is None (disabled
-        # mode) or the envelope carries no constraints — keeps the
-        # legacy prompt shape identical in those cases.
         if _envelope_block:
             prompt += _envelope_block + "\n\n"
-        if web_context and not _empty_web_search:
-            _wc_block = _wrap_daemon_web_context(web_context, path="legacy")
-            prompt += (
-                f"{_wc_block}\n\n"
-                f"INSTRUCTION: Real search results above. Do NOT list headlines. "
-                f"Synthesize into 3-5 sentences. Tell the owner what matters and why. "
-                f"Give your opinion. Connect to his context if relevant.\n\n"
-            )
         if is_voice:
             prompt += (
                 f'the owner just spoke to you out loud:\n"{text}"\n\n'
@@ -10216,8 +9826,24 @@ class MaezDaemon:
         # memory/search with internal instructions and made follow-up turns
         # like "Proceed" lose the real action request. Keep owner text clean
         # and give the model tool-state as a system note instead.
+        # When the planner executed a fresh web_search or fetch_url, drop the
+        # dispatcher's stale "No fresh source was used" line so synthesis does
+        # not receive a self-contradictory prompt next to real web results.
+        _effective_dispatcher_transcript = dispatcher_transcript
+        if (
+            combined_mode
+            and _effective_dispatcher_transcript
+            and (_web_returns or _fetch_web_grounded)
+        ):
+            _effective_dispatcher_transcript = "\n".join(
+                _ln
+                for _ln in _effective_dispatcher_transcript.splitlines()
+                if not _ln.strip().startswith(
+                    "[fresh validation] No fresh source was used for this answer"
+                )
+            ).strip()
         transcript_context = ""
-        if combined_mode and dispatcher_transcript and not (
+        if combined_mode and _effective_dispatcher_transcript and not (
             transcript and transcript.strip()
         ):
             # Phase 2: combined turn where jarvis chose no tool -- the
@@ -10225,7 +9851,7 @@ class MaezDaemon:
             from core.brain.brain_loop import combined_instruction_block
 
             transcript_context = (
-                f"{dispatcher_transcript}\n\n"
+                f"{_effective_dispatcher_transcript}\n\n"
                 + combined_instruction_block()
             )
         if transcript and transcript.strip():
@@ -10243,7 +9869,7 @@ class MaezDaemon:
                     transcript[:100],
                 )
 
-                if combined_mode and dispatcher_transcript:
+                if combined_mode and _effective_dispatcher_transcript:
                     # Phase 2 P2: typed combined turn -- selected by
                     # flag, never by marker sniffing; dedicated
                     # combined authority text (code-gate blocker 2).
@@ -10252,7 +9878,7 @@ class MaezDaemon:
                     )
 
                     transcript_context = (
-                        f"{dispatcher_transcript}\n\n{transcript}\n\n"
+                        f"{_effective_dispatcher_transcript}\n\n{transcript}\n\n"
                         + combined_instruction_block()
                     )
                 else:
@@ -10461,33 +10087,85 @@ class MaezDaemon:
             turn_evidence_state,
         )
 
-        _evidence_state = turn_evidence_state(
-            transcript=transcript,
-            web_context=web_context,
+        _evidence_transcript = (
+            f"{_effective_dispatcher_transcript}\n\n{transcript}".strip()
+            if (combined_mode and _effective_dispatcher_transcript)
+            else transcript
         )
-        if (
-            strict_env_flag("MAEZ_THIN_EVIDENCE_HONESTY_ENABLED")
-            and _evidence_state.evidence_quality
-        ):
+        _planner_web_blocks: list[str] = []
+        _planner_quality_recs: list[dict] = []
+        if _web_returns:
+            for _call in tool_calls or ():
+                if not isinstance(_call, dict) or _call.get("name") != "web_search":
+                    continue
+                _cid = _call.get("call_id")
+                _rec = _web_returns.get(_cid)
+                if _rec is None:
+                    continue
+                _body = str(_call.get("output_summary") or "").strip()
+                if not _body:
+                    continue
+                _planner_web_blocks.append(_body)
+                if _rec.get("quality") in ("thin", "adequate"):
+                    _planner_quality_recs.append(_rec)
+        _thin_enabled = strict_env_flag("MAEZ_THIN_EVIDENCE_HONESTY_ENABLED")
+        _thin_result_count, _thin_snippet_chars = 3, 450
+        if _thin_enabled:
             try:
                 from skills.web_search import (
                     _THIN_RESULT_COUNT,
                     _THIN_SNIPPET_CHARS,
                 )
 
-                logger.info(
-                    "thin_evidence quality=%s result_count=%s snippet_chars=%s "
-                    "thresholds=(%s,%s) directive=%s surface=%s",
-                    _evidence_state.evidence_quality,
-                    _evidence_state.evidence_result_count,
-                    _evidence_state.evidence_snippet_chars,
-                    _THIN_RESULT_COUNT,
-                    _THIN_SNIPPET_CHARS,
-                    "thin" if _evidence_state.thin_evidence else "normal",
-                    source,
-                )
+                _thin_result_count = _THIN_RESULT_COUNT
+                _thin_snippet_chars = _THIN_SNIPPET_CHARS
             except Exception:
                 pass
+        _planner_web_context = "\n\n".join(_planner_web_blocks)
+        if _planner_web_context and _planner_quality_recs and _thin_enabled:
+            _agg_count = sum(int(r.get("result_count", 0) or 0) for r in _planner_quality_recs)
+            _agg_chars = sum(int(r.get("snippet_chars", 0) or 0) for r in _planner_quality_recs)
+            _agg_quality = (
+                "adequate"
+                if (
+                    any(r.get("quality") == "adequate" for r in _planner_quality_recs)
+                    or (_agg_count >= _thin_result_count and _agg_chars >= _thin_snippet_chars)
+                )
+                else "thin"
+            )
+            _safe_q = str(_planner_quality_recs[-1].get("query") or "").replace("]", ")")
+            _q_hdr = (
+                f"[WEB SEARCH: '{_safe_q}'] "
+                f"quality={_agg_quality} "
+                f"result_count={_agg_count} "
+                f"snippet_chars={_agg_chars}"
+            )
+            _planner_web_context = f"{_q_hdr}\n{_planner_web_context}"
+
+        _evidence_state = turn_evidence_state(
+            transcript=_evidence_transcript,
+            web_context=_planner_web_context,
+        )
+        # Planner results arrive as tool calls, outside the dispatcher's
+        # marker vocabulary. Keep the external provenance of real snippets
+        # and successful fetch_url page reads.
+        _web_grounded = bool(
+            _web_returns
+            or _fetch_web_grounded
+            or WEB_GROUNDED_LABELS.intersection(_evidence_state.marker_labels)
+        )
+        if _thin_enabled and _evidence_state.evidence_quality:
+            logger.info(
+                "thin_evidence quality=%s result_count=%s snippet_chars=%s "
+                "thresholds=(%s,%s) directive=%s surface=%s",
+                _evidence_state.evidence_quality,
+                _evidence_state.evidence_result_count,
+                _evidence_state.evidence_snippet_chars,
+                _thin_result_count,
+                _thin_snippet_chars,
+                "thin" if _evidence_state.thin_evidence else "normal",
+                source,
+            )
         evidence_directive = ""
         if _evidence_state.evidence_present:
             evidence_directive = build_evidence_precedence_directive(_evidence_state)
@@ -10663,10 +10341,15 @@ class MaezDaemon:
             except Exception as _meaning_exc:
                 logger.warning("meaning window unavailable: %s", type(_meaning_exc).__name__)
                 meaning_turn = None
+        _non_search_tool_calls = any(
+            isinstance(_c, dict) and _c.get("name") != "web_search"
+            for _c in (tool_calls or ())
+        )
         _focused_candidate = (
             _focused_cognition_enabled(recall_stack_config=_recall_stack_config)
             and source != "voice"
             and not _current_turn_echo_reply
+            and not (_non_search_tool_calls and bool(_planner_web_context) and not _date_addressed_turn)
             and (
                 _evidence_state.evidence_present
                 or _dialogue_needs_or_uncertain
@@ -10674,8 +10357,13 @@ class MaezDaemon:
                 or _meaning_dated
             )
         )
+        # Only a single confirmed zero-result return can stand alone.
+        # Preserve the normal synthesis path for outages and mixed evidence.
         _honest_empty_candidate = (
-            _empty_web_search
+            len(tool_calls or ()) == len(_daemon_tool_results) == 1
+            and _daemon_tool_results[0].get("outcome") == "zero_results"
+            and _daemon_tool_results[0]["status"] == "empty"
+            and bool(_daemon_tool_results[0].get("query"))
             and not photo_analysis
             and not _evidence_state.evidence_present
             and not _dialogue_needs_or_uncertain
@@ -10772,7 +10460,7 @@ class MaezDaemon:
             ReplyDecisionSignals(
                 authoritative_tool_reply=bool(authoritative_tool_reply),
                 echo_reply=bool(_current_turn_echo_reply),
-                honest_empty_candidate=bool(_honest_empty_candidate),
+                honest_empty_candidate=_honest_empty_candidate,
                 focused_candidate=bool(_focused_candidate),
                 date_addressed=bool(_date_addressed_turn),
                 capacity_overflow=_capacity_overflow,
@@ -11012,7 +10700,7 @@ class MaezDaemon:
                 _recall_status_reply is None
                 and _is_identity_question(text)
                 and not authoritative_tool_reply
-                and not (web_context or "").strip()
+                and not _web_grounded
             ):
                 try:
                     _display = _identity_display_name() or "Rohit"
@@ -11041,7 +10729,7 @@ class MaezDaemon:
                 _recall_status_reply is None
                 and _identity_status_reply is None
                 and not authoritative_tool_reply
-                and not (web_context or "").strip()
+                and not _web_grounded
             ):
                 _protected_refusal_followup_reply = _protected_refusal_followup(
                     text,
@@ -11070,7 +10758,7 @@ class MaezDaemon:
                 _recall_status_reply is None
                 and _is_casual_presence_status_query(text)
                 and not authoritative_tool_reply
-                and not (web_context or "").strip()
+                and not _web_grounded
             ):
                 _casual_presence_status_reply = _build_casual_presence_status_reply(
                     cycle_count=getattr(self, "cycle_count", None),
@@ -11083,7 +10771,7 @@ class MaezDaemon:
                 _recall_status_reply is None
                 and _is_recent_activity_status_query(text)
                 and not authoritative_tool_reply
-                and not (web_context or "").strip()
+                and not _web_grounded
             ):
                 _recent_activity_status_reply = _build_recent_activity_status_reply(
                     cycle_count=getattr(self, "cycle_count", None),
@@ -11133,8 +10821,8 @@ class MaezDaemon:
             )
 
             _hr = _build_honest_empty_reply(
-                query=text,
-                source=(_routing_obs_tool or "web"),
+                query=_daemon_tool_results[0]['query'],
+                source="web",
                 surface=source,
                 felt_measurements=_felt_measurements,
             )
@@ -11156,7 +10844,7 @@ class MaezDaemon:
                 "honest_empty_reply surface=%s source=%s mode=%s "
                 "call_purpose=honest_empty",
                 source,
-                _routing_obs_tool or "web",
+                "web",
                 _hr.mode,
             )
             try:
@@ -11172,7 +10860,7 @@ class MaezDaemon:
                         if _hr.mode == "deterministic_fallback"
                         else None
                     ),
-                    routing_observation_id=_legacy_routing_observation_id,
+                    routing_observation_id=None,
                 )
             except Exception as _hee:
                 logger.debug("honest_empty record skipped: %s", _hee)
@@ -11203,11 +10891,6 @@ class MaezDaemon:
                         surface=source,
                         felt_measurements=_felt_measurements,
                         temporal_packet=_temporal_packet,
-                        fresh_context=(
-                            web_context
-                            if _photo_freshness_query and web_context
-                            else None
-                        ),
                     )
                     _photo_reply = (_photo_result.reply or "").strip()
                 except Exception as _photo_exc:
@@ -11267,8 +10950,8 @@ class MaezDaemon:
                         else chat_history
                     )
                     _focused_working_set = _assemble_working_set(
-                        transcript=transcript,
-                        web_context=web_context,
+                        transcript=_evidence_transcript,
+                        web_context=_planner_web_context,
                         owner_question=text,
                         chat_history=_hn_history,
                         recall_items=recall_items,
@@ -11412,7 +11095,7 @@ class MaezDaemon:
                             verdict=_focused_verdict,
                             legacy_prompt_chars=_legacy_prompt_chars,
                             fallback_reason=None if _focused_reply or _quiet_choice else _empty_reason,
-                            routing_observation_id=_legacy_routing_observation_id,
+                            routing_observation_id=None,
                         )
                         if _focused_reply or _quiet_choice:
                             reply = _focused_reply
@@ -11476,7 +11159,7 @@ class MaezDaemon:
                             verdict=None,
                             legacy_prompt_chars=_legacy_prompt_chars,
                             fallback_reason="focused_call_error",
-                            routing_observation_id=_legacy_routing_observation_id,
+                            routing_observation_id=None,
                         )
                     except Exception:
                         pass
@@ -12021,36 +11704,6 @@ class MaezDaemon:
                 "focused grounding shadow/gate skipped: %s",
                 _grounding_shadow_exc,
             )
-        if os.environ.get("MAEZ_ROUTING_QUALITY_WRITEBACK") == "1" and _legacy_routing_observation_id:
-            try:
-                _cav = int((_gate_receipt or {}).get("caveated_unsupported", 0))
-                _q, _sig = _routing_quality_from_gate(
-                    caveated_unsupported=_cav,
-                    web_quality=_wb_web_quality,
-                    result_count=_wb_result_count,
-                )
-                if _q is not None:
-                    _routing_turn_outcome_quality = _q
-                    from core.routing.observation import _default_store
-
-                    _default_store().attach_post_turn_quality(
-                        _legacy_routing_observation_id,
-                        outcome_quality=_q,
-                        post_turn_signal=_sig,
-                    )
-            except Exception as _wbe:
-                logger.debug("routing quality write-back skipped: %s", _wbe)
-        if _veto_ledger_enabled() and _override_event_id is not None \
-           and _routing_turn_outcome_quality is not None:
-            try:  # seam 3: classify the lifted veto ONLY from a real outcome
-                _ledger = _veto_ledger_get(_ledger)
-                _veto_classification = _ledger.attach_reask_outcome(
-                    _override_event_id, reask_turn_id=_user_msg_turn_id,
-                    reask_outcome_quality=_routing_turn_outcome_quality)
-                if _veto_classification == "likely_wrong":
-                    self._record_veto_proven_wrong_scar(event_id=str(_override_event_id))
-            except Exception as _ce:
-                logger.debug("veto reask classify skipped: %s", _ce)
         try:
             from core.routing.recall_outcome import RecallOutcome, classify_outcome
             from core.routing.recall_receipt import (
@@ -12243,6 +11896,41 @@ class MaezDaemon:
                         )
 
                         write_world_observation(self.memory, **_observation)
+                # Planner results also feed Search-as-a-Sense world_observation
+                # metabolism and /receipts. Keep independent dispatcher/page_read
+                # admission above intact when already present.
+                if _web_returns:
+                    from core.intake_bus.world_observation_lane import (
+                        extract_source_urls,
+                        write_world_observation,
+                    )
+
+                    _calls_by_id = {
+                        call.get("call_id"): str(call.get("output_summary") or "")
+                        for call in (tool_calls or ())
+                        if isinstance(call, dict)
+                        and call.get("name") == "web_search"
+                        and call.get("call_id") in _web_returns
+                    }
+                    _texts = [t for t in _calls_by_id.values() if t]
+                    _sources = list(_turn_ev.get("sources") or []) + extract_source_urls(_texts)
+                    _turn_ev["sources"] = list(dict.fromkeys(_sources))[:5]
+                    _turn_ev["web_present"] = True
+                    if sense_enabled():
+                        for _root, _report in _web_returns.items():
+                            _obs_text = _calls_by_id.get(_root) or ""
+                            if _obs_text:
+                                _diag_id = str(_report.get("diagnostic_id") or f"exec_root:{_root}")
+                                write_world_observation(
+                                    self.memory,
+                                    query=str(_report.get("query") or ""),
+                                    evidence_texts=[_obs_text],
+                                    diagnostic_id=_diag_id,
+                                )
+                    if not _turn_ev.get("observation") and _web_returns:
+                        _root, _report = list(_web_returns.items())[-1]
+                        _diag_id = str(_report.get("diagnostic_id") or f"exec_root:{_root}")
+                        _turn_ev["observation"] = {"query": _report.get("query"), "diagnostic_id": _diag_id}
                 retain_receipt(
                     str(chat_id or ""),
                     marked=reply,
@@ -12475,13 +12163,8 @@ class MaezDaemon:
         # on web-grounded turns, split the store into two LINKED records so
         # Maez's reply lands untrusted under self_web_claim WITHOUT the owner's
         # words inheriting that downgrade, and WITHOUT writing the combined row
-        # (no duplicate). The web-grounded signal is the fresh subset of the
-        # evidence-state marker labels (web_context is empty on the dispatcher
-        # path, so bool(web_context.strip()) would be wrong here).
+        # (no duplicate).
         _self_claim_hygiene = strict_env_flag("MAEZ_SELF_CLAIM_HYGIENE_ENABLED")
-        _web_grounded = bool(
-            WEB_GROUNDED_LABELS & set(_evidence_state.marker_labels)
-        )
         # AUTOBIOGRAPHY seam. `reply` is what the owner saw; when the
         # support gate co-authored it, the substrate's caveat sentences
         # are NOT Maez's speech and must not be replayed as such. Store
@@ -13082,15 +12765,6 @@ class MaezDaemon:
     def handle_voice_stream(self, text: str) -> str:
         """Stream LLM response sentence-by-sentence to TTS. Returns full reply."""
         from skills.voice_output import feed_sentence
-        from skills.web_search import (
-            search as web_search,
-            format_for_context as web_format,
-            needs_web_search,
-            search_rss,
-            is_news_query,
-            is_generic_news_query,
-        )
-
         logger.info("Voice stream: %s", text[:100])
 
         import datetime as _dt
@@ -13139,21 +12813,9 @@ class MaezDaemon:
             system_state = format_snapshot(snap)
             recalled = label_external_recall(self.memory.recall_for_telegram(text))
             memory_block = self.memory.format_for_prompt(recalled)
-            web_context = ""
-            if needs_web_search(text):
-                # Generic news -> category-feed RSS; subject-specific news -> real
-                # keyword search (search_rss ignores the subject, returns top headlines).
-                if is_news_query(text) and is_generic_news_query(text):
-                    sr = search_rss(text, max_results=3)
-                else:
-                    sr = web_search(text, max_results=3)
-                web_context = web_format(sr)
             prompt = f"{system_state}\n\n"
             if memory_block:
                 prompt += memory_block + "\n\n"
-            if web_context:
-                _wc_block = _wrap_daemon_web_context(web_context, path="voice")
-                prompt += f"{_wc_block}\n\n"
             prompt += (
                 f'the owner just spoke to you out loud:\n"{text}"\n\n'
                 f"Respond in 1-2 short sentences. Your response will be spoken aloud.\n"
@@ -15929,23 +15591,6 @@ class MaezDaemon:
                         except Exception:
                             pass
                         logger.info("Continuity orientation complete. Resuming normal operation.")
-
-            # Proactive search if thought shows knowledge gap
-            self._mark_cycle_stage("proactive_search")
-            if result:
-                sq = self._should_search(result)
-                if sq:
-                    try:
-                        from skills.web_search import search as _ws
-
-                        sr = _ws(sq, max_results=2)
-                        if sr.get("success") and sr["results"]:
-                            self._proactive_search_context = (
-                                f"[PROACTIVE SEARCH: '{sq}']\n  {sr['results'][0]['snippet'][:200]}"
-                            )
-                            logger.info("Proactive search queued: %s", sq[:60])
-                    except Exception as e:
-                        logger.debug("Proactive search failed: %s", e)
 
             # Follow-up delivery — every 5 cycles
             #

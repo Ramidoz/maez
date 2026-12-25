@@ -35,12 +35,12 @@ class TelegramClaimReceiptPlumbing(unittest.TestCase):
         self.assertIsInstance(tool_kw, ast.Name)
         self.assertEqual(tool_kw.id, "_telegram_tool_results")
 
-    def test_pipeline_a_search_appends_typed_search_receipt(self):
+    def test_pipeline_receives_typed_search_receipts_from_the_planner(self):
         target = _process_message_node()
         source = ast.unparse(target)
-        self.assertIn("build_search_tool_result", source)
-        self.assertIn("_telegram_tool_results.append", source)
-        self.assertIn("source='telegram_pipeline_a'", source)
+        self.assertIn("search_receipts=_telegram_tool_results", source)
+        self.assertNotIn("return_structured", source)
+        self.assertNotIn("build_search_tool_result", source)
 
 
 if __name__ == "__main__":

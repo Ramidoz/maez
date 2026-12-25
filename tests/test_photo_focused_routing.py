@@ -123,32 +123,13 @@ class PhotoSynthesisLivesInsideThePipeline(unittest.TestCase):
         self.assertIn("photo_analysis", body)
         self.assertIn("photo_focused_synth_enabled", body)
 
-    def test_photo_analysis_blocks_honest_empty_preemption(self):
-        # A photo caption can look search-shaped ("latest model"). If web search
-        # returns empty, the honest-empty route must not preempt successful local
-        # photo evidence; the photo-focused branch should still get first claim.
+    def test_local_photo_evidence_cannot_trigger_an_automatic_search(self):
         body = _handle_message_body()
-        start = body.find("_honest_empty_candidate = (")
-        self.assertGreater(start, -1, "honest-empty candidate block not found")
-        end = body.find("_reply_decision = resolve_reply_mode", start)
-        self.assertGreater(end, start)
-        snippet = body[start:end]
-        self.assertIn("not photo_analysis", snippet)
-
-    def test_photo_freshness_context_reaches_photo_synthesis(self):
-        body = _handle_message_body()
-        self.assertIn("photo_freshness_search_query", body)
-        self.assertIn("photo_freshness_web_search_enabled", body)
-        self.assertIn("Photo freshness search triggered", body)
-        self.assertIn("fresh_context=", body)
-        i_gate = body.find("photo_freshness_web_search_enabled")
-        i_query = body.find("photo_freshness_search_query")
-        i_synth = body.find("synthesize_photo_turn")
-        self.assertGreater(i_gate, -1)
-        self.assertGreater(i_query, -1)
-        self.assertGreater(i_synth, -1)
-        self.assertLess(i_gate, i_query)
-        self.assertLess(i_query, i_synth)
+        self.assertNotIn("photo_freshness_search_query", body)
+        self.assertNotIn("photo_freshness_web_search_enabled", body)
+        self.assertIn("analysis_text=photo_analysis", body)
+        candidate = body.split("_honest_empty_candidate =", 1)[1].split("_hn_holder", 1)[0]
+        self.assertIn("and not photo_analysis", candidate)
 
     def test_photo_vision_signal_marked_present_before_envelope_build(self):
         # The audit/grounding envelope is built from the signal lists; mark

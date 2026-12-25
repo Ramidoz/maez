@@ -13,60 +13,17 @@ MIGRATED_HTTP_FILES = {
     "core/actions/action_engine.py",
 }
 DIRECT_CALLER_INVENTORY = {
-    # Re-frozen 2026-08-30 after the runtime_observe organ and the
-    # preceding proprioception commits shifted line numbers in
-    # action_engine.py and maez_daemon.py. VERIFIED PURE LINE SHIFT:
-    # 14 entries before and after, every moved entry the same
-    # `from skills.web_search import ...` construct, zero callers
-    # added and zero removed.
-    #
-    # Re-frozen again 2026-08-30 (read_file aperture). The single
-    # action_engine.py entry moved 1765 -> 1944; the evidence-aperture
-    # commit had already moved it to 1822 without a re-freeze, so this
-    # guard had been red on an uncaught shift. VERIFIED PURE LINE
-    # SHIFT: 14 entries before and after, identical per-file counts,
-    # the same `from skills.web_search import search as _web_search,
-    # format_for_context` construct, zero callers added or removed.
-    #
-    # Re-frozen a third time 2026-08-30 (read_file continuation repair):
-    # 1944 -> 2028. Same verification — one import site before and after,
-    # 14 entries total, no caller added or removed.
-    #
-    # Re-frozen a fourth time 2026-08-31 (chars_before_offset rename):
-    # 2028 -> 2044. Same verification.
-    #
-    # Re-frozen a tenth time 2026-08-31 (phase 2B-B formation wiring):
-    # verified pure shift — 14 entries, one import site, no caller added.
-    #
-    # Re-frozen a ninth time 2026-08-31 (synthesis role boundary):
-    # verified pure shift — 14 entries, one import site, no caller added.
-    #
-    # Re-frozen an eighth time 2026-08-31 (ancestry receipt repair):
-    # verified pure shift — 14 entries, one import site, no caller added.
-    #
-    # Re-frozen a seventh time 2026-08-31 (evidence ancestry seam):
-    # verified pure shift — 14 entries, one import site, no caller added.
-    #
-    # Re-frozen a sixth time 2026-08-31 (trace output aperture):
-    # verified pure shift again — one import site, 14 entries.
-    #
-    # Re-frozen a fifth time 2026-08-31 (typed suppression constants):
-    # 2044 -> 2047. Same verification — one import site, 14 entries,
-    # no caller added or removed.
-    ("cli.py", 224),
-    ("cli/maez_chat.py", 858),
-    ("core/actions/action_engine.py", 2047),
-    ("daemon/maez_daemon.py", 7639),
-    ("daemon/maez_daemon.py", 8067),
-    ("daemon/maez_daemon.py", 8191),
-    ("daemon/maez_daemon.py", 8616),
-    ("daemon/maez_daemon.py", 10689),
-    ("daemon/maez_daemon.py", 10885),
-    ("daemon/maez_daemon.py", 12520),
-    ("gui.py", 195),
-    ("skills/telegram_voice.py", 54),
-    ("skills/telegram_voice.py", 2962),
-    ("skills/telegram_voice.py", 3016),
+    # 2026-12-24. Conversation prefetch, proactive prose and dispatcher
+    # query construction retired. Keep both desktop action bindings,
+    # the native handler, capability imports, formatting, and scheduled RSS.
+    ("cli.py", 242),
+    ("gui.py", 213),
+    ("core/actions/action_engine.py", 3067),
+    ("core/cognition/capability_card.py", 74),
+    ("core/cognition/capability_manifest.py", 150),
+    ("daemon/maez_daemon.py", 10115),
+    ("daemon/maez_daemon.py", 12943),
+    ("skills/surface/maez_adapter.py", 1469),
 }
 
 
@@ -164,6 +121,10 @@ class ExternalFetchInventoryTests(unittest.TestCase):
             "cli/maez_chat.py",
             "daemon/maez_daemon.py",
             "skills/telegram_voice.py",
+            "skills/surface/maez_adapter.py",
+            "core/dispatcher/external_sources.py",
+            "core/cognition/capability_card.py",
+            "core/cognition/capability_manifest.py",
             "core/actions/action_engine.py",
         }:
             tree = ast.parse(Path(rel).read_text(encoding="utf-8"), filename=rel)

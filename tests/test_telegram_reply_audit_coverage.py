@@ -132,7 +132,6 @@ _AUDIT_REQUIRED_FUNCTIONS: set[str] = {
     "_handle_proposals",
     "_handle_show",
     "_try_dream_proposal_intent",
-    "_try_web_search_intent",
     "_try_offer_binding_intent",
     "_try_proposal_intent",
 }
@@ -254,7 +253,6 @@ class TelegramReplyAuditCoverage(unittest.TestCase):
         # missing — focus is on the audit-flagged trio.
         critical = {
             "_try_dream_proposal_intent",
-            "_try_web_search_intent",
             "_try_offer_binding_intent",
             "_try_proposal_intent",
         }

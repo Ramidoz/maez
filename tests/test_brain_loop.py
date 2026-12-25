@@ -1043,6 +1043,9 @@ class AdapterPassesChatHistory(unittest.TestCase):
 
 
 class RoutingComprehensionShadow(unittest.TestCase):
+    def _dispatch(self, brain_loop, text, **kwargs):
+        return brain_loop._run_dispatcher_pipeline(user_text=text, bond_id="fixture", **kwargs).transcript
+
     def _web_spec(self):
         from core.dispatcher.spec import (
             CompositionHint,
@@ -1092,18 +1095,16 @@ class RoutingComprehensionShadow(unittest.TestCase):
                 side_effect=AssertionError("judge must not run"),
             ),
         ):
-            result = brain_loop.run_brain_loop(
-                "I did legs today",
-                action_engine=object(),
-                get_pipeline=lambda: None,
+            result = self._dispatch(
+                brain_loop, "I did legs today",
                 surface="telegram_surface",
                 chat_id="chat",
             )
 
         self.assertEqual(result, "MERGED")
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
 
-    def test_shadow_logs_decision_but_external_search_still_runs(self):
+    def test_shadow_logs_decision_without_prefetch(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1142,17 +1143,15 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                result = brain_loop.run_brain_loop(
-                    "I did legs today",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                result = self._dispatch(
+                    brain_loop, "I did legs today",
                     surface="telegram_surface",
                     chat_id="chat",
                     chat_history=[{"content": "rohit: Hey\nmaez: Hi"}],
                 )
 
         self.assertEqual(result, "MERGED")
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
         joined = "\n".join(logs.output)
         self.assertIn("decision=personal_or_relational", joined)
         self.assertIn("enabled=False", joined)
@@ -1201,10 +1200,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                result = brain_loop.run_brain_loop(
-                    "Pretty nice. I did legs today. I have always been insecure about my legs.",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                result = self._dispatch(
+                    brain_loop, "Pretty nice. I did legs today. I have always been insecure about my legs.",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
@@ -1213,7 +1210,7 @@ class RoutingComprehensionShadow(unittest.TestCase):
         self.assertEqual(seen["external_sources"], [])
         self.assertIn("veto_applied=True", "\n".join(logs.output))
 
-    def test_enabled_external_info_decision_keeps_web_search(self):
+    def test_enabled_external_info_decision_defers_search_to_planner(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1242,17 +1239,15 @@ class RoutingComprehensionShadow(unittest.TestCase):
                 return_value=FakeJudge(),
             ),
         ):
-            brain_loop.run_brain_loop(
-                "I feel anxious about Nvidia stock today; check the latest price",
-                action_engine=object(),
-                get_pipeline=lambda: None,
+            self._dispatch(
+                brain_loop, "I feel anxious about Nvidia stock today; check the latest price",
                 surface="telegram_surface",
                 chat_id="chat",
             )
 
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
 
-    def test_low_confidence_personal_decision_keeps_web_search(self):
+    def test_low_confidence_personal_decision_defers_search_to_planner(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1282,16 +1277,14 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                result = brain_loop.run_brain_loop(
-                    "I did legs today",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                result = self._dispatch(
+                    brain_loop, "I did legs today",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
 
         self.assertEqual(result, "MERGED")
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
         self.assertIn("veto_applied=False", "\n".join(logs.output))
 
     def test_thread_followup_veto_appends_prior_receipt_context(self):
@@ -1333,10 +1326,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
                 ),
             ),
         ):
-            result = brain_loop.run_brain_loop(
-                "What did you check online for that?",
-                action_engine=object(),
-                get_pipeline=lambda: None,
+            result = self._dispatch(
+                brain_loop, "What did you check online for that?",
                 surface="telegram_surface",
                 chat_id="chat",
             )
@@ -1380,10 +1371,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
                 return_value=None,
             ),
         ):
-            result = brain_loop.run_brain_loop(
-                "What did you check online for that?",
-                action_engine=object(),
-                get_pipeline=lambda: None,
+            result = self._dispatch(
+                brain_loop, "What did you check online for that?",
                 surface="telegram_surface",
                 chat_id="chat",
             )
@@ -1392,7 +1381,7 @@ class RoutingComprehensionShadow(unittest.TestCase):
         self.assertIsNone(seen["prior_receipt"])
         self.assertIn("No retained web receipt is available", result)
 
-    def test_low_confidence_thread_followup_keeps_search_and_no_receipt_context(self):
+    def test_low_confidence_thread_followup_defers_search_and_no_receipt_context(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1432,15 +1421,13 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                result = brain_loop.run_brain_loop(
-                    "What did you check online for that?",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                result = self._dispatch(
+                    brain_loop, "What did you check online for that?",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
 
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
         self.assertEqual(seen["prior_receipt"].diagnostic_id, "diag-low")
         self.assertNotIn("PRIOR TOOL CONTEXT", result)
         self.assertIn("veto_applied=False", "\n".join(logs.output))
@@ -1479,10 +1466,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                brain_loop.run_brain_loop(
-                    "I did legs today, I'm insecure about my legs",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                self._dispatch(
+                    brain_loop, "I did legs today, I'm insecure about my legs",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
@@ -1534,10 +1519,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                result = brain_loop.run_brain_loop(
-                    "What did you check online for that?",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                result = self._dispatch(
+                    brain_loop, "What did you check online for that?",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
@@ -1549,7 +1532,7 @@ class RoutingComprehensionShadow(unittest.TestCase):
         self.assertIn("decision=thread_followup_answerable", joined)
         self.assertIn("veto_applied=True", joined)
 
-    def test_witness_latest_openai_still_searches(self):
+    def test_witness_latest_openai_defers_search_to_planner(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1581,21 +1564,19 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                brain_loop.run_brain_loop(
-                    "What's the latest on OpenAI today?",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                self._dispatch(
+                    brain_loop, "What's the latest on OpenAI today?",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
 
         self.assertEqual(seen["current_turn"], "What's the latest on OpenAI today?")
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
         joined = "\n".join(logs.output)
         self.assertIn("decision=external_info_requested", joined)
         self.assertIn("veto_applied=False", joined)
 
-    def test_witness_emotional_data_request_still_searches(self):
+    def test_witness_emotional_data_request_defers_search_to_planner(self):
         from core import brain_loop
         from core.routing import routing_comprehension as rc
 
@@ -1629,10 +1610,8 @@ class RoutingComprehensionShadow(unittest.TestCase):
             ),
         ):
             with self.assertLogs("core.routing.routing_comprehension", level="INFO") as logs:
-                brain_loop.run_brain_loop(
-                    "I feel anxious about Nvidia stock today; check the latest price",
-                    action_engine=object(),
-                    get_pipeline=lambda: None,
+                self._dispatch(
+                    brain_loop, "I feel anxious about Nvidia stock today; check the latest price",
                     surface="telegram_surface",
                     chat_id="chat",
                 )
@@ -1641,7 +1620,7 @@ class RoutingComprehensionShadow(unittest.TestCase):
             seen["current_turn"],
             "I feel anxious about Nvidia stock today; check the latest price",
         )
-        self.assertEqual(seen["external_sources"], ["WEB_SEARCH"])
+        self.assertEqual(seen["external_sources"], [])
         joined = "\n".join(logs.output)
         self.assertIn("decision=external_info_requested", joined)
         self.assertIn("veto_applied=False", joined)

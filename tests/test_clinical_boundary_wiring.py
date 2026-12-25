@@ -67,7 +67,6 @@ class ClinicalBoundarySurfaceWiringTests(unittest.TestCase):
             "maybe_fire_capability_proposal",
             "_try_offer_binding_intent",
             "_try_card_reply_intent",
-            "_try_web_search_intent",
         ):
             _assert_before(self, handle_body, "guard_owner_text(", later)
         _assert_before(self, process_body, "guard_owner_text(", "_match_intent(user_text)")

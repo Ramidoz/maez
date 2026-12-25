@@ -59,8 +59,8 @@ V0_DECLARED = (
         returns="search result snippets written by strangers",
         evidence_semantics="external_web / untrusted — what a page SAYS, "
                            "never what is true, and never something you knew",
-        constraints="network may be unreachable at execution; results are "
-                    "capped and may be stale, wrong, or absent",
+        constraints="query: minimal public topic only. Omit private text, personal details and "
+                    "third-party identities. Results may be stale, wrong or absent",
     ),
     CapabilityEntry(
         capability="fetch_url",

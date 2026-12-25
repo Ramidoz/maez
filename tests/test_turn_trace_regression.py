@@ -197,8 +197,8 @@ class LiveHandleMessageTraceTests(unittest.TestCase):
             def recall_for_telegram_living(self, _t, *, record_recalls=True):
                 return {}, {}
 
-            def format_for_prompt(self, _r, max_chars=None):
-                return ""
+            def format_for_prompt_with_receipt(self, _r, max_chars=None):
+                return "", None
 
             def store_telegram(self, *_a, **_k):
                 return "raw-id"
@@ -274,7 +274,7 @@ class LiveHandleMessageTraceTests(unittest.TestCase):
                 "core.cognition.envelope_builder.resolve_recall_cap_chars",
                 return_value=1000))
             stack.enter_context(mock.patch(
-                "skills.web_search.needs_web_search", return_value=False))
+                "skills.web_search.search", return_value=False))
             stack.enter_context(mock.patch(
                 "skills.web_search.is_news_query", return_value=False))
             stack.enter_context(mock.patch(

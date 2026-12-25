@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import contextlib
 import os
-import sys
 import types
 import unittest
 from pathlib import Path
@@ -53,8 +52,8 @@ class _FakeMemory:
     def recall_for_telegram(self, text: str) -> dict:
         return {}
 
-    def format_for_prompt(self, recalled: dict, *, max_chars: int) -> str:
-        return ""
+    def format_for_prompt_with_receipt(self, recalled: dict, *, max_chars: int):
+        return "", None
 
     def store_telegram(self, text: str, **kwargs) -> str:
         self.stored.append(text)
@@ -163,13 +162,11 @@ class SubjectiveDurationPromptBehaviorTests(unittest.TestCase):
                     ),
                 )
             )
-            stack.enter_context(
-                mock.patch.dict(
-                    sys.modules,
-                    {"core.evolution.subjective_duration": fake_subjective_duration_module},
-                    clear=False,
-                )
-            )
+            # Limit the stub to this module. Restoring all of sys.modules
+            # unloads native extensions imported lazily during the turn.
+            stack.enter_context(mock.patch.multiple(
+                "core.evolution.subjective_duration", **vars(fake_subjective_duration_module)
+            ))
             stack.enter_context(
                 mock.patch.object(
                     maez_daemon,
@@ -193,7 +190,7 @@ class SubjectiveDurationPromptBehaviorTests(unittest.TestCase):
             stack.enter_context(
                 mock.patch("core.cognition.envelope_builder.resolve_recall_cap_chars", return_value=1000)
             )
-            stack.enter_context(mock.patch("skills.web_search.needs_web_search", return_value=False))
+            stack.enter_context(mock.patch("skills.web_search.search", return_value=False))
             stack.enter_context(
                 mock.patch(
                     "core.safety.audited_output.audit_assistant_text",
@@ -227,7 +224,7 @@ class SubjectiveDurationPromptSourceTests(unittest.TestCase):
         handle = _function_node(DAEMON, "handle_message")
         kw_defaults = {
             arg.arg: default
-            for arg, default in zip(handle.args.kwonlyargs, handle.args.kw_defaults)
+            for arg, default in zip(handle.args.kwonlyargs, handle.args.kw_defaults, strict=True)
         }
 
         if "subjective_duration_owner_auth" not in kw_defaults:

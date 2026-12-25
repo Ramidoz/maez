@@ -68,11 +68,24 @@ def _parse_visible_call(cleaned):
         return None, None
     tail = m.group(1).strip()
     try:
-        obj, _end = json.JSONDecoder().raw_decode(tail)
+        obj, end = json.JSONDecoder().raw_decode(tail)
     except Exception as exc:
         return None, f"invalid_json: {exc}"
     if not isinstance(obj, dict):
         return None, "tool_call_not_object"
+    from core.search.query import (
+        ambiguous_search_call,
+        ambiguous_search_params,
+        loads_strict_json,
+        trailing_search_declaration,
+    )
+
+    try:
+        obj = loads_strict_json(tail[:end])
+    except ValueError:
+        return None, "ambiguous_search_call"
+    if ambiguous_search_call(obj, allow_flat=True):
+        return None, "ambiguous_search_call"
     action = str(obj.get("action") or obj.get("capability") or obj.get("name") or "").strip()
     if not action:
         return None, "missing_action_name"
@@ -81,6 +94,14 @@ def _parse_visible_call(cleaned):
         params = {k: v for k, v in obj.items() if k not in ("action", "capability", "name")}
     if not isinstance(params, dict):
         return None, "params_not_object"
+    if ambiguous_search_params(action, params) or (
+        action == "web_search"
+        and (
+            trailing_search_declaration(cleaned[:m.start()])
+            or trailing_search_declaration(tail[end:])
+        )
+    ):
+        return None, "ambiguous_search_call"
     return {"action": action, "params": params}, None
 
 

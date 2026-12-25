@@ -139,34 +139,15 @@ class SearchCommitmentOfferTriggerTests(unittest.TestCase):
 
 
 class TelegramSearchCommitmentSeamTests(unittest.TestCase):
-    def test_typed_resolver_runs_before_legacy_offer_consumer(self):
+    def test_only_typed_commitments_are_consumed(self):
         src = inspect.getsource(TelegramVoice._try_offer_binding_intent)
-
         self.assertIn("resolve_search_affirmation", src)
-        self.assertLess(
-            src.index("resolve_search_affirmation"),
-            src.index("consume_offer_approval"),
-        )
+        self.assertNotIn("consume_offer_approval", src)
 
-    def test_offer_creation_runs_before_general_reply_path(self):
-        src = inspect.getsource(TelegramVoice._handle_message)
-
-        self.assertIn("_try_search_commitment_offer_intent", src)
-        self.assertLess(
-            src.index("_try_search_commitment_offer_intent"),
-            src.index("await self._process_message"),
-        )
-
-    def test_offer_creation_uses_typed_store_not_legacy_slot(self):
-        method = getattr(TelegramVoice, "_try_search_commitment_offer_intent")
-        src = inspect.getsource(method)
-
-        self.assertIn("store_search_offer", src)
-        self.assertNotIn("maybe_store_offer", src)
-
+    @mock.patch.dict(os.environ, {"MAEZ_SEARCH_COMMITMENT_ENABLED": "1",
+                                  "MAEZ_SEARCH_AS_SENSE_ENABLED": "0"})
     def test_health_loss_after_offer_sends_honest_unavailable(self):
         async def run():
-            os.environ["MAEZ_SEARCH_COMMITMENT_ENABLED"] = "1"
             tv = TelegramVoice.__new__(TelegramVoice)
             tv.authorized_user = 123
             tv._controller = _make_controller()
@@ -175,7 +156,6 @@ class TelegramSearchCommitmentSeamTests(unittest.TestCase):
                 "123",
                 "llama.cpp news",
                 health="healthy",
-                now_ts=1.0,
             )
             tv._search_commitment_backend = lambda: FakeSearchBackend(health="down")
 
@@ -188,71 +168,18 @@ class TelegramSearchCommitmentSeamTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_offer_creation_does_not_fire_for_ordinary_today_chat(self):
-        async def run():
-            os.environ["MAEZ_SEARCH_COMMITMENT_ENABLED"] = "1"
-            tv = TelegramVoice.__new__(TelegramVoice)
-            tv.authorized_user = 123
-            tv._controller = _make_controller()
-            tv._derive_search_query = lambda text: text
-            tv._search_commitment_backend = lambda: FakeSearchBackend(health="healthy")
-
-            with mock.patch("skills.telegram_voice._reply_text", new_callable=mock.AsyncMock) as reply:
-                handled = await tv._try_search_commitment_offer_intent(object(), "how are you today?")
-
-            self.assertFalse(handled)
-            reply.assert_not_awaited()
-            self.assertIsNone(tv._controller.get_search_offer("telegram_text", "123"))
-
-        asyncio.run(run())
-
-    def test_offer_creation_still_fires_for_live_search_question(self):
-        async def run():
-            os.environ["MAEZ_SEARCH_COMMITMENT_ENABLED"] = "1"
-            tv = TelegramVoice.__new__(TelegramVoice)
-            tv.authorized_user = 123
-            tv._controller = _make_controller()
-            tv._derive_search_query = lambda text: text
-            tv._search_commitment_backend = lambda: FakeSearchBackend(health="healthy")
-
-            with mock.patch("skills.telegram_voice._reply_text", new_callable=mock.AsyncMock) as reply:
-                handled = await tv._try_search_commitment_offer_intent(
-                    object(),
-                    "what's the latest llama.cpp release?",
-                )
-
-            self.assertTrue(handled)
-            self.assertIsNotNone(tv._controller.get_search_offer("telegram_text", "123"))
-            sent_text = reply.await_args.args[1]
-            self.assertIn("Want me to?", sent_text)
-
-        asyncio.run(run())
-
-    def test_sense_on_legacy_offer_branch_inert_for_healthy(self):
-        async def run():
-            os.environ["MAEZ_SEARCH_COMMITMENT_ENABLED"] = "1"
-            os.environ["MAEZ_SEARCH_AS_SENSE_ENABLED"] = "1"
-            self.addCleanup(lambda: os.environ.pop("MAEZ_SEARCH_AS_SENSE_ENABLED", None))
-            self.addCleanup(lambda: os.environ.pop("MAEZ_SEARCH_COMMITMENT_ENABLED", None))
-
-            tv = TelegramVoice.__new__(TelegramVoice)
-            tv._controller = _make_controller()
-            tv.authorized_user = "123"
-            tv._derive_search_query = lambda text: text
-            tv._search_commitment_backend = lambda: FakeSearchBackend(health="healthy")
-
-            with mock.patch("skills.telegram_voice._reply_text", new_callable=mock.AsyncMock) as reply:
-                handled = await tv._try_search_commitment_offer_intent(
-                    object(), "what's the latest llama.cpp release?"
-                )
-
-            self.assertFalse(handled)
-            reply.assert_not_awaited()
-            self.assertIsNone(
-                tv._controller.get_search_offer("telegram_text", "123")
-            )
-
-        asyncio.run(run())
+    def test_no_offer_from_prose_even_if_the_legacy_slot_is_populated(self):
+        tv = TelegramVoice.__new__(TelegramVoice)
+        tv.authorized_user = 123
+        tv._controller = _make_controller()
+        tv._controller.set_offer("telegram_text", "123", {"kind": "web_search", "query": "private text"})
+        tv._search_commitment_backend = mock.Mock()
+        for flag in ("0", "1"):
+            with mock.patch.dict(os.environ, {"MAEZ_SEARCH_COMMITMENT_ENABLED": flag}):
+                for text in ("how are you today?", "what's the latest release?", "yes"):
+                    self.assertFalse(asyncio.run(tv._try_offer_binding_intent(object(), text)))
+                self.assertIsNone(tv._controller.get_search_offer("telegram_text", "123"))
+        tv._search_commitment_backend.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -561,6 +561,9 @@ class SearchCommitmentProvenanceExportTests(unittest.TestCase):
             def store_search_offer(self, *a, **k):
                 return True
 
+            def has_awaiting_card(self, *a, **k):
+                return False
+
         def _run(results, health="healthy"):
             h = MaezMessageHandler.__new__(MaezMessageHandler)
             h._search_commitment_controller = lambda: _Ctrl(results)

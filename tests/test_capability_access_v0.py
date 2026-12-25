@@ -330,15 +330,11 @@ def test_retrieval_grants_no_epistemic_standing():
 
 # ---------------------------------------------------------------- G-W11
 
-def test_proactive_search_reflex_is_byte_identical():
-    src = (REPO / "daemon" / "maez_daemon.py").read_text().splitlines(keepends=True)
-    start = next(i for i, l in enumerate(src)
-                 if '_mark_cycle_stage("proactive_search")' in l)
-    block = "".join(src[start:start + 15])
-    assert hashlib.sha256(block.encode()).hexdigest() == PROACTIVE_SEARCH_SHA
-
-
-PROACTIVE_SEARCH_SHA = "ba0a79e3b3f2161dded2608a0f8ebf88454e14400d595d980669d6ac4327bf36"
+def test_only_the_nominated_ambient_search_can_deliver_results():
+    src = (REPO / "daemon" / "maez_daemon.py").read_text()
+    assert "self._should_search(" not in src
+    assert "_proactive_search_context" not in src
+    assert "_capability_result_context" in src
 
 
 # ---------------------------------------------------------------- sink

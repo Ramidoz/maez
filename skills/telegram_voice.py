@@ -37,7 +37,6 @@ if str(_MAEZ_HOME_PATH) not in sys.path:
 from core.infra.secrets import sanitize_env
 from core.health.shared_executor import get_shared_executor
 from core.search.sense_flag import sense_enabled
-from core.search.search_commitment import is_search_offer_worthy
 from core.perception import snapshot as perception_snapshot, format_snapshot
 from core.conversation_controller import ConversationController, _search_commitment_enabled
 from core.body.camera_presence_voice import answer_camera_presence_question
@@ -51,13 +50,6 @@ from core.egress.telegram_egress import (
     owner_transport_control_envelope,
 )
 from memory.memory_manager import MemoryManager
-from skills.web_search import (
-    search as web_search,
-    format_for_context as web_format,
-    needs_web_search,
-    search_rss,
-    is_news_query,
-)
 
 logger = logging.getLogger("maez")
 _INBOUND_WARNED = False
@@ -70,12 +62,6 @@ DISPATCHER_TRANSCRIPT_MARKERS = (
     "[no fresh evidence available:",
     "[dispatcher refusal:",
 )
-
-
-def _telegram_pipeline_a_web_search_enabled() -> bool:
-    from core.routing.recall_stack_config import resolve_recall_stack
-
-    return not resolve_recall_stack().triad_on
 
 
 def _telegram_jarvis_block_is_dispatcher_shaped(jarvis_block: str) -> bool:
@@ -798,79 +784,9 @@ def _summarize_shell_error(err: str) -> str:
 # emits, plus the literal TOOL_CALL: {...} form we ask for in the manifest.
 # Returns {"action": str, "params": dict} or None.
 def _parse_tool_call(text: str) -> dict | None:
-    import json as _json
-    import re as _re
+    from core.brain.brain_loop import _parse_tool_call as _shared_parse_tool_call
 
-    if not text:
-        return None
-    s = text.strip()
-
-    # Form 1: TOOL_CALL: {"action": "...", "params": {...}}
-    m = _re.search(r"TOOL_CALL\s*[:=]?\s*(\{.*\})", s, _re.DOTALL)
-    if m:
-        blob = _extract_balanced_json(m.group(1))
-        if blob:
-            try:
-                obj = _json.loads(blob)
-                if isinstance(obj, dict) and obj.get("action"):
-                    return {
-                        "action": obj["action"],
-                        "params": obj.get("params") or obj.get("arguments") or {},
-                    }
-            except Exception:
-                pass
-
-    # Form 2: <|tool_call>call:[maez.]NAME{...}<tool_call|>  (gemma native)
-    # Also tolerates <tool_call>...</tool_call>, [TOOL_CALL]...[/TOOL_CALL], etc.
-    m = _re.search(
-        r"(?:<\|?tool_call\|?>|<tool_call>|\[tool_call\]|\[TOOL_CALL\])\s*"
-        r"(?:call\s*:\s*)?"
-        r"(?:[a-zA-Z_][\w]*\.)?"  # optional namespace like "maez."
-        r"([a-zA-Z_]\w*)"  # function name
-        r"\s*(\{.*?\})"  # params
-        r"\s*(?:<\|?/?tool_call\|?>|</tool_call>|\[/tool_call\]|\[/TOOL_CALL\])?",
-        s,
-        _re.DOTALL,
-    )
-    if m:
-        name = m.group(1)
-        try:
-            params = _json.loads(m.group(2))
-        except Exception:
-            params = {}
-        if isinstance(params, dict):
-            return {"action": name, "params": params}
-
-    # Form 3: function-call style e.g.  query_system({"cmd":"..."})
-    m = _re.search(r"\b([a-z_][a-z0-9_]+)\s*\(\s*(\{.*?\})\s*\)", s, _re.DOTALL)
-    if m:
-        name = m.group(1)
-        try:
-            params = _json.loads(m.group(2))
-            if isinstance(params, dict):
-                return {"action": name, "params": params}
-        except Exception:
-            pass
-
-    # Form 4: bare JSON object with "action" key (handles nested params)
-    idx = s.find('"action"')
-    if idx > 0:
-        # Walk left to find the enclosing '{'
-        brace = s.rfind("{", 0, idx)
-        if brace >= 0:
-            blob = _extract_balanced_json(s[brace:])
-            if blob:
-                try:
-                    obj = _json.loads(blob)
-                    if isinstance(obj, dict) and obj.get("action"):
-                        return {
-                            "action": obj["action"],
-                            "params": obj.get("params") or obj.get("arguments") or {},
-                        }
-                except Exception:
-                    pass
-
-    return None
+    return _shared_parse_tool_call(text)
 
 
 def _extract_balanced_json(s: str) -> str | None:
@@ -1054,11 +970,6 @@ class TelegramVoice:
         # and avoid infinite recovery loops. Reset on each fresh user
         # message (see _process_message + _try_card_reply_intent).
         self._recovery_depth: dict[str, int] = {}
-
-        # 2026-04-17: offer-binding state now lives on the controller
-        # keyed by (channel, chat_id). _last_actionable_user_text is
-        # surface-local because the query deriver needs it verbatim.
-        self._last_actionable_user_text: str = ""
 
         # 2026-04-18: last-shown-proposal tracking so bare "yes" binds to
         # the proposal the owner just saw. Value dict:
@@ -2278,28 +2189,6 @@ class TelegramVoice:
     # the 2026-04-17 extraction. The controller now owns them; see
     # core/conversation_controller.py.)
 
-    # ═════════════════════════════════════════════════════════════════════
-    #  Offer-binding (2026-04-16 "Yes has nothing to bind to" bug)
-    # ═════════════════════════════════════════════════════════════════════
-    #
-    # When Maez says "I can search for X" / "want me to look up X" in a
-    # turn that created NO real action state, store that offer as a
-    # short-lived pending task. On the next bare approval from the owner,
-    # fire the offered web_search directly instead of letting "Yes"
-    # fall through to chat (which produces another soft offer loop).
-    #
-    # Scope is deliberately narrow:
-    #   - only web_search (read-only, safe) is auto-fired
-    #   - TTL 120s; context shift (any non-approval turn) clears it
-    #   - offer only stored when turn_had_action == False (buffer mode)
-    #   - precedence over _try_card_reply_intent — a fresh conversational
-    #     offer wins over a background autonomous-cycle card
-
-    # (2026-04-17 extraction: _OFFER_PATTERN, _OFFER_APPROVAL_PATTERN,
-    # and _OFFER_TTL_SECONDS now live on ConversationController. Aliases
-    # preserved above at the top of the honesty-guard alias block for
-    # class-level call sites during the incremental refactor.)
-
     def _honesty_guard(
         self,
         reply: str,
@@ -2713,129 +2602,6 @@ class TelegramVoice:
 
         return False
 
-    # ═════════════════════════════════════════════════════════════════════
-    #  Session 11x: web search interceptor for explicit commands
-    # ═════════════════════════════════════════════════════════════════════
-    #
-    # Strict: only triggers on imperative phrases where the owner is clearly
-    # asking Maez to SEARCH the web. Anything more ambiguous falls through
-    # to the LLM chat path, where the soul.md guard tells Maez to USE the
-    # web_search skill rather than fabricate. This is the tripwire for
-    # the the owner-said-search-the-internet case that caused fabrication
-    # today.
-
-    _WEB_SEARCH_IMPERATIVE = [
-        r"^\s*(search|google)\s+(the\s+(web|internet|net)\s+for\s+|for\s+|on\s+|)(.{2,200}?)[\s!.?]*$",
-        r"^\s*look\s+up\s+(.{2,200}?)[\s!.?]*$",
-        r"^\s*(find|check)\s+(online|on\s+the\s+internet|on\s+the\s+web)\s+(for\s+|)(.{2,200}?)[\s!.?]*$",
-        r"^\s*check\s+(online|the\s+internet|the\s+web)\s+(for\s+|)(.{2,200}?)[\s!.?]*$",
-        r"^\s*go\s+(search|look\s+up)\s+(.{2,200}?)[\s!.?]*$",
-        r"^\s*can\s+you\s+(search|look\s+up|google|find\s+out\s+about)\s+(.{2,200}?)[\s!.?]*$",
-        r"^\s*please\s+(search|look\s+up|google)\s+(for\s+)?(.{2,200}?)[\s!.?]*$",
-    ]
-
-    # Extract the QUERY from whichever group captured the free text
-    def _extract_search_query(self, text: str) -> str | None:
-        import re as _re
-
-        for pat in self._WEB_SEARCH_IMPERATIVE:
-            m = _re.match(pat, text, _re.IGNORECASE)
-            if m:
-                # pick the longest captured group that looks like a query
-                candidates = [
-                    g
-                    for g in m.groups()
-                    if g
-                    and len(g.strip()) >= 2
-                    and g.strip().lower()
-                    not in (
-                        "the",
-                        "a",
-                        "for",
-                        "on",
-                        "web",
-                        "internet",
-                        "net",
-                        "online",
-                        "the web",
-                        "the internet",
-                        "the net",
-                    )
-                ]
-                if candidates:
-                    return max(candidates, key=len).strip().rstrip("?.!")
-        return None
-
-    # 2026-04-16 query derivation (N+2): cache of the machine-context
-    # suffix we append to raw user questions when storing pending
-    # web_search offers. Root-free, process-lifetime, mechanical —
-    # no LLM involvement.
-    _machine_context_cache: str | None = None
-
-    @staticmethod
-    def _read_machine_context_suffix() -> str:
-        """Read OS / hardware identity into a short search suffix.
-        Root-free. Returns empty string if nothing readable."""
-        parts: list[str] = []
-        try:
-            with open("/sys/class/dmi/id/product_name", "r") as f:
-                pn = f.read().strip()
-                if pn:
-                    parts.append(pn)
-        except Exception:
-            pass
-        if not parts:
-            try:
-                with open("/sys/class/dmi/id/sys_vendor", "r") as f:
-                    v = f.read().strip()
-                    if v:
-                        parts.append(v)
-            except Exception:
-                pass
-        try:
-            name: str | None = None
-            ver: str | None = None
-            with open("/etc/os-release", "r") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("NAME="):
-                        name = line.split("=", 1)[1].strip().strip('"')
-                    elif line.startswith("VERSION_ID="):
-                        ver = line.split("=", 1)[1].strip().strip('"')
-            if name and ver:
-                parts.append(f"{name} {ver}")
-            elif name:
-                parts.append(name)
-        except Exception:
-            pass
-        return " ".join(parts).strip()
-
-    def _machine_search_suffix(self) -> str:
-        """Return the cached machine-context suffix (populate on first
-        call). Empty string if nothing readable."""
-        if TelegramVoice._machine_context_cache is None:
-            TelegramVoice._machine_context_cache = self._read_machine_context_suffix()
-        return TelegramVoice._machine_context_cache
-
-    def _derive_search_query(self, user_text: str) -> str:
-        """Combine user's question with machine/hardware context for
-        a more targeted web search. Mechanical concatenation; no LLM.
-        Skips appending if the user already mentioned the machine
-        (>=2 significant context tokens already present in base) or
-        if no context is readable."""
-        base = (user_text or "").strip()
-        if not base:
-            return base
-        ctx = self._machine_search_suffix()
-        if not ctx:
-            return base
-        base_lower = base.lower()
-        ctx_tokens = [t for t in ctx.lower().split() if len(t) >= 3]
-        overlap = sum(1 for t in ctx_tokens if t in base_lower)
-        if overlap >= 2:
-            return base
-        return f"{base} {ctx}"
-
     # 2026-04-17 extraction: these helpers now delegate to
     # ConversationController. Kept as instance methods so existing
     # self._X() call sites continue to work during the rollout.
@@ -2892,221 +2658,33 @@ class TelegramVoice:
             reply = reply[:3500] + "\n\n(truncated)"
         return reply
 
-    async def _try_search_commitment_offer_intent(self, update, text: str) -> bool:
-        if not _search_commitment_enabled():
-            return False
-        if sense_enabled():
-            return False
-        if not is_search_offer_worthy(text):
-            return False
-
-        channel, chat_id = "telegram_text", str(self.authorized_user)
-        query = self._derive_search_query(text)
-        backend = self._search_commitment_backend()
-        health = backend.health()
-        if self._controller.store_search_offer(
-            channel,
-            chat_id,
-            query,
-            health=health,
-        ):
-            status = _audit_telegram_reply(
-                f"I can search for this through my local web sense: {query}. Want me to?",
-                surface="telegram_search_commitment_offer",
-            )
-            await _reply_text(update, status)
-            return True
-        if health in {"degraded", "down"}:
-            status = _audit_telegram_reply(
-                "My web search is degraded right now, so I shouldn't promise a search. "
-                "I can answer from what I already know, or we can try again later.",
-                surface="telegram_search_commitment_degraded",
-            )
-            await _reply_text(update, status)
-            return True
-        return False
-
     async def _try_offer_binding_intent(self, update, text: str) -> bool:
-        """Bind bare approvals to a fresh pending_offer. Returns True if
-        the offer was fired (caller short-circuits further handling).
-
-        Decision logic lives in ConversationController. When the typed search
-        commitment flag is enabled, the typed resolver gets first chance;
-        otherwise this falls through to the legacy offer consumer.
-        This method owns the Telegram-specific IO: rendering the fire
-        message, running web_search, formatting the result card."""
+        """Resolve only a stored, explicit query. Never derive one from chat."""
         import time as _time
 
+        if not _search_commitment_enabled() or sense_enabled():
+            return False
+        from core.search.search_commitment import is_clear_yes
+
         channel, chat_id = "telegram_text", str(self.authorized_user)
-        if _search_commitment_enabled() and not sense_enabled():
-            try:
-                backend = self._search_commitment_backend()
-                receipt = self._controller.get_search_offer(channel, chat_id)
-                query = getattr(receipt, "offered_query", "") if receipt is not None else ""
-                if receipt is not None:
-                    from core.search.search_commitment import is_clear_yes
-
-                    if (
-                        is_clear_yes(text)
-                        and not self._controller.has_awaiting_card(channel, chat_id)
-                        and backend.health() != "healthy"
-                    ):
-                        await _reply_text(
-                            update,
-                            "My web search is unavailable right now, so I can't follow "
-                            "through on that search honestly. I'm not going to make up an answer.",
-                        )
-                        return True
+        receipt = self._controller.get_search_offer(channel, chat_id)
+        if receipt is None or not is_clear_yes(text) or self._controller.has_awaiting_card(channel, chat_id):
+            return False
+        try:
+            backend = self._search_commitment_backend()
+            if backend.health() != "healthy":
+                message = "My web search is unavailable right now, so I can't follow through on that search."
+            else:
                 results = self._controller.resolve_search_affirmation(
-                    channel,
-                    chat_id,
-                    text,
-                    backend,
-                    now_ts=_time.time(),
-                    turns_since=1,
+                    channel, chat_id, text, backend, now_ts=_time.time(), turns_since=1,
                 )
-                if results is not None:
-                    await _reply_text(
-                        update,
-                        self._format_search_commitment_results(query, results),
-                    )
-                    return True
-            except Exception as e:
-                logger.error("search commitment resolution failed: %s", e)
-                await _reply_text(
-                    update,
-                    "I tried to run the search I offered, but the search body failed. "
-                    "I'm not going to make up an answer.",
-                )
-                return True
-
-        # Grab set_at BEFORE consuming so we can log age on fire
-        pre = self._controller.get_offer(channel, chat_id)
-        set_at = float(pre.get("set_at", 0)) if pre else 0.0
-
-        status, offer = self._controller.consume_offer_approval(
-            channel,
-            chat_id,
-            text,
-        )
-        if status != "fire" or offer is None:
-            return False
-
-        query = (offer.get("query") or "").strip()
-        age = _time.time() - set_at
-        logger.info(
-            "offer binding: firing pending web_search | query=%r age=%.1fs",
-            query[:80],
-            age,
-        )
-
-        try:
-            from skills.web_search import search as _web_search
-
-            # T1.13: route status text through audit gate so query
-            # echoed back is canary-scrubbed and command-guard-checked.
-            _status = _audit_telegram_reply(
-                f"Running the search I offered: {query}",
-                surface="telegram_offer_binding",
-            )
-            await _reply_text(update, _status)
-            result = _web_search(query, max_results=5)
-        except Exception as e:
-            logger.error("offer binding web_search failed: %s", e)
-            await _reply_text(update,
-                f"I tried to run the offered search but the skill failed ({e}). "
-                f"I'm not going to make up an answer."
-            )
-            return True
-
-        if not result.get("success") or not result.get("results"):
-            await _reply_text(update,
-                f'I searched for "{query}" but didn\'t get useful results back. '
-                f"Want to try different phrasing?"
-            )
-            return True
-
-        import re as _re
-
-        lines = [f'Here\'s what I found for "{query}":', ""]
-        for i, r in enumerate(result["results"][:5], 1):
-            title = _re.sub(r"\s+", " ", (r.get("title") or "").strip())[:90]
-            url = _re.sub(r"\s+", "", (r.get("url") or "").strip())[:120]
-            snip = _re.sub(r"\s+", " ", (r.get("snippet") or "").strip())[:220]
-            lines.append(f"{i}. {title}")
-            if snip:
-                lines.append(f"   {snip}")
-            if url:
-                lines.append(f"   {url}")
-            lines.append("")
-        reply = "\n".join(lines).rstrip()
-        if len(reply) > 3500:
-            reply = reply[:3500] + "\n\n(truncated)"
-        await _reply_text(update, reply)
-        return True
-
-    async def _try_web_search_intent(self, update, text: str) -> bool:
-        """Handle explicit search commands. Returns True if handled."""
-        if not text or len(text) > 300:
-            return False
-
-        query = self._extract_search_query(text)
-        if not query:
-            return False
-
-        try:
-            from skills.web_search import search as _web_search
-
-            # T1.13: route the query echo through audit so a
-            # potential prompt-injection in the query string can't
-            # bypass command-guard / canary scrub.
-            _status = _audit_telegram_reply(
-                f"Searching the web for: {query}…",
-                surface="telegram_web_search",
-            )
-            await _reply_text(update, _status)
-            result = _web_search(query, max_results=5)
-        except Exception as e:
-            logger.error("web_search call failed: %s", e)
-            await _reply_text(update,
-                f'I tried to search the web for "{query}" but the search '
-                f"skill failed ({e}). I'm not going to make up an answer."
-            )
-            return True
-
-        if not result.get("success") or not result.get("results"):
-            await _reply_text(update,
-                f'I searched the web for "{query}" but didn\'t get any '
-                f"useful results back — either nothing matched, or the "
-                f"search service wasn't reachable. I'm not going to "
-                f"fabricate anything. Want to try a different phrasing?"
-            )
-            return True
-
-        # Compose a compact human-readable reply
-        lines = [f'Here\'s what I found for "{query}":', ""]
-        for i, r in enumerate(result["results"][:5], 1):
-            title = (r.get("title") or "").strip()
-            url = (r.get("url") or "").strip()
-            snippet = (r.get("snippet") or "").strip()
-            # Clean up whitespace artifacts from the HTML regex fallback
-            import re as _re
-
-            snippet = _re.sub(r"\s+", " ", snippet)[:220]
-            title = _re.sub(r"\s+", " ", title)[:90]
-            url = _re.sub(r"\s+", "", url)[:120]
-            lines.append(f"{i}. {title}")
-            if snippet:
-                lines.append(f"   {snippet}")
-            if url:
-                lines.append(f"   {url}")
-            lines.append("")
-
-        # Max Telegram message is 4096 chars; cap at 3500 to be safe.
-        reply = "\n".join(lines).rstrip()
-        if len(reply) > 3500:
-            reply = reply[:3500] + "\n\n(truncated)"
-        await _reply_text(update, reply)
+                if results is None:
+                    return False
+                message = self._format_search_commitment_results(receipt.offered_query, results)
+        except Exception as exc:
+            logger.error("search commitment resolution failed: %s", type(exc).__name__)
+            message = "I couldn't complete the search I offered."
+        await _reply_text(update, _audit_telegram_reply(message, surface="telegram_offer_binding"))
         return True
 
     async def _handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3232,22 +2810,7 @@ class TelegramVoice:
         self._generating = True
         logger.info("Telegram message from the owner: %s", user_text[:100])
 
-        # 2026-04-16 offer-binding: track the most recent non-affirmative
-        # user text so a later pending offer can use it as its query.
-        # A bare "Yes" / "Proceed" doesn't update this — we want the
-        # original asking message, not the approval.
-        try:
-            if not self._OFFER_APPROVAL_PATTERN.match(user_text or ""):
-                self._last_actionable_user_text = user_text
-        except Exception:
-            pass
-
-        # 2026-04-16 offer-binding interceptor. If Maez's last reply
-        # offered a safe web search (no real action state) and this
-        # message is a bare approval, fire the offered search directly
-        # instead of falling through to chat (which loops with another
-        # soft offer). Precedence over card-reply per 2026-04-16 design:
-        # a fresh conversational offer wins over a background card.
+        # A typed, exact-query offer can still be honoured.
         try:
             if await self._try_offer_binding_intent(update, user_text):
                 self._generating = False
@@ -3309,27 +2872,6 @@ class TelegramVoice:
                 return
         except Exception as e:
             logger.debug("dream proposal intent interceptor failed: %s", e)
-
-        # Session 11x: intercept explicit web-search commands and handle
-        # them with the real web_search skill instead of letting the LLM
-        # fabricate results (as happened earlier today with the CPU
-        # lighting query). Strict detection: only fires on clear
-        # imperative phrases like "search for X", "look up X", "google X".
-        # Broader queries like "what's the weather" still go through the
-        # LLM, which the soul.md guard tells to USE web_search honestly.
-        try:
-            if await self._try_web_search_intent(update, user_text):
-                self._generating = False
-                return
-        except Exception as e:
-            logger.debug("web search interceptor failed: %s", e)
-
-        try:
-            if await self._try_search_commitment_offer_intent(update, user_text):
-                self._generating = False
-                return
-        except Exception as e:
-            logger.debug("search commitment offer interceptor failed: %s", e)
 
         try:
             await self._process_message(
@@ -3510,6 +3052,8 @@ class TelegramVoice:
         user_text: str,
         max_iters: int = 4,
         recovery_seed: Optional[dict] = None,
+        *,
+        search_receipts: list[dict] | None = None,
     ) -> str:
         """Delegates to `core.brain_loop.run_brain_loop`.
 
@@ -3555,6 +3099,7 @@ class TelegramVoice:
             model=MODEL,
             max_iters=max_iters,
             recovery_seed=recovery_seed,
+            search_receipts=search_receipts,
             send_intermediate=_send_intermediate,
         )
 
@@ -3874,53 +3419,14 @@ class TelegramVoice:
             max_chars=_resolve_recall_cap(),
         )
 
-        web_context = ""
-        _telegram_tool_results = []
-        _tv_empty_search = False
-        _tv_search_source = "web"
-        if _telegram_pipeline_a_web_search_enabled() and needs_web_search(user_text):
-            logger.info("Web search triggered for: %s", user_text[:80])
-            _tv_search_source = "news_rss" if is_news_query(user_text) else "web"
-            if _tv_search_source == "news_rss":
-                sr = search_rss(user_text, max_results=5)
-            else:
-                sr = web_search(user_text, max_results=3)
-            try:
-                from core.safety.action_receipts import build_search_tool_result
-
-                _telegram_tool_results.append(
-                    build_search_tool_result(
-                        query=user_text,
-                        result=sr,
-                        source="telegram_pipeline_a",
-                    )
-                )
-            except Exception as _receipt_exc:
-                logger.debug(
-                    "telegram search receipt build skipped: %s",
-                    _receipt_exc,
-                )
-            from core.routing.focused_cognition import (
-                is_empty_search_result as _is_empty_search_result,
-            )
-
-            _tv_empty_search = _is_empty_search_result(sr)
-            if sr.get("success") and not _tv_empty_search:
-                web_context = web_format(sr)
-
-        # Session 11y: Jarvis tool-use loop. Lets the LLM emit TOOL_CALL
-        # directives that get dispatched through ActionEngine, so chat
-        # messages like "is openrgb installed" or "install it" actually
-        # do the thing instead of becoming hedged text. Runs in executor
-        # because the LLM client is synchronous; gated by a regex so
-        # casual chat doesn't pay the planning latency.
+        # The action loop decides whether to search and supplies its own query.
         jarvis_block = ""
+        _telegram_tool_results = []
         try:
             loop = asyncio.get_running_loop()
             jarvis_block = await loop.run_in_executor(
                 get_shared_executor(),
-                self._run_jarvis_loop,
-                user_text,
+                lambda: self._run_jarvis_loop(user_text, search_receipts=_telegram_tool_results),
             )
         except Exception as e:
             logger.warning("jarvis loop failed: %s", e)
@@ -3986,11 +3492,6 @@ class TelegramVoice:
             prompt += body_activity + "\n\n"
         if memory_block:
             prompt += memory_block + "\n\n"
-        if web_context:
-            prompt += (
-                f"{web_context}\n\n"
-                f"INSTRUCTION: Real search results above. Synthesize, don't list.\n\n"
-            )
         # Add current message to conversation thread. When the thread
         # exceeds 12 turns, compress the dropped head into a single
         # system-role summary message via core.context_compressor (uses
@@ -4257,36 +3758,6 @@ class TelegramVoice:
                 except Exception:
                     pass
 
-            if _tv_empty_search:
-                from core.routing.focused_cognition import (
-                    build_honest_empty_reply as _build_honest_empty_reply,
-                )
-
-                _hr = _build_honest_empty_reply(
-                    query=user_text,
-                    source=_tv_search_source,
-                    surface="voice",
-                )
-                logger.info(
-                    "honest_empty_reply surface=voice source=%s mode=%s "
-                    "call_purpose=honest_empty",
-                    _tv_search_source,
-                    _hr.mode,
-                )
-                _he_env = owner_text_envelope(
-                    bot_route="voice_owner_private",
-                    chat_id=str(update.effective_chat.id),
-                    text=_hr.reply,
-                    source_ref="telegram_voice:honest_empty",
-                )
-                await _bot_send_message(
-                    context.bot,
-                    chat_id=update.effective_chat.id,
-                    text=_hr.reply,
-                    envelope=_he_env,
-                )
-                return _hr.reply
-
             from core import llm_client as _llm_client
 
             from core.routing.brain_gateway import with_purpose as _brain_purpose
@@ -4385,27 +3856,7 @@ class TelegramVoice:
 
         logger.info("Telegram reply: %s", reply[:100])
 
-        # 2026-04-17 offer-binding + probe-bridge now delegate to the
-        # controller. Both scan the ORIGINAL full_reply (before guard
-        # rewrite) so an offer phrase is captured regardless of whether
-        # tools fired this turn.
-        _channel, _chat_id = "telegram_text", str(self.authorized_user)
-        _raw = (self._last_actionable_user_text or user_text or "").strip()
-        self._controller.maybe_store_offer(
-            _channel,
-            _chat_id,
-            reply=full_reply or "",
-            raw_user_text=_raw,
-            query_deriver=self._derive_search_query,
-        )
-        self._controller.maybe_store_probe_bridge_offer(
-            _channel,
-            _chat_id,
-            reply=full_reply or "",
-            raw_user_text=_raw,
-            query_deriver=self._derive_search_query,
-            had_action=bool(locals().get("_turn_had_action", False)),
-        )
+        _chat_id = str(self.authorized_user)
 
         # Add response to conversation thread
         self._conversation_thread.append({"role": "assistant", "content": reply})
@@ -4463,13 +3914,11 @@ class TelegramVoice:
                 "telegram_text model_reply ledger persistence skipped: %s",
                 _ledger_reply_exc,
             )
-        # 5x.B Pass 1: bond transcript; mixed-origin (see 5x.D).
-        self.memory.store_telegram(
-            f"the owner asked: {user_text}\nMaez replied: {reply}",
-            provenance_source="user_utterance",
-            trust_tier="lived",
-            delivered_text_origin=_telegram_reply_origin,
-            origin_surface="telegram_legacy",
+        from core.memory.turn_storage import store_surface_turn
+
+        store_surface_turn(
+            self.memory, source="telegram_legacy", text=user_text, reply=reply,
+            search_receipts=_telegram_tool_results, delivered_text_origin=_telegram_reply_origin,
             chat_id=str(_chat_id) if _chat_id else "telegram_legacy",
         )
         try:

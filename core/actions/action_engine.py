@@ -707,6 +707,8 @@ class ExecutionOutput(str):
     channel: "dict | None"
     state_transition: "dict | None"
     public_status: "tuple | None" = None
+    search_receipt: "dict | None" = None
+    web_grounded: bool = False
 
     def __new__(cls, text: str, *, channel: "dict | None" = None,
                 state_transition: "dict | None" = None):
@@ -934,6 +936,8 @@ class ActionResult:
     def exec_state(self) -> dict:
         """Typed state as a plain dict, for transcript/packet carriage."""
         return {
+            **({"search_receipt": dict(self.search_receipt)} if getattr(self, "search_receipt", None) else {}),
+            **({"web_grounded": True} if getattr(self, "web_grounded", False) else {}),
             "execution_root_id": self.execution_root_id,
             # `call_id` is the trace's name for the same identity.
             "call_id": self.execution_root_id,
@@ -1111,6 +1115,18 @@ class ActionEngine:
             raise ForbiddenActionError(
                 f"[COVENANT] Action '{action}' is permanently forbidden"
             )
+
+        # Refuse nonpublic search before recording a successful action.
+        # The skill checks again before any cache lookup or transport.
+        if action == "web_search":
+            from core.search.query import ambiguous_search_params, is_public_topic
+
+            if not isinstance(params, dict) or ambiguous_search_params("web_search", params):
+                raise ForbiddenActionError("web_search requires a flat public-topic params dict")
+            if not is_public_topic(params.get("subject_kind", "public_topic")):
+                raise ForbiddenActionError("web_search requires a public topic")
+            if not isinstance(params.get("query"), str) or not params["query"].strip():
+                raise ForbiddenActionError("web_search requires a nonempty query")
 
         # 1a. Read-only actions pass through — right to introspection.
         if action in self._READ_ONLY_ACTIONS:
@@ -1580,6 +1596,10 @@ class ActionEngine:
             )
             if action in ("web_search", "fetch_url"):
                 result._public_return = (recorded, getattr(output, "public_status", None))
+            if action == "web_search":
+                result.search_receipt = getattr(output, "search_receipt", None)
+            if action == "fetch_url":
+                result.web_grounded = bool(getattr(output, "web_grounded", False))
             return result
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
@@ -3015,13 +3035,6 @@ class ActionEngine:
         result = proposal_lookup.lookup(proposal_id)
         return result.get("summary") or "(no summary)"
 
-    # Session 11x: web_search as a Tier 0 action. Read-only (no side
-    # effects), safe, autonomous. Maez can invoke it during reasoning
-    # cycles to ground answers in real web results instead of fabricating.
-    # The Telegram interceptor in skills/telegram_voice.py also calls
-    # skills.web_search.search() directly — this action binding is for
-    # the reasoning-loop path, so the critique / dream-state / proactive
-    # layers can queue a search when they hit a knowledge gap.
     def technical_history(self, operation: str, reasoning: str) -> ActionResult:
         return self._execute_action("technical_history", {"operation":operation}, reasoning, tier=0)
 
@@ -3029,16 +3042,18 @@ class ActionEngine:
         from core.cognition import permissioned_history
         return permissioned_history.read(operation)
 
-    def web_search(self, query: str, reasoning: str, max_results: int = 5) -> ActionResult:
-        """Tier 0: Real DuckDuckGo web search. Never fabricates."""
+    def web_search(self, query: str, reasoning: str, max_results: int = 5, *,
+                   subject_kind: str = "public_topic") -> ActionResult:
+        """Execute a nominated public search through the normal receipt path."""
         return self._execute_action(
             "web_search",
-            {"query": query, "max_results": max_results},
+            {"query": query, "max_results": max_results, "subject_kind": subject_kind},
             reasoning, tier=0,
         )
 
     @discovery.expose(owner='direct',ambient=True,family='public-web',prerequisites=('existing authority/scope/handler checks apply; not authorization',))
-    def _do_web_search(self, query: str = "", max_results: int = 5, **_ignored) -> str:
+    def _do_web_search(self, query: str = "", max_results: int = 5,
+                       subject_kind: str = "public_topic", **_ignored) -> str:
         # Bug A fix (2026-04-15 intelligence audit): defaulted `query` to
         # "" so a malformed tool call from the LoRA (TOOL_CALL emitted
         # with empty params {}) returns the "empty query" string instead
@@ -3052,14 +3067,21 @@ class ActionEngine:
             from skills.web_search import search as _web_search, format_for_context
         except Exception as e:
             return f"web_search skill unavailable: {e}"
-        if not query or not str(query).strip():
+        if not isinstance(query, str) or not query.strip():
             return "empty query"
-        result = _web_search(str(query).strip(), max_results=int(max_results))
-        # format_for_context returns a compact string suitable for prompt
-        # injection — same format the daemon uses when pre-fetching.
+        result = _web_search(query.strip(), max_results=int(max_results), subject_kind=subject_kind)
         # The diagnostic tail may fall outside the planner window. Carry only
         # this return's typed facts beside the unchanged text, never a shared last result.
-        output = ExecutionOutput(format_for_context(result))
+        output = ExecutionOutput(
+            "Search refused before sending the query: public topics only."
+            if result.get("refused") == "subject_boundary" else format_for_context(result)
+        )
+        if not result.get("refused"):
+            from core.safety.action_receipts import build_search_tool_result
+
+            output.search_receipt = build_search_tool_result(
+                query=query, result=result, source="planner_web_search",
+            )
         organ = result.get("organ")
         if (type(organ) is dict and organ.get("schema") == "search-organ-outcome-v1"
                 and result.get("source") == organ.get("backend") == "searxng"
@@ -3115,6 +3137,7 @@ class ActionEngine:
                 raw = visible + f"\n[truncated at {max_chars} chars]"
             output = ExecutionOutput(raw or "(no text content)")
             output.public_status = ("text_returned" if visible else "no_text", None, None)
+            output.web_grounded = bool(visible)
             return output
         except Exception as e:
             return f"fetch_url error: {e}"

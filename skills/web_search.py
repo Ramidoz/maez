@@ -21,6 +21,7 @@ from core.policies.third_party_subject_gate import (
     SubjectKind,
     enforce_subject_boundary,
 )
+from core.search.query import is_public_topic
 from core.search.sense_flag import sense_enabled
 
 logger = logging.getLogger("maez")
@@ -28,6 +29,16 @@ logger = logging.getLogger("maez")
 _cache = {}
 _cache_ttl = 300  # 5 minutes
 _SENSE_BACKEND = None
+_last_search_status: tuple[float, str] | None = None
+
+
+def recent_search_status(max_age_s: float) -> str:
+    """Read recent transport availability without issuing a query or retaining terms."""
+    last = _last_search_status
+    if not sense_enabled() or last is None or time.monotonic() - last[0] >= max_age_s:
+        return "unknown"
+    return last[1]
+
 _THIN_RESULT_COUNT = 3
 _THIN_SNIPPET_CHARS = 450
 _QUALITY_LINE_RE = re.compile(
@@ -105,28 +116,27 @@ def search(
     *,
     subject_kind=SubjectKind.PUBLIC_TOPIC,
 ) -> dict:
-    """Search the web.
-
-    SearXNG sense under ``MAEZ_SEARCH_AS_SENSE_ENABLED``; the legacy
-    DuckDuckGo path is byte-identical when the flag is off. The subject
-    boundary lives here, at the body, so every caller inherits it.
-    """
-    if not sense_enabled():
-        return _ddg_search(query, max_results)
+    """Execute an explicit public-topic query. Check scope before cache or transport."""
+    if not isinstance(query, str) or not query.strip():
+        return {"query": "", "success": False, "results": [], "refused": "invalid_query"}
 
     try:
         enforce_subject_boundary(
-            _SubjectQuery(subject_kind, subject_ref=(query or "")[:80])
+            _SubjectQuery(subject_kind, subject_ref=query[:80])
         )
+        if not is_public_topic(subject_kind):
+            raise SubjectBoundaryRefused("web search requires a public topic")
     except SubjectBoundaryRefused:
         logger.info("web search refused pre-egress: subject_boundary")
         return {
             "query": query,
             "success": False,
             "results": [],
-            "source": "searxng",
             "refused": "subject_boundary",
         }
+
+    if not sense_enabled():
+        return _ddg_search(query, max_results)
 
     cache_key = query.lower().strip()
     if cache_key in _cache:
@@ -150,6 +160,15 @@ def search(
                  "providers": [], "latency_ms": 0, "paced_ms": 0, "attempted_set_known": False,
                  "timing_known": False, "engines_selected_by_query": False, "malformed_backend_entries": 0,
                  "backend": "searxng", "backend_reason": type(e).__name__}
+
+    global _last_search_status
+    outcome = organ.get("outcome")
+    status = "unknown"
+    if outcome in ("results", "zero_results"):
+        status = "healthy"
+    elif outcome in ("partial_results", "unavailable", "zero_results_incomplete"):
+        status = "degraded"
+    _last_search_status = (time.monotonic(), status)
 
     results = []
     for r in organ.get("results") or []:
@@ -531,24 +550,6 @@ def is_generic_news_query(text: str) -> bool:
     tokens = [w for w in re.findall(r"[a-z0-9]+", (text or "").lower())
               if w not in _NEWS_FILLER]
     return len(tokens) == 0
-
-
-def needs_web_search(text: str) -> bool:
-    """Detect if a message needs live web data."""
-    triggers = [
-        'news', 'latest', 'current', 'today', 'now',
-        'recent', 'what happened', 'who won', 'weather',
-        'price', 'stock', 'search', 'look up', 'find out',
-        'what is happening', 'tell me about', 'headlines',
-        'update on', 'trending', 'breaking', 'score',
-        'search the web', 'search for', 'google',
-        'exchange rate', 'currency', 'convert', 'usd', 'inr',
-        'eur', 'gbp', 'cad', 'aud', 'jpy', 'cny',
-        'rupee', 'rupees', 'euro', 'euros', 'dollar', 'dollars',
-        'pound', 'pounds', 'yen', '₹', '€', '£', '¥',
-    ]
-    text_lower = text.lower()
-    return any(t in text_lower for t in triggers)
 
 
 if __name__ == '__main__':

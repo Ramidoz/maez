@@ -330,7 +330,7 @@ class TelegramVoiceModelReplyPersistenceTests(unittest.TestCase):
         body = _method_body(_read("skills/telegram_voice.py"), "_process_message")
         audit_idx = body.find("_audit_telegram_reply_with_status(")
         persist_idx = body.find("persist_model_reply(")
-        store_idx = body.find("self.memory.store_telegram(", persist_idx)
+        store_idx = body.find("store_surface_turn(", persist_idx)
 
         self.assertGreater(audit_idx, 0)
         self.assertGreater(persist_idx, audit_idx)
@@ -357,7 +357,7 @@ class TelegramVoiceModelReplyPersistenceTests(unittest.TestCase):
     def test_outer_fail_open_uses_warn_once_not_debug(self):
         body = _method_body(_read("skills/telegram_voice.py"), "_process_message")
         persist_idx = body.find("persist_model_reply(")
-        store_idx = body.find("self.memory.store_telegram(", persist_idx)
+        store_idx = body.find("store_surface_turn(", persist_idx)
         self.assertGreater(persist_idx, 0)
         self.assertGreater(store_idx, persist_idx)
         after = body[persist_idx:store_idx]

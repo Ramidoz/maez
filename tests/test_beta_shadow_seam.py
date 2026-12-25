@@ -30,13 +30,9 @@ class BetaSeamTest(unittest.TestCase):
         from daemon.maez_daemon import _routing_prior_consult_enabled
         self._clear()
         self.assertFalse(_routing_prior_consult_enabled())
-    def test_beta_swap_inside_priors_enabled_authority(self):
-        # Beta changes WHICH verdict, never WHETHER the veto fires.
-        import pathlib, daemon.maez_daemon as d
-        src = pathlib.Path(d.__file__).read_text()
-        self.assertIn("_veto_decision = _prior_vetoes_reflex(_prior)", src)
-        self.assertIn("_veto_decision = _belief_cmp.beta_would_veto", src)
-        self.assertIn("_routing_beta_veto_enabled()", src)
-        auth = 'MAEZ_ROUTING_PRIORS_ENABLED") == "1" and _veto_decision'
-        self.assertIn(auth, src)
-        self.assertLess(src.index("_veto_decision = _belief_cmp.beta_would_veto"), src.index(auth))
+    def test_beta_cannot_reactivate_a_search_after_no_planner_call(self):
+        import inspect
+        from daemon.maez_daemon import MaezDaemon
+        src = inspect.getsource(MaezDaemon.handle_message)
+        self.assertNotIn("_prior_vetoes_reflex(", src)
+        self.assertNotIn("record_legacy_web_search_observation(", src)

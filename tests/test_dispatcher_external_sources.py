@@ -523,118 +523,30 @@ class DispatcherExternalSourceFanoutTests(unittest.TestCase):
         self.assertEqual(block.egress_diagnostic_id, "diag-web")
         self.assertFalse(hasattr(block, "rationale"))
 
-    def test_default_web_search_success_uses_diagnostic_row_not_synthetic_id(self):
-        from core.dispatcher.external_sources import (
-            ExternalFanout,
-            diagnostics_match_fresh_block,
-        )
-        from core.dispatcher.spec import ExternalBranchStatus, ExternalSource
-
-        with tempfile.TemporaryDirectory() as td:
-            log_path = Path(td) / "external_fetch.jsonl"
-
-            def witnessed_search(_query, max_results=3):
-                self.assertEqual(max_results, 3)
-                log_path.write_text(
-                    json.dumps(
-                        {
-                            "schema_version": "external-fetch-diagnostic-v1",
-                            "request_id": "diag-web-real",
-                            "caller": "skills.web_search.search.instant_answer",
-                        }
-                    )
-                    + "\n",
-                    encoding="utf-8",
-                )
-                return {
-                    "success": True,
-                    "results": [{"title": "Result", "snippet": "Fresh", "url": "https://example.com"}],
-                    "result_count": 1,
-                    "query": "search the web",
-                }
-
-            with (
-                mock.patch.dict(
-                    "os.environ",
-                    {"MAEZ_EXTERNAL_FETCH_LOG": str(log_path)},
-                ),
-                mock.patch("skills.web_search.search", side_effect=witnessed_search),
-                mock.patch(
-                    "skills.web_search.format_for_context",
-                    return_value="[WEB SEARCH] Fresh result",
-                ),
-            ):
-                result = ExternalFanout().run(
-                    _spec(ExternalSource.WEB_SEARCH),
-                    utterance="search the web",
-                    conversation_state={},
-                    fanout_generation_id="seal-web-real",
-                )
-
-            self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.SUCCESS)
-            self.assertEqual(result.fresh_blocks[0].egress_diagnostic_id, "diag-web-real")
-            self.assertTrue(
-                diagnostics_match_fresh_block(result.fresh_blocks[0], log_path=log_path)
-            )
-            self.assertFalse(result.fresh_blocks[0].egress_diagnostic_id.startswith("web_search:"))
-
-    def test_default_web_search_meta_instruction_uses_recent_owner_question(self):
+    def test_no_spec_can_turn_chat_or_history_into_a_public_query(self):
         from core.dispatcher.external_sources import ExternalFanout
         from core.dispatcher.spec import ExternalBranchStatus, ExternalSource
 
-        with tempfile.TemporaryDirectory() as td:
-            log_path = Path(td) / "external_fetch.jsonl"
-            seen = {}
-
-            def witnessed_search(query, max_results=3):
-                seen["query"] = query
-                self.assertEqual(max_results, 3)
-                log_path.write_text(
-                    json.dumps(
-                        {
-                            "schema_version": "external-fetch-diagnostic-v1",
-                            "request_id": "diag-web-derived",
-                            "caller": "skills.web_search.search.searxng",
-                        }
+        turns = (
+            "I like getting to know you.",
+            "Search the internet if you need the latest information.",
+            "Search the internet for today's news",
+            "Look up that private detail",
+            "news about the Linux kernel",
+            "What's today's news?",
+        )
+        with mock.patch("skills.web_search.search") as search, mock.patch("skills.web_search.search_rss") as rss:
+            for text in turns:
+                with self.subTest(text=text):
+                    result = ExternalFanout().run(
+                        _spec(ExternalSource.WEB_SEARCH), utterance=text,
+                        conversation_state={"chat_history": [{"user_text": "Was that private?"}]},
+                        fanout_generation_id="old-spec",
                     )
-                    + "\n",
-                    encoding="utf-8",
-                )
-                return {
-                    "success": True,
-                    "results": [{"title": "Result", "snippet": "Fresh", "url": "https://example.com"}],
-                    "result_count": 1,
-                    "query": query,
-                }
-
-            with (
-                mock.patch.dict(
-                    "os.environ",
-                    {"MAEZ_EXTERNAL_FETCH_LOG": str(log_path)},
-                ),
-                mock.patch("skills.web_search.search", side_effect=witnessed_search),
-                mock.patch(
-                    "skills.web_search.format_for_context",
-                    return_value="[WEB SEARCH] Fresh result",
-                ),
-            ):
-                result = ExternalFanout().run(
-                    _spec(ExternalSource.WEB_SEARCH),
-                    utterance="Search the internet if you don't have the latest information",
-                    conversation_state={
-                        "chat_history": [
-                            {
-                                "content": "rohit: What's the latest with Anthropic?\n"
-                                "maez: I don't have current web information yet.",
-                                "metadata": {"timestamp": "2026-06-12T16:34:00Z"},
-                            }
-                        ]
-                    },
-                    fanout_generation_id="seal-web-derived",
-                )
-
-            self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.SUCCESS)
-            self.assertEqual(seen["query"], "What's the latest with Anthropic?")
+                    self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.RESERVED_UNAVAILABLE)
+                    self.assertEqual(result.fresh_blocks, ())
+            search.assert_not_called()
+            rss.assert_not_called()
 
     def test_every_fresh_block_has_matching_egress_diagnostic(self):
         from core.dispatcher.external_sources import (
@@ -858,122 +770,6 @@ class FetchUrlAdapterTests(unittest.TestCase):
                     es.ExternalSource.FETCH_URL,
                     self._request("check https://a.example/empty"),
                 )
-
-
-class WebSearchAdapterNewsRoutingTest(unittest.TestCase):
-    """Search-parity: the dispatcher web-search adapter must route GENERIC news
-    ('what's today's news?') to the category-feed headline reader (search_rss),
-    while SUBJECT news ('news about Anthropic') stays on real keyword search.
-
-    The legacy/cockpit path got this in the #2 fix; the dispatcher path (Telegram)
-    did not, so a generic-news Telegram turn returned portal 'doorways' instead of
-    headlines. Classification is on the DERIVED query (post _derive_web_search_query),
-    so explicit wrappers like 'search the internet for today's news' reduce to
-    'today's news' and still hit RSS — classifying on the raw utterance misroutes
-    because 'internet' survives the news-filter.
-    """
-
-    def _run(self, utterance, *, conversation_state=None):
-        """Run the WEB_SEARCH fanout with both backends mocked; return
-        (which_backend_called, branch_result)."""
-        from core.dispatcher.external_sources import ExternalFanout
-        from core.dispatcher.spec import ExternalSource
-
-        called = {"backend": None, "query": None}
-
-        with tempfile.TemporaryDirectory() as td:
-            log_path = Path(td) / "external_fetch.jsonl"
-
-            def _make_backend(name, caller):
-                def _backend(query, max_results=3):
-                    called["backend"] = name
-                    called["query"] = query
-                    self.assertEqual(max_results, 3)
-                    log_path.write_text(
-                        json.dumps(
-                            {
-                                "schema_version": "external-fetch-diagnostic-v1",
-                                "request_id": f"diag-{name}",
-                                "caller": caller,
-                            }
-                        )
-                        + "\n",
-                        encoding="utf-8",
-                    )
-                    return {
-                        "success": True,
-                        "results": [
-                            {"title": "R", "snippet": "Fresh", "url": "https://example.com"}
-                        ],
-                        "result_count": 1,
-                        "query": query,
-                    }
-
-                return _backend
-
-            with (
-                mock.patch.dict(
-                    "os.environ", {"MAEZ_EXTERNAL_FETCH_LOG": str(log_path)}
-                ),
-                mock.patch(
-                    "skills.web_search.search",
-                    side_effect=_make_backend("search", "skills.web_search.search.searxng"),
-                ),
-                mock.patch(
-                    "skills.web_search.search_rss",
-                    side_effect=_make_backend(
-                        "search_rss", "skills.web_search.search_rss.feed"
-                    ),
-                ),
-                mock.patch(
-                    "skills.web_search.format_for_context",
-                    return_value="[WEB SEARCH] Fresh result",
-                ),
-            ):
-                result = ExternalFanout().run(
-                    _spec(ExternalSource.WEB_SEARCH),
-                    utterance=utterance,
-                    conversation_state=conversation_state or {},
-                    fanout_generation_id="seal-news-routing",
-                )
-            return called, result
-
-    def test_generic_news_query_routes_to_search_rss(self):
-        from core.dispatcher.spec import ExternalBranchStatus
-
-        called, result = self._run("what's today's news?")
-        self.assertEqual(called["backend"], "search_rss")
-        self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.SUCCESS)
-
-    def test_subject_news_query_routes_to_keyword_search(self):
-        from core.dispatcher.spec import ExternalBranchStatus
-
-        called, result = self._run("news about Anthropic")
-        self.assertEqual(called["backend"], "search")
-        self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.SUCCESS)
-
-    def test_subject_news_named_person_routes_to_keyword_search(self):
-        called, _ = self._run("latest Elon news")
-        self.assertEqual(called["backend"], "search")
-
-    def test_explicit_form_generic_news_reduces_to_rss(self):
-        # 'search the internet for today's news' -> derived 'today's news' -> RSS.
-        # Classifying on the RAW utterance would misroute (the token 'internet'
-        # survives the news-filler set, so raw is_generic_news_query is False).
-        called, _ = self._run("search the internet for today's news")
-        self.assertEqual(called["backend"], "search_rss")
-        self.assertEqual(called["query"], "today's news")
-
-    def test_rss_path_egress_diagnostic_accepts_rss_caller(self):
-        # The RSS backend logs caller 'skills.web_search.search_rss.feed'; the
-        # adapter's caller_prefix='skills.web_search.' must still match it so the
-        # fresh block carries a real egress diagnostic id.
-        from core.dispatcher.spec import ExternalBranchStatus
-
-        called, result = self._run("what's today's news?")
-        self.assertEqual(called["backend"], "search_rss")
-        self.assertEqual(result.branch_results[0].status, ExternalBranchStatus.SUCCESS)
-        self.assertEqual(result.fresh_blocks[0].egress_diagnostic_id, "diag-search_rss")
 
 
 if __name__ == "__main__":

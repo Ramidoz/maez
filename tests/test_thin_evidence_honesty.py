@@ -255,15 +255,16 @@ class ThinIntegrationScopeTest(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1]
 
     def test_treated_search_throats_opt_in_to_quality_line(self):
-        dispatcher = (
-            self.ROOT / "core" / "dispatcher" / "external_sources.py"
+        receipts = (
+            self.ROOT / "core" / "safety" / "action_receipts.py"
         ).read_text(encoding="utf-8")
         daemon = (
             self.ROOT / "daemon" / "maez_daemon.py"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("format_for_context(result, include_quality=True)", dispatcher)
-        self.assertIn("web_format(sr, include_quality=True)", daemon)
+        self.assertIn("_search_quality_fields(", receipts)
+        self.assertIn("MAEZ_THIN_EVIDENCE_HONESTY_ENABLED", daemon)
+        self.assertIn("quality={_agg_quality}", daemon)
 
     def test_untreated_consumers_stay_default_quality_off(self):
         daemon = (
@@ -273,9 +274,9 @@ class ThinIntegrationScopeTest(unittest.TestCase):
             self.ROOT / "core" / "actions" / "action_engine.py"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("web_context = web_format(sr)", daemon)
         self.assertIn("news_text = web_fmt(news)", daemon)
-        self.assertIn("return format_for_context(result)", action_engine)
+        self.assertIn("else format_for_context(result)", action_engine)
+        self.assertNotIn("format_for_context(result, include_quality=True)", action_engine)
 
     def test_strip_quality_lines_removes_dispatcher_body_line(self):
         from skills.web_search import strip_quality_lines

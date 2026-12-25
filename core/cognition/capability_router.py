@@ -134,6 +134,10 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
 
     params = dict(getattr(nomination, "params", None) or {})
     primary_key = _PRIMARY_PARAM.get(capability, "")
+    if capability == "web_search" and (
+        not isinstance(params.get("query"), str) or not params["query"].strip()
+    ):
+        raise RoutingRefused("web_search requires a nonempty public query")
     primary = str(params.get(primary_key, "") or "")
     pass_id = str(getattr(nomination, "producer_pass_id", "") or "")
 
@@ -145,7 +149,10 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
     stamped = time.strftime("%Y-%m-%dT%H:%M:%S%z",
                             time.localtime(now if now is not None else time.time()))
 
-    result = entry(primary, reasoning)
+    if capability == "web_search" and "subject_kind" in params:
+        result = entry(primary, reasoning, subject_kind=params["subject_kind"])
+    else:
+        result = entry(primary, reasoning)
 
     completed = bool(getattr(result, "execution_completed", False)) and \
         bool(getattr(result, "success", False))

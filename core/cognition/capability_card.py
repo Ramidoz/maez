@@ -16,7 +16,6 @@ logger = logging.getLogger("maez")
 
 _CARD_TTL_S = 30.0
 _CARD_CACHE: dict[str, object] = {"text": None, "ts": 0.0}
-_BACKEND = None
 _ENTRY_SOURCE = {
     "web sense": "probe",
     "page read": "flag",
@@ -71,12 +70,10 @@ def reset_card_cache() -> None:
 
 
 def _web_sense_probe() -> str:
-    global _BACKEND
-    if _BACKEND is None:
-        from core.search.searxng_client import SearxngBackend
+    # A live health() probe itself performs a search, even on a quiet turn.
+    from skills.web_search import recent_search_status
 
-        _BACKEND = SearxngBackend()
-    return f"searxng {_BACKEND.health()}"
+    return "searxng " + recent_search_status(_CARD_TTL_S)
 
 
 def _flag_probe(

@@ -1016,6 +1016,16 @@ def _run_dispatcher_pipeline(
         "chat_id": chat_id,
         "chat_history": chat_history,
     }
+    from core.dispatcher.layer0 import (
+        _available_substrates,
+        _source_anchor_candidates,
+        _substrate_candidates,
+    )
+
+    _fallback_substrates = _available_substrates(
+        inventory,
+        _substrate_candidates(_source_anchor_candidates(user_text)),
+    )
     _routing_comprehension_veto_applied = False
     _routing_comprehension_context_block = ""
     try:
@@ -1058,6 +1068,8 @@ def _run_dispatcher_pipeline(
                 _new_spec = _routing_comprehension.apply_web_search_veto(
                     spec,
                     _routing_comprehension_decision,
+                    fallback_substrates=_fallback_substrates,
+                    fallback_availability=inventory.source_availability,
                 )
                 _routing_comprehension_veto_applied = _new_spec is not spec
                 spec = _new_spec
@@ -1088,6 +1100,16 @@ def _run_dispatcher_pipeline(
             "routing comprehension skipped: %s",
             _routing_comprehension_exc,
         )
+    # Neither a routing hint nor a repaired spec contains a public query.
+    # Defer search to the action loop even when the optional judge abstains
+    # or fails. Strip before progress, fanout and evidence accounting.
+    from core.routing.routing_comprehension import without_web_search
+
+    spec = without_web_search(
+        spec,
+        fallback_substrates=_fallback_substrates,
+        fallback_availability=inventory.source_availability,
+    )
     layer1 = Layer1Fanout(
         adapters=_dispatcher_recall_adapters(
             user_text,
@@ -1718,22 +1740,45 @@ def _should_run_jarvis_loop(text: str) -> bool:
 # Returns {"action": str, "params": dict} or None.
 def _parse_tool_call(text: str) -> dict | None:
     import re as _re
+    from core.search.query import (
+        _contains_subject_kind_alias,
+        ambiguous_search_call,
+        ambiguous_search_params,
+        has_enclosing_json_wrapper,
+        loads_strict_json,
+        trailing_search_declaration,
+    )
     if not text:
         return None
     s = text.strip()
 
     # Form 1: TOOL_CALL: {"action": "...", "params": {...}}
-    m = _re.search(r'TOOL_CALL\s*[:=]?\s*(\{.*\})', s, _re.DOTALL)
+    m = _re.search(r'TOOL_CALL\s*[:=]?\s*(\{.*)', s, _re.DOTALL)
     if m:
         blob = _extract_balanced_json(m.group(1))
         if blob:
             try:
-                obj = _json.loads(blob)
-                if isinstance(obj, dict) and obj.get("action"):
-                    return {"action": obj["action"],
-                            "params": obj.get("params") or obj.get("arguments") or {}}
+                obj = loads_strict_json(blob)
             except Exception:
-                pass
+                return None
+            if isinstance(obj, dict) and obj.get("action"):
+                if ambiguous_search_call(obj):
+                    return None
+                raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
+                params = {} if raw_params is None else raw_params
+                if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
+                    return None
+                rest = m.group(1)[len(blob):]
+                if obj["action"] == "web_search" and (
+                    trailing_search_declaration(s[:m.start()])
+                    or trailing_search_declaration(rest)
+                ):
+                    return None
+                return {"action": obj["action"], "params": params}
+            if isinstance(obj, dict) and (
+                _contains_subject_kind_alias(obj) or "web_search" in blob
+            ):
+                return None
 
     # Form 2: <|tool_call>call:[maez.]NAME{...}<tool_call|>  (gemma native)
     # Also tolerates <tool_call>...</tool_call>, [TOOL_CALL]...[/TOOL_CALL], etc.
@@ -1742,29 +1787,54 @@ def _parse_tool_call(text: str) -> dict | None:
         r'(?:call\s*:\s*)?'
         r'(?:[a-zA-Z_][\w]*\.)?'         # optional namespace like "maez."
         r'([a-zA-Z_]\w*)'                # function name
-        r'\s*(\{.*?\})'                  # params
-        r'\s*(?:<\|?/?tool_call\|?>|</tool_call>|\[/tool_call\]|\[/TOOL_CALL\])?',
+        r'\s*(\{.*)',                    # params (balanced-extracted below)
         s, _re.DOTALL,
     )
     if m:
         name = m.group(1)
+        blob = _extract_balanced_json(m.group(2))
+        rest = m.group(2)[len(blob):] if blob else m.group(2)
+        if name == "web_search" and (
+            not blob
+            or trailing_search_declaration(s[:m.start()])
+            or trailing_search_declaration(rest, inside_tag=True)
+        ):
+            return None
         try:
-            params = _json.loads(m.group(2))
+            params = loads_strict_json(blob) if blob else {}
+        except ValueError as exc:
+            if "duplicate_" in str(exc):
+                return None
+            params = {}
         except Exception:
             params = {}
         if isinstance(params, dict):
+            if ambiguous_search_params(name, params):
+                return None
             return {"action": name, "params": params}
 
     # Form 3: function-call style e.g.  query_system({"cmd":"..."})
-    m = _re.search(r'\b([a-z_][a-z0-9_]+)\s*\(\s*(\{.*?\})\s*\)', s, _re.DOTALL)
+    m = _re.search(r'\b([a-z_][a-z0-9_]+)\s*\(\s*(\{.*)', s, _re.DOTALL)
     if m:
         name = m.group(1)
-        try:
-            params = _json.loads(m.group(2))
-            if isinstance(params, dict):
-                return {"action": name, "params": params}
-        except Exception:
-            pass
+        blob = _extract_balanced_json(m.group(2))
+        tail_after = m.group(2)[len(blob):].lstrip() if blob else ""
+        if blob and tail_after.startswith(")"):
+            if name == "web_search" and (
+                trailing_search_declaration(s[:m.start()])
+                or trailing_search_declaration(tail_after[1:])
+            ):
+                return None
+            try:
+                params = loads_strict_json(blob)
+                if isinstance(params, dict):
+                    if ambiguous_search_params(name, params):
+                        return None
+                    return {"action": name, "params": params}
+            except Exception:
+                return None
+        elif name == "web_search":
+            return None
 
     # Form 4: bare JSON object with "action" key (handles nested params)
     idx = s.find('"action"')
@@ -1775,12 +1845,24 @@ def _parse_tool_call(text: str) -> dict | None:
             blob = _extract_balanced_json(s[brace:])
             if blob:
                 try:
-                    obj = _json.loads(blob)
+                    obj = loads_strict_json(blob)
                     if isinstance(obj, dict) and obj.get("action"):
-                        return {"action": obj["action"],
-                                "params": obj.get("params") or obj.get("arguments") or {}}
+                        if ambiguous_search_call(obj):
+                            return None
+                        raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
+                        params = {} if raw_params is None else raw_params
+                        if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
+                            return None
+                        rest = s[brace + len(blob):]
+                        if obj["action"] == "web_search" and (
+                            has_enclosing_json_wrapper(s, brace)
+                            or trailing_search_declaration(s[:brace])
+                            or trailing_search_declaration(rest)
+                        ):
+                            return None
+                        return {"action": obj["action"], "params": params}
                 except Exception:
-                    pass
+                    return None
 
     return None
 
@@ -2392,6 +2474,7 @@ def run_brain_loop(
     chat_history=None,
     turn=None,
     return_structured: bool = False,
+    search_receipts: list[dict] | None = None,  # legacy Telegram, plain transcript only
     action_referents: tuple = (),
     temporal_packet: str = "",
     delivery_packet: str = "",
@@ -2451,7 +2534,7 @@ def run_brain_loop(
     if technical_scope is not None:
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
-            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback, meaning_turn=meaning_turn)
+            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, search_receipts=search_receipts, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback, meaning_turn=meaning_turn)
     def _trial_exit(code):
         if _trial is not None:
             _trial.record_pre_tool_exit(code)
@@ -3779,6 +3862,18 @@ def run_brain_loop(
     if pending_boundary:
         lines.append(pending_boundary)
     transcript_str = "\n".join(lines)
+    # Legacy Telegram deliberately stays out of structured action-lane
+    # routing. Preserve the evidence for the audit on this call alone.
+    if search_receipts is not None:
+        from core.safety.action_receipts import planner_fetch_receipts, planner_search_receipts
+
+        web_call_dicts = [
+            _transcript_to_tool_call_dict(item)
+            for item in transcript
+            if item[0] in ("web_search", "fetch_url")
+        ]
+        search_receipts.extend(planner_search_receipts(web_call_dicts))
+        search_receipts.extend(planner_fetch_receipts(web_call_dicts))
     if return_structured:
         return BrainLoopResult(
             transcript=transcript_str,

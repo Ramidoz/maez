@@ -186,9 +186,27 @@ def _parse_tool_call(text: str) -> dict | None:
     if end == -1:
         return None
     try:
-        obj = json.loads(blob[:end])
-        if "action" in obj:
-            return {"action": str(obj["action"]), "params": dict(obj.get("params", {}))}
+        from core.search.query import (
+            ambiguous_search_call,
+            ambiguous_search_params,
+            loads_strict_json,
+            trailing_search_declaration,
+        )
+
+        obj = loads_strict_json(blob[:end])
+        if isinstance(obj, dict) and "action" in obj:
+            raw_params = obj.get("params", {})
+            if (
+                ambiguous_search_call(obj)
+                or not isinstance(raw_params, dict)
+                or ambiguous_search_params(obj["action"], raw_params)
+                or (
+                    str(obj["action"]) == "web_search"
+                    and (trailing_search_declaration(text[:m.start()]) or trailing_search_declaration(blob[end:]))
+                )
+            ):
+                return None
+            return {"action": str(obj["action"]), "params": dict(raw_params)}
     except Exception:
         pass
     return None
@@ -222,7 +240,8 @@ def _execute(actions, action: str, params: dict):
             directory=params.get("directory", "."),
             reasoning=reason),
         "web_search":     lambda: actions.web_search(
-            query=params.get("query", ""), reasoning=reason),
+            query=params.get("query", ""), reasoning=reason,
+            subject_kind=params.get("subject_kind", "public_topic")),
         "fetch_url":      lambda: actions.fetch_url(
             url=params.get("url", ""), reasoning=reason),
     }
@@ -322,8 +341,7 @@ TOOLS (running on the owner's machine at {MAEZ_ROOT}):
    Use this for codebase questions, not search_files.
    Example: find all Python files → {{"pattern":".","directory":"{MAEZ_ROOT}","file_type":"py"}}
 
-6. web_search     {{"query":"..."}}
-   DuckDuckGo search.
+6. web_search     {{"query":"<minimal public topic>"}}  Omit private text and third-party identities.
 
 7. fetch_url      {{"url":"https://...","max_chars":3000}}
    Fetch and strip a webpage.

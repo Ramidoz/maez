@@ -75,6 +75,7 @@ class FetchOutcome:
     status_code: int | None
     reason: str | None
     server_timing: str = ""
+    request_id: str = ""
 
 
 def _provider_status(backend_text: str) -> tuple[str, bool]:
@@ -222,7 +223,8 @@ class SearxngBackend(SearchBackend):
         return FetchOutcome(ok=bool(fetched.ok), text=fetched.text if fetched.ok else "",
                             status_code=fetched.status_code,
                             reason=None if fetched.ok else (",".join(fetched.reason_codes) or "fetch_failed"),
-                            server_timing=getattr(fetched, "server_timing", "") or "")
+                            server_timing=getattr(fetched, "server_timing", "") or "",
+                            request_id=str(getattr(fetched, "request_id", "") or ""))
 
     def _confined_opener(self, request, timeout=None):
         own = urllib.parse.urlsplit(self._base)
@@ -308,6 +310,8 @@ class SearxngBackend(SearchBackend):
         started = self._clock()
         self._last_request = started
         got = self._fetch(self._base + "/search?" + urllib.parse.urlencode(params))
+        if got.request_id:
+            record["diagnostic_id"] = got.request_id
         record["latency_ms"] = int(max(0.0, self._clock() - started) * 1000)
         if not got.ok:
             record["backend_reason"] = got.reason

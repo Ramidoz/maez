@@ -76,27 +76,19 @@ class CardTests(_Env):
         cc.capability_prompt_block(registry=reg)
         self.assertEqual(calls["n"], 2)
 
-    def test_default_registry_uses_singleton_backend(self):
-        class _Counting:
-            instances = 0
-
-            def __init__(self):
-                _Counting.instances += 1
-
-            def health(self):
-                return "healthy"
-
+    def test_building_a_card_never_probes_the_search_backend(self):
         from unittest import mock
 
         with (
-            mock.patch.object(cc, "_BACKEND", None),
-            mock.patch("core.search.searxng_client.SearxngBackend", _Counting),
+            mock.patch.dict(os.environ, {"MAEZ_EVIDENCE_PRECEDENCE_ENABLED": "1",
+                                         "MAEZ_SEARCH_AS_SENSE_ENABLED": "1"}),
+            mock.patch("core.search.searxng_client.SearxngBackend._probe") as probe,
         ):
             cc.reset_card_cache()
-            cc.capability_prompt_block()
+            self.assertIn("web sense", cc.capability_prompt_block())
             cc.reset_card_cache()
-            cc.capability_prompt_block()
-        self.assertEqual(_Counting.instances, 1)
+            self.assertIn("web sense", cc.capability_prompt_block())
+            probe.assert_not_called()
 
 
 class FeltTimeProbeTests(_Env):

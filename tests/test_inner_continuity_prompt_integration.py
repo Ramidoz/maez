@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 import time
 import types
 import unittest
-from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -29,8 +27,8 @@ class _FakeMemory:
     def recall_for_telegram(self, text: str) -> dict:
         return {}
 
-    def format_for_prompt(self, recalled: dict, *, max_chars: int) -> str:
-        return ""
+    def format_for_prompt_with_receipt(self, recalled: dict, *, max_chars: int):
+        return "", None
 
     def store_telegram(self, text: str, **kwargs) -> str:
         self.stored.append(text)
@@ -113,7 +111,6 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
         owner_auth: bool = True,
     ):
         import daemon.maez_daemon as maez_daemon
-        import core.evolution as evolution_pkg
         from core.evolution.subjective_duration import SubjectiveDurationOwnerAuth
 
         captured: dict[str, object] = {}
@@ -192,21 +189,11 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
                     ),
                 )
             )
-            stack.enter_context(
-                mock.patch.dict(
-                    sys.modules,
-                    {"core.evolution.subjective_duration": fake_subjective_duration_module},
-                    clear=False,
-                )
-            )
-            stack.enter_context(
-                mock.patch.object(
-                    evolution_pkg,
-                    "subjective_duration",
-                    fake_subjective_duration_module,
-                    create=True,
-                )
-            )
+            # Limit the stub to this module. Restoring all of sys.modules
+            # unloads native extensions imported lazily during the turn.
+            stack.enter_context(mock.patch.multiple(
+                "core.evolution.subjective_duration", **vars(fake_subjective_duration_module)
+            ))
             stack.enter_context(mock.patch("core.cognition.envelope_builder.build_envelope", side_effect=_build_envelope))
             stack.enter_context(
                 mock.patch("core.cognition.envelope_builder.render_envelope_for_prompt", return_value="")
@@ -214,7 +201,7 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
             stack.enter_context(
                 mock.patch("core.cognition.envelope_builder.resolve_recall_cap_chars", return_value=1000)
             )
-            stack.enter_context(mock.patch("skills.web_search.needs_web_search", return_value=False))
+            stack.enter_context(mock.patch("skills.web_search.search", return_value=False))
             stack.enter_context(mock.patch("core.llm_client.chat", side_effect=_chat))
             stack.enter_context(
                 mock.patch("core.routing.brain_gateway.with_purpose", return_value=contextlib.nullcontext())

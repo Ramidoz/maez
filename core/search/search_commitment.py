@@ -44,13 +44,7 @@ def is_clear_yes(text: str) -> bool:
 
 
 def is_search_offer_worthy(text: str) -> bool:
-    """Return True only for turns worth voicing a typed search offer.
-
-    This is intentionally narrower than ``skills.web_search.needs_web_search``:
-    that legacy detector can stay broad for internal routing, while a spoken
-    offer needs clearer search intent so ordinary conversation does not become
-    "Want me to search?" noise.
-    """
+    """Historical intake-shadow feature. Never authorizes an offer or a search."""
     normalized = re.sub(r"\s+", " ", (text or "").strip())
     if not normalized:
         return False

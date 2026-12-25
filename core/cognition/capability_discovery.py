@@ -158,7 +158,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                   'roots/exclusions. Optional path/pattern/offset/limit follow that dispatcher, not '
                   'arbitrary file access. Requires current authenticated owner technical-turn scope; status '
                   'does not create a workspace lease.'],
- 'web_search': ['query: nonempty text; native empty default produces an error, not a search. max_results '
+ 'web_search': ['query: choose minimal public search terms. Omit private conversation, personal details '
+                'and third-party identities. Only subject_kind=public_topic is supported. max_results '
                 'defaults 5. Returned snippets are external claims; provider/network/current admission can '
                 'fail.'],
  'workspace_file': ['operation create|read|edit uses a flat enrolled .txt name. Existing committed lease and '
@@ -345,7 +346,10 @@ def bootstrap(engine,*,mode='owner'):
                          else 'owner_proposal' if r['owner_route']=='approval_pipeline' and mode=='owner'
                          else ('selectable' if route(engine,n,mode=mode)['selectable'] else 'conditional_or_separate'))
                     for n,r in rows.items())
-    return GUIDE+'\n'+NOTEBOOK_PROTOCOL+'\nConstruction catalogue (not identity; these are names, not independent abilities): '+names
+    from core.search.query import SEARCH_CONTRACT
+
+    search = SEARCH_CONTRACT + "\n" if "web_search" in rows else ""
+    return GUIDE+'\n'+search+NOTEBOOK_PROTOCOL+'\nConstruction catalogue (not identity; these are names, not independent abilities): '+names
 
 
 def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,frontier_offered=False,
