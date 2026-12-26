@@ -837,6 +837,181 @@ def test_only_an_incomplete_tail_is_set_aside_and_life_continues(lb, Core, tmp_p
     assert lb.verify_biography(state)["records"] == 7
 
 
+def _nul_life(lb, Core, state, *, checkpoint=False):
+    """7 ticks: a checkpoint at 5, 2 replayed, 2695 raw bytes (1401 short of a 4096 boundary)."""
+    life = _life(
+        lb, Core, state, stream=FakeStream(n=34), segment_records=20, checkpoint_records=5
+    )
+    for _ in range(7):
+        life.tick()
+    life.close(checkpoint=checkpoint)
+    return state / "seg_000000.bin"
+
+
+def _nul_refused(lb, Core, state):
+    before = _files(state)
+    with pytest.raises(lb.BiographyError):
+        _life(lb, Core, state, stream=FakeStream(n=34), segment_records=20, checkpoint_records=5)
+    assert _files(state) == before and not [name for name in before if ".torn" in name]
+
+
+@pytest.mark.parametrize("size", [1401, 500, 12, 11])  # 11 is still short of a frame header
+def test_a_nul_only_tail_is_set_aside_exactly_once_and_life_continues(lb, Core, tmp_path, size):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    whole, torn = raw.read_bytes(), bytes(size)
+    assert lb._CKPT.unpack_from((state / "checkpoint.bin").read_bytes())[1] == 5
+    expected = _reference(lb, Core, state).state_bytes()
+    raw.write_bytes(whole + torn)
+    assert (raw.stat().st_size % 4096 == 0) is (size == 1401)
+    assert lb.verify_biography(state)["torn_bytes"] == size
+    for extra in range(2):  # the second start finds nothing left to set aside
+        umask = os.umask(0o077)  # the host's own: it must not narrow the sidecar's mode
+        try:
+            back = _life(
+                lb, Core, state, stream=FakeStream(n=34), segment_records=20, checkpoint_records=5
+            )
+        finally:
+            os.umask(umask)
+        if not extra:
+            assert raw.read_bytes() == whole and back.core.state_bytes() == expected
+        assert back.core.ticks == 7 + extra and back.tick() is True
+        back.close()
+        (aside,) = [p for p in state.iterdir() if ".torn" in p.name]
+        assert aside.name.startswith("seg_000000.bin.torn.7.") and aside.read_bytes() == torn
+        assert stat.S_IMODE(aside.stat().st_mode) == 0o444
+    assert raw.read_bytes().startswith(whole)
+    report = lb.verify_biography(state)
+    assert report["records"] == 9 and report["torn_bytes"] == 0
+
+
+@pytest.mark.parametrize("at", [0, 1, 4, 8, 11, 12, 700, 1400])
+def test_one_nonzero_byte_anywhere_in_a_nul_tail_is_damage(lb, Core, tmp_path, at):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    tail = bytearray(1401)
+    tail[at] = 1
+    raw.write_bytes(raw.read_bytes() + tail)
+    _nul_refused(lb, Core, state)
+
+
+def test_every_possible_short_header_prefix_is_still_torn(lb, Core, tmp_path):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    whole = raw.read_bytes()
+    last = len(whole) - (len(whole) - lb._SEG.size) // 7
+    tick = lb._FRAME.unpack_from(whole, last)[0]
+    transition = lb._KIND.size + lb._TRANSITION.size
+    heads = [whole[last:], lb._FRAME.pack(tick, 0, 0), lb._FRAME.pack(transition, 0, 0)]
+    for tail in [head[:cut] for head in heads for cut in range(1, lb._FRAME.size)]:
+        raw.write_bytes(whole[:last] + tail)
+        segment = lb._load_segment({False: raw}, tail=True, n_channels=34, n_actions=lb.N_SLOTS)
+        assert segment.torn == tail and segment.valid == last
+
+
+@pytest.mark.parametrize(
+    "tail", [b"\0\1", b"\1\0", *(bytes(at) + b"\1" + bytes(10 - at) for at in range(11))]
+)
+def test_a_short_tail_mixing_nul_into_an_impossible_length_is_damage(lb, Core, tmp_path, tail):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    raw.write_bytes(raw.read_bytes() + tail)
+    _nul_refused(lb, Core, state)
+    with pytest.raises(lb.BiographyError):
+        lb.read_biography_window(state)
+
+
+@pytest.mark.parametrize("tail", [b"\1\0", b"\0", b"cut"])
+def test_a_width_no_frame_can_declare_is_a_biography_error(lb, Core, tmp_path, tail):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    raw.write_bytes(raw.read_bytes()[: lb._SEG.size] + tail)
+    birth = json.loads((state / "birth.json").read_text())
+    birth["n_channels"] = 2**32
+    (state / "birth.json").chmod(0o644)
+    (state / "birth.json").write_text(json.dumps(birth))
+    with pytest.raises(lb.BiographyError):
+        lb.verify_biography(state)
+    _nul_refused(lb, Core, state)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "segment_header",
+        "frame_header",
+        "body_crc",
+        "payload",
+        "chain",
+        "middle_frame_zeroed",
+        "partial_header_then_nul",
+        "partial_frame_then_nul",
+        "whole_file_zeroed",
+        "behind_the_checkpoint",
+    ],
+)
+def test_a_nul_tail_never_excuses_other_damage(lb, Core, tmp_path, damage):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state, checkpoint=damage == "behind_the_checkpoint")
+    data = bytearray(raw.read_bytes())
+    frame = (len(data) - lb._SEG.size) // 7
+    last = len(data) - frame
+    flips = {
+        "segment_header": 0, "frame_header": last, "body_crc": last + 5,
+        "payload": last + 60, "chain": len(data) - 1,
+    }  # fmt: skip
+    if damage in flips:
+        data[flips[damage]] ^= 0x40
+        data += bytes(1401)
+    elif damage == "middle_frame_zeroed":
+        data[last - frame : last] = bytes(frame)
+    elif damage == "whole_file_zeroed":
+        data[:] = bytes(len(data))
+    else:
+        keep = {"partial_header_then_nul": 3, "partial_frame_then_nul": 60}.get(damage, 0)
+        data[last + keep :] = bytes(frame - keep)
+    raw.write_bytes(bytes(data))
+    _nul_refused(lb, Core, state)
+
+
+@pytest.mark.parametrize("sealed", [0, 1])  # a middle segment and the last one
+def test_a_sealed_segment_with_a_nul_tail_is_damage(lb, Core, tmp_path, sealed):
+    state = tmp_path / "bio"
+    life = _life(lb, Core, state, stream=FakeStream(n=34))
+    for _ in range(9):
+        life.tick()
+    life.close(checkpoint=False)
+    (state / "seg_000002.bin").unlink()
+    path = state / f"seg_00000{sealed}.bin.zlib"
+    path.chmod(0o644)
+    path.write_bytes(zlib.compress(zlib.decompress(path.read_bytes()) + bytes(1401)))
+    _nul_refused(lb, Core, state)
+
+
+def test_nonfinal_metadata_and_seal_reads_refuse_a_nul_tail(lb, Core, tmp_path):
+    state = tmp_path / "bio"
+    raw = _nul_life(lb, Core, state)
+    life = _life(lb, Core, state, stream=FakeStream(n=34), segment_records=20)
+    whole = raw.read_bytes()
+    raw.write_bytes(whole + b"cut")  # an ordinary short header is still read past
+    assert lb.read_biography_window(state)["total_records"] == 7
+    for size in (11, 1401):
+        raw.write_bytes(whole + bytes(size))
+        with pytest.raises(lb.BiographyError):
+            lb._load_segment({False: raw}, tail=False, n_channels=34, n_actions=lb.N_SLOTS)
+        with pytest.raises(lb.BiographyError):
+            lb.read_biography_window(state)
+        with pytest.raises(lb.BiographyError):
+            lb._parse_segment(
+                raw.read_bytes(), raw.name, 34, lb.N_SLOTS, metadata_only=True, nul_tail=True
+            )
+    before = _files(state)
+    with pytest.raises(lb.BiographyError):
+        life.bio._seal()
+    life.close(checkpoint=False)
+    assert _files(state) == before
+
+
 @pytest.mark.parametrize("where", ["payload", "chain", "crc", "payload_with_matching_crc"])
 def test_a_complete_final_frame_that_fails_its_checks_is_damage_not_a_torn_tail(
     lb, Core, tmp_path, where

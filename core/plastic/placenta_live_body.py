@@ -35,8 +35,9 @@ Three parts, all mechanism and no opinion:
   The saved ledger pins channel identities across restarts. An explicit change
   opens an authenticated transition and starts a new fit while preserving the
   biography and lifetime tick count. Only a genuinely incomplete final frame
-  cut short by a kill is set aside as ``.torn``; any complete frame that fails
-  CRC or chain checks refuses to start without changing a byte.
+  cut short by a kill, or an all-NUL end of the active segment (file length that
+  reached the disk without its data), is set aside as ``.torn``; any other frame
+  that fails CRC or chain checks refuses to start without changing a byte.
 
 What reaches Maez is ``format_continuous_body_facts``: the core's own numbers in a
 closed vocabulary, ``unknown`` where the core does not support a number. Nothing
@@ -134,6 +135,7 @@ _KIND_TICK, _KIND_TRANSITION = 0, 1
 _SEQ = struct.Struct("<Q")
 _SLOT = struct.Struct("<QQQ")  # active nanoseconds, in flight, monotonic ns the run began
 _SEG = struct.Struct(f"<{len(SEGMENT_MAGIC)}sQQ{_DIGEST}s")  # magic, index, first seq, prior head
+_SIZE = struct.Struct("<I")  # the payload bytes that open every frame header
 _FRAME_HEAD = struct.Struct("<II")  # payload bytes, CRC32 of payload plus chain hash
 _FRAME = struct.Struct("<III")  # payload bytes, body CRC32, header CRC32(head + _FRAME_HEAD)
 _KIND = struct.Struct("<B")
@@ -1021,12 +1023,16 @@ def _parse_header(data, name):
     return index, first, prior
 
 
-def _parse_segment(data, name, n_channels, n_actions, *, metadata_only=False):
+def _parse_segment(data, name, n_channels, n_actions, *, metadata_only=False, nul_tail=False):
     """Walk a segment's frames, verifying header, dimensions, CRC and chain.
 
     Only an incomplete frame at EOF with a valid authenticated header and expected
     payload size (or shorter than a frame header) is a torn write. Any corrupted
     length, header, CRC, chain hash, decode, or sequence fails closed.
+
+    ``nul_tail`` (the active raw segment only) also treats a remainder that starts
+    at a verified frame boundary and holds nothing but NUL bytes as torn.
+    ``metadata_only`` refuses any such remainder, however short.
     """
     index, first, prior = _parse_header(data, name)
     frame_sz = _FRAME.size
@@ -1040,13 +1046,29 @@ def _parse_segment(data, name, n_channels, n_actions, *, metadata_only=False):
     cur_ch, cur_act = int(n_channels), int(n_actions)
     total_len = len(data)
     while offset < total_len:
+        rec_sz = kind_sz + rec_hdr_sz + (cur_ch + cur_act) * float_sz
         try:
             size, crc, head_crc = _FRAME.unpack_from(data, offset)
         except struct.error:  # incomplete frame header at EOF
+            # NULs mixed with other bytes are torn only if they can begin a legal length.
+            rest = data[offset:]
+            damaged = False
+            if not any(rest):
+                damaged = metadata_only
+            elif 0 in rest:
+                try:
+                    legal = [_SIZE.pack(rec_sz), _SIZE.pack(trans_sz)]
+                except struct.error:  # a declared width no frame could ever hold
+                    raise BiographyError(f"{name}: impossible record length {rec_sz}") from None
+                damaged = not any(size.startswith(rest[: _SIZE.size]) for size in legal)
+            if damaged:
+                raise BiographyError(f"{name}: damaged frame header at byte {offset}") from None
+            break
+        # No real frame declares 0 bytes, so this is reached before any CRC can matter.
+        if nul_tail and not metadata_only and size == 0 and not any(data[offset:]):
             break
         if zlib.crc32(head + _FRAME_HEAD.pack(size, crc)) != head_crc:
             raise BiographyError(f"{name}: damaged frame header at byte {offset}")
-        rec_sz = kind_sz + rec_hdr_sz + (cur_ch + cur_act) * float_sz
         if size not in (rec_sz, trans_sz):
             raise BiographyError(f"{name}: invalid frame length {size} at byte {offset}")
         rem = total_len - offset
@@ -1161,8 +1183,9 @@ def _load_segment(entry, *, tail, n_channels, n_actions, permitted=None):
             raise BiographyError(f"{path.name}: sealed segment has trailing bytes")
         return segment
     segment = _parse_segment(
-        _read_bytes(entry[False], permitted), entry[False].name, n_channels, n_actions
-    )
+        _read_bytes(entry[False], permitted), entry[False].name, n_channels, n_actions,
+        nul_tail=tail,
+    )  # fmt: skip
     if segment.torn and not tail:
         raise BiographyError(f"{entry[False].name}: torn but not the last segment")
     return segment
@@ -1618,6 +1641,7 @@ class Biography:
                     aside = raw.with_name(f"{raw.name}.torn.{total}.{time.time_ns()}")
                     check()
                     _write_whole(aside, last.torn, _READ_ONLY)
+                    os.chmod(aside, _READ_ONLY)  # whatever the umask took away
                     check()
                     os.truncate(raw, last.valid)
                     logger.warning("continuous body: torn journal tail set aside as %s", aside.name)
