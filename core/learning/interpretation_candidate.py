@@ -304,6 +304,13 @@ class InterpretationCandidate:
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if (type(self.candidate_id) is not str or not self.candidate_id
+                or self.candidate_id != self.candidate_id.strip()
+                or type(self.derived_from) is not str or self.derived_from != self.derived_from.strip()
+                or self.candidate_id == self.derived_from):
+            raise ValueError("a candidate needs an identity distinct from its parent")
+        if type(self.text) is not str or not self.text.strip():
+            raise ValueError("an interpretation candidate must carry Maez's text")
         # Phase 2B-A ships no mover. A candidate constructed with any
         # other standing is a programming error, not a state.
         if self.epistemic_state != EPISTEMIC_UNADJUDICATED:
@@ -346,12 +353,13 @@ class InterpretationCandidate:
                       derived_at: str) -> "InterpretationCandidate":
         """A changed view is a NEW candidate pointing at this one.
 
-        There is deliberately no in-place edit. Revision mechanics beyond
-        this link belong to a later phase.
+        The link preserves the original ancestry. It cannot show which
+        sources reached this later turn. Only its producer can supply that.
         """
         return InterpretationCandidate(
             candidate_id=candidate_id, text=text, derived_at=derived_at,
-            ancestry=self.ancestry, derived_from=self.candidate_id,
+            nominated_at=derived_at, candidate_created_at=derived_at,
+            derived_from=self.candidate_id,
         )
 
     def to_dict(self) -> dict:
@@ -414,11 +422,9 @@ def intake(
     because fixing that vocabulary would be the very ruling Phase 2B-A
     defers.
     """
-    if not str(text or "").strip():
-        raise ValueError("an interpretation candidate must carry Maez's text")
     return InterpretationCandidate(
-        candidate_id=str(candidate_id),
-        text=str(text),
+        candidate_id=candidate_id,
+        text=text,
         derived_at=str(derived_at),
         # v2: candidacy times get their own names. Fall back to
         # `derived_at` only so a v1-era producer keeps working — the
@@ -426,7 +432,7 @@ def intake(
         # formation.
         nominated_at=str(nominated_at or derived_at or ""),
         candidate_created_at=str(candidate_created_at or derived_at or ""),
-        derived_from=str(derived_from or ""),
+        derived_from=derived_from,
         ancestry=DerivationAncestry(
             derived_in_trace_id=str(derived_in_trace_id or ""),
             source_finalized_at=str(source_finalized_at or ""),

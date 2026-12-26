@@ -117,6 +117,12 @@ def held_now_enabled(env=os.environ) -> bool:
     return (env.get("MAEZ_HELD_NOW_ENABLED", "") or "").strip().lower() in _HELD_NOW_TRUE
 
 
+def _dialogue_sequence_enabled() -> bool:
+    from core.infra.env_flags import strict_env_flag
+
+    return strict_env_flag("MAEZ_DIALOGUE_SEQUENCE_ENABLED")
+
+
 def turn_has_fresh_evidence(working_set) -> bool:
     """True iff the focused working set cites any FRESH / non-recall evidence — a
     `_FRESH_SOURCE_TYPES` item (fresh current observation/tool/body, or web). That is the
@@ -555,6 +561,7 @@ class EvidenceItemSeed:
     # the renderer can say how old the quoted speech is.
     canonical_id: str | None = None
     memory_time: dict | None = None
+    maez_line_authorship: str | None = None
 
 
 @dataclass(frozen=True)
@@ -573,6 +580,8 @@ class WorkingSet:
     # evidence_standing.v1: counts of evidential ROOTS in this set (never of
     # artifacts). None when no item carried standing.
     evidence_standing: dict | None = None
+    # Freeze the order for this selection, including the post-budget receipt.
+    dialogue_sequence: bool = False
 
 
 @dataclass(frozen=True)
@@ -947,6 +956,10 @@ def _lean_anchor_items(working_set: WorkingSet):
             delivered.append(item)
         else:
             undelivered.append((item, _pdr.UNDELIVERED_ANCHOR_CAP))
+    if getattr(working_set, "dialogue_sequence", False):
+        # Selection and cuts prioritize the latest pair. Read the surviving
+        # quotes in conversational order, even with equal or unknown ages.
+        delivered.reverse()
     return delivered, undelivered
 
 
@@ -1287,6 +1300,7 @@ def dialogue_anchor_items(
     chat_history: Iterable[dict] | None,
     *,
     limit_pairs: int = 3,
+    include_reply_authorship: bool = False,
 ) -> list[EvidenceItemSeed]:
     from core.brain.conversation_history import (
         _split_exchange,
@@ -1307,13 +1321,23 @@ def dialogue_anchor_items(
         # renderer — the one that builds the historical-evidence anchors the
         # focused path actually sends — resolved every stored reply by
         # identity matching alone.
-        parsed = _split_exchange(
-            entry.get("content") or "", declared_origin_of_entry(entry)
-        )
+        declared_origin = declared_origin_of_entry(entry)
+        parsed = _split_exchange(entry.get("content") or "", declared_origin)
         if parsed is None:
             continue
         user_msg, assistant_msg = parsed
         _meta = dict(entry.get("metadata") or {})
+        if include_reply_authorship:
+            from core.cognition.evidence_standing import LINE_UNKNOWN, authorship_of
+
+            # The coalescer copies the OWNER half's origin. Its model_output
+            # default is not a declaration about the linked reply.
+            standing = authorship_of(
+                row_type=_meta.get("type", "telegram_exchange"),
+                provenance_source=_meta.get("provenance_source"),
+                delivered_text_origin=None if "provenance_source_reply" in _meta else declared_origin,
+            )
+            _meta["_reply_author"] = (standing and standing.maez_line) or LINE_UNKNOWN
         if entry.get("id"):
             _meta["_canonical_id"] = str(entry.get("id"))
         pairs.append((user_msg, assistant_msg, _meta))
@@ -1342,6 +1366,7 @@ def dialogue_anchor_items(
             ),
             canonical_id=(str(meta.get("_canonical_id") or "") or None),
             memory_time=_anchor_memory_time(meta),
+            maez_line_authorship=meta.get("_reply_author") if include_reply_authorship else None,
             # Worst-half governs (design C5/B6): a coalesced pair whose
             # reply half was self_web_claim/untrusted carries that
             # provenance so the existing exclusion predicate applies.
@@ -1723,6 +1748,7 @@ def assemble_working_set(
     ):
         return None
     anchor_flag_on = live_thread_anchor_enabled()
+    sequence = _dialogue_sequence_enabled()
     if held_now_enabled():
         # Held-now C2: the now is HELD, not classifier-gated. Presence
         # whenever history is non-empty (the intra-turn-echo early
@@ -1732,12 +1758,12 @@ def assemble_working_set(
                 "held_now: MAEZ_LIVE_THREAD_ANCHOR is subsumed by "
                 "MAEZ_HELD_NOW_ENABLED and ignored"
             )
-        anchors = dialogue_anchor_items(chat_history, limit_pairs=3)
+        anchors = dialogue_anchor_items(chat_history, limit_pairs=3, include_reply_authorship=sequence)
     elif anchor_flag_on and chat_history:
-        anchors = dialogue_anchor_items(chat_history, limit_pairs=2)
+        anchors = dialogue_anchor_items(chat_history, limit_pairs=2, include_reply_authorship=sequence)
     else:
         anchors = (
-            dialogue_anchor_items(chat_history)
+            dialogue_anchor_items(chat_history, include_reply_authorship=sequence)
             if dialogue_state.needs_dialogue or dialogue_state.fail_safe_legacy or date_cue
             else []
         )
@@ -1837,6 +1863,10 @@ def assemble_working_set(
             for item_text in _atomic_items(web_context):
                 raw_items.append(("web_context", item_text, None, None, None, None, None))
 
+    # As in the held-now allocator, keep the occurrence by object identity.
+    # Ranking and hygiene move or remove whole rows. Equal content hashes
+    # need not refer to the same exchange, time or speaker attribution.
+    anchor_rows: dict[int, EvidenceItemSeed] = {}
     for anchor in anchors:
         raw_items.append((
             anchor.source_type,
@@ -1847,6 +1877,8 @@ def assemble_working_set(
             anchor.origin_provenance,
             getattr(anchor, "memory_time", None),
         ))
+        if sequence:
+            anchor_rows[id(raw_items[-1])] = anchor
     # R2: one canonical exchange, once. A recalled row that IS one of the
     # anchored exchanges would put the same speech in the frame twice; the
     # anchor (with its authorship framing) is kept, the recall copy is
@@ -1916,8 +1948,14 @@ def assemble_working_set(
         return None
 
     raw_items = _ranked_items_for_state(raw_items, dialogue_state, date_cue or meaning_dated)
-    items = [
-        EvidenceItem(
+    items = []
+    for index, row in enumerate(raw_items):
+        source_type, text, durable_id, temporal_provenance, origin_trust, origin_provenance, memory_time = row
+        occurrence = anchor_rows.get(id(row))
+        canonical_id = None
+        if source_type == "dialogue_anchor":
+            canonical_id = occurrence.canonical_id if occurrence else _canon_by_durable.get(durable_id)
+        items.append(EvidenceItem(
             local_label=f"E{index + 1}",
             source_type=source_type,
             text=text,
@@ -1926,18 +1964,9 @@ def assemble_working_set(
             memory_time=memory_time,
             origin_trust=origin_trust,
             origin_provenance=origin_provenance,
-            canonical_id=(_canon_by_durable.get(durable_id) if source_type == "dialogue_anchor" else None),
-        )
-        for index, (
-            source_type,
-            text,
-            durable_id,
-            temporal_provenance,
-            origin_trust,
-            origin_provenance,
-            memory_time,
-        ) in enumerate(raw_items)
-    ]
+            canonical_id=canonical_id,
+            maez_line_authorship=occurrence.maez_line_authorship if occurrence is not None else None,
+        ))
     items, _evidence_standing = _apply_evidence_standing(
         items, _standing_by_durable, ancestry_index
     )
@@ -2130,6 +2159,7 @@ def assemble_working_set(
         held_now_alloc=_held_now_meta,
         suppressed_duplicates=tuple(_suppressed),
         evidence_standing=_evidence_standing,
+        dialogue_sequence=sequence,
     )
 
 
@@ -2859,7 +2889,14 @@ def focused_synthesize(
                 options={"temperature":0.7,"num_predict":_FOCUSED_NUM_PREDICT})
     if experience is not None:
         call["experience"] = experience
-    response = chat_fn(**call)
+    prefix = (working_set.owner_question or "") + "\n\n"
+
+    def synthesize():
+        return _body_synthesis(
+            chat_fn, call, index=1, role="user", prefix=prefix, block=expected_felt_block,
+        )
+
+    response, retained = synthesize()
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
     finish_reason = getattr(response, "finish_reason", None)
     investigation = getattr(experience, "investigation", None)
@@ -2872,7 +2909,7 @@ def focused_synthesize(
         investigation.step = response.experience_step
         try:
             investigation.check()
-            response = chat_fn(**call)
+            response, revised_retained = synthesize()
         except (BackendError, BrainPreempted, OSError, ValueError, RuntimeError):
             investigation_interrupted = True
             break  # Optional work never discards a usable ordinary reply.
@@ -2880,12 +2917,14 @@ def focused_synthesize(
             investigation.step = None
         if getattr(response, "experience_quiet", False):
             reply = ""
+            retained = revised_retained
             finish_reason = getattr(response, "finish_reason", None)
             explicit_quiet = True
             break
         revised_reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
         if revised_reply:
             reply = revised_reply
+            retained = revised_retained
             finish_reason = getattr(response, "finish_reason", None)
     _t2 = _time.monotonic()
     cited_ids = cited_labels(reply)
@@ -2899,12 +2938,26 @@ def focused_synthesize(
         reply_token_est=len(reply) // 4,
         explicit_quiet=explicit_quiet,
         investigation_interrupted=investigation_interrupted,
-        delivered_felt_chars=delivered_block_chars(
+        delivered_felt_chars=retained if retained is not None else delivered_block_chars(
             messages[-1], role="user", prefix=(working_set.owner_question or "") + "\n\n",
             block=expected_felt_block,
         ),
         finish_reason=finish_reason,
     )
+
+
+def _body_synthesis(chat_fn, call, *, index, role, prefix, block):
+    """Optional later passes have independent transport and terminal evidence."""
+    if not block or os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") != "1":
+        return chat_fn(**call), None
+    from core.routing.llm_client import body_delivery
+
+    # Selection can drop or trim a block. A later copy cannot restore the
+    # provenance of an unoffered reading by adding an identical line.
+    offered = delivered_block_chars(call["messages"][index], role=role, prefix=prefix, block=block)
+    with body_delivery(index, role=role, prefix=prefix, block=block) as credit:
+        response = chat_fn(**call)
+        return response, min(offered, credit(response)) if credit else 0
 
 
 def _measurement_chat(chat_fn, model, *, system, owner_text, measurements, num_predict):
@@ -2914,14 +2967,16 @@ def _measurement_chat(chat_fn, model, *, system, owner_text, measurements, num_p
         {"role": "system", "content": prefix + measurements if measurements else system},
         {"role": "user", "content": owner_text},
     ]
-    response = chat_fn(
-        model=model, messages=messages, think=False,
-        options={"temperature": 0.7, "num_predict": num_predict},
+    call = dict(model=model, messages=messages, think=False,
+                options={"temperature": 0.7, "num_predict": num_predict})
+    response, retained = _body_synthesis(
+        chat_fn, call, index=0, role="system", prefix=prefix, block=measurements,
     )
     reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
-    return reply, delivered_block_chars(
+    kept = retained if retained is not None else delivered_block_chars(
         messages[0], role="system", prefix=prefix, block=measurements,
-    ), getattr(response, "finish_reason", None)
+    )
+    return reply, kept, getattr(response, "finish_reason", None)
 
 
 def build_honest_empty_reply(

@@ -29,15 +29,18 @@ def trial_module():
     return module
 
 
-def native_function(trial, case, *, overrides=None, imports=None):
+def native_function(trial, case, *, overrides=None, imports=None, events=None):
     """Keep the entire actual run_brain_loop body; fake only its dependencies."""
     tree = ast.parse((ROOT / 'core/brain/brain_loop.py').read_text())
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'run_brain_loop')
     def noop(*args, **kwargs):
         return None
     preempted = trial.TrialRefused.__bases__[0]
+    if events is None:
+        events = []
 
     def chat(**kwargs):
+        events.append('planner')
         if case == 'planner_exception':
             raise RuntimeError(SENTINEL)
         if case == 'preempted':
@@ -47,7 +50,18 @@ def native_function(trial, case, *, overrides=None, imports=None):
             text = 'NO_RECOVERY_FOUND: TEST_ONLY fixture'
         return types.SimpleNamespace(message=types.SimpleNamespace(content=text))
 
+    # This trial has no attended session, information-flow book or host authority.
+    workbench = types.SimpleNamespace(current=lambda: None, PUBLIC_PUBLISHER_SURFACE='public_publisher_attended',
+                                      PublicPublisherTurn=type('PublicPublisherTurn', (), {}))
+    flow = types.SimpleNamespace(current_book=lambda: None, note_planner_readiness=noop,
+                                 action_result=noop, evidence_label=noop)
     fake = {
+        'core.learning': types.SimpleNamespace(attended_workbench_trial=workbench, information_flow=flow),
+        'core.health.shared_executor': types.SimpleNamespace(LLM_CALL_TIMEOUT_S=1),
+        'core.cognition.waking_thought': types.SimpleNamespace(planner_thinking=lambda *args: False),
+        'contextlib': types.SimpleNamespace(nullcontext=nullcontext),
+        'core.actions': types.SimpleNamespace(action_engine=types.SimpleNamespace(),
+                                              linux_observation=types.SimpleNamespace()),
         'core.learning.technical_trial': trial,
         'core.routing.recall_stack_config': types.SimpleNamespace(resolve_recall_stack=lambda: None),
         'core.model_config': types.SimpleNamespace(PRIMARY_MODEL='TEST_ONLY_MODEL'),
@@ -72,12 +86,28 @@ def native_function(trial, case, *, overrides=None, imports=None):
         raise AssertionError('Unapproved TEST_ONLY import: ' + name)
 
     def dispatcher(**kwargs):
+        events.append('dispatcher')
         if case == 'unclassified_exception':
             raise RuntimeError(SENTINEL)
         return types.SimpleNamespace(transcript=SENTINEL if case == 'dispatcher_transcript' else '',
                                      should_run_jarvis=False, recall_items=())
 
+    def dispatch(engine, action, params, *, reasoning, action_id, **kwargs):
+        events.append('action')
+        if action != 'read_file':
+            raise AssertionError('unavailable fixture capability')
+        return engine._execute_action(action, dict(params), reasoning, tier=0, action_id=action_id)
+
     namespace = {
+        'time': time,
+        'length_feedback': lambda response: '',
+        '_source_reading_guidance': lambda: '',
+        'discovery': types.SimpleNamespace(
+            bootstrap=lambda *a, **k: 'TEST_ONLY read_file manifest',
+            selectable_names=lambda *a, **k: {'read_file'},
+            route=lambda engine, action, **kw: {'route': 'direct' if action == 'read_file' else 'unavailable',
+                                                'reason': 'fixture'},
+            dispatch_selected=dispatch),
         '__builtins__': dict(vars(builtins), __import__=importer),
         'BrainLoopResult': lambda **kwargs: dict(transcript='', **kwargs) if 'transcript' not in kwargs else kwargs,
         'logger': types.SimpleNamespace(debug=noop, info=noop, warning=noop),
@@ -86,10 +116,8 @@ def native_function(trial, case, *, overrides=None, imports=None):
                                                       'conversation_no_surface', 'unclassified_exception'},
         'sense_enabled': lambda: False,
         'page_read_enabled': lambda: False,
-        '_should_run_jarvis_loop': lambda text: case not in {'conversation', 'conversation_no_surface'},
         '_run_dispatcher_pipeline': dispatcher,
         '_json': json,
-        '_TOOL_MANIFEST': 'TEST_ONLY read_file manifest',
         '_technical_experience_packet': lambda engine: '',
         '_technical_reference_offer': lambda engine, packet: None,
         '_llm_client': types.SimpleNamespace(chat=chat),
@@ -118,19 +146,32 @@ class ExitWitnessTests(unittest.TestCase):
         self.m = trial_module()
 
     def test_actual_native_branches_produce_exact_closed_codes(self):
-        cases = {'no_engine': 'NO_ENGINE', 'conversation': 'CONVERSATIONAL_GATE',
-                 'conversation_no_surface': 'CONVERSATIONAL_GATE',
-                 'dispatcher': 'DISPATCHER_NO_ACTION', 'action_import': 'ACTION_IMPORT_FAILED',
-                 'dispatcher_transcript': 'DISPATCHER_NO_ACTION',
+        # eca3a071 removed the two early exits. Even recall-only classification
+        # reaches capability discovery and can finish with an ordinary DONE.
+        routes = {'conversation': ['planner'], 'conversation_no_surface': ['planner'],
+                  'dispatcher': ['dispatcher', 'planner'],
+                  'dispatcher_transcript': ['dispatcher', 'planner']}
+        cases = {'no_engine': 'NO_ENGINE', 'action_import': 'ACTION_IMPORT_FAILED',
+                 **dict.fromkeys(routes, 'DONE_TOKEN_NO_TOOL'),
                  'planner_exception': 'PLANNER_STAGE_EXCEPTION', 'done': 'DONE_TOKEN_NO_TOOL',
                  'parse': 'PARSE_EXHAUSTED', 'proposal': 'PROPOSAL_SEEN'}
         for case, expected in cases.items():
             with self.subTest(case=case):
+                events = []
                 token = self.m.Token(Path('/TEST_ONLY'), time.monotonic() + 60)
                 with self.m.scoped(token):
-                    native_function(self.m, case)()
+                    native_function(self.m, case, events=events)()
+                if case in routes:
+                    self.assertEqual(events, routes[case])
                 self.assertEqual(getattr(token, 'pre_tool_exit', None), expected)
                 self.assertEqual(token.attempts, int(case == 'proposal'))
+
+    def test_historical_exit_codes_remain_recognized(self):
+        for code in ('CONVERSATIONAL_GATE', 'DISPATCHER_NO_ACTION'):
+            token = self.m.Token(Path('/TEST_ONLY'), time.monotonic() + 60)
+            with self.m.scoped(token):
+                token.record_pre_tool_exit(code)
+            self.assertEqual(token.pre_tool_exit, code)
 
     def test_zero_iterations_is_unclassified_not_parse_exhaustion(self):
         token = self.m.Token(Path('/TEST_ONLY'), time.monotonic() + 60)
@@ -183,7 +224,7 @@ class ExitWitnessTests(unittest.TestCase):
 
     def test_session_persists_only_witness_and_counters_and_closes(self):
         for case, expected in (('done', 'DONE_TOKEN_NO_TOOL'), ('planner_exception', 'PLANNER_STAGE_EXCEPTION'),
-                               ('dispatcher_transcript', 'DISPATCHER_NO_ACTION'), ('preempted', 'UNKNOWN'),
+                               ('dispatcher_transcript', 'DONE_TOKEN_NO_TOOL'), ('preempted', 'UNKNOWN'),
                                ('unclassified_exception', 'UNKNOWN'), ('uninstrumented', 'UNKNOWN')):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
                 close = []

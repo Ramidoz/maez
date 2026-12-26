@@ -11,6 +11,7 @@ from scripts.brain_bench.samples import ProbeSample
 from scripts.brain_bench.variants import load_variants
 from scripts.recall_flip_eval import probes as eval_probes
 from scripts.recall_flip_eval import sandbox
+from tests._helpers.fixed_vectors import fixed_vectors_for_eval_seeds
 
 
 @contextmanager
@@ -512,7 +513,7 @@ class ProbeRunnerTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as tmp:
-            with sandbox.sandbox_env(Path(tmp)):
+            with sandbox.sandbox_env(Path(tmp)), fixed_vectors_for_eval_seeds():
                 from scripts.brain_bench.inference import GenerationMeasurement
                 from scripts.recall_flip_eval.harness import ProbeArmResult
 
@@ -638,7 +639,7 @@ class ProbeRunnerTests(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as tmp:
-            with sandbox.sandbox_env(Path(tmp)):
+            with sandbox.sandbox_env(Path(tmp)), fixed_vectors_for_eval_seeds():
                 with mock.patch.object(eval_probes, "PROBES", selected), mock.patch(
                     "scripts.brain_bench.probe_runner._run_focused_probe",
                     side_effect=fake_run_focused_probe,

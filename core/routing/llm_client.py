@@ -56,6 +56,8 @@ import socket as _socket
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -460,6 +462,8 @@ class _LlamaCppStreamParser:
         self.output_limited = False
         self.reasoning = _ReasoningSplit(allow_prefill=allow_prefill)
         self.content_after_finish = False
+        self.unbound_choice = False
+        self._reply_id: str | None = None
         self._phase = "status"
         self._chunk_left = 0
         self._sse = bytearray()
@@ -586,6 +590,26 @@ class _LlamaCppStreamParser:
         self._phase = "size"
         return True
 
+    def _event_fields(self, pairs):
+        # Preserve ordinary decoding, but duplicate fields cannot certify a reply.
+        obj = dict(pairs)
+        if len(pairs) != len(obj):
+            self.unbound_choice = True
+        return obj
+
+    def _bind_response_event(self, data, choices) -> bool:
+        """Bind choice events and report whether to retain this event's metadata."""
+        # Only choices can establish the identity of the reply. Servers
+        # that omit IDs throughout still report usage in a final empty chunk.
+        reply_id = data.get("id", "")
+        valid_id = type(reply_id) is str and ("id" not in data or bool(reply_id.strip()))
+        if choices:
+            if valid_id and self._reply_id is None:
+                self._reply_id = reply_id
+            elif not valid_id or self._reply_id != reply_id:
+                self.unbound_choice = True
+        return not self.sse_done and valid_id and self._reply_id == reply_id
+
     def _drain_sse(self) -> list[str]:
         tokens: list[str] = []
         while True:
@@ -604,18 +628,20 @@ class _LlamaCppStreamParser:
                     self._phase = "done"
                     continue
                 try:
-                    data = json.loads(payload)
-                    if not self.served_model:
+                    data = json.loads(payload, object_pairs_hook=self._event_fields)
+                    choices = data.get("choices") or ()
+                    matched = self._bind_response_event(data, choices)
+                    if matched and not self.served_model:
                         _m = data.get("model")
                         if isinstance(_m, str) and _m:
                             self.served_model = _m
                     timings = data.get("timings")
-                    if isinstance(timings, dict) and timings.get("prompt_ms") is not None:
+                    if matched and isinstance(timings, dict) and timings.get("prompt_ms") is not None:
                         try:
                             self.server_prompt_ms = int(float(timings["prompt_ms"]))
                         except (TypeError, ValueError):
                             pass
-                    if not self.sse_done:
+                    if matched:
                         for group, names in (("timings", ("prompt_n", "predicted_n")),
                                              ("usage", ("prompt_tokens", "completion_tokens"))):
                             block = data.get(group)
@@ -627,7 +653,12 @@ class _LlamaCppStreamParser:
                                         if previous != block[name]:
                                             self.reported_counts[key] = None
                     already_finished = bool(self.terminal_reasons)
-                    for index, choice in enumerate(data.get("choices") or ()):
+                    for index, choice in enumerate(choices):
+                        # A later stop for choice zero cannot authenticate a
+                        # different or ambiguous reply collected earlier.
+                        if (len(choices) != 1 or type(choice) is not dict
+                                or type(choice.get("index")) is not int or choice["index"] != 0):
+                            self.unbound_choice = True
                         marker = choice.get("finish_reason") if type(choice) is dict else None
                         if marker is not None:
                             # Even a server omitting the choice index can signal
@@ -1368,6 +1399,11 @@ def _start_llamacpp_stream(
     # that was actually sent. Hash only — the body is not retained.
     stream.wire_input_sha256 = hashlib.sha256(body).hexdigest()
     stream.actual_messages = json.loads(body).get('messages')
+    measurement = _BODY_DELIVERY.get()
+    if measurement is not None:
+        # Project once from the just-submitted bytes, before later observers.
+        # Only the request-local token and a character count leave this site.
+        stream._body_delivery = measurement(stream.actual_messages, len(messages))
     if ambient_feedback is not None:
         stream.feedback_status = feedback_status
     if feedback_included:
@@ -1430,7 +1466,50 @@ def _extract_stream_finish_reason(raw_stream: Any) -> Optional[str]:
 
 def _ordinary_terminal(stream):
     parser = stream._parser
-    return parser.sse_done and parser.terminal_reasons==["stop"] and not parser.cancelled
+    return (parser.sse_done and parser.terminal_reasons == ["stop"]
+            and not parser.cancelled and not parser.content_after_finish and not parser.unbound_choice)
+
+
+_BODY_DELIVERY = ContextVar("body_delivery", default=None)
+
+
+@contextmanager
+def body_delivery(index, *, role, prefix, block):
+    """Bind one measurement site to this call. No prompt bytes on the receipt."""
+    if not block or os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") != "1":
+        yield None
+        return
+    ticket = object()
+
+    def measure(actual, prepared_count):
+        try:
+            from core.routing.focused_cognition import delivered_block_chars
+
+            # Resolve a tail-relative site in the prepared layout, after a
+            # wake's history refit. A later wire edit must not move that site.
+            site = prepared_count + index if index < 0 else index
+            if (prefix is not None and isinstance(actual, list)
+                    and 0 <= site < min(prepared_count, len(actual)) and isinstance(actual[site], dict)):
+                # Only the preceding text can be normalized. The measurement
+                # itself must still be exact, including the end of each line.
+                return ticket, delivered_block_chars(
+                    actual[site], role=role, prefix=_strip_special_tokens(prefix), block=block,
+                )
+        except Exception:
+            pass  # An unavailable observation cannot change the reply.
+        return ticket, 0
+
+    def confirmed(response):
+        proof = getattr(response, "_body_delivery", None)
+        if type(response) is _LlmResponse and type(proof) is tuple and len(proof) == 2 and proof[0] is ticket:
+            return proof[1]
+        return 0
+
+    token = _BODY_DELIVERY.set(measure)
+    try:
+        yield confirmed
+    finally:
+        _BODY_DELIVERY.reset(token)
 
 
 def _settle_ordinary_experience(call, reply):
@@ -1852,6 +1931,7 @@ def chat(
     if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
         parser = raw_stream._parser
         confirmed = (parser.sse_done and not parser.cancelled and not parser.content_after_finish
+                     and not parser.unbound_choice
                      and parser.terminal_reasons in (["stop"], ["length"]))
         # An uncertain length signal still suppresses execution and supplies
         # repair feedback. Only a confirmed terminal can teach the policy.
@@ -2005,6 +2085,12 @@ def chat(
     )
     if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
         response._terminal_confirmed = confirmed
+    if (type(raw_stream) is _LlamaCppSocketStream
+            and getattr(raw_stream, "_body_delivery", None) is not None
+            and type(raw_stream._parser) is _LlamaCppStreamParser
+            and _ordinary_terminal(raw_stream) and not raw_stream._parser.content_after_finish
+            and not _call.cancelled and response.finish_reason == "stop"):
+        response._body_delivery = raw_stream._body_delivery
     if quiet_archived:
         # Only a complete, unchanged response can supply an explicit quiet
         # pair. In particular, removing a notebook control cannot create one.

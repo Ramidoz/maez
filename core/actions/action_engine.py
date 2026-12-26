@@ -57,6 +57,7 @@ from core.actions.execution_identity import (  # noqa: E402
     sha256_file as _sha256_file,
 )
 from core.transitions import hooks as _transition_hooks  # Stage 1 shadow; inert unless armed
+from core.transitions.hooks import DispatchFrame
 
 
 class _body_active:
@@ -671,6 +672,7 @@ from core.actions.os_witness import (
     FileTransitionWitness,
     ProcessChannelWitness,
     ProcessExecutionError,
+    file_witness_scope,
     is_sealed_process_witness,
     unwrap_channel,
     unwrap_state_transition,
@@ -1378,7 +1380,12 @@ class ActionEngine:
         # Content-free causal witness only; ordinary action/sinks unchanged.
         from core.learning.attended_workbench_trial import note_native_invocation
         note_native_invocation(action, params, action_id)
-        _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier, params=params)
+        shadow_frame = DispatchFrame()
+        _transition_hooks.frame_before_action(execution_root_id=action_id, action=action, tier=tier,
+                                              params=params, dispatch=shadow_frame)
+        # A root can survive a lost receipt. Only the learner that returned
+        # this invocation's prediction may settle it, never a fresh lookup.
+        predicted_by = None
         if action != "propose_hypothesis":
             try:
                 from core.actions.action_identity import execution_fingerprint as _tl_fp
@@ -1389,19 +1396,38 @@ class ActionEngine:
                 )
 
                 if _tl_active():
-                    _get_tl().predict_before_action(
-                        execution_root_id=action_id,
-                        action=action,
-                        tier=tier,
-                        fingerprint=_tl_fp(action, params),
-                        body_vec=_tl_sense(include_gpu=False).to_vector(),
-                    )
+                    learner = _get_tl()
+                    before = time.monotonic_ns()
+                    try:
+                        prediction = learner.predict_before_action(
+                            execution_root_id=action_id,
+                            action=action,
+                            tier=tier,
+                            fingerprint=_tl_fp(action, params),
+                            body_vec=_tl_sense(include_gpu=False).to_vector(),
+                        )
+                    except Exception:
+                        learner._record_exclusion(action_id, action, "missing_prediction")
+                        raise
+                    if prediction is not None:  # duplicate dispatch already excluded by learner
+                        if (prediction.execution_root_id == action_id and prediction.action == action
+                                and prediction.tier == tier and before <= prediction.recorded_mono_ns <= time.monotonic_ns()):
+                            predicted_by = learner
+                        else:
+                            learner._record_exclusion(action_id, action, "prediction_mismatch")
             except Exception as _tl_exc:
                 _note_tl_hook_loss("predict_before_action", _tl_exc)
         # Capture execution start AFTER pre-execution framing/prediction so
         # fsync/body-sense overhead is never mischarged as execution time or
         # misclassified as a retrospective prediction.
         start = time.time()
+
+        def settle(**fields):
+            # Revoke on every exit, including interruption before the receipt
+            # hook runs. Never search by root for a missing dispatch frame.
+            with shadow_frame.settling():
+                return self._receipt(action_id, action, params, tier, start, predicted_by=predicted_by,
+                                     shadow_frame=shadow_frame, **fields)
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
         # closed actions use the lease authority check; S7 enrollment is consumed
@@ -1413,13 +1439,17 @@ class ActionEngine:
                 self._covenant_gate(action, params)
             except ForbiddenActionError as exc:
                 refused = str(exc)
-            result = dispatch(self, action, params, reasoning, tier, action_id,
-                              s7_execution_grant, authority_error=refused,
-                              authorization_params=s7_authorization_params)
+            with shadow_frame.settling():
+                result = dispatch(self, action, params, reasoning, tier, action_id,
+                                  s7_execution_grant, authority_error=refused, predicted_by=predicted_by,
+                                  authorization_params=s7_authorization_params, shadow_frame=shadow_frame)
             self._log_action(tier, action, reasoning, params,
                              f"{result.result_status} ({action_id})", result.duration)
-            _quality_tracker.record_outcome(action_id, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
-            _trust_tracker.record_outcome(action, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
+            try:  # dispatch already settled the receipt; a counter cannot replace the result
+                _quality_tracker.record_outcome(action_id, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
+                _trust_tracker.record_outcome(action, 'executed' if result.success else 'refused' if result.authority_decision == 'refused' else 'failed')
+            except sqlite3.Error as exc:
+                logger.warning("Scoped action counter update failed (%s)", getattr(exc, "sqlite_errorname", type(exc).__name__))
             return result
 
         # Session 11z: deterministic covenant gate runs BEFORE the
@@ -1440,10 +1470,9 @@ class ActionEngine:
         except ForbiddenActionError as e:
             self._log_action(tier, action, reasoning, params, f"COVENANT_REFUSED: {e} ({action_id})")
             _covenant_log(action, params, reasoning, str(e))
-            self._receipt(action_id, action, params, tier, start,
-                          authority_decision=AUTHORITY_REFUSED, execution_started=False,
-                          execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
-                          failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
+            settle(authority_decision=AUTHORITY_REFUSED, execution_started=False,
+                   execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
+                   failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
             return ActionResult(
                 action, tier, False, error=str(e),
                 execution_root_id=action_id,
@@ -1514,6 +1543,18 @@ class ActionEngine:
                     _snap_err,
                 )
 
+        def record_counters(outcome: str) -> None:
+            # The primitive already ran. A counter failure cannot replace its
+            # witness or exit status. Keep trust downstream of quality, once.
+            counter = "quality"
+            try:
+                _quality_tracker.record_outcome(action_id, outcome)
+                counter = "trust"
+                _trust_tracker.record_outcome(action, outcome)
+            except sqlite3.Error as exc:  # a damaged file raises DatabaseError
+                logger.warning("Action %s counter update failed (%s)", counter,
+                               getattr(exc, "sqlite_errorname", type(exc).__name__))
+
         execution_started = False
         try:
             # Same authoritative dotted map is read by discovery, no second name list.
@@ -1553,12 +1594,11 @@ class ActionEngine:
                 except Exception:
                     pass
             with _own_question(action):
-                with _body_active():
+                with _body_active(), file_witness_scope() as issued:
                     output = method(**params)
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
-            _quality_tracker.record_outcome(action_id, 'executed')
-            _trust_tracker.record_outcome(action, 'executed')
+            record_counters('executed')
             if _plastic_before is not None:
                 try:
                     from core.plastic.bridge import get_live_plastic_organ
@@ -1579,9 +1619,8 @@ class ActionEngine:
             # primitive returned (R2b) — never read from shared engine state.
             raw_channel = getattr(output, "channel", None)
             raw_state_transition = getattr(output, "state_transition", None)
-            recorded = self._receipt(
-                action_id, action, params, tier, start, channel=raw_channel,
-                state_transition=raw_state_transition,
+            recorded = settle(
+                channel=raw_channel, state_transition=raw_state_transition, file_issues=issued,
                 authority_decision=AUTHORITY_PERMITTED, execution_started=True,
                 execution_completed=True, result_status=RESULT_SUCCESS, output=str(output))
             result = ActionResult(
@@ -1618,14 +1657,12 @@ class ActionEngine:
                 parts.append(f"stdout: {e.stdout}")
             diag = "\n".join(parts)
             self._log_action(tier, action, reasoning, params, f"SHELL_FAIL: {diag[:200]} ({action_id})", duration)
-            _quality_tracker.record_outcome(action_id, 'failed')
-            _trust_tracker.record_outcome(action, 'failed')
-            self._receipt(action_id, action, params, tier, start,
-                          channel=getattr(e, "channel", None),
-                          authority_decision=AUTHORITY_PERMITTED, execution_started=True,
-                          execution_completed=False, result_status=RESULT_RUNTIME_ERROR,
-                          failure_phase=PHASE_RUNTIME, failure_reason=diag,
-                          output=e.stdout)
+            record_counters('failed')
+            settle(channel=getattr(e, "channel", None),
+                   authority_decision=AUTHORITY_PERMITTED, execution_started=True,
+                   execution_completed=False, result_status=RESULT_RUNTIME_ERROR,
+                   failure_phase=PHASE_RUNTIME, failure_reason=diag,
+                   output=e.stdout)
             return ActionResult(
                 action, tier, False,
                 output=e.stdout,  # LLM can still see the stdout context
@@ -1645,10 +1682,9 @@ class ActionEngine:
             # refused; the handler was entered but produced nothing.
             duration = time.time() - start
             self._log_action(tier, action, reasoning, params, f"ERROR: {e} ({action_id})", duration)
-            self._receipt(action_id, action, params, tier, start,
-                          authority_decision=AUTHORITY_REFUSED, execution_started=execution_started,
-                          execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
-                          failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
+            settle(authority_decision=AUTHORITY_REFUSED, execution_started=execution_started,
+                   execution_completed=False, result_status=RESULT_AUTHORITY_REFUSED,
+                   failure_phase=PHASE_AUTHORITY, failure_reason=str(e))
             return ActionResult(
                 action, tier, False, error=str(e), duration=duration,
                 execution_root_id=action_id,
@@ -1672,14 +1708,13 @@ class ActionEngine:
             process_timed_out = (
                 is_sealed_process_witness(raw_channel) and bool(raw_channel.timed_out)
             )
-            self._receipt(action_id, action, params, tier, start,
-                          channel=channel,
-                          process_timed_out=process_timed_out,
-                          authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
-                          execution_completed=False,
-                          result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
-                          failure_phase=(PHASE_RUNTIME if execution_started else PHASE_DISPATCH),
-                          failure_reason=str(e))
+            settle(channel=channel,
+                   process_timed_out=process_timed_out,
+                   authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
+                   execution_completed=False,
+                   result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
+                   failure_phase=(PHASE_RUNTIME if execution_started else PHASE_DISPATCH),
+                   failure_reason=str(e))
             # `execution_started` separates "no such action / bad params,
             # nothing ran" from "it ran and raised". The 2026-08-30
             # read_file case is the latter: authority permitted it, the
@@ -1723,7 +1758,7 @@ class ActionEngine:
 
     def _receipt(self, action_id, action, params, tier, start, *,
                  channel: "dict | None" = None, state_transition: "dict | None" = None,
-                 process_timed_out: bool = False,
+                 process_timed_out: bool = False, file_issues=None, predicted_by=None, shadow_frame=None,
                  **fields) -> "tuple | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
@@ -1737,7 +1772,7 @@ class ActionEngine:
             st_dict = (
                 state_transition
                 if action in SCOPED_ACTIONS and isinstance(state_transition, dict)
-                else unwrap_state_transition(state_transition)
+                else unwrap_state_transition(state_transition, issued=file_issues)
             )
             row = _build_execution_receipt(
                 execution_root_id=action_id, action=action, params=params, tier=tier,
@@ -1755,16 +1790,14 @@ class ActionEngine:
             _persisted = _record_execution_receipt(row)
             from core.learning.attended_workbench_trial import note_native_outcome
             note_native_outcome(row, _persisted)
-            _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
-            if _persisted and action != "propose_hypothesis":
+            with DispatchFrame.for_receipt(shadow_frame):
+                _transition_hooks.outcome_from_receipt(row, persisted=_persisted)
+            if _persisted and predicted_by is not None and action != "propose_hypothesis":
                 try:
-                    from core.plastic.transition_learner import (
-                        get_live_transition_learner as _get_tl,
-                        live_transition_learner_active as _tl_active,
-                    )
+                    from core.plastic.transition_learner import live_transition_learner_active as _tl_active
 
                     if _tl_active():
-                        _get_tl().record_outcome_and_learn(row, process_timed_out=process_timed_out)
+                        predicted_by.record_outcome_and_learn(row, process_timed_out=process_timed_out)
                 except Exception as _tl_exc:
                     _note_tl_hook_loss("record_outcome_and_learn", _tl_exc)
             observer = getattr(self, "technical_experience", None)
@@ -2089,22 +2122,29 @@ class ActionEngine:
         act = str(action or "remember").strip().lower()
         if act not in {"remember", "list", "revise", "supersede"}:
             raise ValueError("Unknown remember_fact action")
-        if act == "list":
+        from core.infra.env_flags import strict_env_flag
+
+        grounded = strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING")
+        if grounded or act == "list":
             from core.memory.recall_provenance import external_untrusted
             from core.plastic.belief_ledger import get_live_belief_ledger
 
             ledger = get_live_belief_ledger()
             snapshot = ledger.snapshot_memory_epistemic() if ledger else {}
+
+            def outside(row):
+                return external_untrusted(row) or external_untrusted(
+                    row.get("metadata"),
+                    source_kind=getattr(snapshot.get(row.get("id")), "source_kind", None),
+                )
+
+        if act == "list":
             rows = self.memory.get_all_core() or []
             active_notes = [
                 r for r in rows
                 if (r.get("metadata") or {}).get("source") == "maez_remember"
                 and not (r.get("metadata") or {}).get("superseded_by")
-                and not external_untrusted(r)
-                and not external_untrusted(
-                    r.get("metadata"),
-                    source_kind=getattr(snapshot.get(r.get("id")), "source_kind", None),
-                )
+                and not outside(r)
             ]
             if not active_notes:
                 return "No active remembered self-notes in core memory."
@@ -2116,9 +2156,25 @@ class ActionEngine:
                 label = "tool observation" if observed else "self-note"
                 claim = snapshot.get(rid)
                 status = f" [{claim.status}]" if claim and claim.matches(row.get("content")) else ""
+                if grounded:
+                    from memory.memory_manager import remembered_note_fields
+
+                    meta = row["metadata"]
+                    origin, stamp = remembered_note_fields(meta, datetime.now(timezone.utc))
+                    if origin is None:
+                        label = "origin unknown"
+                    recorded = stamp.isoformat() if stamp is not None else "unknown"
+                    status += f" [recorded_at={recorded} still_current=unknown"
+                    previous = meta.get("supersedes")
+                    if (origin == "introspection" and isinstance(previous, str) and previous != rid
+                            and re.fullmatch(r"core-[a-f0-9]{12}", previous)):
+                        status += f" supersedes={previous}"
+                    status += "]"
                 lines.append(f"  - {rid} [{label}]{status}: {content}")
             return "\n".join(lines)
 
+        if grounded and not isinstance(fact, str):
+            raise ValueError("fact must be a non-empty string")
         cleaned = " ".join(str(fact or "").split()).strip()
         if not cleaned:
             raise ValueError("fact must be a non-empty string")
@@ -2136,20 +2192,34 @@ class ActionEngine:
         saw_external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
         trust = "untrusted" if saw_external else "lived"
         sup_id = str(supersedes_id or "").strip()
+        if grounded and (
+            not isinstance(supersedes_id, str)
+            or (not sup_id and (supersedes_id or act in {"revise", "supersede"}))
+        ):
+            raise ValueError("A revision requires a non-empty supersedes_id")
 
         with _REMEMBER_FACT_LOCK:
             if sup_id:
                 if saw_external:
-                    return (
+                    refusal = (
                         "Refused: remember_fact(supersedes_id=...) is not permitted in a turn "
                         "that read untrusted external web content."
                     )
+                    if grounded:
+                        raise ForbiddenActionError(refusal)
+                    return refusal
+                targets = [r for r in self.memory.get_all_core() or () if r.get("id") == sup_id]
+                if grounded:
+                    if len(targets) != 1:
+                        raise ValueError("supersedes_id must identify exactly one existing note")
+                    if outside(targets[0]):
+                        raise ForbiddenActionError("Refused: cannot revise an untrusted source into a self-note.")
                 # Protect even a measurement stored just before a ledger failure.
-                if any(
-                    r.get("id") == sup_id and (r.get("metadata") or {}).get("provenance_source") == "tool_observation"
-                    for r in self.memory.get_all_core() or ()
-                ):
-                    return "Refused: a self-note cannot supersede a tool measurement."
+                if any((r.get("metadata") or {}).get("provenance_source") == "tool_observation" for r in targets):
+                    refusal = "Refused: a self-note cannot supersede a tool measurement."
+                    if grounded:
+                        raise ForbiddenActionError(refusal)
+                    return refusal
                 new_id = self.memory.supersede_core(
                     sup_id,
                     entry,
@@ -2163,7 +2233,10 @@ class ActionEngine:
             try:
                 existing = self.memory.get_all_core() or []
             except Exception:
+                if grounded:
+                    raise
                 existing = []
+            outside_match = False
             for row in existing:
                 meta = row.get("metadata") or {}
                 if meta.get("superseded_by"):
@@ -2176,8 +2249,13 @@ class ActionEngine:
                 else:
                     prev_body = prev_text
                 if " ".join(prev_body.split()).lower() == norm_new:
+                    if grounded and outside(row):
+                        outside_match = True
+                        continue
                     return f"Already remembered in permanent core memory ({row.get('id', 'unknown')}): {cleaned}"
 
+            if outside_match:
+                raise ForbiddenActionError("Refused: the matching note is from an untrusted source.")
             core_id = self.memory.store_core(
                 entry,
                 source="maez_remember",
@@ -3837,6 +3915,36 @@ class ActionEngine:
     #  Tier 2/3 approval and cancellation                                  #
     # ------------------------------------------------------------------ #
 
+    def _settle_pending(self, entry: dict, same_id: bool = False) -> bool:
+        """Take an action that ran or expired off the queue, then save the queue. True if it was saved.
+
+        It leaves memory first, so nothing that fails afterwards can run it again. A failed save
+        is reported, not raised: the action's result stands. That holds until a restart, which
+        reads the file again. There is no exactly-once promise across a failed save."""
+        with self._pending_lock:
+            self._pending = [a for a in self._pending if a is not entry and not (
+                same_id and isinstance(a, dict) and a.get("id") == entry["id"])]
+            try:
+                self._save_pending()
+                return True
+            except OSError as exc:
+                logger.error("Action queue not saved (%s). Until the next good save its file is out of date: after "
+                             "a restart an action that already ran may run again, or waiting ones may be missing.", exc)
+                return False
+
+    def _count_settled(self, action_id: str, outcome: str, *feedback: str, trust: str = "") -> None:
+        """Count an action that already ran or expired. As in `_execute_action`: trust after
+        quality, each once, and a counter that cannot be written is reported and changes nothing."""
+        counter = "quality"
+        try:
+            _quality_tracker.record_outcome(action_id, outcome, *feedback)
+            if trust:
+                counter = "trust"
+                _trust_tracker.record_outcome(trust, outcome)
+        except sqlite3.Error as exc:
+            logger.warning("Action %s counter update failed (%s)", counter,
+                           getattr(exc, "sqlite_errorname", type(exc).__name__))
+
     def approve_action(self, action_id: str) -> ActionResult | None:
         """Approve and immediately execute a Tier 3 pending action."""
         with self._pending_lock:
@@ -3869,8 +3977,17 @@ class ActionEngine:
                             error=str(e),
                         )
                     entry["status"] = "approved"
+                    try:
+                        self._save_pending()
+                    except OSError as exc:
+                        entry["status"] = "pending"  # nothing ran, so it can still be approved
+                        logger.error("Approval of action %s not saved (%s); not run. Until the next good save the "
+                                     "queue file may be incomplete.", action_id, exc)
+                        return ActionResult(
+                            entry["action"], entry["tier"], False,
+                            error=f"not run: the approval could not be saved ({exc}); it is still waiting",
+                        )
                     target_entry = entry
-                    self._save_pending()
                     break
             if target_entry is None:
                 return None
@@ -3882,18 +3999,14 @@ class ActionEngine:
             target_entry["reasoning"], target_entry["tier"],
             action_id=target_entry["id"],
         )
-        _quality_tracker.record_outcome(action_id, 'approved')
-        _trust_tracker.record_outcome(target_entry["action"], 'approved')
-
-        with self._pending_lock:
-            self._pending = [a for a in self._pending if a["id"] != action_id]
-            self._save_pending()
+        self._settle_pending(target_entry, same_id=True)  # the owner answers for every entry with this id
+        self._count_settled(action_id, 'approved', trust=target_entry["action"])
         return result
 
     def execute_tier2_pending(self) -> list[ActionResult]:
         """Execute Tier 2 actions that have waited 5+ minutes."""
         results = []
-        remaining = []
+        saved = None  # did the last save in this pass work? None: nothing ran or expired yet
         now = datetime.now(timezone.utc)
 
         with self._pending_lock:
@@ -3901,37 +4014,36 @@ class ActionEngine:
 
         for entry in snapshot:
             if entry["status"] != "pending":
-                remaining.append(entry)
                 continue
 
             queued = datetime.fromisoformat(entry["queued_at"])
             age_seconds = (now - queued).total_seconds()
 
-            if entry["tier"] == 2 and age_seconds >= 300:
-                result = self._execute_action(
-                    entry["action"], entry["params"],
-                    entry["reasoning"], entry["tier"],
-                    action_id=entry["id"],
-                )
-                _quality_tracker.record_outcome(entry["id"], 'executed')
+            # If the last save in this pass failed, no other action starts: a restart would run it again too.
+            if entry["tier"] == 2 and age_seconds >= 300 and saved is not False:
+                # Read first: an entry that cannot be read is never attempted and stays queued.
+                arguments = entry["action"], entry["params"], entry["reasoning"], entry["tier"]
+                action_id = entry["id"]
+                try:
+                    result = self._execute_action(*arguments, action_id=action_id)
+                finally:  # one attempt, also if that raised: the command may have run already
+                    saved = self._settle_pending(entry)
                 results.append(result)
+                self._count_settled(action_id, 'executed')
             elif entry["tier"] == 3 and age_seconds >= 600:
                 # Tier 3 expired without approval
+                saved = self._settle_pending(entry)
                 self._log_action(entry["tier"], entry["action"],
                                  entry["reasoning"], entry["params"],
                                  "EXPIRED (no approval after 10m)")
-                _quality_tracker.record_outcome(entry["id"], 'rejected', 'timeout')
+                self._count_settled(entry["id"], 'rejected', 'timeout')
                 self._send_telegram_notice(
                         f"[Action Expired] {entry['action']} ({entry['id']})\n"
                         f"No approval received within 10 minutes.",
                     source_ref="action_engine:expired_action",
                 )
-            else:
-                remaining.append(entry)
-                continue
 
-        with self._pending_lock:
-            self._pending = remaining
+        if saved is None:  # nothing ran or expired: a failed save still reaches the daemon's circuit breaker
             self._save_pending()
         return results
 

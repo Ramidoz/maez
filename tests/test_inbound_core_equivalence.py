@@ -53,6 +53,7 @@ class FakeEvent:
     channel_prompt: Any = None
     photo_analysis_text: Any = None
     reply_to_message_id: Optional[str] = None
+    native_inspection_single: bool = False
 
 
 # --------------------------------------------------------------------------
@@ -196,7 +197,9 @@ class _FakeTurn:
 
 def _make_observe_turn(trace):
     @contextmanager
-    def _observe_turn(label, *, input=None, metadata=None):
+    def _observe_turn(label, *, input=None, metadata=None, flow_book=None):
+        if flow_book is not None:
+            raise AssertionError("This fixture has no observer book")
         trace.append(("observe_turn.enter", label, tuple(sorted((input or {}).items())), tuple(sorted((metadata or {}).items()))))
         try:
             yield _FakeTurn(trace)
@@ -229,6 +232,13 @@ def _make_run_brain_loop(trace, result):
 # Harness driver
 # --------------------------------------------------------------------------
 class InboundCoreEquivalenceTests(unittest.TestCase):
+    def test_observer_fixture_cannot_silently_accept_a_flow_book(self):
+        trace = []
+        with self.assertRaisesRegex(AssertionError, "no observer book"):
+            with _make_observe_turn(trace)("fixture", flow_book=object()):
+                self.fail("unexpected observer entry")
+        self.assertEqual(trace, [])
+
     def _drive(
         self,
         *,
@@ -283,6 +293,13 @@ class InboundCoreEquivalenceTests(unittest.TestCase):
         loop = asyncio.new_event_loop()
         inline_run, _orig = _make_inline_run_in_executor(loop)
 
+        def submit(executor, fn, *args):
+            # Real submit starts work even when the caller drops the future.
+            return loop.create_task(inline_run(executor, fn, *args))
+
+        def capture_check(text, *, pending_card_store, chat_id, user_id):
+            trace.append(("capability_check", text, chat_id, user_id, pending_card_store is not None))
+
         brain = brain_result if brain_result is not None else FakeBrainResult()
         observe = _make_observe_turn(trace)
         rbl = _make_run_brain_loop(trace, brain)
@@ -293,24 +310,19 @@ class InboundCoreEquivalenceTests(unittest.TestCase):
         else:
             env.pop("MAEZ_INBOUND_CORE_V2", None)
 
-        # Build a fake core.brain_loop module exposing run_brain_loop +
-        # strip_tool_call_leaks (used by the card-reply dialog path).
-        fake_brain_mod = mock.MagicMock()
-        fake_brain_mod.run_brain_loop = rbl
-        fake_brain_mod.strip_tool_call_leaks = lambda s: s
-
-        fake_obs_mod = mock.MagicMock()
-        fake_obs_mod.observe_turn = observe
-
+        # Both adapters may already see the module bound on the core package.
         with mock.patch.dict(os.environ, env, clear=False):
             if not flag_on:
                 os.environ.pop("MAEZ_INBOUND_CORE_V2", None)
-            with mock.patch.object(loop, "run_in_executor", inline_run), \
+            with mock.patch.object(loop, "run_in_executor", submit), \
+                 mock.patch("core.infra.capability_gap_detector.maybe_fire_capability_proposal", capture_check), \
                  mock.patch.object(adapter_mod, "surface_parity_enabled", lambda: surface_parity), \
                  mock.patch.object(core_mod, "surface_parity_enabled", lambda: surface_parity), \
                  mock.patch.object(adapter_mod, "get_shared_executor", lambda: None), \
                  mock.patch.object(core_mod, "get_shared_executor", lambda: None), \
-                 mock.patch.dict("sys.modules", {"core.brain_loop": fake_brain_mod, "core.observability": fake_obs_mod}):
+                 mock.patch("core.brain_loop.run_brain_loop", rbl), \
+                 mock.patch("core.brain_loop.strip_tool_call_leaks", lambda s: s), \
+                 mock.patch("core.observability.observe_turn", observe):
                 result = loop.run_until_complete(handler(event))
 
         loop.close()
@@ -328,6 +340,7 @@ class InboundCoreEquivalenceTests(unittest.TestCase):
         result, trace = self._assert_equivalent(event=FakeEvent(text="hello maez"))
         self.assertEqual(result, "final reply")
         kinds = [t[0] for t in trace]
+        self.assertEqual(kinds.count("capability_check"), 1)
         self.assertIn("run_brain_loop", kinds)
         self.assertIn("handle_message", kinds)
         self.assertIn("observe_turn.enter", kinds)
@@ -399,20 +412,17 @@ class InboundCoreEquivalenceTests(unittest.TestCase):
 
     # ---- (h) no-pipe equivalence: D20 must fire un-gated on Telegram ----
     def test_h_no_pipe_equivalence(self):
-        # When _get_pipeline raises (pipe is None) the Telegram body still fires
-        # the D20 capability-gap detector (the inline body gates ONLY on
-        # surface_parity, never on pipe). FIX 2 makes the core byte-identical:
-        # gate_d20_on_pipe defaults False, so flag-on == flag-off even with no
-        # pipe. The trace records the D20 enqueue via get_shared_executor; the
-        # inline-executor harness runs _fire_gap_detector, which imports the real
-        # capability_gap_detector. With pending_card_store=None it self-skips, so
-        # no card is created — but the enqueue path itself must match.
+        # The capture double should receive exactly one check in each mode,
+        # even when _get_pipeline raised and there is no pending card store.
         result, trace = self._assert_equivalent(
             event=FakeEvent(text="hello maez"),
             with_pipe=False,
         )
         self.assertEqual(result, "final reply")
         kinds = [t[0] for t in trace]
+        checks = [row for row in trace if row[0] == "capability_check"]
+        self.assertEqual(len(checks), 1)
+        self.assertIs(checks[0][-1], False)
         # No pipe -> no card_store probe, no handle_reply, but synthesis still runs.
         self.assertNotIn("card_store.get_open_for_channel", kinds)
         self.assertNotIn("pipe.handle_reply", kinds)

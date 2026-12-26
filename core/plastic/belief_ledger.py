@@ -31,9 +31,10 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _receipt(topic, verifier, observed_truth):
+def _receipt(topic, verifier, observed_truth, self_selected):
     """One measurement can settle competing predictions of one answer."""
-    return topic, verifier, digest(observed_truth) if observed_truth is not None else None
+    answer = digest(observed_truth) if observed_truth is not None else None
+    return topic, verifier, answer, self_selected
 
 
 def _text(value, limit=512):
@@ -98,11 +99,32 @@ class _Projection:
         self.topics = {}
         self.origins = set()
         self.by_origin = {}
+        self.claim_origins = {}
+        self.topics_by_ref = {}
         self.receipts = {}
         self.checked = set()
         self.answered = set()
         self.predicted = set()
         self.calibration = {}
+
+    def _first_origin_prediction(self, topic, mid, origin):
+        """Reserve one forecast per known source, even across retellings."""
+        refs = set()
+        ref = origin
+        while ref is not None and ref not in refs:
+            refs.add(ref)
+            ref = self.claim_origins.get(self.memories.get(ref))
+        if mid is not None:
+            refs.add(mid)
+        first = all(topic not in self.topics_by_ref.get(ref, ()) for ref in refs)
+        # If a previous forecast cited this memory before its source was
+        # recorded, carry that reservation up the newly disclosed chain.
+        prior = self.topics_by_ref.get(mid, ())
+        for ref in refs:
+            topics = self.topics_by_ref.setdefault(ref, set())
+            topics.update(prior)
+            topics.add(topic)
+        return first
 
     def apply(self, seq, event):
         self.seq = seq
@@ -112,12 +134,16 @@ class _Projection:
             topic = digest(json.dumps([domain, predicate, event["topic_key"]]))
             key = (topic, source)
             mid = event["source_memory_id"]
+            origin = event["source_ref"]
+            first_origin = self._first_origin_prediction(topic, mid, origin)
             eligible = (
                 domain == "verifiable_world"
                 and topic not in self.answered
                 and key not in self.predicted
+                and first_origin
             )
             self.predicted.add(key)
+            self.claim_origins[seq] = origin
             self.claims[seq] = Claim(
                 seq,
                 topic,
@@ -130,10 +156,10 @@ class _Projection:
                 eligible,
                 predicate,
             )
-            if event["source_ref"]:
-                self.origins.add(event["source_ref"])
-            if event["source_ref"] is not None and not mid:
-                self.by_origin[topic, source, event["source_ref"]] = seq
+            if origin:
+                self.origins.add(origin)
+                if not mid:
+                    self.by_origin[topic, source, origin] = seq
             self.topics.setdefault(topic, []).append(seq)
             if mid:
                 self.memories[mid] = seq
@@ -142,14 +168,24 @@ class _Projection:
         cid, ref, verdict = event["claim_id"], event["evidence_ref"], event["verdict"]
         old = self.claims[cid]
         self.checked.add((cid, ref))
-        self.receipts[ref] = _receipt(old.topic, event["verifier_kind"], event["observed_truth"])
+        measurement = _receipt(
+            old.topic, event["verifier_kind"], event["observed_truth"], event.get("self_selected", False)
+        )
+        first_seen, original = self.receipts.setdefault(ref, (seq, measurement))
         if verdict == "inconclusive":
+            if event["observed_truth"] is not None:
+                # An answer can be disclosed even when it settles no claim.
+                self.answered.add(old.topic)
             return
         right = verdict == "confirmed"
         # Selection is recorded with the measurement, so pre-existing claims
         # and outstanding recall forecasts obey the same rule on replay.
         eligible = (
-            old.eligible and old.verification_seq is None and not event.get("self_selected", False)
+            old.eligible
+            and old.verification_seq is None
+            and not event.get("self_selected", False)
+            and cid < first_seen
+            and measurement == original
         )
         if eligible:
             # Keep the aggregate for inspection only. A correct time-zone
@@ -186,7 +222,10 @@ class _Projection:
             for c in group:
                 link = c.superseded_by if c.superseded_by in confirmed else None
                 if c.status == "refuted" and link is None and unique:
-                    link = next(reversed(confirmed))
+                    # The implicit correction must obey the same content
+                    # identity restriction as an explicit supersession.
+                    link = next((i for i in reversed(confirmed)
+                                 if self.claims[i].content_hash != c.content_hash), None)
                 p = self.calibration.get((c.source_kind, c.predicate), Calibration()).accuracy
                 if c.domain != "verifiable_world":
                     p = 0.5
@@ -324,17 +363,22 @@ class BeliefLedger:
         ):
             raise ValueError("Invalid confidence")
         if source_memory_id is not None:
-            _text(source_memory_id)
+            if _text(source_memory_id) != source_memory_id.strip():
+                raise ValueError("Invalid memory identity")
         if source_ref is not None:
             source_ref = _text(source_ref).strip()
         topic = digest(json.dumps([domain, predicate, topic_key]))
         with self._writer() as con:
+            if source_memory_id in self._state.receipts or source_ref in self._state.receipts:
+                raise ValueError("Source already bound to a verification")
             current = self.get_memory_epistemic(source_memory_id)
             if source_memory_id is None and source_ref is not None:
                 current = self.get_claim(
                     self._state.by_origin.get((topic, source_kind, source_ref))
                 )
             if current:
+                if self._state.claim_origins[current.claim_id] != source_ref:
+                    raise ValueError("Memory already bound to a different source")
                 if (current.domain, current.topic, current.content_hash, current.source_kind) != (
                     domain,
                     topic,
@@ -398,7 +442,7 @@ class BeliefLedger:
             ):
                 return False
             existing = self._state.receipts.get(evidence_ref)
-            if existing and existing != _receipt(c.topic, verifier_kind, observed_truth):
+            if existing and existing[1] != _receipt(c.topic, verifier_kind, observed_truth, self_selected):
                 return False
             if superseding_claim_id is not None:
                 if type(superseding_claim_id) is not int:
@@ -428,7 +472,7 @@ class BeliefLedger:
             return True
 
     def get_claim(self, claim_id):
-        return self._snapshot[0].get(claim_id)
+        return self._snapshot[0].get(claim_id) if type(claim_id) is int else None
 
     def snapshot_memory_epistemic(self):
         return self._snapshot[1]

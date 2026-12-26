@@ -169,10 +169,6 @@ class MixedUtteranceDeliveryTests(unittest.TestCase):
         # fails, and leaves cached state that changes how LATER tests in the
         # same process route their turns. Stub it the way the equivalence
         # harness does.
-        fake_brain = mock.MagicMock()
-        fake_brain.run_brain_loop = lambda *a, **k: None
-        fake_brain.strip_tool_call_leaks = lambda t: t
-
         with TemporaryDirectory(dir=_PROBE_ROOT) as tmp:
             daemon = _Daemon([], pipe=None, memory=_Memory())
             loop = asyncio.new_event_loop()
@@ -184,8 +180,10 @@ class MixedUtteranceDeliveryTests(unittest.TestCase):
             try:
                 with mock.patch.dict(os.environ, env, clear=False):
                     os.environ.pop("MAEZ_LEDGER_WRITES", None)
-                    with mock.patch.dict(
-                        "sys.modules", {"core.brain_loop": fake_brain}
+                    with mock.patch.multiple(
+                        "core.brain_loop",
+                        run_brain_loop=lambda *a, **k: None,
+                        strip_tool_call_leaks=lambda t: t,
                     ), mock.patch.object(
                         tw_mod, "_default_writer_singleton",
                         tw_mod.TraceWriter(Path(tmp) / "traces"),
@@ -284,14 +282,13 @@ class MixedUtteranceDeliveryTests(unittest.TestCase):
                 seen["cognition_text"] = text
                 return "ordinary reply"
 
-        fake_brain = mock.MagicMock()
-        fake_brain.run_brain_loop = lambda *a, **k: None
-        fake_brain.strip_tool_call_leaks = lambda t: t
         loop = asyncio.new_event_loop()
         inline_run, _ = _make_inline_run_in_executor(loop)
         try:
-            with mock.patch.dict(
-                "sys.modules", {"core.brain_loop": fake_brain}
+            with mock.patch.multiple(
+                "core.brain_loop",
+                run_brain_loop=lambda *a, **k: None,
+                strip_tool_call_leaks=lambda t: t,
             ), mock.patch.object(
                 loop, "run_in_executor", inline_run
             ), mock.patch.object(

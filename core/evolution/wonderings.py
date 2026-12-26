@@ -30,9 +30,16 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from core import paths
+from core.infra.env_flags import strict_env_flag
 from core.ledger.taint_stamping import ALLOWED_TAINT_LABELS, TAINT_LABEL_ORDER
 
 logger = logging.getLogger("maez.wonderings")
+
+
+def outcome_integrity_enabled() -> bool:
+    """Keep probe settlement and its drive projection on the same opt-in."""
+    return strict_env_flag("MAEZ_WONDERING_OUTCOME_INTEGRITY_ENABLED")
+
 
 # Fabrication-verb denylist — same phrases the SOUL admin-fabrication
 # rule enumerates. A learning containing any of these is rejected.
@@ -84,6 +91,7 @@ _STOP_WORDS = frozenset({
 #                             signal: the LLM tried to assert something
 #                             that doesn't appear in the real output.
 LEARNING_NO_OUTPUT = "probe returned no output"
+LEARNING_NO_EXIT = "(no confirmed process exit)"
 LEARNING_SYNTH_BLOCKED = "(synthesis blocked — no concrete evidence tie)"
 LEARNING_SYNTH_TIMEOUT = "(synthesis skipped — no time left this cycle)"
 
@@ -213,6 +221,10 @@ def validate_learning(
          but blocks pure invention ("disk at 15%" when output said
          "RGB zones detected").
     """
+    # A runner diagnostic can overlap a synthesis word for word. Reject
+    # it before the caller can mirror that synthesis into lived memory.
+    if outcome_integrity_enabled() and type(returncode) is not int:
+        return False
     if not learning or not learning.strip():
         return False
     # Rule 1: fabrication verbs
@@ -731,7 +743,11 @@ class Wonderings:
         """Persist a probe + its learning. Updates wondering state per
         the deferred/tied flags. Does NOT call validate_learning itself —
         the caller is responsible for that (so the caller can choose the
-        synthesis-blocked sentinel). We just store truthfully here."""
+        synthesis-blocked sentinel). With outcome integrity enabled, a
+        missing process exit can only supply a diagnostic."""
+        incomplete = not deferred and outcome_integrity_enabled() and type(rc) is not int
+        if incomplete:
+            rc, learning, evidence_tied = None, LEARNING_NO_EXIT, False
         with self._lock, self._conn() as c:
             cur = c.execute(
                 """
@@ -766,6 +782,14 @@ class Wonderings:
                     "WHERE id = ?",
                     (time.time(), wondering_id),
                 )
+            elif incomplete:
+                # As with deferrals, rotate past this attempt without
+                # crediting a completed probe or clearing earlier deferrals.
+                c.execute(
+                    "UPDATE wonderings SET last_advanced = ? WHERE id = ? "
+                    "AND status IN ('open', 'active')",
+                    (time.time(), wondering_id),
+                )
             else:
                 # Real probe ran — reset deferral streak, bump advance.
                 c.execute(
@@ -792,6 +816,31 @@ class Wonderings:
             logger.info("wondering #%d → blocked_pending_approval "
                         "(card %d)", wondering_id, pending_card_id)
 
+    @staticmethod
+    def _pending_probe(
+        c: sqlite3.Connection, wondering_id: int, execution_root_id: str | None,
+    ) -> sqlite3.Row | None:
+        """Match exactly one unfilled card attempt, including across store instances."""
+        if not isinstance(execution_root_id, str) or not execution_root_id.strip():
+            return None
+        # Reserve the write before reading. An instance lock alone cannot stop
+        # two connections crediting the same root or racing a terminal change.
+        c.execute("BEGIN IMMEDIATE")
+        rows = c.execute(
+            """
+            SELECT id, wondering_id, pending_card_id,
+                   (deferred = 1 AND resolved_from_card_at IS NULL
+                    AND returncode IS NULL AND evidence_tied = 0
+                    AND COALESCE(stdout, '') = '' AND COALESCE(stderr, '') = '') AS empty
+              FROM wondering_probes WHERE execution_root_id = ? LIMIT 2
+            """,
+            (execution_root_id,),
+        ).fetchall()
+        # A refused probe is also deferred but already has an outcome.
+        if len(rows) == 1 and rows[0]["wondering_id"] == wondering_id and rows[0]["empty"]:
+            return rows[0]
+        return None
+
     def unblock_from_card(
         self,
         wondering_id: int,
@@ -812,10 +861,24 @@ class Wonderings:
         result goes to exactly that row. With no root, or no deferred row
         holding it, no probe row is filled: the result is never written
         onto another attempt's row (a wondering usually has two deferred
-        card probes before it blocks)."""
+        card probes before it blocks).
+
+        With outcome integrity enabled, only a unique, unsettled card probe
+        can advance the parent, and only on a real process exit. An exit
+        records a completed probe, not the correctness of an answer.
+        """
         with self._lock, self._conn() as c:
+            guarded = outcome_integrity_enabled()
             row = None
-            if execution_root_id:
+            if guarded:
+                row = self._pending_probe(c, wondering_id, execution_root_id)
+                if row is None:
+                    return
+                if type(rc) is not int:
+                    # R2: a dispatch refusal and an interrupted execution
+                    # both lack a code. Preserve the raw diagnostic only.
+                    rc, learning, evidence_tied = None, LEARNING_NO_EXIT, False
+            elif execution_root_id:
                 row = c.execute(
                     "SELECT id FROM wondering_probes "
                     "WHERE wondering_id = ? AND deferred = 1 "
@@ -847,6 +910,40 @@ class Wonderings:
                         time.time(), row["id"],
                     ),
                 )
+            if guarded:
+                # A late result still belongs in history. It cannot reopen a
+                # closed question, or clear a newer attempt's deferral streak.
+                parent = c.execute(
+                    "SELECT status, pending_card_id, "
+                    "EXISTS(SELECT 1 FROM wondering_probes WHERE wondering_id = ? AND id > ?) AS newer "
+                    "FROM wonderings WHERE id = ?",
+                    (wondering_id, row["id"], wondering_id),
+                ).fetchone()
+                if parent["status"] not in ("open", "active", "blocked_pending_approval"):
+                    return
+                # Older rows and string request IDs can lack a numeric card
+                # link. The shared root remains decisive unless IDs conflict.
+                if parent["newer"] or (
+                    parent["pending_card_id"] not in (None, 0)
+                    and row["pending_card_id"] not in (None, 0)
+                    and parent["pending_card_id"] != row["pending_card_id"]
+                ):
+                    if rc is not None:
+                        c.execute(
+                            "UPDATE wonderings SET advance_count = advance_count + 1 WHERE id = ?",
+                            (wondering_id,),
+                        )
+                    return
+                if rc is None:
+                    # Release only this finished card. No advancement, no
+                    # new recency signal, and no reset of the deferral streak.
+                    c.execute(
+                        "UPDATE wonderings SET pending_card_id = NULL, "
+                        "status = CASE WHEN advance_count > 0 THEN 'active' ELSE 'open' END "
+                        "WHERE id = ? AND status = 'blocked_pending_approval'",
+                        (wondering_id,),
+                    )
+                    return
             # Return wondering to active, reset deferral streak, tick advance
             c.execute(
                 """

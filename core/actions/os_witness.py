@@ -18,6 +18,8 @@ and remain attempt_only.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -152,6 +154,26 @@ class ProcessChannelWitness:
         return d[key]
 
 
+_FILE_ISSUES: ContextVar[dict[int, FileTransitionWitness] | None] = ContextVar(
+    "file_witness_issues", default=None,
+)
+
+
+@contextmanager
+def file_witness_scope():
+    """Keep only this invocation's actual mint objects until receipt settlement.
+
+    Object identity separates fresh identical writes from copied or cached
+    results. Nested handlers get independent scopes, even with the same root.
+    """
+    issued = {}
+    token = _FILE_ISSUES.set(issued)
+    try:
+        yield issued
+    finally:
+        _FILE_ISSUES.reset(token)
+
+
 @dataclass(frozen=True)
 class FileTransitionWitness:
     """Sealed mechanical witness of a completed OS file write with pre/post SHA-256."""
@@ -177,13 +199,17 @@ class FileTransitionWitness:
         pre = _validate_sha256(pre_sha256, allow_none=True)
         post = _validate_sha256(post_sha256, allow_none=False)
         assert post is not None
-        return cls(
+        minted = cls(
             target_path=path_s,
             pre_sha256=pre,
             post_sha256=post,
             substrate=str(substrate or "os_file_write"),
             _seal=_SUBSTRATE_SEAL,
         )
+        issued = _FILE_ISSUES.get()
+        if issued is not None:
+            issued[id(minted)] = minted
+        return minted
 
     def to_receipt_dict(self) -> dict[str, Any]:
         return {
@@ -218,9 +244,9 @@ def unwrap_channel(obj: Any) -> dict[str, Any] | None:
     return None
 
 
-def unwrap_state_transition(obj: Any) -> dict[str, Any] | None:
-    """Extract an execution-receipt-v1 state_transition dict strictly from a sealed file witness."""
-    if is_sealed_file_witness(obj):
+def unwrap_state_transition(obj: Any, *, issued: dict[int, FileTransitionWitness] | None = None) -> dict[str, Any] | None:
+    """Consume the exact sealed file result once, before the receipt append."""
+    if is_sealed_file_witness(obj) and issued is not None and issued.pop(id(obj), None) is obj:
         return obj.to_receipt_dict()
     return None
 

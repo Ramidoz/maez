@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.recall_flip_eval import sandbox
+from tests._helpers.fixed_vectors import fixed_vectors_for_eval_seeds
 
 
 class IsolationTest(unittest.TestCase):
@@ -106,7 +107,7 @@ class IsolationTest(unittest.TestCase):
         import memory.memory_manager as mm_mod
         from scripts.recall_flip_eval import harness, probes
 
-        with tempfile.TemporaryDirectory() as root, sandbox.sandbox_env(root):
+        with tempfile.TemporaryDirectory() as root, sandbox.sandbox_env(root), fixed_vectors_for_eval_seeds():
             sandbox.patch_memory_manager_base_db(root)
             outer_sandbox_base = mm_mod.BASE_DB
             with mock.patch.object(harness, "run_probe", side_effect=RuntimeError("boom")):

@@ -18,6 +18,8 @@ import logging
 import os
 import sys
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from core.transitions import schema as sc
@@ -89,11 +91,73 @@ def _envelope(root: str, turn_root: str) -> dict:
             "process_instance": _process_instance()}
 
 
-def frame_before_action(*, execution_root_id: str, action: str, tier: int, params) -> None:
+class DispatchFrame:
+    """One invocation's append acknowledgement. Never serialized into a receipt."""
+
+    def __init__(self):
+        self._commit: st.FrameCommit | None = None
+
+    def discard(self):
+        if self._commit is not None:
+            self._commit.discard()
+            self._commit = None
+
+    @contextmanager
+    def settling(self):
+        """Only this call can present its frame, even across nested actions."""
+        token = _active.set(self)
+        try:
+            yield
+        finally:
+            self.discard()
+            _active.reset(token)
+
+    @staticmethod
+    @contextmanager
+    def for_receipt(dispatch):
+        # Only the dispatch being settled may present its acknowledgement.
+        # Bind even a missing frame so direct hook callers stay isolated.
+        if dispatch is None or dispatch is not _active.get():
+            dispatch = DispatchFrame()
+        token = _active.set(dispatch)
+        try:
+            yield
+        finally:
+            dispatch.discard()
+            _active.reset(token)
+
+
+_active: ContextVar[DispatchFrame | None] = ContextVar("settling_dispatch", default=None)
+_direct: ContextVar[dict[str, st.FrameCommit] | None] = ContextVar("direct_transition_frames", default=None)
+
+
+def _take_direct(root: str) -> st.FrameCommit | None:
+    """Legacy direct pairs can interleave distinct roots. Only take an actual
+    acknowledgement from this context, never recover one from stored frames."""
+    pending = _direct.get()
+    if not pending or root not in pending:
+        return None
+    remaining = pending.copy()
+    commit = remaining.pop(root)
+    _direct.set(remaining or None)
+    return commit
+
+
+def frame_before_action(*, execution_root_id: str, action: str, tier: int, params,
+                        dispatch: DispatchFrame | None = None) -> None:
     """Write the decision frame. Called before any gate; holds nothing learned after it."""
+    if dispatch is None:
+        # Direct hook pairs have no engine transport. Invalidate the previous
+        # attempt even in a copied context and even if this attempt fails.
+        prior = _take_direct(str(execution_root_id))
+        if prior is not None:
+            prior.discard()
+    else:
+        dispatch.discard()
     sink = _sink()
     if sink is None:
         return
+    commit = st.FrameCommit()
     try:
         from core.actions.action_identity import execution_fingerprint
         from core.actions.execution_identity import current_turn_root
@@ -106,9 +170,17 @@ def frame_before_action(*, execution_root_id: str, action: str, tier: int, param
                         execution_fingerprint=fingerprint, frame_site=sc.FRAME_SITE,
                         semantic_phase=sc.SEMANTIC_PHASE,
                         evidence_commitment=commitment, predictions=[])
-        st.append_frame(sink, build)
+
+        committed = st.append_frame(sink, build, commit=commit)
+        if not commit.confirms(sink, committed):
+            raise sc.AtomRefused("frame append did not acknowledge this dispatch")
     except Exception as e:
         _lost("decision_frame", sink, execution_root_id, err=e)
+    else:
+        if dispatch is None:
+            _direct.set({**(_direct.get() or {}), str(execution_root_id): commit})
+        else:
+            dispatch._commit = commit
 
 
 def _make_join(frame: dict, frame_id: str, outcome: dict, outcome_id: str):
@@ -123,26 +195,42 @@ def _make_join(frame: dict, frame_id: str, outcome: dict, outcome_id: str):
     env.update(recorded_wall_ns=time.time_ns(), recorded_mono_ns=time.monotonic_ns())
     return dict(env, kind=sc.KIND_JOIN, frame_atom_id=frame_id, outcome_atom_id=outcome_id,
                 join_class=join_class, witness_rule=rule, witness_inventory_sha256=wi.INVENTORY_SHA256,
-                ordering={"frame_mono_ns": frame["recorded_mono_ns"], "outcome_mono_ns": outcome["recorded_mono_ns"],
-                          "basis": "same_process_monotonic"},
+                ordering=wi.ordering(frame, outcome),
                 standing=sc.STANDING[join_class]), None
 
 
 def outcome_from_receipt(row: dict, *, persisted: bool) -> None:
     """Copy the channel outcome from the receipt this execution just wrote."""
+    dispatch = _active.get()
     sink = _sink()
-    if sink is None:
-        return
+    if dispatch is None:
+        commit = _take_direct(str(row.get("execution_root_id") or "")) if isinstance(row, dict) else None
+    else:
+        commit, dispatch._commit = dispatch._commit, None
     try:
+        if sink is None:
+            return
         if not persisted:
             _lost("channel_outcome_receipt_not_persisted", sink, row.get("execution_root_id", ""), err=None)
             return                                          # no durable receipt: frame stays unresolved
+        # Reject malformed evidence before the schema's copy casts booleans,
+        # integers and optional file fields. Absence of a prior file must be
+        # explicit (pre_sha256=None), never inferred from a missing field.
+        transition = row.get("state_transition")
+        if (type(row.get("execution_started")) is not bool or type(row.get("execution_completed")) is not bool
+                or type(row.get("tier")) is not int
+                or (row.get("returncode") is not None and type(row["returncode"]) is not int)
+                or (isinstance(transition, dict) and "target_path" in transition and "pre_sha256" not in transition)):
+            raise sc.AtomRefused("malformed receipt facts")
         # Called from inside _execute_action's own except clauses: the exception being
         # handled is this execution's. A completed execution has none (an outer caller's
         # exception must never be attributed to it).
         exc = None if row.get("execution_completed") else sys.exc_info()[1]
         env = _envelope(str(row.get("execution_root_id") or ""), row.get("turn_root_id") or "")
         outcome = sc.outcome_content_from_receipt(row, raised=sc.raised_exception_fact(exc), envelope=env)
-        st.append_outcome(sink, outcome, _make_join)
+        st.append_outcome(sink, outcome, _make_join, frame_commit=commit)
     except Exception as e:
         _lost("channel_outcome", sink, row.get("execution_root_id", "") if isinstance(row, dict) else "", err=e)
+    finally:
+        if commit is not None:
+            commit.discard()

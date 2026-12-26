@@ -312,9 +312,9 @@ def seed_dated_memory(
         "fixture_origin": "recall_flip_eval_2a",
         "trust_tier": "untrusted",
     }
-    manager = MemoryManager()
-    collection = manager.core if tier == "core" else manager.daily
-    collection.add(ids=[fixture_id], documents=[content], metadatas=[metadata])
+    with contextlib.closing(MemoryManager()) as manager:
+        collection = manager.core if tier == "core" else manager.daily
+        collection.add(ids=[fixture_id], documents=[content], metadatas=[metadata])
     return fixture_id
 
 

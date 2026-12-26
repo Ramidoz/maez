@@ -82,6 +82,7 @@ class _Env(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.mm.close()
         cls._mm_mod.BASE_DB = cls._orig_base
         shutil.rmtree(cls.root, ignore_errors=True)
         for k, v in cls._saved_env.items():

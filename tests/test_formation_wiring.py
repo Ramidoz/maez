@@ -262,24 +262,58 @@ class RecoveryIsNotBuiltTests(unittest.TestCase):
             self.assertNotIn(banned, source)
 
     def test_no_prompt_assembly_reads_the_candidate_log(self):
-        """Who may name the candidate log — writer, plus the C0 reader.
+        """Count literal references in this checkout, including the read-only cockpit."""
+        root = Path(__file__).resolve().parents[1]
+        hits = {}
 
-        2026-08-31: Phase 2B-C0 reads it to enumerate the search
-        aperture. That is authorized, and bounded by the next test: it
-        may read IDENTITIES, never text into cognition. Any other reader
-        still fails here.
-        """
-        import subprocess
+        def unreadable(error):
+            raise error
 
-        hits = subprocess.run(
-            ["grep", "-rln", "--include=*.py", "interpretation_candidates.jsonl",
-             "core/", "daemon/", "skills/", "memory/"],
-            capture_output=True, text=True, cwd="/home/rohit/maez").stdout.split()
-        allowed = ("core/learning/formation_runtime.py",
-                   "core/learning/recovery_aperture.py")
-        self.assertEqual(
-            [h for h in hits if not h.endswith(allowed)], [],
-            "only the writer and the C0 aperture reader may name the candidate log")
+        for name in ("core", "daemon", "skills", "memory"):
+            scanned = 0
+            for directory, _, files in (root / name).walk(on_error=unreadable):
+                for filename in files:
+                    if filename.endswith(".py"):
+                        path = directory / filename
+                        count = path.read_text(encoding="utf-8").count("interpretation_candidates.jsonl")
+                        if count:
+                            hits[path.relative_to(root).as_posix()] = count
+                        scanned += 1
+            self.assertGreater(scanned, 0, name)
+        self.assertEqual(hits, {
+            "core/learning/formation_runtime.py": 1,
+            "core/learning/recovery_aperture.py": 1,
+            "core/cockpit/life.py": 1,
+        })
+
+    def test_both_readers_leave_the_store_intact_and_keep_candidate_text_private(self):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        from core.cockpit.life import CockpitLifePaths, build_life
+        from core.learning.recovery_aperture import enumerate_aperture
+
+        now = datetime(2041, 2, 9, tzinfo=timezone.utc)
+        secret = "TEST_ONLY_PRIVATE_CANDIDATE"
+        with tempfile.TemporaryDirectory() as td:
+            paths = CockpitLifePaths(logs_dir=Path(td) / "logs", memory_dir=Path(td) / "memory")
+            with mock.patch("core.infra.paths.logs_dir", return_value=paths.logs_dir):
+                fr._append({
+                    "outcome": "candidate_created", "nominated_at": now.isoformat(),
+                    "candidate_id": "c1", "candidate": {"candidate_id": "c1", "text": secret},
+                })
+                log = fr._log_path()
+                before = log.read_bytes()
+                self.assertIn(secret.encode(), before)
+                receipt = enumerate_aperture(cue_trace_id="test", cue_text_sha256="digest")
+                self.assertEqual([m.candidate_id for m in receipt.members], ["c1"])
+                self.assertNotIn(secret, json.dumps(receipt.to_dict()))
+                self.assertEqual(log.read_bytes(), before)
+                life = build_life(paths=paths, now=now, tz=ZoneInfo("UTC"))
+                events = [e for e in life["events"] if e["kind"] == "formation"]
+                self.assertEqual([e["record_ref"]["candidate_id"] for e in events], ["c1"])
+                self.assertNotIn(secret, json.dumps(life))
+                self.assertEqual(log.read_bytes(), before)
 
     def test_the_c0_reader_cannot_carry_candidate_text_out(self):
         """The reason the reader above is safe: an absence in the type."""

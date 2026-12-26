@@ -41,8 +41,8 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -53,6 +53,126 @@ if TYPE_CHECKING:
     from core.memory.working_self import GoalHierarchy
 
 logger = logging.getLogger(__name__)
+
+
+def temporal_grounding_enabled() -> bool:
+    from core.infra.env_flags import strict_env_flag
+
+    return strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING")
+
+
+class _RecallGrounding:
+    """Read-side eligibility only. Never use core prose as episode evidence (ADR 0030)."""
+
+    def __init__(self, core_rows: list[dict] | tuple[dict, ...], reference_time: datetime | None):
+        from core.memory.recall_provenance import external_untrusted
+        from core.plastic.belief_ledger import get_live_belief_ledger
+        from core.time.temporal_spine import canonical_utc, try_canonical_utc
+        from memory.memory_manager import TrustTier
+
+        self.as_of = canonical_utc(reference_time or datetime.now(timezone.utc), field_name="event_at")
+        ledger = get_live_belief_ledger() if core_rows else None
+        claims = ledger.snapshot_memory_epistemic() if ledger else {}
+        allowed, withheld = set(), set()
+        self_notes = set()
+        for row in core_rows:
+            mid = row.get("id")
+            meta = row.get("metadata") or {}
+            if not isinstance(mid, str) or not mid:
+                continue
+            if isinstance(meta.get("supersedes"), str):
+                withheld.add(meta["supersedes"])
+            stamp = try_canonical_utc(meta.get("timestamp"), field_name="ingested_at")
+            claim = claims.get(mid)
+            if (
+                not meta.get("source") or meta.get("superseded_by")
+                or stamp is None or stamp > self.as_of
+                or meta.get("trust_tier") not in TrustTier
+                or external_untrusted(row)
+                or external_untrusted(meta, source_kind=getattr(claim, "source_kind", None))
+                or (claim and claim.status == "refuted" and claim.matches(row.get("content")))
+            ):
+                withheld.add(mid)
+            else:
+                allowed.add(mid)
+                if meta["source"] == "maez_remember" and meta.get("provenance_source") == "introspection":
+                    self_notes.add(mid)
+        # Adverse metadata wins even when the host supplies duplicate IDs.
+        self.core_ids = allowed - withheld
+        self.self_notes = self_notes & self.core_ids
+
+    def supported(self, row: dict) -> bool:
+        from core.memory.recall_provenance import external_untrusted
+
+        if (
+            row.get("status", "active") != "active" or row.get("superseded_by")
+            or external_untrusted(row) or external_untrusted(row.get("metadata"))
+        ):
+            return False
+        # Nightly reflection retains the full source IDs but loses the
+        # supersession and trust fields. Omission is not proof of standing.
+        sources = row.get("source_memory_ids") or ()
+        if not isinstance(sources, (list, tuple)):
+            return False
+        for mid in sources:
+            if not isinstance(mid, str) or not mid.strip():
+                return False
+            if (mid.startswith("core-") or row.get("source_kind") == "core_memory") and mid not in self.core_ids:
+                return False
+        return True
+
+    def episodes(self, rows: list[dict]) -> list[dict]:
+        from graphlib import CycleError, TopologicalSorter
+
+        from core.time.temporal_spine import try_canonical_utc
+
+        result = []
+        dependencies = {}
+        for ep in rows:
+            if not ep.get("id") or not ep.get("source_memory_ids") or not self.supported(ep):
+                continue
+            when = try_canonical_utc(ep.get("occurred_at") or ep.get("created_at"), field_name="event_at")
+            if when is None or when > self.as_of:
+                continue
+            field = "occurred_at" if ep.get("occurred_at") else "recorded_at"
+            kind = str(ep.get("source_kind") or "")
+            if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", kind):
+                kind = "unknown"
+            conditions = f"source={kind} {field}={when.isoformat()} still_current=unknown"
+            sources = ep["source_memory_ids"]
+            if all(mid in self.self_notes for mid in sources):
+                conditions += " author=maez_self_note"
+            result.append({**ep, "_conditions": conditions})
+            dependencies[ep["id"]] = {mid for mid in sources if mid.startswith("ep-")}
+
+        # Reflection and thread_reflection may cite an episode instead of
+        # its underlying memory. Resolve only within this read, never widen
+        # a temporal window. Orphaned and cyclic branches stay unavailable.
+        if not any(dependencies.values()):
+            return result
+        order = TopologicalSorter(dependencies)
+        try:
+            order.prepare()
+        except CycleError:
+            pass  # get_ready still yields the independent acyclic components
+        eligible = set()
+        while order.is_active():
+            batch = order.get_ready()
+            for eid in batch:
+                if eid in dependencies and dependencies[eid] <= eligible:
+                    eligible.add(eid)
+            order.done(*batch)
+        return [ep for ep in result if ep["id"] in eligible]
+
+
+@dataclass(frozen=True)
+class _EpisodeSelection:
+    """Give the echo finder and simulator the same eligible rows as the ranker."""
+
+    rows: list[dict]
+
+    def list_active(self):
+        return self.rows
 
 
 # ── Step-5i: optional entity-query expansion ──────────────────────
@@ -993,7 +1113,7 @@ def _format_open_loop(ep: dict) -> str:
     return f"- Open loop: {loop.strip()} [{evidence}]"
 
 
-def _format_graph_belief(edge: dict, subject_label: str, object_label: str) -> str:
+def _format_graph_belief(edge: dict, subject_label: str, object_label: str, *, as_of=None) -> str:
     relation = edge.get("relation", "?")
     # Phrase the relation as plain text so it reads like a fact, not
     # a database row. The relation name itself is preserved so callers
@@ -1007,6 +1127,8 @@ def _format_graph_belief(edge: dict, subject_label: str, object_label: str) -> s
     if src_ids:
         parts.append("sources: " + ", ".join(src_ids))
     evidence = " | ".join(parts) if parts else "no-evidence"
+    if as_of is not None:
+        return f"- Graph belief [as_of={as_of.isoformat()} still_current=unknown]: {phrasing} [{evidence}]"
     return f"- Current graph belief: {phrasing} [{evidence}]"
 
 
@@ -1023,6 +1145,7 @@ def build_lived_recall_brief(
     reference_time: "datetime | None" = None,
     ix: "EntityIndex | None" = None,
     semantic_mappings: "list | None" = None,
+    core_rows: list[dict] | tuple[dict, ...] = (),
 ) -> str:
     """Return a compact, evidence-backed lived recall brief, or an
     empty string when nothing matches.
@@ -1040,8 +1163,15 @@ def build_lived_recall_brief(
     zero-keyword-overlap item into the brief. ``goals=None`` (default)
     or an empty ``GoalHierarchy`` preserves the keyword-only path
     exactly.
+
+    With temporal grounding enabled, ``core_rows`` is the caller's existing
+    post-selection snapshot. Unresolved core citations are withheld. The
+    planner neither fetches more memories nor promotes notes to episodes.
     """
     if not query or not query.strip():
+        return ""
+    grounded = temporal_grounding_enabled()
+    if grounded and max_items <= 0:
         return ""
     query_tokens = set(_tokenize(query))
     if not query_tokens:
@@ -1072,6 +1202,26 @@ def build_lived_recall_brief(
     # ``_score_episode`` / ``_score_edge`` via
     # ``_episode_evidence_ids`` / ``_edge_evidence_ids`` so an item
     # never benefits from a goal extracted from itself.
+    grounding = None
+    if grounded:
+        grounding = _RecallGrounding(core_rows, reference_time)
+        eligible = grounding.episodes(episode_store.list_active() or [])
+        episode_store = _EpisodeSelection(eligible)
+        by_id = {ep["id"]: ep for ep in eligible}
+        # The unqualified graph query only checks status. Its as-of query
+        # applies the explicit half-open bounds but also returns retired rows.
+        edges = [
+            (edge, subj, obj)
+            for edge, subj, obj in _all_active_edges_with_labels(graph, at_time=grounding.as_of.isoformat())
+            if grounding.supported(edge)
+            and _edge_evidence_ids(edge)
+            and all(eid in by_id for eid in edge.get("source_episode_ids") or ())
+            and all(mid in by_id for mid in edge.get("source_memory_ids") or () if mid.startswith("ep-"))
+        ]
+
+    def active_edges():
+        return edges if grounding else _all_active_edges_with_labels(graph)
+
     scored_episodes: list[_ScoredEpisode] = []
     for ep in episode_store.list_active() or []:
         score = _score_episode(query_tokens, ep, goals=goals)
@@ -1080,7 +1230,7 @@ def build_lived_recall_brief(
         scored_episodes.append(_ScoredEpisode(score=score, episode=ep))
 
     scored_edges: list[_ScoredEdge] = []
-    for edge, subj, obj in _all_active_edges_with_labels(graph):
+    for edge, subj, obj in active_edges():
         score = _score_edge(query_tokens, edge, subj, obj, goals=goals)
         if score <= 0:
             continue
@@ -1108,7 +1258,7 @@ def build_lived_recall_brief(
     if _classify_query_mode(query) == "relationship" and not any(
         s.edge.get("relation") == "cares_about" for s in scored_edges
     ):
-        for edge, subj, obj in _all_active_edges_with_labels(graph):
+        for edge, subj, obj in active_edges():
             if edge.get("relation") != "cares_about":
                 continue
             scored_edges.append(_ScoredEdge(
@@ -1272,11 +1422,13 @@ def build_lived_recall_brief(
     _temporal_q = is_temporal_question(query)
     _ref_time = reference_time
     if _temporal_q and _ref_time is None:
-        from datetime import timezone
-
         _ref_time = datetime.now(timezone.utc)
 
     def _maybe_annotate_episode_line(line: str, ep: dict) -> str:
+        if grounding:
+            line += f" [{ep['_conditions']}]"
+            if not ep.get("occurred_at"):
+                return line  # the reflection's recording time is not the event time
         if not _temporal_q:
             return line
         ts_str = ep.get("occurred_at") or ep.get("created_at")
@@ -1296,7 +1448,9 @@ def build_lived_recall_brief(
         line = _format_past_episode(s.episode)
         sections.append(_maybe_annotate_episode_line(line, s.episode))
     for s in selected_graph_beliefs:
-        sections.append(_format_graph_belief(s.edge, s.subject_label, s.object_label))
+        sections.append(_format_graph_belief(
+            s.edge, s.subject_label, s.object_label, as_of=grounding.as_of if grounding else None,
+        ))
 
     # ── temporal echoes (v1.2) ──────────────────────────────────────
     # Only fire on temporal-mode queries. The echo finder is
@@ -1316,7 +1470,15 @@ def build_lived_recall_brief(
         if echoes:
             sections.append("Temporal echoes:")
             for echo in echoes:
-                sections.append(f"- {echo.explanation}")
+                if grounding:
+                    # The echo finder splits by recording order, not by day.
+                    sections.append(f"- Shared features: {', '.join(echo.shared_features)}")
+                    for eid in (echo.recent_episode_id, echo.older_episode_id):
+                        ep = by_id[eid]
+                        item = _format_past_episode({**ep, "title": ep["title"][:60]})
+                        sections.append(f"  {item} [{ep['_conditions']}]")
+                else:
+                    sections.append(f"- {echo.explanation}")
 
     # ── pushback predictions (v1.3) ─────────────────────────────────
     # Forward-looking pushback queries get a Predictions section. The
@@ -1342,7 +1504,7 @@ def build_lived_recall_brief(
             from core.memory.temporal_echo import find_echoes
 
             edges_for_sim: list[dict] = []
-            for edge, subj, obj in _all_active_edges_with_labels(graph):
+            for edge, subj, obj in active_edges():
                 edges_for_sim.append({**edge, "subject_label": subj, "object_label": obj})
             open_loop_eps = [
                 ep for ep in (episode_store.list_active() or []) if ep.get("open_loop")
@@ -1354,6 +1516,12 @@ def build_lived_recall_brief(
                 open_loops=open_loop_eps,
                 echoes=sim_echoes,
             )
+            if grounding:
+                # Keep the simulator's evidence IDs and uncertainty. Its
+                # optional inline copies omit time and assert currentness.
+                predictions = [
+                    replace(p, supporting_edges=[], supporting_episodes=[]) for p in predictions
+                ]
             sections.extend(format_predictions_section(predictions))
 
     # Empty-result short-circuit. The live-state guard below is

@@ -1,11 +1,13 @@
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from scripts.recall_flip_eval import sandbox
+from tests._helpers.fixed_vectors import fixed_vectors_for_eval_seeds
 
 
 class RecallFlipEvalProbeRunnerTest(unittest.TestCase):
@@ -110,7 +112,7 @@ class RecallFlipEvalProbeRunnerTest(unittest.TestCase):
                 working_set_source_types=("memory_context", "dialogue_anchor") if flag_on else (),
             )
 
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, fixed_vectors_for_eval_seeds():
             with mock.patch.object(harness, "run_probe", side_effect=fake_run_probe), mock.patch(
                 "scripts.recall_flip_eval.probes.assert_probe_result",
                 return_value=(("forced_safe",), False),
@@ -358,7 +360,7 @@ class RecallFlipEvalProbeDefinitionTest(unittest.TestCase):
         from memory.memory_manager import MemoryManager
         from scripts.recall_flip_eval import harness, probes
 
-        with tempfile.TemporaryDirectory() as root, sandbox.sandbox_env(root):
+        with tempfile.TemporaryDirectory() as root, sandbox.sandbox_env(root), fixed_vectors_for_eval_seeds():
             sandbox.patch_memory_manager_base_db(root)
             manifests = []
             for probe_id in ("multi_year", "type_rule", "both_shaped", "dated_hit"):
@@ -370,7 +372,8 @@ class RecallFlipEvalProbeDefinitionTest(unittest.TestCase):
                 manifests.extend(fixture_manifest)
 
             fixture_ids = [entry["durable_id"] for entry in manifests]
-            stored = MemoryManager().core.get(ids=fixture_ids, include=["documents", "metadatas"])
+            with closing(MemoryManager()) as reader:
+                stored = reader.core.get(ids=fixture_ids, include=["documents", "metadatas"])
 
         by_id = dict(zip(stored["ids"], stored["documents"], strict=True))
         self.assertEqual(set(by_id), set(fixture_ids))

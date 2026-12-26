@@ -20,11 +20,14 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+REPO = Path(__file__).resolve().parents[1]
 ROOT_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -310,7 +313,128 @@ class TemporalNeighbourIsNeverWitness(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # 8. provenance isolation: test/research rows cannot masquerade
 # ---------------------------------------------------------------------------
+_MADE_UP_TEST = '''\
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+
+def act():
+    from core.actions.action_engine import ActionEngine
+    engine = ActionEngine()
+    engine._s7_invocation_gate = lambda *a, **k: None
+    engine._execute_action("run_shell", {"cmd": "echo made-up"}, "t", tier=0)
+
+
+def act_here_and_on_a_worker():
+    act()
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(act).result()
+
+
+class MadeUp(unittest.TestCase):
+    def test_act(self):
+        act_here_and_on_a_worker()
+
+
+if __name__ == "__main__":
+    unittest.main()
+'''
+
+
 class ProvenanceIsolation(_Isolated):
+    LOG = "home/logs/execution_receipts.jsonl"  # stands in for the ordinary-life log, in a scratch home
+    DISCOVER = ("-m", "unittest", "discover", "-s", ".", "-p", "test_made_up.py")
+    LOADED_ONLY = ("-c", "import unittest.mock, test_made_up; test_made_up.MadeUp('test_act'); "
+                         "test_made_up.act_here_and_on_a_worker()")
+
+    def _receipts_by_file(self, argv, **env_extra):
+        """Let a separate program take two real actions. Which file got which receipts?"""
+        with tempfile.TemporaryDirectory(dir=self.tmp) as d:
+            top = Path(d)
+            for folder in ("tmp", "home/logs"):
+                (top / folder).mkdir(parents=True)
+            (top / "link").symlink_to(top / "home" / "logs")
+            (top / "test_made_up.py").write_text(_MADE_UP_TEST)
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("PYTEST_CURRENT_TEST", "MAEZ_PROVENANCE_CLASS", "MAEZ_EXECUTION_RECEIPTS_LOG")}
+            env.update(MAEZ_HOME=str(top / "home"), TMPDIR=str(top / "tmp"),
+                       PYTHONPATH=os.pathsep.join([str(REPO), *filter(None, sys.path)]))
+            env.update({k: v.format(top=top) for k, v in env_extra.items()})
+            done = subprocess.run([sys.executable, "-S", "-B", *argv], cwd=top, env=env, timeout=120,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout[-2000:])
+            found = {}
+            for path in top.rglob("*.jsonl"):
+                where = "test sink" if "maez-test-sinks" in path.parts else path.relative_to(top).as_posix()
+                classes = [r["provenance_class"] for r in _rows(path) if r.get("schema_version") == "execution-receipt-v1"]
+                if classes:
+                    found[where] = classes
+            return found
+
+    def test_a_unittest_run_is_a_test_however_it_is_started(self):
+        started = {
+            "the command AGENTS.md names": self.DISCOVER,
+            "the file itself": ("test_made_up.py",),
+            "a runner of its own, as scripts/repo_green_receipt.py": (
+                "-c", "import unittest; unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('.'))"),
+        }
+        for how, argv in started.items():
+            with self.subTest(how):
+                self.assertEqual(self._receipts_by_file(argv), {"test sink": ["test", "test"]})
+
+    def test_unittest_loaded_but_not_running_stays_ordinary_life(self):
+        # What the daemon looks like: torch loads unittest there, and nothing runs it.
+        ordinary = {self.LOG: ["ordinary_life", "ordinary_life"]}
+        for how, env in {
+            "no marker": {},
+            "marked": {"MAEZ_PROVENANCE_CLASS": "ordinary_life"},
+            "its own log named outright": {"MAEZ_EXECUTION_RECEIPTS_LOG": "{top}/" + self.LOG},
+        }.items():
+            with self.subTest(how):
+                self.assertEqual(self._receipts_by_file(self.LOADED_ONLY, **env), ordinary)
+
+    def test_an_inherited_marker_does_not_open_the_ordinary_log_to_a_test(self):
+        marker = {"MAEZ_PROVENANCE_CLASS": "ordinary_life"}
+        for how, env in {
+            "marker alone": marker,
+            "and a redirect that names the log itself": {**marker, "MAEZ_EXECUTION_RECEIPTS_LOG": "{top}/" + self.LOG},
+            "and a redirect that reaches it by a link": {
+                **marker, "MAEZ_EXECUTION_RECEIPTS_LOG": "{top}/link/execution_receipts.jsonl"},
+        }.items():
+            with self.subTest(how):
+                self.assertEqual(self._receipts_by_file(self.DISCOVER, **env),
+                                 {"test sink": ["ordinary_life", "ordinary_life"]})
+        # A fixture that plays ordinary life on purpose names a file of its own, and keeps it.
+        self.assertEqual(
+            self._receipts_by_file(self.DISCOVER, **marker, MAEZ_EXECUTION_RECEIPTS_LOG="{top}/fixture.jsonl"),
+            {"fixture.jsonl": ["ordinary_life", "ordinary_life"]})
+
+    def test_a_running_test_cannot_name_the_ordinary_log_of_a_home_it_knows(self):
+        from core.actions import execution_identity as ei
+        from core.infra import paths
+        installed = self.tmp / "installed"  # stands in for the owner's home, seen from another checkout
+        with mock.patch.object(paths, "_LEGACY_DEFAULT_HOME", str(installed)):
+            for home, logs in {"installed": installed / "logs", "this checkout": REPO / "logs",
+                               "current": Path(paths.logs_dir())}.items():
+                log = str(logs / "execution_receipts.jsonl")  # asked for, never opened
+                with self.subTest(home), mock.patch.dict(os.environ, {"MAEZ_EXECUTION_RECEIPTS_LOG": log}):
+                    self.assertIn("maez-test-sinks", ei.receipts_path().parts)
+            row = ei.build_execution_receipt(execution_root_id="a" * 32, action="x", params={}, tier=0,
+                                             authority_decision="permitted", execution_started=True,
+                                             execution_completed=True, result_status="success")
+            self.assertTrue(ei.record_execution_receipt(row, sink_path=installed / "logs" / "execution_receipts.jsonl"))
+        self.assertFalse(installed.exists())
+
+    def test_a_log_that_leads_nowhere_costs_the_receipt_and_never_the_action(self):
+        from core.actions import execution_identity as ei
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory(dir=self.tmp) as gone:
+            os.chdir(gone)
+        for running in (True, False):
+            with self.subTest(a_test_is_running=running), \
+                    mock.patch.object(ei, "_a_test_is_running", return_value=running):
+                self.assertFalse(ei.record_execution_receipt({"made": "up"}, sink_path="receipts.jsonl"))
+
     def test_under_pytest_receipts_are_test_class(self):
         from core.actions.action_engine import ActionEngine
         from core.actions.execution_identity import provenance_class
@@ -334,8 +458,7 @@ class ProvenanceIsolation(_Isolated):
     def test_ordinary_life_requires_no_marker_and_no_pytest(self):
         from core.actions.execution_identity import provenance_class
         env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", "MAEZ_PROVENANCE_CLASS")}
-        with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(provenance_class(), "ordinary_life")
+        self.assertEqual(provenance_class(env), "ordinary_life")
 
     def test_egress_rows_carry_provenance_class(self):
         from core.egress.telegram_egress import legacy_text_envelope, send_telegram_async

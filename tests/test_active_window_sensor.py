@@ -791,6 +791,7 @@ class MutterProbeEntrypointTests(unittest.TestCase):
             return self.value
 
     def _fake_gio(self, display_states, window, *, focused_values=None):
+        self.enterContext(mock.patch.dict("os.environ", XDG_SESSION_TYPE="wayland"))
         calls = []
         sessions = []
         states = iter(display_states)

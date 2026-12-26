@@ -43,20 +43,23 @@ class RecallFidelityTests(unittest.TestCase):
 
         from memory.memory_manager import MemoryManager
 
-        seeder = MemoryManager()
-        seeder.core.add(
-            ids=["core-priv-canary"],
-            documents=[f"Reach the owner at {_PII_MARKER} per the private note."],
-            metadatas=[
-                {
-                    "timestamp": "2026-06-04T12:00:00+00:00",
-                    "type": "reasoning",
-                    "egress_origin_class": "third_party_private_context",
-                }
-            ],
-        )
+        with closing(MemoryManager()) as seeder:
+            seeder.core.add(
+                ids=["core-priv-canary"],
+                documents=[f"Reach the owner at {_PII_MARKER} per the private note."],
+                # Core rows are listed, not searched, so the sentence model is not needed.
+                embeddings=[[1.0] + [0.0] * 383],
+                metadatas=[
+                    {
+                        "timestamp": "2026-06-04T12:00:00+00:00",
+                        "type": "reasoning",
+                        "egress_origin_class": "third_party_private_context",
+                    }
+                ],
+            )
 
-        recalled = MemoryManager().recall_for_telegram("what should I know?")
+        with closing(MemoryManager()) as reader:
+            recalled = reader.recall_for_telegram("what should I know?")
         core_rows = recalled.get("core") or []
         match = [row for row in core_rows if row.get("id") == "core-priv-canary"]
         self.assertTrue(match, "seeded core row did not surface via real recall")

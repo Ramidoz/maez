@@ -17,6 +17,7 @@ CONSTANT_AUDIT = {
     -1: "last position or reverse order",
     2: "Cauchy log-score algebra and pair geometry",
     8: "default maximum number of returned witnesses, a presentation budget",
+    1_000_000_000: "nanoseconds per second",
 }
 _INSIDE = np.nextafter(np.float32(1), np.float32(0))
 
@@ -69,18 +70,28 @@ def capture_pre_observation(core, action_u, dt, values):
 
 
 def _moments(rows, key):
-    x = [row.get(key) for row in rows]
+    support = {"coupled_excess": "coupled_supported", "uncoupled_excess": "uncoupled_supported"}
+    x = [
+        row.get(key)
+        for row in rows
+        if ("arrived" not in row or row["arrived"] > 0)
+        and (key not in support or row.get(support[key], True))
+    ]
     x = [float(v) for v in x if v is not None and math.isfinite(v)]
     if not x:
         return None, None
     return math.fsum(x) / len(x), max(map(abs, x))
 
 
-def summarize_interval(rows, *, since_seq=None, as_of_seq=None):
+def summarize_interval(
+    rows, *, since_seq=None, as_of_seq=None, include_coverage=False, since_mono_ns=None
+):
     """Use (since, as_of]. References run backwards in full non-overlapping blocks.
 
     Ranks are descriptive, comparing means with supported earlier windows only.
     The two excess series describe coupling, independent of actual busy ticks.
+    A resumed tick can carry wall downtime in dt. Only adjacent publication
+    stamps bound a monotonic interval. Neither clock counts sensor readings.
     """
     past = [x for x in rows if as_of_seq is None or x["seq"] <= as_of_seq]
     selected = [x for x in past if since_seq is None or x["seq"] > since_seq]
@@ -97,12 +108,23 @@ def summarize_interval(rows, *, since_seq=None, as_of_seq=None):
         end -= n
     if any(x["regime"] != epoch for x in selected):
         raise ValueError("interval crosses hardware epochs")
-    busy = sum(float(x["action_exposure"]) > 0 for x in selected)
+    # Exposure integrates a whole register interval. The reading at the
+    # right edge is still usable when the activity straddles the request.
+    previous_ns = None
+    if include_coverage and n and len(past) > n:
+        previous = past[-n - 1]
+        if previous["regime"] == epoch and previous["seq"] + 1 == selected[0]["seq"]:
+            previous_ns = previous["published_mono_ns"]
+    if since_mono_ns is None:
+        since_mono_ns = previous_ns
+    partial = include_coverage and (previous_ns is None or previous_ns != since_mono_ns)
+    activity = selected[1:] if partial else selected
+    busy = sum(float(x["action_exposure"]) > 0 for x in activity)
     slots = len(past[-1].get("action_u", ())) if past else 0
     counts = [0] * slots
-    if n and slots:
+    if activity and slots:
         counts = np.count_nonzero(
-            np.asarray([x["action_u"] for x in selected]) > 0, axis=0
+            np.asarray([x["action_u"] for x in activity]) > 0, axis=0
         ).tolist()
     out = dict(
         start_seq=selected[0]["seq"] if n else None,
@@ -114,8 +136,35 @@ def summarize_interval(rows, *, since_seq=None, as_of_seq=None):
         reference_windows=len(refs),
         own_activity_ticks=busy,
         slot_activity_ticks=counts,
-        idle_ticks=n - busy,
     )
+    if include_coverage:
+        observed = [x for x in selected if x["arrived"]]
+        if not activity:
+            out["own_activity_ticks"] = out["slot_activity_ticks"] = None
+        out["zero_exposure_ticks"] = len(activity) - busy if activity else None
+        out["activity_unknown_ticks"] = n - len(activity)
+        out["coverage"] = dict(
+            ticks_with_readings=len(observed),
+            readings=sum(x["arrived"] for x in selected),
+            possible_readings=sum(x["channels"] for x in selected),
+            first_observed_seq=observed[0]["seq"] if observed else None,
+            last_observed_seq=observed[-1]["seq"] if observed else None,
+            observed_span_s=(
+                (observed[-1]["published_mono_ns"] - observed[0]["published_mono_ns"])
+                / 1_000_000_000
+            )
+            if observed
+            else None,
+            between_samples=None,
+        )
+        out["dt_sum_s"] = out["elapsed_s"]
+        out["elapsed_s"] = (
+            (last["published_mono_ns"] - since_mono_ns) / 1_000_000_000
+            if previous_ns is not None
+            else None
+        )
+    else:
+        out["idle_ticks"] = n - busy
     for key, label in (
         ("coupled_excess", "with_own_activity"),
         ("uncoupled_excess", "without_own_activity"),

@@ -4,6 +4,7 @@ No daemon import/boot, real owner files, trial journals, HTTP or live model.
 Mocked ordinary provenance is a fixture, never Maez ordinary-life evidence.
 """
 import ast
+from contextlib import nullcontext
 import importlib.util
 import inspect
 import json
@@ -19,6 +20,7 @@ from unittest.mock import patch
 
 from core.actions import execution_identity as identity
 from tests.test_technical_evidence_reference import parser
+from tests.test_technical_experience import action_witness_globals
 from tests.test_technical_trial_exit import native_function, trial_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,9 +46,9 @@ class OrdinaryTechnicalTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.authority = self.root / 'OWNER_CONFIG.json'
         self.path = self.root / 'journal.jsonl'
-        self.addCleanup(patch.stopall)
-        patch.object(self.m, 'AUTHORITY_PATH', self.authority).start()
-        patch.object(self.m, '_ordinary_context', return_value=True).start()
+        self.enterContext(patch.dict(os.environ, MAEZ_PLASTIC_BODY_ENABLED='0'))
+        self.enterContext(patch.object(self.m, 'AUTHORITY_PATH', self.authority))
+        self.enterContext(patch.object(self.m, '_ordinary_context', return_value=True))
         self.daemon = types.SimpleNamespace(actions=types.SimpleNamespace(technical_experience=None))
 
     def config(self, **changes):
@@ -72,7 +74,7 @@ class OrdinaryTechnicalTests(unittest.TestCase):
         tree = ast.parse((ROOT/'core/actions/action_engine.py').read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionEngine')
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef)
-                   and n.name in {'_execute_action', '_receipt'}]
+                   and n.name in {'_execute_action', '_receipt', '_resolve_action_handler'}]
         result = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionResult')
         error = type('ForbiddenActionError', (Exception,), {})
         events = []
@@ -85,7 +87,8 @@ class OrdinaryTechnicalTests(unittest.TestCase):
                 self.assertEqual(observer.organ.count, 0)
                 return identity.record_execution_receipt(row, sink_path=self.root/'native.jsonl')
             return False
-        env = dict(inspect=inspect, time=time, _new_root_id=identity.new_root_id,
+        env = dict(action_witness_globals(tree), inspect=inspect, time=time, _new_root_id=identity.new_root_id,
+                   _body_active=nullcontext, _own_question=lambda action: nullcontext(),
                    _build_execution_receipt=identity.build_execution_receipt,
                    _record_execution_receipt=persist,
                    _quality_tracker=types.SimpleNamespace(record_proposed=noop, record_outcome=noop),
@@ -114,6 +117,7 @@ class OrdinaryTechnicalTests(unittest.TestCase):
         engine = types.SimpleNamespace(technical_experience=observer, _s7_invocation_gate=gate,
                                       _covenant_gate=gate, _log_action=noop, _do_read_file=primitive)
         engine._receipt = types.MethodType(env['_receipt'], engine)
+        engine._resolve_action_handler = types.MethodType(env['_resolve_action_handler'], engine)
         return lambda **params: env['_execute_action'](engine, 'read_file', params, PRIVATE, 0), events
 
     def observe(self, o, root='exec-'+'1'*32, duration=12):

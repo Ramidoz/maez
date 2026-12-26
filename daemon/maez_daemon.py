@@ -74,7 +74,7 @@ try:
     sys.path.insert(0, str(_maez_home()))
 except Exception:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from memory.memory_manager import MemoryManager
+from memory.memory_manager import MemoryManager, scheduled_sleep_shadow_only
 from core.infra.env_flags import strict_env_flag
 
 # 5x.F.A — cycle-scoped recall-context bag helpers. Hoisted to
@@ -203,6 +203,7 @@ M1_ALLOWED_PROMOTION_SOURCES = frozenset({"telegram_surface", "telegram_text"})
 from core.cognition.delivered_origin import (
     ORIGIN_MODEL_OUTPUT as _DELIVERED_MODEL_OUTPUT,
     ORIGIN_MODEL_OUTPUT_WITH_SUBSTRATE_SUPPORT as _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
+    ORIGIN_MODEL_REWRITTEN as _DELIVERED_MODEL_REWRITTEN,
     ORIGIN_SUBSTRATE_CANNED_REPLY as _DELIVERED_CANNED_REPLY,
     ORIGIN_SUBSTRATE_ERROR_FALLBACK as _DELIVERED_SUBSTRATE_FALLBACK,
     ORIGIN_SUBSTRATE_GUARD_REPLACEMENT as _DELIVERED_GUARD_REPLACEMENT,
@@ -7498,6 +7499,7 @@ class MaezDaemon:
         reply: str,
         temporal_anchor_result,
         trace=None,
+        observation=None,
     ) -> str:
         """Apply TRF post-ARS fragment cleanup without blocking final send."""
         if temporal_anchor_result is None:
@@ -7510,6 +7512,8 @@ class MaezDaemon:
                 current_context=extract_current_message_context(user_message),
             )
             if getattr(guard_result, "guard_used", False):
+                if observation is not None:
+                    observation["replaced"] = True
                 logger.info(
                     "audit_rewrite.fragment_guard_used | reason=%s anchor_kind=%s "
                     "search_status=%s producer_version=%s",
@@ -8080,11 +8084,14 @@ class MaezDaemon:
         # salience=62 matches the sibling felt-sensory-stream block as human
         # presentation-ranking plumbing, not a learned threshold.
         _body_look = None
+        _body_at = _body_item_id = None
         try:
             from core.plastic.body_inquiry import prepare_look as _prepare_body_look
 
             _body_look = _prepare_body_look()
             if _body_look is not None:
+                if os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") == "1":
+                    _body_at = len(prompt) + 1
                 prompt += f"\n{_body_look.line}\n"
                 _extend_cycle_candidates(
                     "fresh_evidence",
@@ -8093,6 +8100,8 @@ class MaezDaemon:
                     salience=62,
                     provenance_source="own_program_measurement",
                 )
+                if _body_at is not None:
+                    _body_item_id = _cycle_candidates[-1].durable_id
         except Exception:
             pass
 
@@ -8130,6 +8139,19 @@ class MaezDaemon:
             technical_situation_packet=self._ordinary_technical_packets(snap),
         )
         _history_ordinary_prompt = _cycle_prompt_decision.prompt
+        # Anchor before optional history, tools and other sources append
+        # anything. A later echo cannot stand in for a dropped candidate.
+        _body_prefix = None
+        if _body_at is not None:
+            _selected = _cycle_prompt_decision.working_set
+            if _selected is None:
+                _body_prefix = legacy_prompt[:_body_at]
+            elif (_body_item_id is not None and any(
+                item.durable_id == _body_item_id and item.text == _body_look.line
+                and item.origin_provenance == "own_program_measurement"
+                for item in _selected.items
+            ) and _history_ordinary_prompt.count(_body_look.line) == 1):
+                _body_prefix = _history_ordinary_prompt.partition(_body_look.line)[0]
         _cycle_prompt_decision, _history_lease = self._prepare_permissioned_history(_cycle_prompt_decision)
         prompt = _cycle_prompt_decision.prompt
 
@@ -8417,11 +8439,23 @@ class MaezDaemon:
         _experience = runtime_scope("ambient","daemon_cycle",_experience_sources,
                                     relationships=relationships_enabled()) if _history_lease is None else None
 
+        # A wake can use the selected prompt, the ordinary fallback, or a
+        # continuation whose seed precedes later tool observations.
+        def _watch_look(index):
+            line = _body_look.line if _body_look is not None else ""
+            return _llm_client.body_delivery(index, role="user", prefix=_body_prefix, block=line)
+
+        def _observed_look(credit, completed):
+            if credit(completed) == len(_body_look.line):
+                return ([_body_look], _body_look.line)
+            return None
+
         # error_classifier-driven retry: on a TRANSIENT backend error (timeout,
         # connection refused), wait 2s and try once more. BrainPreempted is not
         # a backend error and must not enter this retry path.
         try:
-            with _brain_purpose("daemon_cycle_generation", producer="daemon.cycle_reasoning"):
+            with (_brain_purpose("daemon_cycle_generation", producer="daemon.cycle_reasoning"),
+                  _watch_look(-1) as _body_credit):
                 try:
                     from core.cognition import permissioned_history as _history
                 except ImportError:
@@ -8485,7 +8519,8 @@ class MaezDaemon:
                 try:
                     if self._exploration_boundary(owner_stamp):
                         raise BrainPreempted("thermal limit before retry")
-                    with _brain_purpose("daemon_cycle_retry", producer="daemon.cycle_reasoning_retry"):
+                    with (_brain_purpose("daemon_cycle_retry", producer="daemon.cycle_reasoning_retry"),
+                          _watch_look(-1) as _body_credit):
                         # Existing single retry, always the independent ordinary
                         # messages. A previous history send may be uncertain; never
                         # retry that lease, even after revoke/expiry/module failure.
@@ -8578,11 +8613,14 @@ class MaezDaemon:
             from core.plastic.attention_controller import mark_processes_surfaced
             if mark_processes_surfaced(_ot_snap, prompt, _history_ordinary_prompt):
                 self._last_open_threads_snapshot = None
-        # The body line needs more than that: keep the exact frames that were sent,
-        # and let `_loop` count them as a look once the whole cycle has completed.
-        _body_look_sent = _body_look is not None and (
-            [_body_look], chat_messages[-1]["content"], ordinary_chat_messages[-1]["content"],
-        )
+        # The loop settles only after audit and completion. With transport
+        # coverage, hold just the confirmed line pending that settlement.
+        if _body_credit is not None:
+            _body_look_sent = _observed_look(_body_credit, response)
+        else:
+            _body_look_sent = _body_look is not None and (
+                [_body_look], chat_messages[-1]["content"], ordinary_chat_messages[-1]["content"],
+            )
 
         # Commit before routing a new nomination. A completed quiet answer
         # counts as a delivery opportunity, never as evidence of attention.
@@ -8689,6 +8727,8 @@ class MaezDaemon:
             and _history_lease is None
             and cycle_offers
         ):
+            if _body_credit is not None:
+                _body_look_sent = None  # a new completion must earn its own credit
             content = ""
             try:
                 from core.cognition import capability_discovery as _ae_disc
@@ -8700,16 +8740,25 @@ class MaezDaemon:
                 ) if _thought else frozenset()
 
                 def _explore_llm_step(msgs):
+                    nonlocal _body_look_sent
                     think = _thought.start("autonomous_explore", msgs) if _thought else _think
                     if self._exploration_boundary(owner_stamp):
                         raise BrainPreempted("thermal limit before continuation")
                     producer = "daemon.cycle_reasoning" if receipt is None else "daemon.autonomous_explore"
-                    with _brain_purpose("daemon_cycle_generation", producer=producer):
+                    _seed = 1
+                    if _body_credit is not None:
+                        _body_look_sent = None
+                        if _thought and msgs[1:1 + len(_thought.prefix)] == list(_thought.prefix):
+                            _seed += len(_thought.prefix)
+                    with (_brain_purpose("daemon_cycle_generation", producer=producer),
+                          _watch_look(_seed) as _step_credit):
                         step_response = _llm_client.chat(
                             model=MODEL, messages=msgs, think=think, options=dict(chat_options),
                             stream_progress=_stream_progress,
                             **({"wake_frame": _thought} if _thought else {}),
                         )
+                    if _body_credit is not None and _step_credit is not None:
+                        _body_look_sent = _observed_look(_step_credit, step_response)
                     if _thought is not None:
                         _thought.received(step_response)
                     return step_response
@@ -8873,7 +8922,7 @@ class MaezDaemon:
         # moment it decides, so nothing downstream compares wording.
         if content:
             self._last_reason_text_origin = _DELIVERED_MODEL_OUTPUT
-            if _body_look_sent and getattr(response, "finish_reason", None) == "stop":
+            if _body_look_sent and (_body_credit is not None or getattr(response, "finish_reason", None) == "stop"):
                 self._body_look_receipt = _body_look_sent
             return content
         self._last_reason_text_origin = _DELIVERED_SUBSTRATE_FALLBACK
@@ -9831,14 +9880,9 @@ class MaezDaemon:
             # last time the owner and Maez actually interacted. Mechanical —
             # no significance rule, no model judgement about which boundary
             # mattered. The organ folds every boundary in that interval.
-            _rp_anchor = None
-            for _entry in chat_history or []:
-                if not isinstance(_entry, dict):
-                    continue
-                _meta = _entry.get("metadata")
-                _ts = _meta.get("timestamp") if isinstance(_meta, dict) else None
-                if isinstance(_ts, str) and _ts and (_rp_anchor is None or _ts > _rp_anchor):
-                    _rp_anchor = _ts
+            from core.body.runtime_presence import latest_exchange_timestamp
+
+            _rp_anchor = latest_exchange_timestamp(chat_history)
             _runtime_presence_block = _rp_block(_rp_anchor)
             try:
                 from core.body.runtime_presence import summarize_since as _rp_sum
@@ -10022,14 +10066,20 @@ class MaezDaemon:
             logger.debug("trace working_self_goals capture skipped: %s", _trace_goals_exc)
         _lived_brief = ""
         _temporal_anchor_result = None
+        # Restrict these two builders to the post-shaping selection. A bad
+        # ingestion clock must withhold its own ID without losing other rows.
+        _original_selection = recalled
+        if strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING"):
+            from memory.memory_manager import recall_with_checked_note_fields
+
+            recalled = recall_with_checked_note_fields(recalled)
         if os.environ.get("MAEZ_LIVED_RECALL", "1") != "0":
             try:
                 _lived_brief = build_lived_recall_brief(
-                    text,
-                    episode_store=self.lived_episodes,
-                    graph=self.lived_graph,
-                    max_items=6,
-                    goals=_goals,
+                    text, episode_store=self.lived_episodes, graph=self.lived_graph,
+                    max_items=6, goals=_goals,
+                    **({"core_rows": (recalled or {}).get("core") or ()}
+                       if strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING") else {}),
                 )
             except Exception as _lived_exc:
                 logger.debug("lived recall brief build failed: %s", _lived_exc)
@@ -10041,6 +10091,8 @@ class MaezDaemon:
             _temporal_anchor_result = build_temporal_anchor_recall_brief(
                 text,
                 episode_store=self.lived_episodes,
+                **({"core_rows": (recalled or {}).get("core") or ()}
+                   if strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING") else {}),
             )
             if getattr(_temporal_anchor_result, "anchor_detected", False):
                 logger.info(
@@ -10066,6 +10118,8 @@ class MaezDaemon:
         except Exception as _temporal_exc:
             logger.debug("temporal anchor recall failed: %s", _temporal_exc)
             _temporal_anchor_result = None
+        finally:
+            recalled = _original_selection
 
         if strict_env_flag("MAEZ_INTERACTION_PREFERENCES"):
             try:
@@ -11321,7 +11375,11 @@ class MaezDaemon:
                     except Exception:
                         logger.debug("Owner timing observation unavailable")
                     _nm_owner_started = time.monotonic_ns()
-                    with _brain_purpose("owner_reply", producer="daemon.legacy_synthesis"):
+                    with (_brain_purpose("owner_reply", producer="daemon.legacy_synthesis"),
+                          _llm_client.body_delivery(
+                              -1, role="user", block=_felt_measurements,
+                              prefix=_legacy_felt_prefix if _felt_measurements else None,
+                          ) as _legacy_credit):
                         _legacy_messages = _plain_llm_messages(messages)
                         response = _llm_client.chat(
                             model=MODEL,
@@ -11347,7 +11405,7 @@ class MaezDaemon:
                     if _felt_measurements:
                         from core.routing.focused_cognition import delivered_block_chars
 
-                        _sent_chars = delivered_block_chars(
+                        _sent_chars = _legacy_credit(response) if _legacy_credit else delivered_block_chars(
                             _legacy_messages[-1], role="user", prefix=_legacy_felt_prefix,
                             block=_felt_measurements,
                         )
@@ -11580,18 +11638,24 @@ class MaezDaemon:
         # Trace: snapshot the pre-audit text so audit.changed_output
         # is a literal pre/post hash comparison, not a guess.
         _trace_pre_audit_text = reply
-        _audit_envelope = _evidence_envelope
-        if _felt_delivered:
+        _base_signals = _chat_signals_present
+
+        def _measurement_audit(delivered):
             # The judge takes signals exclusively from the envelope when present.
             # Extend the audit copy only, after synthesis, with the exact delivered
             # numeric receipt. Never promote associations or fabricate tool results.
-            _receipt = "own_program_measurement\n" + _felt_delivered
-            _chat_signals_present = [*_chat_signals_present, _receipt]
+            if not delivered:
+                return _base_signals, _evidence_envelope
+            _receipt = "own_program_measurement\n" + delivered
+            envelope = _evidence_envelope
             if _evidence_envelope is not None:
-                _audit_envelope = dict(
+                envelope = dict(
                     _evidence_envelope,
                     signals_present=[*(_evidence_envelope.get("signals_present") or ()), _receipt],
                 )
+            return [*_base_signals, _receipt], envelope
+
+        _chat_signals_present, _audit_envelope = _measurement_audit(_felt_delivered)
         _claim_receipt_outcome = _audit_daemon_reply_for_claim_receipts(
             reply,
             surface=source,
@@ -11603,6 +11667,9 @@ class MaezDaemon:
         )
         if _claim_receipt_outcome.needs_redo:
             _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
+            _replace_credit = bool(_felt_measurements) and os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") == "1"
+            if _replace_credit:
+                _felt_delivered = ""
             meaning_turn = None  # withdrawn reply must not stage a pick
             try:
                 from core import llm_client as _llm_client
@@ -11613,7 +11680,12 @@ class MaezDaemon:
                     mismatch=_claim_receipt_outcome.action_mismatch,
                     owner_text=text,
                 )
-                with _brain_purpose("owner_reply", producer="daemon.claim_receipt_redo"):
+                # Redo appends a system message after the original legacy user frame.
+                with (_brain_purpose("owner_reply", producer="daemon.claim_receipt_redo"),
+                      _llm_client.body_delivery(
+                          -2, role="user", block=_felt_measurements,
+                          prefix=_legacy_felt_prefix if _felt_measurements else None,
+                      ) as _redo_credit):
                     _redo_response = _llm_client.chat(
                         model=MODEL,
                         messages=_plain_llm_messages(_redo_messages),
@@ -11634,6 +11706,9 @@ class MaezDaemon:
                             "claim receipt redo tool-call strip skipped: %s",
                             _strip_exc,
                         )
+                if _replace_credit:
+                    _redo_count = _redo_credit(_redo_response) if _redo_credit and _redo_reply else 0
+                    _audit_envelope = _measurement_audit(_felt_measurements[:_redo_count])[1]
                 _redo_outcome = _audit_daemon_reply_for_claim_receipts(
                     _redo_reply or reply,
                     surface=source,
@@ -11660,6 +11735,8 @@ class MaezDaemon:
                 else:
                     reply = _redo_outcome.text
                     _reply_finish = getattr(_redo_response, "finish_reason", None)
+                    if _replace_credit:
+                        _felt_delivered = _felt_measurements[:_redo_count]
                     logger.info(
                         "claim_receipt_redo surface=%s outcome=accepted action_type=%s",
                         source,
@@ -11679,11 +11756,15 @@ class MaezDaemon:
                 reply = _claim_receipt_floor_notice(
                     _claim_receipt_outcome.action_mismatch
                 )
+                if _replace_credit:
+                    _felt_delivered = ""
+            if _replace_credit:
+                _chat_signals_present, _audit_envelope = _measurement_audit(_felt_delivered)
         _grounding_shadow_post_audit_ready = False
+        _owner_audit_outcome: dict = {}
         try:
             from core.safety.audited_output import audit_assistant_text
 
-            _owner_audit_outcome: dict = {}
             reply = audit_assistant_text(
                 reply,
                 surface=source,
@@ -11747,11 +11828,14 @@ class MaezDaemon:
                 )
             except Exception:
                 pass
+        _fragment_observation = {}
         reply = self._trf_apply_fragment_guard(
             user_message=text,
             reply=reply,
             temporal_anchor_result=_temporal_anchor_result,
             trace=_trace,
+            **({"observation": _fragment_observation}
+               if os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") == "1" else {}),
         )
         _gate_receipt = None
         try:
@@ -12778,6 +12862,12 @@ class MaezDaemon:
         # Answered to the end, audited and kept. Only now was the body line a look; until
         # here the next one still covers what a cut or broken turn would have shown.
         if (_body_looks and _felt_delivered and _reply_finish == "stop"
+                and (os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") != "1" or (
+                    not _fragment_observation.get("replaced")
+                    and _delivered_text_origin in (_DELIVERED_MODEL_OUTPUT, _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT)
+                    and (_owner_audit_outcome.get("standing") in ("judged_clean", "prefilter_clean")
+                         or (_owner_audit_outcome.get("standing") == "rewritten"
+                             and _owner_audit_outcome.get("mode") == "sentence"))))
                 and getattr(_trace.audit, "ran", False)):
             try:
                 from core.plastic.body_inquiry import mark_look_delivered
@@ -13322,6 +13412,174 @@ class MaezDaemon:
                 pass
             time.sleep(10)
 
+    def _sleep_shadow_idle(self) -> bool:
+        """The organic starvation override cannot waive A12's idle gate."""
+        from core.consolidation import span_planner
+        from core.sensing.idle_window import idle_window_inputs
+
+        try:
+            stamp = float(getattr(self, "_last_owner_interaction_ts", None))
+        except (TypeError, ValueError):
+            return False
+        return 0 < stamp <= time.time() and span_planner._idle_allows_run(
+            idle_window_inputs(self), min_idle_seconds=30 * 60,
+        )
+
+    def _reserve_sleep_outputs(self) -> None:
+        """Keep the selected stores reserved even when sleep is paused or not due."""
+        if getattr(self, "_sleep_output_owner", None) is not None:
+            return
+        try:
+            from core.consolidation.span_planner import default_paths
+            from scripts.run_consolidation_shadow import SleepReservation
+
+            self._sleep_output_owner = SleepReservation(default_paths())
+        except Exception:  # start() calls this. A broken rehearsal must not keep Maez from starting.
+            self._sleep_output_owner = None
+            logger.warning("A12 scheduled shadow deferred: output ownership unavailable")
+
+    _SLEEP_SHADOW_MARGIN_S = 15.0  # off the model this long before the next ordinary check
+    _SLEEP_SHADOW_CALL_S = 240.0  # a call starts only with this much of the pause left
+
+    def _sleep_shadow_time_left(self) -> float:
+        """How long a rehearsal may use the model now. Not above zero while the ordinary loop is at work."""
+        pause_ends = getattr(self, "_next_summary_check", 0.0)
+        return pause_ends - self._SLEEP_SHADOW_MARGIN_S - time.monotonic()
+
+    @staticmethod
+    def _next_sleep_shadow(after: datetime) -> datetime:
+        """The first local 03:00 after a moment, with the offset that holds at 03:00 itself."""
+        local = after.astimezone()
+        target = local.replace(hour=3, minute=0, second=0, microsecond=0)
+        if target <= local:
+            target += timedelta(days=1)
+        return target.replace(tzinfo=None).astimezone()
+
+    def _sleep_shadow_loop(self, last_shutdown: datetime | None = None) -> None:
+        """Rehearse A12 beside the ordinary sleep schedule, never instead of it.
+
+        One attempt per opportunity: the legacy clock's 03:00, even if it passed while Maez
+        was down, or else the organic cooldown. An attempt waits for the owner to be away.
+        """
+        from core.cognition.organic_rhythm import (
+            MAX_HOST_STRAIN,
+            MIN_COOLDOWN_S,
+            legacy_clock_schedules_enabled,
+        )
+
+        clock = legacy_clock_schedules_enabled()
+        due_at = self._next_sleep_shadow(last_shutdown or datetime.now(timezone.utc))
+        next_try, cooldown = 0.0, MIN_COOLDOWN_S
+        while self.running:
+            try:
+                if clock:
+                    due = datetime.now(timezone.utc) >= due_at
+                else:
+                    # The organic schedule's own limits, read and never written.
+                    rhythm = getattr(self, "_organic_rhythm", None)
+                    strain = 0.0
+                    try:
+                        from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
+
+                        if live_plastic_active():
+                            cached_nm = get_live_plastic_organ()._cached_nm_snapshot or {}
+                            strain = float(cached_nm.get("strain", 0.0) or 0.0)
+                    except Exception:
+                        pass
+                    cooldown = rhythm.effective_cooldown_s() if rhythm is not None else cooldown
+                    due = (
+                        rhythm is not None and strain < MAX_HOST_STRAIN
+                        and time.time() - rhythm.last_consolidation_ts >= cooldown
+                        and time.monotonic() >= next_try
+                    )
+                due = due and self._sleep_shadow_time_left() > 0 and self._sleep_shadow_idle()
+                if due:
+                    self._run_scheduled_sleep_shadow()
+            except Exception as exc:
+                due = True
+                logger.warning("A12 scheduled shadow failed: %s", type(exc).__name__)
+            if due:  # However it went, this opportunity is spent.
+                due_at = self._next_sleep_shadow(datetime.now(timezone.utc))
+                next_try = time.monotonic() + cooldown
+            time.sleep(60)
+
+    def _run_scheduled_sleep_shadow(self) -> None:
+        """Rehearse the July 8 A12 spine. Its own readback is the only cursor.
+
+        A raw UUID or split-turn link isn't a ledger citation. Don't advance
+        either Chroma watermark, return a diary, or publish a clean epoch.
+        """
+        from core import llm_client
+        from core.consolidation import span_planner
+        from core.infra import paths as maez_paths
+        from core.ledger.writes_flag import ledger_commits_paused
+        from core.memory import birth_phase
+        from core.routing.brain_gateway import GATEWAY
+        from core.routing.cancellable_brain_call import BrainPreempted
+        from scripts.run_consolidation_shadow import shadow_writer
+
+        self._reserve_sleep_outputs()
+        if self._sleep_output_owner is None:
+            return
+        paths = span_planner.default_paths()
+        self._sleep_output_owner.check(paths)
+        # A ledger override alone cannot reserve independent shadow stores.
+        # A separate rehearsal needs a complete isolated path set.
+        ledger = paths.ledger_db_path.resolve()
+        if (
+            ledger != (maez_paths.memory_dir() / "ledger.db").resolve()
+            or ledger != LEDGER_DB_PATH.resolve()
+            or ledger != birth_phase.default_ledger_path().resolve()
+        ):
+            logger.warning("A12 scheduled shadow deferred: ledger path mismatch")
+            return
+        if not birth_phase.s1_enabled() or ledger_commits_paused():
+            logger.warning("A12 scheduled shadow deferred: phase truth off or commits paused")
+            return
+
+        def window_open() -> bool:
+            return (
+                scheduled_sleep_shadow_only() and span_planner._runtime_enabled()
+                and birth_phase.s1_enabled() and not ledger_commits_paused()
+                and self._sleep_shadow_idle()
+            )
+
+        def give_way() -> None:
+            if GATEWAY._ordinary_waiters:
+                raise BrainPreempted("a rehearsal gives way")
+
+        def digest(**request):
+            # The model has one slot. There a rehearsal outranks the ordinary summary, and it holds up
+            # Maez's own thoughts: after three long waits in a row the watchdog halts Maez. So call only
+            # in a pause of the ordinary loop, be done before it ends, start only when nobody else wants
+            # the model and the watchdog counts no long wait, and give way as soon as somebody does want
+            # it. After three calls cut off like this, the rest waits for the next opportunity.
+            tries = 3
+            while True:
+                left = self._sleep_shadow_time_left()
+                if left >= self._SLEEP_SHADOW_CALL_S and not (
+                    GATEWAY._in_flight or GATEWAY._ordinary_waiters or self._metacognitive_watchdog._velocity_outliers
+                ):
+                    try:  # a progress callback also keeps the usual 90 s limit for a silent server
+                        return llm_client.chat(**request, timeout_s=left, stream_progress=give_way)
+                    except BrainPreempted:
+                        tries -= 1
+                time.sleep(5)
+                if not (tries and self.running and window_open()):  # asked right before the next call
+                    raise RuntimeError("rehearsal window closed or model in demand")
+
+        if not window_open():
+            logger.info("A12 scheduled shadow skipped: disabled or not idle")
+            return
+        with shadow_writer(paths):
+            result = span_planner.run_consolidation_pass(
+                paths=paths, daemon=self, llm_callable=digest, window_still_open=window_open,
+            )
+        logger.info(
+            "A12 scheduled shadow: status=%s artifacts=%d refusals=%d",
+            result.status, result.artifacts_committed, len(result.refusals),
+        )
+
     def _run_consolidation_pass(
         self,
         *,
@@ -13625,6 +13883,7 @@ class MaezDaemon:
                 )
 
                 slept = 0
+                self._next_summary_check = time.monotonic() + wait_seconds
                 while slept < wait_seconds and self.running:
                     time.sleep(min(60, wait_seconds - slept))
                     slept += 60
@@ -13735,6 +13994,7 @@ class MaezDaemon:
                 logger.warning("Organic consolidation poll failed: %s", e)
 
             slept = 0.0
+            self._next_summary_check = time.monotonic() + poll_interval_s
             while slept < poll_interval_s and self.running:
                 time.sleep(min(15.0, poll_interval_s - slept))
                 slept += 15.0
@@ -15532,6 +15792,21 @@ class MaezDaemon:
                             _audit_result, "text_origin", _ORIGIN_UNKNOWN
                         ),
                     )
+                    if os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") == "1" and (
+                        _cycle_text_origin not in (
+                            _DELIVERED_MODEL_OUTPUT, _DELIVERED_MODEL_REWRITTEN,
+                            _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
+                        )
+                        # Pre-cleaning alone can report "rewritten" even
+                        # when the surviving text never passed an audit.
+                        or getattr(_audit_result, "skipped_reason", None) is not None
+                        or (getattr(_audit_result, "standing", None),
+                            getattr(_audit_result, "mode", None)) not in (
+                            ("judged_clean", "noop"), ("prefilter_clean", "noop"),
+                            ("rewritten", "sentence"), ("rewritten", "completion_rail"),
+                        )
+                    ):
+                        self._body_look_receipt = None
                     if _audit_result.rewritten:
                         logger.info(
                             "Cycle %d: audit rewrote fabrication (kinds=%s)",
@@ -15857,6 +16132,8 @@ class MaezDaemon:
     def start(self):
         """Start the daemon: verify model, launch loop and health server."""
         logger.info("=== Maez Daemon starting ===")
+        if scheduled_sleep_shadow_only():
+            self._reserve_sleep_outputs()
         from core.memory.recall_activation_config import log_activation_startup_state
 
         log_activation_startup_state()
@@ -16127,6 +16404,10 @@ class MaezDaemon:
             target=self._consolidation_loop, daemon=True, name="consolidation"
         )
         consol_thread.start()
+        if scheduled_sleep_shadow_only():
+            threading.Thread(
+                target=self._sleep_shadow_loop, args=(last_shutdown,), daemon=True, name="sleep-shadow",
+            ).start()
 
         # Start nightly journal thread (11:00 PM)
         journal_thread = threading.Thread(

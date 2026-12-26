@@ -89,10 +89,6 @@ class ConsentInboundCoreTests(unittest.TestCase):
         inline_run, _ = _make_inline_run_in_executor(loop)
         observe = _make_observe_turn(trace)
         rbl = _make_run_brain_loop(trace, brain_result or FakeBrainResult())
-        fake_brain_mod = mock.MagicMock()
-        fake_brain_mod.run_brain_loop = rbl
-        fake_obs_mod = mock.MagicMock()
-        fake_obs_mod.observe_turn = observe
 
         with mock.patch.dict(os.environ, env, clear=False):
             if "MAEZ_CONVERSATIONAL_CONSENT_ENABLED" not in env:
@@ -100,7 +96,8 @@ class ConsentInboundCoreTests(unittest.TestCase):
             with mock.patch.object(loop, "run_in_executor", inline_run), \
                  mock.patch.object(core_mod, "surface_parity_enabled", lambda: False), \
                  mock.patch.object(core_mod, "get_shared_executor", lambda: None), \
-                 mock.patch.dict("sys.modules", {"core.brain_loop": fake_brain_mod, "core.observability": fake_obs_mod}):
+                 mock.patch("core.brain_loop.run_brain_loop", rbl), \
+                 mock.patch("core.observability.observe_turn", observe):
                 result = loop.run_until_complete(
                     core_mod.run_inbound_turn(
                         daemon=daemon,
@@ -274,20 +271,17 @@ class ConsentInboundCoreTests(unittest.TestCase):
             daemon = FakeDaemon(trace, pipe=pipe, memory=None, reply="final reply")
             loop = asyncio.new_event_loop()
             inline_run, _ = _make_inline_run_in_executor(loop)
-            fake_brain_mod = mock.MagicMock()
 
             def _raise(*args, **kwargs):
                 trace.append(("run_brain_loop", "raised"))
                 raise RuntimeError("brain down")
 
-            fake_brain_mod.run_brain_loop = _raise
-            fake_obs_mod = mock.MagicMock()
-            fake_obs_mod.observe_turn = _make_observe_turn(trace)
             with mock.patch.dict(os.environ, {"MAEZ_CONVERSATIONAL_CONSENT_ENABLED": "1"}), \
                  mock.patch.object(loop, "run_in_executor", inline_run), \
                  mock.patch.object(core_mod, "surface_parity_enabled", lambda: False), \
                  mock.patch.object(core_mod, "get_shared_executor", lambda: None), \
-                 mock.patch.dict("sys.modules", {"core.brain_loop": fake_brain_mod, "core.observability": fake_obs_mod}):
+                 mock.patch("core.brain_loop.run_brain_loop", _raise), \
+                 mock.patch("core.observability.observe_turn", _make_observe_turn(trace)):
                 result = loop.run_until_complete(
                     core_mod.run_inbound_turn(
                         daemon=daemon,
@@ -322,6 +316,7 @@ class ConsentInboundCoreTests(unittest.TestCase):
             loop.close()
 
         self.assertEqual(result, "intent_unavailable")
+        self.assertIn(("run_brain_loop", "raised"), trace)
         self.assertNotIn("pipe.handle_reply", [row[0] for row in trace])
 
     def test_refused_receipt_does_not_mark_flow_resolved(self):
@@ -378,9 +373,9 @@ class ConsentAdapterBoundaryTests(unittest.TestCase):
         # Amendment A1 permits exactly ONE consent-adjacent element in the
         # adapter: the raw_platform_metadata pass-through in the descriptor.
         # The adapter must still never import consent machinery.
-        text = Path("/home/rohit/maez/skills/surface/maez_adapter.py").read_text(
-            encoding="utf-8"
-        )
+        source = Path(__file__).resolve().parents[1] / "skills/surface/maez_adapter.py"
+        text = source.read_text(encoding="utf-8")
+        self.assertIn("class MaezMessageHandler", text)
         self.assertNotIn("core.consent", text)
         self.assertNotIn("ConsentIntent", text)
 
@@ -409,6 +404,7 @@ class ConsentAdapterBoundaryTests(unittest.TestCase):
             photo_analysis_text=None,
             reply_to_message_id=None,
             raw_message=raw,
+            native_inspection_single=False,
         )
         loop = asyncio.new_event_loop()
         try:
@@ -419,6 +415,8 @@ class ConsentAdapterBoundaryTests(unittest.TestCase):
             loop.close()
         self.assertIn("raw_platform_metadata", descriptor)
         self.assertIs(descriptor["raw_platform_metadata"], raw)
+        self.assertIs(descriptor["native_inspection_single"], False)
+        self.assertIs(descriptor["owner_plain_text"], False)
 
 
 if __name__ == "__main__":

@@ -209,6 +209,17 @@ def deliver_nominated(*, receipt, sink_path, revision_lookup=None):
     # looks, and an absent or unparseable source-origin time is itself unknown.
     standing, revisions = _revision_standing(
         artifact_id, revision_lookup, formed_at=snap.source_finalized_at)
+    if revisions:
+        # Revision pins cover the text alone. The candidate digest also binds
+        # its ID. Historical presence-only rows have no text pin to compare.
+        text_hash = _sha(snap.text)
+        if any(
+            ("target_artifact_id" in row and row["target_artifact_id"] != snap.artifact_id)
+            or ("target_content_hash" in row and row["target_content_hash"] != text_hash)
+            for row in revisions
+        ):
+            # R10 forbids silently dropping a mismatched challenge.
+            standing = _REV_UNKNOWN
     out["revision_standing"] = standing
     if standing == _REV_UNKNOWN:
         out["outcome"] = "refused_revision_unknown"

@@ -227,9 +227,13 @@ def _cap_text(text: str, limit: int = _MAX_EPISODE_TEXT_CHARS) -> str:
     return cleaned[: max(0, limit - 16)].rstrip() + " ... [truncated]"
 
 
-def _brief_for(anchor_kind: str, episodes: list[dict], *, truncated: bool) -> str:
+def _brief_for(
+    anchor_kind: str, episodes: list[dict], *, truncated: bool, grounded: bool,
+) -> tuple[str, int]:
     anchor_label = anchor_kind.replace("_", " ")
     lines = [f"=== TEMPORAL ANCHOR RECALL ({anchor_label}) ==="]
+    size = len(lines[0])
+    count = 0
     for ep in episodes:
         when = _parse_dt(ep.get("occurred_at") or ep.get("created_at"))
         date_label = when.date().isoformat() if when is not None else "date unknown"
@@ -240,13 +244,23 @@ def _brief_for(anchor_kind: str, episodes: list[dict], *, truncated: bool) -> st
             text = _cap_text(summary)
         else:
             text = _cap_text(title if title else summary)
-        lines.append(f"- Past episode [{date_label}] {text} [evidence: {evidence}]")
+        conditions = f" [{ep['_conditions']}]" if grounded else ""
+        line = f"- Past episode [{date_label}]{conditions} {text} [evidence: {evidence}]"
+        if grounded and size + 1 + len(line) > _MAX_BRIEF_CHARS:
+            # A clipped source ID cannot justify delivery credit.
+            truncated = True
+            break
+        lines.append(line)
+        count += 1
+        size += 1 + len(line)
     if truncated:
-        lines.append(f"(truncated to {len(episodes)} matching episodes)")
+        suffix = f"(truncated to {count} matching episodes)"
+        if not grounded or size + 1 + len(suffix) <= _MAX_BRIEF_CHARS:
+            lines.append(suffix)
     brief = "\n".join(lines)
     if len(brief) <= _MAX_BRIEF_CHARS:
-        return brief
-    return brief[: max(0, _MAX_BRIEF_CHARS - 36)].rstrip() + "\n(temporal recall brief truncated)"
+        return brief, count
+    return brief[: max(0, _MAX_BRIEF_CHARS - 36)].rstrip() + "\n(temporal recall brief truncated)", count
 
 
 def _no_match_note(anchor_kind: str) -> str:
@@ -297,11 +311,14 @@ def build_temporal_anchor_recall_brief(
     reference_time: datetime | None = None,
     max_items: int = 4,
     timeout_ms: int = _DEFAULT_TIMEOUT_MS,
+    core_rows: list[dict] | tuple[dict, ...] = (),
 ) -> TemporalAnchorRecallResult:
     """Return a bounded temporal-anchor recall result.
 
     Fail-neutral: disabled, timeout, or store errors return helper_unavailable
     without claiming absence and without raising into the daemon path.
+    When enabled, temporal grounding uses the same already-selected
+    ``core_rows`` as lived recall, solely to check cited sources.
     """
     started = _time.monotonic()
     detected = detect_temporal_anchor(query, reference_time=reference_time)
@@ -338,6 +355,11 @@ def build_temporal_anchor_recall_brief(
             memory_absence_established=False,
         )
 
+    from core.memory.lived_recall import _RecallGrounding, temporal_grounding_enabled
+
+    grounded = temporal_grounding_enabled()
+    if grounded and max_items <= 0:
+        return _helper_unavailable_result(anchor_kind=detected.anchor_kind, elapsed_ms=_elapsed_ms(started))
     try:
         rows = _rows_in_window(
             episode_store=episode_store,
@@ -346,6 +368,14 @@ def build_temporal_anchor_recall_brief(
             max_items=max_items,
             timeout_ms=timeout_ms,
         )
+        reached_limit = len(rows) > max_items
+        if grounded:
+            rows = _RecallGrounding(core_rows, _as_local(reference_time)).episodes(rows)
+            if reached_limit and not rows:
+                # The bounded read stopped before we could establish a no-match.
+                return _helper_unavailable_result(
+                    anchor_kind=detected.anchor_kind, elapsed_ms=_elapsed_ms(started),
+                )
     except Exception:
         return TemporalAnchorRecallResult(
             anchor_detected=True,
@@ -379,7 +409,15 @@ def build_temporal_anchor_recall_brief(
 
     rows.sort(key=lambda ep: _rank_key(ep, _as_local(reference_time)))
     selected = rows[:max_items]
-    truncated = len(rows) > len(selected)
+    truncated = len(rows) > len(selected) or (grounded and reached_limit)
+    brief, count = _brief_for(detected.anchor_kind, selected, truncated=truncated, grounded=grounded)
+    if count < len(selected):
+        if not count:
+            return _helper_unavailable_result(
+                anchor_kind=detected.anchor_kind, elapsed_ms=_elapsed_ms(started),
+            )
+        selected = selected[:count]
+        truncated = True
     evidence_ids = _deduped_evidence_ids(selected)
     if not selected:
         return TemporalAnchorRecallResult(
@@ -406,7 +444,7 @@ def build_temporal_anchor_recall_brief(
         evidence_ids=evidence_ids,
         item_count=len(selected),
         truncated=truncated,
-        brief_text=_brief_for(detected.anchor_kind, selected, truncated=truncated),
+        brief_text=brief,
         elapsed_ms=_elapsed_ms(started),
         memory_absence_established=False,
     )

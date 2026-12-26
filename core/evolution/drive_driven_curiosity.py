@@ -14,7 +14,7 @@ import hashlib
 from typing import Callable, Mapping
 
 from core.evolution.temperament import Temperament
-from core.evolution.wonderings import Wonderings
+from core.evolution.wonderings import Wonderings, outcome_integrity_enabled
 from core.memory import identity
 from core.policies.exceptions import CrossBondAccessError, SubjectKindRefused
 from core.policies.diagnostics import DriveCuriosityDiagnosticSink
@@ -728,6 +728,11 @@ def _project_row(row: sqlite3.Row | dict) -> CuriosityObject:
         raise LegacyWonderingProjectionRefused(
             "wonderings.bond_id='_LEGACY' cannot be projected into curiosity"
         )
+    # A pursuit is a surface event. It cannot stand in for a probe or
+    # hide the second and subsequent advances of the same question.
+    advances = data.get("advance_count") or 0
+    if not outcome_integrity_enabled():
+        advances = data.get("pursuit_count") or advances
     return CuriosityObject(
         wondering_id=int(data["id"]),
         bond_id=str(data["bond_id"]),
@@ -739,7 +744,7 @@ def _project_row(row: sqlite3.Row | dict) -> CuriosityObject:
         resolution_marker_type=data.get("resolution_marker_type"),
         resolution_marker_utc=data.get("resolution_marker_utc"),
         created_at=None if data.get("created_at") is None else float(data["created_at"]),
-        advance_count=int(data.get("pursuit_count") or data.get("advance_count") or 0),
+        advance_count=int(advances),
         produced_via_subjective_duration_depth=int(
             data.get("produced_via_subjective_duration_depth") or 0
         ),

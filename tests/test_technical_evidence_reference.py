@@ -100,7 +100,8 @@ class EvidenceReferenceTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'core/actions/action_engine.py').read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionEngine')
         node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_receipt')
-        env = {'_build_execution_receipt': lambda **kw: self.receipt(root, 3),
+        env = {**fixtures.action_witness_globals(tree),
+               '_build_execution_receipt': lambda **kw: self.receipt(root, 3),
                '_record_execution_receipt': lambda row: True,
                '_transition_hooks': types.SimpleNamespace(outcome_from_receipt=lambda *a, **kw: None),
                'time': types.SimpleNamespace(time=lambda: 1),

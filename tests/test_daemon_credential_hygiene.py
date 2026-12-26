@@ -19,6 +19,8 @@ from unittest.mock import patch
 
 class TestSecretLoader(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("MAEZ_SECRETS_DISABLE_NEW_LOADER", None)
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name)
         self.config = self.root / "config"

@@ -27,7 +27,7 @@ import json
 import math
 import re
 
-from core.learning.public_publisher.vendor.journal import digest
+from core.learning.gateway_ledger import digest
 
 SYMBOL = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -134,7 +134,7 @@ def linux_sample_case(kind, text):
             labels = orders.get(name)
             if not (type(labels) is list and len(labels) == len(value) and all(symbol(x) for x in labels)):
                 labels = [str(i) for i in range(len(value))]
-            for label, item in zip(labels, value):
+            for label, item in zip(labels, value, strict=True):
                 if number(item):
                     fields["values." + name + "." + label] = item
     return {"context": "linux_system_sample." + row["target"], "occurrence": root,

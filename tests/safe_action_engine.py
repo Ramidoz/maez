@@ -137,7 +137,8 @@ class SandboxedActionEngine:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        for p in self._patchers:
+        # Some targets are wrapped twice. Unwind the inner mock first.
+        for p in reversed(self._patchers):
             p.stop()
         self._patchers = []
         if self.root and self.root.exists():

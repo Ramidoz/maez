@@ -190,12 +190,23 @@ class SuccessorBindingTests(unittest.TestCase):
         paths = {'core/cognition/cognitive_ancestry.py': self.ancestry,
                  'core/infra/env_flags.py': env_flags}
         pins = {name: hashlib.sha256((fixtures.ROOT/name).read_bytes()).hexdigest() for name in paths}
+        # Exercise the same path and hash checks in an isolated source tree.
+        # An identical copy under another root must still be refused.
+        for name in paths:
+            target = self.root / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes((fixtures.ROOT / name).read_bytes())
         with patch.object(self.ancestry, 'enabled', return_value=True):
-            self.assertIs(self.m.ancestry_readiness(pins), True)
-            self.assertIsNone(self.m.ancestry_readiness(dict(pins, **{'core/infra/env_flags.py':'0'*64})))
-        for value in (False, None, 'true'):
-            with patch.object(self.ancestry, 'enabled', return_value=value):
-                self.assertIs(self.m.ancestry_readiness(pins), False if value is False else None)
+            with patch.object(self.m, 'CANONICAL', self.root):
+                self.assertIsNone(self.m.ancestry_readiness(pins))
+        with patch.object(self.m, 'CANONICAL', fixtures.ROOT):
+            with patch.object(self.ancestry, 'enabled', return_value=True):
+                self.assertIs(self.m.ancestry_readiness(pins), True)
+                for name in paths:
+                    self.assertIsNone(self.m.ancestry_readiness({**pins, name: '0' * 64}))
+            for value in (False, None, 'true'):
+                with patch.object(self.ancestry, 'enabled', return_value=value):
+                    self.assertIs(self.m.ancestry_readiness(pins), False if value is False else None)
 
     def test_session_into_whole_native_function_two_frames_without_forcing_action(self):
         from tests.test_technical_trial_exit import native_function

@@ -15,6 +15,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def action_witness_globals(tree):
+    """Load the native witness helpers and action maps without booting ActionEngine."""
+    env = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module in {
+            'core.actions.os_witness', 'core.transitions.hooks',
+        }:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), '<native-witness-TEST_ONLY>', 'exec'), env)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in {'SCOPED_ACTIONS', 'SPECIAL_ACTION_HANDLERS'}:
+                    env[target.id] = ast.literal_eval(node.value)
+    return env
+
+
 def load_organ():
     path = ROOT / 'core/learning/technical_experience.py'
     if not path.exists():
@@ -151,7 +166,8 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
         node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_receipt')
         from core.actions.execution_identity import build_execution_receipt, record_execution_receipt
         source_sink = Path(self.tmp.name) / 'native_receipt.jsonl'
-        env = {'_build_execution_receipt': build_execution_receipt,
+        env = {**action_witness_globals(tree),
+               '_build_execution_receipt': build_execution_receipt,
                '_record_execution_receipt': lambda row: record_execution_receipt(row, sink_path=source_sink),
                '_transition_hooks': types.SimpleNamespace(outcome_from_receipt=lambda *a, **kw: None),
                'time': types.SimpleNamespace(time=lambda: 1.0),
@@ -194,7 +210,7 @@ with TechnicalExperience(sys.argv[2],provenance='test',actions=('read_file',),cr
             iter=ast.Tuple(elts=[ast.Constant(value=0)], ctx=ast.Load()),
             body=loop.body[:builder_end + 1], orelse=[]))
         env = {'action_engine': types.SimpleNamespace(technical_experience=None),
-               '_trial': None,
+               '_trial': None, 'experience_owner': False,
                'transcript': types.SimpleNamespace(_current_step=[0]), 'step': 0,
                'history': ['ordinary input'], '_planner_system': 'native system',
                'temporal_packet': '', 'delivery_packet': ''}

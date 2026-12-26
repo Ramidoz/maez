@@ -30,7 +30,8 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -50,8 +51,12 @@ REVISION_ORIGIN = frozenset({
 # identity, so anything elided or short of a full-form id is refused rather
 # than accepted and expanded.
 _MIN_ID_CHARS = 16
+# self_nomination._default_candidate_id mints these whole (see also
+# candidate_delivery._require_full_id). Never expand a display prefix.
+_NOMINATION_ID = re.compile(r"ic-[0-9a-f]{12}")
 _ELISION = ("…", "...")
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+_PRESENCE_FIELDS = {"target_artifact_id", "revision_id", "recorded_at"}
 
 
 class RevisionRejected(ValueError):
@@ -81,12 +86,12 @@ class RevisionEvent:
 
 
 def _require_full_id(value: str, what: str) -> str:
-    v = str(value or "")
-    if not v:
-        raise RevisionRejected(f"{what} is empty")
+    if type(value) is not str or not value or value != value.strip():
+        raise RevisionRejected(f"{what} is not a nonempty, unpadded identity")
+    v = value
     if any(e in v for e in _ELISION):
         raise RevisionRejected(f"{what} is elided; causal identity must be full")
-    if len(v) < _MIN_ID_CHARS:
+    if len(v) < _MIN_ID_CHARS and not _NOMINATION_ID.fullmatch(v):
         raise RevisionRejected(
             f"{what} is {len(v)} chars; display abbreviations are not causal identity"
         )
@@ -94,10 +99,9 @@ def _require_full_id(value: str, what: str) -> str:
 
 
 def _require_hash(value: str, what: str) -> str:
-    v = str(value or "")
-    if not _HASH_RE.match(v):
+    if type(value) is not str or not _HASH_RE.fullmatch(value):
         raise RevisionRejected(f"{what} is not a full sha256")
-    return v
+    return value
 
 
 def _canonical_body(**parts) -> str:
@@ -120,6 +124,14 @@ def build(
     """Validate an actor's nomination and mint the event. Never infers."""
     target = _require_full_id(target_artifact_id, "target_artifact_id")
     thash = _require_hash(target_content_hash, "target_content_hash")
+    if type(actor) is not str or not actor.strip():
+        raise RevisionRejected("missing revision actor")
+    try:
+        instant = datetime.fromisoformat(created_at)
+    except (TypeError, ValueError) as exc:
+        raise RevisionRejected("invalid revision time") from exc
+    if instant.utcoffset() is None:
+        raise RevisionRejected("revision time requires an offset")
 
     # Both axes are actor-selected from closed enums. Neither is derived from
     # the other, and neither is derived from content.
@@ -130,8 +142,8 @@ def build(
     if origin not in REVISION_ORIGIN:
         raise RevisionRejected(f"revision_origin {origin!r} not in the enum")
 
-    ids = tuple(str(i) for i in (basis_artifact_ids or ()))
-    hashes = tuple(str(h) for h in (basis_content_hashes or ()))
+    ids = tuple(basis_artifact_ids or ())
+    hashes = tuple(basis_content_hashes or ())
     if len(ids) != len(hashes):
         raise RevisionRejected(
             f"basis arrays are not parallel: {len(ids)} ids vs {len(hashes)} hashes"
@@ -139,15 +151,19 @@ def build(
     ids = tuple(_require_full_id(i, "basis_artifact_id") for i in ids)
     hashes = tuple(_require_hash(h, "basis_content_hash") for h in hashes)
 
-    look = resolver if callable(resolver) else (lambda _a: None)
-    target_resolved = look(target) is not None
-    basis_resolved = tuple(look(i) is not None for i in ids)
+    def present(key):
+        # Membership resolvers return bool, artifact resolvers return None on a miss.
+        result = resolver(key) if callable(resolver) else None
+        return result is not None and result is not False
+
+    target_resolved = present(target)
+    basis_resolved = tuple(present(i) for i in ids)
 
     body = _canonical_body(
         target_artifact_id=target, target_content_hash=thash,
         relation_to_target=relation, revision_origin=origin,
         basis_artifact_ids=list(ids), basis_content_hashes=list(hashes),
-        actor=str(actor or ""), created_at=str(created_at or ""), note=str(note or ""),
+        actor=actor, created_at=created_at, note=str(note or ""),
     )
     return RevisionEvent(
         revision_id=hashlib.sha256(body.encode("utf-8")).hexdigest(),
@@ -157,12 +173,35 @@ def build(
         revision_origin=origin,
         basis_artifact_ids=ids,
         basis_content_hashes=hashes,
-        actor=str(actor or ""),
-        created_at=str(created_at or ""),
+        actor=actor,
+        created_at=created_at,
         note=str(note or ""),
         target_resolved=target_resolved,
         basis_resolved=basis_resolved,
     )
+
+
+def _check_revision(row: dict) -> None:
+    """Recheck the producer's exact identity, without re-deriving historical availability."""
+    if row.keys() == _PRESENCE_FIELDS:
+        # Historical presence-only entries (RS2b) establish a challenge,
+        # but have no artifact bytes for the aperture.
+        _require_full_id(row["target_artifact_id"], "target_artifact_id")
+        if not isinstance(row["revision_id"], str) or not row["revision_id"].strip():
+            raise RevisionRejected("missing revision identity")
+        return
+    body = row.copy()
+    body.pop("revision_id")
+    target = body.pop("target_resolved")
+    bases = body.pop("basis_resolved")
+    if (type(target) is not bool or type(bases) is not list
+            or len(bases) != len(body["basis_artifact_ids"])
+            or any(type(flag) is not bool for flag in bases)):
+        raise RevisionRejected("invalid resolution flags")
+    expected = build(**body).to_dict()
+    expected.update(target_resolved=target, basis_resolved=bases)
+    if expected != row:
+        raise RevisionRejected("inconsistent revision event")
 
 
 def _sink(sink_path=None) -> Path:
@@ -172,6 +211,17 @@ def _sink(sink_path=None) -> Path:
     return Path(_paths.logs_dir()) / _SINK_NAME
 
 
+def _append_line(path: Path, line: str) -> None:
+    """A valid final object without a line break must remain readable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if handle.tell():
+            handle.seek(-1, 2)
+            if handle.read(1) != b"\n":
+                line = "\n" + line
+        handle.write((line + "\n").encode("utf-8"))
+
+
 def record(event: RevisionEvent, *, sink_path=None) -> bool:
     """Append one event. Never rewrites, reorders, compacts or deduplicates.
 
@@ -179,10 +229,9 @@ def record(event: RevisionEvent, *, sink_path=None) -> bool:
     treat a later line as winning.
     """
     try:
-        path = _sink(sink_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(event.to_dict(), sort_keys=True) + "\n")
+        row = event.to_dict()
+        _check_revision(row)
+        _append_line(_sink(sink_path), json.dumps(row, sort_keys=True))
         return True
     except Exception:  # pragma: no cover - a receipt must never break a caller
         logger.debug("revision ancestry skipped", exc_info=True)
@@ -194,10 +243,12 @@ def read_all(*, sink_path=None) -> list:
     if not path.exists():
         return []
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_bytes().splitlines():
         if line.strip():
             try:
-                out.append(json.loads(line))
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    out.append(row)
             except Exception:
                 continue
     return out
@@ -207,21 +258,43 @@ def revision_envelope(artifact_id: str, *, sink_path=None,
                       resolver: Optional[Callable[[str], object]] = None) -> dict:
     """What was said, and what later happened to it. Nothing composed.
 
-    Returns the original artifact, every revision targeting it in arrival
-    order, and each revision's bases. There is deliberately no corrected
-    text, no current truth, no winner and no ranking: the substrate does not
-    settle the dispute on Maez's behalf.
+    The caller's artifact remains inspectable by ID even if it disagrees
+    with a revision's content pin. In that case coverage is partial. Only
+    byte-matched bases are linked. No corrected text, winner or ranking.
     """
+    # Resolution at nomination is a historical presence check. For current
+    # coverage the resolver must supply the actual pinned bytes (or UTF-8 text).
+    # A membership flag or an opaque wrapper cannot attest to those bytes.
     look = resolver if callable(resolver) else (lambda _a: None)
-    rows = [r for r in read_all(sink_path=sink_path)
-            if r.get("target_artifact_id") == artifact_id]
+    artifact = look(artifact_id)
+    if type(artifact) is bool:
+        artifact = None
+    complete = isinstance(artifact, (str, bytes))
+    try:
+        history = read_all_strict(sink_path=sink_path)
+    except RevisionStoreUnreadable:
+        history = read_all(sink_path=sink_path)
+        complete = False
+    rows = []
     bases = {}
-    complete = True
-    for r in rows:
+    for r in history:
+        if r.get("target_artifact_id") != artifact_id:
+            continue
+        try:
+            _check_revision(r)
+        except (KeyError, TypeError, ValueError):
+            complete = False
+            continue
+        rows.append(r)
+        if r.keys() == _PRESENCE_FIELDS:
+            complete = False
+            continue
+        if not _matches(artifact, r["target_content_hash"]):
+            complete = False
         found = []
-        for bid in r.get("basis_artifact_ids") or []:
+        for bid, expected in zip(r["basis_artifact_ids"], r["basis_content_hashes"], strict=True):
             got = look(bid)
-            if got is None:
+            if not _matches(got, expected):
                 complete = False
                 found.append({"basis_artifact_id": bid, "artifact": None,
                               "resolved": False})
@@ -232,11 +305,16 @@ def revision_envelope(artifact_id: str, *, sink_path=None,
             complete = False
         bases[r.get("revision_id", "")] = found
     return {
-        "artifact": look(artifact_id),
+        "artifact": artifact,
         "revisions": rows,
         "bases": bases,
         "coverage": "complete" if complete else "partial",
     }
+
+
+def _matches(artifact, expected: str) -> bool:
+    data = artifact.encode("utf-8") if isinstance(artifact, str) else artifact
+    return isinstance(data, bytes) and hashlib.sha256(data).hexdigest() == expected
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +367,13 @@ def live_sink():
     return _LIVE_SINK
 
 
+def _unique_revision_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise RevisionRejected("ambiguous revision fields")
+    return row
+
+
 def read_all_strict(*, sink_path=None) -> list:
     """Every line, or a refusal. Never a silently shortened list.
 
@@ -300,11 +385,19 @@ def read_all_strict(*, sink_path=None) -> list:
     if not path.exists():
         raise RevisionStoreUnreadable(f"{path}: no revision store")
     out = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for lineno, line in enumerate(path.read_bytes().splitlines(), 1):
         if not line.strip():
             continue
         try:
-            out.append(json.loads(line))
+            row = json.loads(line, object_pairs_hook=_unique_revision_fields)
+            if not isinstance(row, dict):
+                raise RevisionRejected("expected a revision object")
+            if row.get("record") == GENESIS_KIND:
+                if row.keys() - {"record", "armed_at", "runtime_instance_id"}:
+                    raise RevisionRejected("ambiguous genesis")
+            else:
+                _check_revision(row)
+            out.append(row)
         except Exception as exc:
             raise RevisionStoreUnreadable(
                 f"{path}:{lineno} is malformed; coverage cannot be established"
@@ -344,18 +437,14 @@ def write_genesis(*, runtime_instance_id: str = "", sink_path=None,
     """
     path = _sink(sink_path)
     if path.exists():
-        try:
+        # Only an intact, pre-activation journal may acquire a genesis.
+        # Damage or competing epochs must not prompt another stamp.
+        if any(r.get("record") == GENESIS_KIND for r in read_all_strict(sink_path=path)):
             return read_genesis(sink_path=sink_path)
-        except RevisionStoreUnreadable:
-            pass          # unreadable or ungenesised: fall through and stamp
-    from datetime import datetime, timezone
-
     row = {
         "record": GENESIS_KIND,
         "armed_at": armed_at or datetime.now(timezone.utc).isoformat(),
         "runtime_instance_id": str(runtime_instance_id or ""),
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+    _append_line(path, json.dumps(row, sort_keys=True, ensure_ascii=False))
     return row

@@ -204,12 +204,90 @@ def test_importing_production_code_grants_no_write_authority():
 
 
 def test_only_the_composition_root_names_the_live_sink():
-    """Exactly one non-test file may name the live witness file."""
-    named = []
+    """Only startup arms the sink. Two cockpit projections read the same file."""
+    filename = "pre_planner_recognition.jsonl"
+    daemon = "daemon/maez_daemon.py"
+    readers = {"core/cockpit/life.py", "core/cockpit/turn.py"}
+    named = {}
+    setters = []
+    arms = []
     for path in list(ROOT.glob("core/**/*.py")) + list(ROOT.glob("daemon/**/*.py")):
-        if "pre_planner_recognition.jsonl" in path.read_text():
-            named.append(path.relative_to(ROOT).as_posix())
-    assert named == ["daemon/maez_daemon.py"], named
+        src = path.read_text()
+        if filename not in src and "set_live_sink" not in src:
+            continue
+        name = path.relative_to(ROOT).as_posix()
+        if filename in src:
+            named[name] = src.count(filename)
+        tree = ast.parse(src)
+        aliases = {alias.asname or alias.name for node in ast.walk(tree)
+                   if isinstance(node, (ast.Import, ast.ImportFrom))
+                   for alias in node.names if alias.name.split(".")[-1] == "pre_planner_recognition"}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.ImportFrom)
+                    and (node.module or "").split(".")[-1] == "pre_planner_recognition"):
+                setters.extend((name, a.asname or a.name) for a in node.names if a.name == "set_live_sink")
+            if isinstance(node, ast.Attribute) and node.attr == "set_live_sink":
+                receiver = ast.unparse(node.value)
+                assert receiver not in aliases and receiver.split(".")[-1] != "pre_planner_recognition", name
+            if (name == daemon and isinstance(node, ast.FunctionDef)
+                    and node.name == "_arm_live_witness_sinks"):
+                assignment, = (stmt for stmt in node.body if isinstance(stmt, ast.Assign)
+                               and isinstance(stmt.value, ast.BinOp) and isinstance(stmt.value.op, ast.Div)
+                               and isinstance(stmt.value.right, ast.Constant) and stmt.value.right.value == filename)
+                binding, = assignment.targets
+                assert isinstance(binding, ast.Name)
+                for call in ast.walk(node):
+                    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                            and call.func.id == "set_live_sink"):
+                        argument, = call.args
+                        assert assignment.lineno < call.lineno and not call.keywords
+                        assert isinstance(argument, ast.Name) and argument.id == binding.id
+                        arms.append(call)
+            if name in readers and isinstance(node, ast.Call):
+                method = getattr(node.func, "attr", getattr(node.func, "id", None))
+                assert method not in {"set_live_sink", "write_text", "write_bytes", "touch", "unlink"}
+                if method == "open":
+                    assert isinstance(node.func, ast.Attribute)
+                    assert node.args and ast.literal_eval(node.args[0]) == "rb"
+    assert named == dict.fromkeys(readers | {daemon}, 1)
+    assert setters == [(daemon, "set_live_sink")]
+    assert len(arms) == 1
+
+
+def test_both_cockpit_projections_only_read_recognition(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    from core.cockpit import life, turn
+    from core.learning.pre_planner_recognition import live_sink
+
+    row = {"percept_text_sha256": "fixture"}
+    sink = tmp_path / "pre_planner_recognition.jsonl"
+    original = (json.dumps(row) + "\n").encode()
+    sink.write_bytes(original)
+    opens = []
+    real_open = Path.open
+
+    def observe(path, mode="r", *args, **kwargs):
+        if path == sink:
+            opens.append(mode)
+            assert mode == "rb"
+        return real_open(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        # Even an enabled recognition organ does not grant the cockpit a sink.
+        patch.setenv(PRE_PLANNER_FLAG, "1")
+        patch.setattr(Path, "open", observe)
+        result = life.build_life(life.CockpitLifePaths(tmp_path, tmp_path), tz=ZoneInfo("UTC"))
+        assert result["sources"]["pre_planner_recognition"]["status"] == "ok"
+        assert opens == ["rb"]
+        rows, _ = turn._recognition_for_trace(
+            turn.CockpitTurnPaths(tmp_path).recognition,
+            percept_hash="fixture", trace_at=None, max_bytes=4096,
+        )
+        assert rows == [row]
+        assert opens == ["rb", "rb"]
+    assert sink.read_bytes() == original
+    assert live_sink() is None
 
 
 def test_a_none_sink_writes_nothing(tmp_path):

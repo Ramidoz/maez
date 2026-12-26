@@ -26,7 +26,12 @@ STATUSES = ("WITNESSED", "ATTEMPT_RESOLVED", "FRAMED", "UNRESOLVED", "UNFRAMED_O
 
 
 def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
+    return _replay(atoms, live_process_instance)[0]
+
+
+def _replay(atoms, live_process_instance):
     by_id, invalid = {}, set()
+    sources = {}
     for a in atoms:
         try:
             aid = sc.atom_id(a)
@@ -39,6 +44,17 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
             # by its join (current V2 by default, historical V1 only for valid V1 joins).
             if isinstance(a, dict) and a.get("kind") == sc.KIND_OUTCOME:
                 sc.validate(a, check_boundary=False)
+                if a["raised_exception"] is not None and not isinstance(a["raised_exception"], dict):
+                    invalid.add(aid)
+                # A receipt digest commits to its root. Identical redelivery
+                # collapses by atom id, but one source cannot prove two roots.
+                src = a["source_sha256"]
+                if not isinstance(src, str) or not src:
+                    invalid.add(aid)
+                else:
+                    prior = sources.setdefault(src, aid)
+                    if by_id[prior]["execution_root_id"] != a["execution_root_id"]:
+                        invalid.update((prior, aid))
             else:
                 sc.validate(a)
         except Exception:
@@ -58,7 +74,7 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
             reasons.append("an atom fails the closed schema (e.g. phase or boundary)")
         for jid in j:
             jn = by_id[jid]
-            if jn.get("frame_atom_id") not in by_id or jn.get("outcome_atom_id") not in by_id:
+            if any(not isinstance(jn.get(k), str) or jn[k] not in by_id for k in ("frame_atom_id", "outcome_atom_id")):
                 reasons.append("join references an absent atom")
         if len(f) > 1:
             reasons.append("more than one decision frame for this root")
@@ -98,6 +114,11 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
                     or jn["witness_rule"] != rule
                     or jn["join_class"] != join_class
                     or jn["standing"] != sc.STANDING.get(join_class)
+                    or jn["ordering"] != wi.ordering(frame, outcome)
+                    or type(jn["recorded_mono_ns"]) is not int
+                    or jn["recorded_mono_ns"] < outcome["recorded_mono_ns"]
+                    or any(jn[k] != outcome[k] for k in sc.ENVELOPE
+                           if k not in ("kind", "recorded_wall_ns", "recorded_mono_ns"))
                 ):
                     reasons.append("stored join absent or not re-admitted by the frozen inventory")
                 else:
@@ -111,7 +132,7 @@ def project(atoms, live_process_instance: str | None = None) -> dict[str, dict]:
         if reasons:
             status = "CONFLICT"
         out[root] = {"status": status, "frames": f, "outcomes": o, "joins": j, "reasons": sorted(set(reasons))}
-    return out
+    return out, by_id
 
 
 def projection_sha256(projection: dict) -> str:
@@ -127,10 +148,9 @@ def joins_of_class(atoms, join_class: str) -> list[dict]:
     want = {sc.JOIN_WITNESSED: "WITNESSED", sc.JOIN_ATTEMPT: "ATTEMPT_RESOLVED"}.get(join_class)
     if want is None:
         return []
-    atoms = list(atoms)
-    by_id = {sc.atom_id(a): a for a in atoms}
+    roots, by_id = _replay(atoms, None)
     out = []
-    for r in project(atoms, None).values():
+    for r in roots.values():
         if r["status"] == want:
             out += [by_id[j] for j in r["joins"] if by_id[j]["join_class"] == join_class]
     return sorted(out, key=sc.atom_id)

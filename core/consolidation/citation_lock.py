@@ -115,7 +115,7 @@ def _artifact_taint_labels(artifact: Any) -> set[str]:
                 labels = json.loads(raw_json)
             except json.JSONDecodeError:
                 labels = []
-    if labels is None or isinstance(labels, (str, bytes)):
+    if not isinstance(labels, (tuple, list, set, frozenset)):
         return set()
     return {label for label in labels if isinstance(label, str)}
 
@@ -128,13 +128,13 @@ def _row_citations(artifact: Any) -> Any:
     return None
 
 
-def _contains_capped_citation_summary(value: Any) -> bool:
+def contains_capped_citation_summary(value: Any) -> bool:
     if isinstance(value, str):
         return bool(_CAPPED_RE.search(value.strip()))
     if isinstance(value, Mapping):
-        return any(_contains_capped_citation_summary(v) for v in value.values())
+        return any(contains_capped_citation_summary(v) for v in value.values())
     if isinstance(value, (list, tuple)):
-        return any(_contains_capped_citation_summary(v) for v in value)
+        return any(contains_capped_citation_summary(v) for v in value)
     return False
 
 
@@ -154,9 +154,23 @@ def _citation_ids(citations: Any) -> tuple[str, ...]:
     return tuple(_citation_id(citation) for citation in citations)
 
 
+def citation_shape(citations: Any) -> Verdict:
+    """Check the original list, before any projection could discard evidence."""
+    if contains_capped_citation_summary(citations):
+        return _reject("citations_capped", _citation_ids(citations))
+    if not isinstance(citations, list) or not citations:
+        return _reject("citations_empty")
+    for item in citations:
+        if not _citation_id(item) or (
+            isinstance(item, Mapping) and set(item) - {"turn_id", "chain_position"}
+        ):
+            return _reject("citation_missing_row", _citation_ids(citations))
+    return _accept()
+
+
 def _load_rows_from_db(db_path: str | Path) -> list[dict]:
     path = Path(db_path)
-    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -206,6 +220,8 @@ def _row_taint_labels(row: Mapping[str, Any]) -> set[str]:
         labels = json.loads(raw if isinstance(raw, str) else "[]")
     except json.JSONDecodeError:
         labels = []
+    if not isinstance(labels, list):
+        return set()
     return {label for label in labels if isinstance(label, str)}
 
 
@@ -276,6 +292,7 @@ def _verify_supplied_rows(rows: list[dict]) -> list[dict]:
         previous_position = previous.get("chain_position")
         if isinstance(position, int) and isinstance(previous_position, int):
             if position != previous_position + 1:
+                violations.append({"turn_id": turn_id, "reason": "chain-position-gap"})
                 continue
         previous_hash = previous.get("chain_hash", "")
         if stored_prev != previous_hash:
@@ -297,6 +314,10 @@ def _verify_chain_for_lock(rows: list[dict], span: _SpanView) -> list[dict]:
         for row in rows
         if int(row.get("chain_position", -1)) <= span.high_water
     ]
+    if not prefix_rows or prefix_rows[-1]["chain_position"] != span.high_water:
+        return [{"reason": "missing-high-water"}]
+    if prefix_rows[0]["chain_position"] > span.after_chain_position + 1:
+        return [{"reason": "missing-span-start"}]
     if prefix_rows and prefix_rows[0].get("prev_chain_hash") is None:
         return chain.verify_chain(prefix_rows)
     return _verify_supplied_rows(prefix_rows)
@@ -335,17 +356,16 @@ def validate(artifact: Any, span: Any, ledger_rows_or_reader: Any) -> Verdict:
         return _reject("artifact_oversized")
 
     citations = _row_citations(artifact)
-    if not isinstance(citations, list) or not citations:
-        return _reject("citations_empty")
-    if _contains_capped_citation_summary(citations):
-        return _reject("citations_capped", _citation_ids(citations))
+    shape = citation_shape(citations)
+    if not shape.ok:
+        return shape
 
     cited_ids = _citation_ids(citations)
-    if not cited_ids or any(not turn_id for turn_id in cited_ids):
-        return _reject("citation_missing_row", cited_ids)
-
-    all_rows = _ordered_rows(span_view, ledger_rows_or_reader)
-    violations = _verify_chain_for_lock(all_rows, span_view)
+    try:
+        all_rows = _ordered_rows(span_view, ledger_rows_or_reader)
+        violations = _verify_chain_for_lock(all_rows, span_view)
+    except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
+        return _reject("citation_chain_invalid", cited_ids)
     if violations:
         return _chain_invalid_verdict(violations, cited_ids)
 
@@ -356,9 +376,13 @@ def validate(artifact: Any, span: Any, ledger_rows_or_reader: Any) -> Verdict:
         return _reject("citation_missing_row", missing)
 
     outside: list[str] = []
-    for turn_id in cited_ids:
+    for turn_id, citation in zip(cited_ids, citations, strict=True):
         row = rows_by_id[turn_id]
         position = int(row.get("chain_position", -1))
+        if isinstance(citation, Mapping) and "chain_position" in citation:
+            declared = citation["chain_position"]
+            if type(declared) is not int or declared != position:
+                return _reject("citation_chain_invalid", [turn_id], ["chain-position-mismatch"])
         if not (span_view.after_chain_position < position <= span_view.high_water):
             outside.append(turn_id)
         elif turn_id not in span_by_id:
@@ -370,10 +394,12 @@ def validate(artifact: Any, span: Any, ledger_rows_or_reader: Any) -> Verdict:
     sealed = [
         str(row.get("turn_id", ""))
         for row in cited_rows
-        if row.get("privacy_access") == "sealed_adjacent"
+        if row.get("privacy_access") != "public"
     ]
     if sealed:
         return _reject("privacy_sealed_row", sealed)
+    if any(row.get("audit_trace_label") is not None for row in cited_rows):
+        return _reject("projection_trace_row", cited_ids)
 
     if span_view.anchor_chain_position is None:
         return _reject("lived_status_unanchored", cited_ids)
@@ -385,6 +411,8 @@ def validate(artifact: Any, span: Any, ledger_rows_or_reader: Any) -> Verdict:
     if unanchored:
         return _reject("lived_status_unanchored", unanchored)
 
+    if any(not _row_taint_labels(row) for row in cited_rows):
+        return _reject("taint_not_inherited", cited_ids)
     cited_taint = set().union(*(_row_taint_labels(row) for row in cited_rows))
     artifact_taint = set(_canonical_label_tuple(_artifact_taint_labels(artifact)))
     missing_labels = cited_taint - artifact_taint

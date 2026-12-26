@@ -21,7 +21,10 @@ def _ts(minutes: int) -> str:
 def _add_raw(mm, row_id, content, **meta):
     full = {"type": "telegram_exchange", "timestamp": meta.pop("timestamp")}
     full.update(meta)
-    mm.raw.add(ids=[row_id], documents=[content], metadatas=[full])
+    # The readers under test select by metadata, never by meaning, so a fixed
+    # vector is enough and the sentence model is not needed.
+    mm.raw.add(ids=[row_id], documents=[content], metadatas=[full],
+               embeddings=[[1.0] + [0.0] * 383])
 
 
 class StoreStampTests(unittest.TestCase):

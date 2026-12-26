@@ -1,5 +1,6 @@
 """TEST_ONLY request deadline checks; never boot/import the daemon or call a model."""
 import ast
+import functools
 import importlib.util
 import hashlib
 import json
@@ -290,15 +291,27 @@ class TrialTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'core/actions/action_engine.py').read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionEngine')
         fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_execute_action')
-        prefix = ast.Module(body=fn.body[1:3], type_ignores=[])
-        token = self.token()
+        # Keep the entire ordinary dispatch guard, including the preceding
+        # workbench branch. Both controls stop before any action work.
+        class RootRequested(Exception):
+            pass
+        def stop_at_root():
+            raise RootRequested
+        env = {'ActionResult': object, '_new_root_id': stop_at_root}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), '<native-action>', 'exec'), env)
         params = {'path': '/fixture/a.txt'}
+        args = (object(), 'read_file', params, 'TEST_ONLY', 0)
+        token = self.token()
         token.proposal('read_file', params)
         with self.m.scoped(token):
             with patch.object(self.m.time, 'monotonic', return_value=token.deadline):
-                self.assertRaises(self.m.TrialRefused, exec, compile(prefix, '<native-action-prefix>', 'exec'),
-                                  {'action': 'read_file', 'params': params})
+                self.assertRaises(self.m.TrialRefused, env['_execute_action'], *args)
         self.assertFalse(token.dispatch_used)
+        fresh = self.token()
+        fresh.proposal('read_file', params)
+        with self.m.scoped(fresh):
+            self.assertRaises(RootRequested, env['_execute_action'], *args)
+        self.assertTrue(fresh.dispatch_used)
 
     def test_secure_control_create_once_and_no_follow(self):
         with tempfile.TemporaryDirectory() as d:
@@ -379,16 +392,28 @@ class TrialTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'core/actions/action_engine.py').read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionEngine')
         fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_execute_action')
-        self.assertIn('_technical_trial', ast.unparse(fn.body[:4]))
+        calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+        def first_call(name):
+            return min(n.lineno for n in calls if ast.unparse(n.func) == name)
+        guard = first_call('_trial.before_dispatch')
+        self.assertLess(first_call('_technical_trial'), guard)
+        for name in ('_new_root_id', '_quality_tracker.record_proposed', 'observer.prepare',
+                     '_transition_hooks.frame_before_action'):
+            self.assertLess(guard, first_call(name))
         brain = (ROOT / 'core/brain/brain_loop.py').read_text()
         self.assertIn('_trial.proposal(action, params)', brain)
         self.assertIn('_trial.check()', brain)
-        dispatch_try = next(n for n in fn.body if isinstance(n, ast.Try)
-                            and any(isinstance(x, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'output'
-                                    for t in x.targets) for x in n.body))
-        index = next(i for i, n in enumerate(dispatch_try.body) if isinstance(n, ast.Assign)
-                     and any(isinstance(t, ast.Name) and t.id == 'execution_started' for t in n.targets))
+        dispatch_try, index = next((block, i) for block in fn.body if isinstance(block, ast.Try)
+                                   for i, n in enumerate(block.body) if isinstance(n, ast.Assign)
+                                   and ast.unparse(n) == 'execution_started = True')
+        self.assertGreater(index, 0)
         self.assertIn('_trial.check()', ast.unparse(dispatch_try.body[index - 1]))
+        # The primitive now runs inside nested context managers.
+        output = next(n for n in ast.walk(dispatch_try) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == 'output' for t in n.targets)
+                      and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'method')
+        self.assertEqual(output.lineno, first_call('method'))
+        self.assertLess(dispatch_try.body[index].lineno, output.lineno)
 
     def test_default_none_transport_keeps_non_os_exception_semantics(self):
         tree = ast.parse((ROOT / 'core/routing/llm_client.py').read_text())
@@ -408,12 +433,13 @@ class TrialTests(unittest.TestCase):
 
     def test_trial_refuses_streaming_gateway_bypass_default_stream_unchanged(self):
         tree = ast.parse((ROOT / 'core/routing/llm_client.py').read_text())
-        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'chat')
+        functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {'_body_active', 'chat'}]
         calls = []
-        env = {'Optional': Optional, 'Any': object, 'BACKEND_LLAMACPP': 'llamacpp',
+        env = {'functools': functools, 'sys': types.SimpleNamespace(modules={}),
+               'Optional': Optional, 'Any': object, 'BACKEND_LLAMACPP': 'llamacpp',
                'active_backend': lambda: 'fixture_backend', '_ollama_options': lambda value: value,
                '_chat_ollama': lambda **kw: calls.append(True) or 'ordinary-stream'}
-        exec(compile(ast.Module(body=[fn], type_ignores=[]), '<native-chat>', 'exec'), env)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<native-chat>', 'exec'), env)
         self.assertEqual(env['chat']('fixture_model', [], stream=True), 'ordinary-stream')
         with self.m.scoped(self.token()):
             self.assertRaises(self.m.TrialRefused, env['chat'], 'fixture_model', [], stream=True)

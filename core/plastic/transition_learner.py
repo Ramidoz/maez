@@ -1,10 +1,9 @@
-"""Rev 2.1 / E1 Real-Life Transition Learner & Isolated Detective Hypothesis Ledger.
+"""Rev 2.1 shadow transition learner and isolated detective hypothesis ledger.
 
-Connects Stage 1's real-life ActionEngine transitions to brain-independent learners
-without LoRA and without importing or modifying core/transitions/ (preserving
-Stage 1's frozen PROCEDURE_SHA256 and Witness Inventory V1).
+Consumes ActionEngine's own persisted receipts independently of the Stage 1
+shadow store. Engineering scores here are not a prospective E1 population.
 
-Hardened to all Rev 2.1 rulings and E1 preregistration invariants (Opus 5.5 audit):
+Evidence boundaries:
 1. Strict causal ordering & durability (E1 §2.1, §3):
    - PRAGMA synchronous=FULL; append-only SQLite triggers on predictions, scores,
      exclusions, and hypothesis_evals.
@@ -41,6 +40,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -56,6 +56,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from core.actions import execution_identity
+from core.actions.os_witness import is_sealed_process_witness
 from core.infra.env_flags import strict_env_flag
 
 logger = logging.getLogger("maez.transition_learner")
@@ -93,6 +95,15 @@ def _boot_id() -> str:
         return "unknown"
 
 
+def _process_instance() -> str | None:
+    """Use the same pid and kernel start ticks as the independent Stage 1 hook."""
+    try:
+        ticks = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+    return f"{os.getpid()}:{ticks}"
+
+
 def live_transition_learner_active() -> bool:
     """Single-writer guard: active ONLY in the live maez_daemon process unless explicitly opted in."""
     flag = os.environ.get("MAEZ_TRANSITION_LEARNER_ENABLED")
@@ -115,6 +126,7 @@ def lived_priors_prompt_enabled() -> bool:
 
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SPINE_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def classify_receipt_outcome(
@@ -133,8 +145,8 @@ def classify_receipt_outcome(
     """
     auth = str(receipt.get("authority_decision") or "")
     status = str(receipt.get("result_status") or "")
-    started = bool(receipt.get("execution_started"))
-    completed = bool(receipt.get("execution_completed"))
+    started = receipt.get("execution_started")
+    completed = receipt.get("execution_completed")
     st = receipt.get("state_transition")
     rc = receipt.get("returncode")
 
@@ -145,6 +157,8 @@ def classify_receipt_outcome(
     # Explicit refusal before execution boundary is always attempt_only.
     if auth == "refused" or status == "authority_refused":
         return "ATTEMPT_REFUSED", "attempt_only", None
+    if type(started) is not bool or type(completed) is not bool:
+        return None, None, "unknown_field"
 
     # WC3: verified OS file state transition on ANY permitted started action.
     # Require non-empty target_path (excluding workspace_lease metadata/read dicts)
@@ -157,7 +171,9 @@ def classify_receipt_outcome(
             pre = st.get("pre_sha256")
             post = st.get("post_sha256")
             path_valid = isinstance(target_path, str) and bool(target_path.strip())
-            pre_valid = pre is None or (isinstance(pre, str) and _HEX64_RE.fullmatch(pre) is not None)
+            pre_valid = "pre_sha256" in st and (
+                pre is None or (isinstance(pre, str) and _HEX64_RE.fullmatch(pre) is not None)
+            )
             post_valid = isinstance(post, str) and _HEX64_RE.fullmatch(post) is not None
             if path_valid and pre_valid and post_valid:
                 if pre != post:
@@ -167,19 +183,22 @@ def classify_receipt_outcome(
 
     # WC1: real OS process channel returncode on ANY permitted started action.
     if auth == "permitted" and started and rc is not None:
-        if isinstance(rc, bool):
+        if type(rc) is not int:
             return None, None, "unknown_field"
-        try:
-            rc_int = int(rc)
-        except (TypeError, ValueError):
-            return None, None, "unknown_field"
-        if rc_int == 0 and completed:
+        # A later handler error does not change the process's own exit code.
+        if rc == 0:
             return "CHANNEL_SUCCESS", "lived_witnessed", None
         return "CHANNEL_FAILURE", "lived_witnessed", None
 
     # WC1: real OS process timeout on ANY permitted started action (strictly sealed process timeout).
-    if auth == "permitted" and started and process_timed_out:
-        return "CHANNEL_FAILURE", "lived_witnessed", None
+    if auth == "permitted" and started and not completed and process_timed_out is True:
+        # Called inside ActionEngine's exception handler. A boolean or
+        # unrelated exception alone is not a V2 process timeout.
+        exc = sys.exc_info()[1]
+        channel = getattr(exc, "channel", None)
+        if (is_sealed_process_witness(channel) and channel.timed_out
+                and subprocess.TimeoutExpired in (type(exc), type(exc.__cause__))):
+            return "CHANNEL_FAILURE", "lived_witnessed", None
 
     if completed and status == "success":
         return "ATTEMPT_SUCCESS", "attempt_only", None
@@ -208,18 +227,14 @@ def _brier(probs: dict[str, float], actual_cls: str, classes: Sequence[str]) -> 
 
 
 def _parse_wall_ns(val) -> int | None:
-    if val is None or isinstance(val, bool):
+    if type(val) not in (int, float) or val <= 0:
         return None
-    if isinstance(val, (int, float)):
-        f = float(val)
-        return int(f * 1e9) if f < 1e12 else int(f)
-    if isinstance(val, str) and val.strip():
-        try:
-            f = float(val.strip())
-            return int(f * 1e9) if f < 1e12 else int(f)
-        except ValueError:
-            return None
-    return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    if val >= 10**12:
+        return int(val)
+    numerator, denominator = val.as_integer_ratio()
+    return numerator * 10**9 // denominator
 
 
 @dataclass
@@ -351,10 +366,38 @@ CREATE TABLE IF NOT EXISTS hypothesis_evals (
 
 CREATE INDEX IF NOT EXISTS ix_scores_action ON scores(action, seq);
 CREATE INDEX IF NOT EXISTS ix_scores_standing ON scores(standing, seq);
+CREATE INDEX IF NOT EXISTS ix_exclusions_root ON exclusions(execution_root_id, reason);
 CREATE INDEX IF NOT EXISTS ix_hyp_action ON hypotheses(target_action, seq);
 """
 
-_APPEND_ONLY_TRIGGERS = """
+def _score_binding(alias: str) -> str:
+    # Same predicate at insertion and on cold read, including databases written
+    # before the trigger existed. Both aliases are fixed SQL identifiers here.
+    return f"""
+        p.seq={alias}.pred_seq AND p.execution_root_id={alias}.execution_root_id
+        AND p.action={alias}.action AND p.tier={alias}.tier
+        AND p.boot_id={alias}.boot_id AND p.boot_id NOT IN ('', 'unknown')
+        AND p.recorded_mono_ns={alias}.pred_mono_ns AND p.recorded_mono_ns < {alias}.outcome_mono_ns
+        AND (({alias}.standing='lived_witnessed' AND {alias}.actual_class IN {WITNESSED_CLASSES})
+          OR ({alias}.standing='attempt_only' AND {alias}.actual_class IN {ATTEMPT_CLASSES}))
+    """
+
+
+_APPEND_ONLY_TRIGGERS = f"""
+CREATE TRIGGER IF NOT EXISTS trg_predictions_no_replace BEFORE INSERT ON predictions
+WHEN EXISTS (SELECT 1 FROM predictions WHERE seq=NEW.seq OR execution_root_id=NEW.execution_root_id)
+BEGIN SELECT RAISE(ABORT, 'predictions is append-only: REPLACE forbidden'); END;
+CREATE TRIGGER IF NOT EXISTS trg_scores_no_replace BEFORE INSERT ON scores
+WHEN EXISTS (SELECT 1 FROM scores WHERE seq=NEW.seq OR execution_root_id=NEW.execution_root_id)
+BEGIN SELECT RAISE(ABORT, 'scores is append-only: REPLACE forbidden'); END;
+CREATE TRIGGER IF NOT EXISTS trg_exclusions_no_replace BEFORE INSERT ON exclusions
+WHEN EXISTS (SELECT 1 FROM exclusions WHERE seq=NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'exclusions is append-only: REPLACE forbidden'); END;
+CREATE TRIGGER IF NOT EXISTS trg_scores_prediction BEFORE INSERT ON scores
+WHEN NOT EXISTS (
+    SELECT 1 FROM predictions p WHERE {_score_binding("NEW")}
+)
+BEGIN SELECT RAISE(ABORT, 'score does not reference its prediction'); END;
 CREATE TRIGGER IF NOT EXISTS trg_predictions_no_update BEFORE UPDATE ON predictions
 BEGIN SELECT RAISE(ABORT, 'predictions is append-only: UPDATE forbidden'); END;
 CREATE TRIGGER IF NOT EXISTS trg_predictions_no_delete BEFORE DELETE ON predictions
@@ -435,7 +478,7 @@ class _StandingPartition:
 
 
 class TransitionLearner:
-    """Append-only prospective E1 transition predictor + competing neural head + detective ledger."""
+    """Append-only shadow transition predictor + competing neural head + detective ledger."""
 
     def __init__(
         self,
@@ -496,6 +539,10 @@ class TransitionLearner:
             con = sqlite3.connect(str(self.db_path), timeout=0.5, isolation_level=None, check_same_thread=False)
             con.execute("PRAGMA journal_mode=WAL")
             con.execute("PRAGMA synchronous=FULL")
+            con.execute(f"""
+                CREATE TEMP VIEW bound_scores AS
+                SELECT s.*, p.feature_json FROM scores s JOIN predictions p ON {_score_binding("s")}
+            """)
             self._con = con
         return self._con
 
@@ -522,34 +569,49 @@ class TransitionLearner:
     def _partition_for_standing(self, standing: str) -> _StandingPartition:
         return self._witnessed if standing == "lived_witnessed" else self._attempt
 
+    @staticmethod
+    def _previous_at_dispatch(features, partition, standing, action) -> str:
+        # Older rows lack per-partition dispatch context. Keep their original fold.
+        if isinstance(features, dict) and "previous" in features:
+            return features["previous"][standing]
+        return partition.last_action_outcome.get(action, "NONE")
+
+    def _bind_training_row(self, *row) -> None:
+        """Bind the cache to the ordered training inputs, including episode identity."""
+        self._training_hash.update(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+
     def _rebuild_empirical_from_db(self) -> None:
         """Deterministically rebuild both standing partitions strictly in DB `seq` order (reboot-safe)."""
+        self._training_hash = hashlib.sha256()
         rows = self._conn().execute(
             """
-            SELECT s.action, s.tier, p.prev_outcome, s.actual_class, s.standing, s.duration_ms
-            FROM scores s
-            JOIN predictions p ON p.execution_root_id = s.execution_root_id
-            ORDER BY s.seq ASC
+            SELECT execution_root_id, pred_seq, action, tier, feature_json, actual_class, standing, duration_ms
+            FROM bound_scores ORDER BY seq ASC
             """
-        ).fetchall()
-        for action, tier, prev_out, actual_cls, standing, dur_ms in rows:
+        )
+        for row in rows:
+            self._bind_training_row(*row)
+            _, _, action, tier, features, actual_cls, standing, dur_ms = row
             act_s = str(action)
             st_s = str(standing)
             part = self._partition_for_standing(st_s)
-            part_prev = part.last_action_outcome.get(act_s, "NONE")
+            part_prev = self._previous_at_dispatch(json.loads(features), part, st_s, act_s)
             if str(actual_cls) in part.idx:
                 part.update(act_s, int(tier), part_prev, str(actual_cls), float(dur_ms))
             self._all_last_action_outcome[act_s] = str(actual_cls)
             self._total_scored += 1
+        self._invalid_score_refs = self._conn().execute("SELECT count(*) FROM scores").fetchone()[0] - self._total_scored
 
     def _load_or_rebuild_neural(self) -> None:
-        """Load isolated neural checkpoints if score count matches DB; else deterministically rebuild from DB (Ruling #6)."""
+        """Only reuse a cache for the same seed and ordered history (Ruling #6)."""
         with self._file_lock():
             if self.neural_ckpt_path.exists():
                 try:
-                    data = torch.load(str(self.neural_ckpt_path), map_location="cpu", weights_only=False)
+                    data = torch.load(str(self.neural_ckpt_path), map_location="cpu", weights_only=True)
                     if (
                         int(data.get("schema_version", -1)) == 3
+                        and data.get("seed") == self.seed
+                        and data.get("training_sha256") == self._training_hash.hexdigest()
                         and int(data.get("total_scored", -1)) == self._total_scored
                         and "witnessed_model_state" in data
                         and "attempt_model_state" in data
@@ -574,10 +636,8 @@ class TransitionLearner:
             replay_a = _StandingPartition(ATTEMPT_CLASSES)
             rows = self._conn().execute(
                 """
-                SELECT s.action, s.tier, p.feature_json, s.actual_class, s.standing, s.duration_ms
-                FROM scores s
-                JOIN predictions p ON p.execution_root_id = s.execution_root_id
-                ORDER BY s.seq ASC
+                SELECT action, tier, feature_json, actual_class, standing, duration_ms
+                FROM bound_scores ORDER BY seq ASC
                 """
             ).fetchall()
             for action, tier, feat_json, actual_cls, standing, dur_ms in rows:
@@ -635,6 +695,7 @@ class TransitionLearner:
         payload = {
             "schema_version": 3,
             "seed": self.seed,
+            "training_sha256": self._training_hash.hexdigest(),
             "witnessed_model_state": self._witnessed_net.state_dict(),
             "witnessed_opt_state": self._witnessed_opt.state_dict(),
             "attempt_model_state": self._attempt_net.state_dict(),
@@ -761,11 +822,16 @@ class TransitionLearner:
         tier: int,
         fingerprint: str = "",
         body_vec: Sequence[float] | np.ndarray | None = None,
-    ) -> PreActionPrediction:
-        """Emit & durably record pre-execution predictions BEFORE gates/execution run."""
+    ) -> PreActionPrediction | None:
+        """Commit before execution. A second dispatch cannot reuse an earlier forecast."""
         with self._lock:
             act = str(action or "unknown")
             t_int = int(tier)
+            root = str(execution_root_id)
+            con = self._conn()
+            if con.execute("SELECT 1 FROM predictions WHERE execution_root_id=?", (root,)).fetchone():
+                self._record_exclusion(root, act, "duplicate_prediction")
+                return None
             prev_same = self._all_last_action_outcome.get(act, "NONE")
             prev_w = self._witnessed.last_action_outcome.get(act, "NONE")
             prev_a = self._attempt.last_action_outcome.get(act, "NONE")
@@ -787,11 +853,14 @@ class TransitionLearner:
             feat_payload = {
                 "w": [round(float(v), 5) for v in w_feat],
                 "a": [round(float(v), 5) for v in a_feat],
+                "previous": {"lived_witnessed": prev_w, "attempt_only": prev_a},
+                "process_instance": _process_instance(),
+                "turn_root_id": execution_identity.current_turn_root(),
+                "provenance_class": execution_identity.provenance_class(),
             }
-            con = self._conn()
             cur = con.execute(
                 """
-                INSERT OR IGNORE INTO predictions (
+                INSERT INTO predictions (
                     execution_root_id, action, tier, fingerprint, prev_outcome,
                     boot_id, recorded_wall_ns, recorded_mono_ns, feature_json,
                     marginal_json, empirical_json, neural_json, pred_duration_ms
@@ -813,14 +882,9 @@ class TransitionLearner:
                     float(pred_dur),
                 ),
             )
-            seq_row = con.execute(
-                "SELECT seq FROM predictions WHERE execution_root_id=?", (str(execution_root_id),)
-            ).fetchone()
-            pred_seq = int(seq_row[0]) if seq_row else int(cur.lastrowid or 0)
-
             return PreActionPrediction(
-                seq=pred_seq,
-                execution_root_id=str(execution_root_id),
+                seq=int(cur.lastrowid),
+                execution_root_id=root,
                 action=act,
                 tier=t_int,
                 prev_same_action_outcome=prev_same,
@@ -857,7 +921,11 @@ class TransitionLearner:
             self._record_exclusion(root, act_raw, excl or "unknown_field")
             return None
 
-        dur_ms = float(receipt.get("duration_ms") or 0.0)
+        duration = receipt.get("duration_ms", 0.0)
+        if type(duration) not in (int, float) or duration < 0 or not math.isfinite(duration):
+            self._record_exclusion(root, act_raw, "unknown_field")
+            return None
+        dur_ms = float(duration)
         outcome_mono_ns = time.monotonic_ns()
         wall_ns = time.time_ns()
         started_wall_ns = _parse_wall_ns(receipt.get("started_at"))
@@ -867,10 +935,22 @@ class TransitionLearner:
             if con.execute("SELECT 1 FROM scores WHERE execution_root_id=?", (root,)).fetchone():
                 self._record_exclusion(root, act_raw, "duplicate_root")
                 return None
+            # A replacement terminal receipt cannot repair a disqualified
+            # episode, even after restart. Pending decisions may still finish.
+            if con.execute(
+                """
+                SELECT 1 FROM exclusions WHERE execution_root_id=? AND reason IN (
+                    'duplicate_prediction', 'missing_prediction', 'retrospective_prediction',
+                    'prediction_mismatch', 'unknown_field', 'not_ordinary_life'
+                )
+                """,
+                (root,),
+            ).fetchone():
+                return None
 
             row = con.execute(
                 """
-                SELECT seq, action, tier, prev_outcome, boot_id, recorded_wall_ns,
+                SELECT seq, action, tier, fingerprint, boot_id, recorded_wall_ns,
                        recorded_mono_ns, feature_json, marginal_json, empirical_json, neural_json
                 FROM predictions WHERE execution_root_id=?
                 """,
@@ -884,7 +964,7 @@ class TransitionLearner:
                 pred_seq,
                 action,
                 tier,
-                prev_out,
+                fingerprint,
                 pred_boot,
                 pred_wall_ns,
                 pred_mono_ns,
@@ -895,16 +975,40 @@ class TransitionLearner:
             ) = row
 
             # Strict E1 §2.1/§3 causal ordering: NEVER patch retrospective predictions — disqualify!
-            if str(pred_boot) != self._boot or int(pred_mono_ns) >= int(outcome_mono_ns):
+            if self._boot in ("", "unknown") or pred_boot != self._boot or pred_mono_ns >= outcome_mono_ns:
                 self._record_exclusion(root, str(action), "retrospective_prediction")
                 return None
-            if (
-                enforce_started_at_wall
-                and started_wall_ns is not None
-                and int(pred_wall_ns) > int(started_wall_ns) + 5_000_000  # 5ms NTP/granularity tolerance
-            ):
+            active = live_transition_learner_active()
+            if (active or enforce_started_at_wall) and started_wall_ns is not None and pred_wall_ns >= started_wall_ns:
                 self._record_exclusion(root, str(action), "retrospective_prediction")
                 return None
+
+            raw_feat = json.loads(feat_json)
+            if (action != receipt.get("action") or type(receipt.get("tier")) is not int
+                    or tier != receipt["tier"] or (fingerprint and fingerprint != receipt.get("execution_fingerprint"))):
+                self._record_exclusion(root, str(action), "prediction_mismatch")
+                return None
+            # Legacy standalone callers use compact, non-Spine examples with no
+            # receipt interval. Never accept this form from an active engine.
+            # The historical replay adapter projects archived outcomes without
+            # either wall field or a live turn. A full receipt retains its
+            # identity obligations even when the clock comparison is disabled.
+            archive = not active and not enforce_started_at_wall and not {"started_at", "ended_at"} & receipt.keys()
+            if not archive and (active or _SPINE_ID.fullmatch(root) or "ended_at" in receipt):
+                ended_wall_ns = _parse_wall_ns(receipt.get("ended_at"))
+                if (started_wall_ns is None or ended_wall_ns is None
+                        or not started_wall_ns <= ended_wall_ns <= wall_ns):
+                    self._record_exclusion(root, str(action), "unknown_field")
+                    return None
+                if (receipt.get("schema_version") != execution_identity.RECEIPT_SCHEMA
+                        or not _SPINE_ID.fullmatch(root) or not _SPINE_ID.fullmatch(fingerprint)
+                        or not isinstance(raw_feat, dict)
+                        or not raw_feat.get("process_instance")
+                        or raw_feat["process_instance"] != _process_instance()
+                        or raw_feat.get("turn_root_id") != receipt.get("turn_root_id")
+                        or raw_feat.get("provenance_class") != prov):
+                    self._record_exclusion(root, str(action), "prediction_mismatch")
+                    return None
 
             marg = json.loads(marg_j)
             emp = json.loads(emp_j)
@@ -987,8 +1091,7 @@ class TransitionLearner:
 
             # ONLY AFTER durable pre-update scoring do we update lived predictors!
             part = self._partition_for_standing(standing)
-            part_prev = part.last_action_outcome.get(str(action), "NONE")
-            raw_feat = json.loads(feat_json)
+            part_prev = self._previous_at_dispatch(raw_feat, part, standing, action)
             if isinstance(raw_feat, dict):
                 feat_arr = np.asarray(raw_feat["w" if standing == "lived_witnessed" else "a"], dtype=np.float32)
             else:
@@ -1007,6 +1110,7 @@ class TransitionLearner:
             self._total_scored += 1
 
             self._neural_step(standing, feat_arr, actual_class, dur_ms)
+            self._bind_training_row(root, pred_seq, action, tier, feat_json, actual_class, standing, dur_ms)
             with self._file_lock():
                 try:
                     self._save_neural_locked()
@@ -1144,7 +1248,7 @@ class TransitionLearner:
             SELECT COUNT(*),
                    AVG(marginal_logloss), AVG(empirical_logloss), AVG(neural_logloss),
                    AVG(marginal_brier), AVG(empirical_brier), AVG(neural_brier)
-            FROM scores
+            FROM bound_scores
             WHERE standing = ?
             """,
             (standing,),
@@ -1179,7 +1283,10 @@ class TransitionLearner:
         rows = self._conn().execute(
             "SELECT reason, COUNT(*) FROM exclusions GROUP BY reason ORDER BY COUNT(*) DESC"
         ).fetchall()
-        return {str(r[0]): int(r[1]) for r in rows}
+        counts = {str(r[0]): int(r[1]) for r in rows}
+        if self._invalid_score_refs:
+            counts["invalid_score_reference"] = self._invalid_score_refs
+        return counts
 
     def calibration_summary(self) -> dict:
         """Strictly separated calibration metrics for `lived_witnessed` vs `attempt_only`."""

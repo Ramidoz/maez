@@ -8,8 +8,9 @@ output, and validates every proposed artifact through the B1 citation lock.
 """
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -28,7 +29,10 @@ _SYSTEM_PROMPT = (
     "You are Maez's local digestion mechanism. Report only observable "
     "patterns tied to cited ledger rows. Do not grade, rate, praise, shame, "
     "or compare Maez's value. Return one JSON object with keys "
-    "episode_digest, row_citations, and wondering_candidates."
+    "episode_digest (text), row_citations (nonempty list of objects with "
+    "turn_id and integer chain_position from this chunk, no abbreviations), "
+    "and wondering_candidates (empty list or objects with text, row_citations "
+    "in the same format, and taint_labels as a list)."
 )
 
 
@@ -50,6 +54,16 @@ class DigestionResult:
     refusal_code: str | None = None
     refusal_detail: str = ""
     call_count: int = 0
+    validation_sha256: str = ""
+
+    def fingerprint(self) -> str:
+        """Bind the chunk-validated output across the in-process writer handoff."""
+        body = asdict(self)
+        del body["validation_sha256"]
+        return hashlib.sha256(_canonical_json(body).encode("ascii")).hexdigest()
+
+    def bind_validation(self) -> DigestionResult:
+        return replace(self, validation_sha256=self.fingerprint())
 
 
 def _reject(
@@ -109,36 +123,36 @@ def _taints_for_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
     return _ordered_taints(labels)
 
 
-def _clean_citation(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, str) and value.strip():
-        return {"turn_id": value.strip()}
-    if isinstance(value, Mapping):
-        turn_id = value.get("turn_id")
-        if isinstance(turn_id, str) and turn_id.strip():
-            out: dict[str, Any] = {"turn_id": turn_id.strip()}
-            if "chain_position" in value:
-                out["chain_position"] = value["chain_position"]
-            return out
-    return None
+class _CitationError(ValueError):
+    """A structured response can parse but already violate the citation law."""
 
 
 def _clean_citations(value: Any) -> tuple[dict[str, Any], ...]:
-    if not isinstance(value, list):
-        return ()
-    out: list[dict[str, Any]] = []
-    for item in value:
-        cleaned = _clean_citation(item)
-        if cleaned is not None:
-            out.append(cleaned)
-    return tuple(out)
+    verdict = citation_lock.citation_shape(value)
+    if not verdict.ok:
+        raise _CitationError(verdict.refusal_code)
+    return tuple(
+        {"turn_id": item.strip()} if isinstance(item, str)
+        else {**item, "turn_id": item["turn_id"].strip()}
+        for item in value
+    )
 
 
-def _clean_candidate(value: Any) -> WonderingCandidateDigest | None:
+def _check_fields(value: Mapping[str, Any], allowed: set[str]) -> None:
+    extras = set(value) - allowed
+    if extras:
+        if citation_lock.contains_capped_citation_summary([value[key] for key in extras]):
+            raise _CitationError("citations_capped")
+        raise ValueError("unexpected digestion field")
+
+
+def _clean_candidate(value: Any) -> WonderingCandidateDigest:
     if not isinstance(value, Mapping):
-        return None
+        raise ValueError("invalid candidate")
+    _check_fields(value, {"text", "row_citations", "taint_labels"})
     text = value.get("text")
     if not isinstance(text, str) or not text.strip():
-        return None
+        raise ValueError("invalid candidate text")
     citations = _clean_citations(value.get("row_citations"))
     labels = value.get("taint_labels")
     if not isinstance(labels, list):
@@ -150,13 +164,21 @@ def _clean_candidate(value: Any) -> WonderingCandidateDigest | None:
     )
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate digestion field")
+    return obj
+
+
 def _parse_payload(text: str) -> tuple[str, tuple[dict[str, Any], ...], tuple[WonderingCandidateDigest, ...]]:
     try:
-        payload = json.loads(text)
+        payload = json.loads(text, object_pairs_hook=_unique_fields)
     except json.JSONDecodeError as exc:
         raise ValueError(f"digestion JSON parse failed: {exc}") from exc
     if not isinstance(payload, Mapping):
         raise ValueError("digestion payload must be a JSON object")
+    _check_fields(payload, {"episode_digest", "row_citations", "wondering_candidates"})
     digest = payload.get("episode_digest")
     if not isinstance(digest, str) or not digest.strip():
         raise ValueError("episode_digest must be a non-empty string")
@@ -164,18 +186,14 @@ def _parse_payload(text: str) -> tuple[str, tuple[dict[str, Any], ...], tuple[Wo
     candidates_raw = payload.get("wondering_candidates", [])
     if not isinstance(candidates_raw, list):
         raise ValueError("wondering_candidates must be a list")
-    candidates = tuple(
-        candidate
-        for candidate in (_clean_candidate(item) for item in candidates_raw)
-        if candidate is not None
-    )
+    candidates = tuple(_clean_candidate(item) for item in candidates_raw)
     return digest.strip(), citations, candidates
 
 
 def _public_prompt_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
-        if row.get("privacy_access") == "sealed_adjacent":
+        if row.get("privacy_access") != "public":
             continue
         out.append(
             {
@@ -308,6 +326,9 @@ def digest_episode(
     """Digest one selected episode, returning only validated structured data."""
     episode_key = str(getattr(episode, "episode_key", "episode"))
     all_rows = [dict(row) for row in rows]
+    # MEMORY_PROJECTION_RULES: a derived row must carry the trace or refuse.
+    if any(row.get("audit_trace_label") is not None for row in all_rows):
+        return _reject(episode_key=episode_key, status="refused", refusal_code="projection_trace_row")
     prompt_rows = _public_prompt_rows(all_rows)
     if not prompt_rows:
         return _reject(
@@ -353,17 +374,22 @@ def digest_episode(
                 episode_key=episode_key,
                 status="deferred",
                 refusal_code="brain_unavailable",
-                refusal_detail=str(exc),
+                refusal_detail=type(exc).__name__,
                 call_count=call_count,
             )
         try:
             digest_text, citations, proposed = _parse_payload(response_text)
+        except _CitationError as exc:
+            return _reject(
+                episode_key=episode_key, status="refused",
+                refusal_code=str(exc), call_count=call_count,
+            )
         except Exception as exc:
             return _reject(
                 episode_key=episode_key,
                 status="deferred",
                 refusal_code="digestion_parse_failure",
-                refusal_detail=str(exc),
+                refusal_detail=type(exc).__name__,
                 call_count=call_count,
             )
         stamped_candidates = tuple(
@@ -374,12 +400,17 @@ def digest_episode(
             )
             for candidate in proposed
         )
+        # An ID elsewhere in the night is not evidence seen in this call.
+        chunk_span = {
+            **(span if isinstance(span, Mapping) else vars(span)),
+            "rows": chunk,
+        }
         rejected = _validate_digest_artifact(
             episode_key=episode_key,
             digest_text=digest_text,
             row_citations=citations,
             taint_labels=workset_taints,
-            span=span,
+            span=chunk_span,
             ledger_db_path=ledger_db_path,
             call_count=call_count,
         )
@@ -389,7 +420,7 @@ def digest_episode(
             rejected = _validate_wondering_candidate(
                 episode_key=episode_key,
                 candidate=candidate,
-                span=span,
+                span=chunk_span,
                 ledger_db_path=ledger_db_path,
                 call_count=call_count,
             )
@@ -429,4 +460,4 @@ def digest_episode(
         taint_labels=final_taints,
         wondering_candidates=tuple(candidates),
         call_count=call_count,
-    )
+    ).bind_validation()

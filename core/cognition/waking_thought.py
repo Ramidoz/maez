@@ -113,17 +113,73 @@ def _vitals(daemon):
 
 def _packet_taint(planned):
     """Read provenance fields, never infer trust from words in an observation."""
-    from core.learning.ordinary_experience import DENIED_RETENTION, GUIDE, source_attribution
+    from core.learning.ordinary_experience import DENIED_RETENTION, GUIDE, identity, source_attribution
 
     if planned is None or GUIDE not in planned.packet:
         return False
     try:
         data = json.loads(planned.packet.rsplit("\n", 1)[-1])
+        # Current inventory and supplemental IDs refer to inputs classified
+        # by the producer. Only a fetch inserts the source text here.
         kinds = [(data.get("fetched_current_source") or {}).get("kind")]
         for item in data.get("record_index", ()):
             kinds.extend(item["source_kinds"])
         for item in data.get("ready_record", ()):
             kinds.extend(entry["kind"] for entry in item["source_lineage"])
+
+        links = []
+        for item in (*data.get("record_index", ()), *data.get("ready_record", ())):
+            # A preview omits the stored revision metadata. Start at the
+            # displayed ID so a dropped or redirected parent is still visible.
+            if "id" in item:
+                links.append(item["id"])
+            elif item.get("previous"):
+                links.append(item["previous"])
+            # An explicit recall may expose a direct challenge without a preview.
+            # Follow that citation too, even when the original was entirely local.
+            for link in item.get("later_revisions", ()):
+                kinds.extend(link["source_kinds"])
+                links.append(link["id"])
+        # The optional comparison can cite a record without showing its preview.
+        evaluation = data.get("relationship_continuity", {}).get("evaluation", {})
+        if "record" in evaluation:
+            links.append(evaluation["record"]["id"])
+
+        # Only walk the citations on this final frame, within this private offer.
+        # A repeated node on one path is a cycle. Two views may share a valid
+        # ancestor. Bound total lookups by the number of records already admitted.
+        checked = set()
+        for ref in links:
+            path = set()
+            while ref not in checked:
+                if (not identity(ref) or ref in path
+                        or len(checked) + len(path) >= len(planned.records)):
+                    return True
+                path.add(ref)
+                record = planned.records[ref]
+                if record["id"] != ref or not record["source_lineage"]:
+                    return True
+                basis = record["source_lineage"]
+                kinds.extend(entry["kind"] for entry in basis)
+                # A valid local citation copied from another record cannot
+                # replace the sources recorded at nomination or revision.
+                if "candidate" in record or "revision" in record:
+                    source_ids = [entry["id"] for entry in basis]
+                    candidate = record["candidate"]
+                    if candidate["ancestry"]["evidence_delivered_ids"] != source_ids:
+                        return True
+                    if "revision" in record:
+                        event = record["revision"]
+                        if (event["basis_artifact_ids"] != source_ids
+                                or event["basis_content_hashes"] != [entry["sha256"] for entry in basis]
+                                or candidate["derived_from"] != record["previous"]):
+                            return True
+                ref = record["previous"]
+                if "revision" in record and (not ref or record["revision"]["target_artifact_id"] != ref):
+                    return True
+                if ref == "":
+                    break
+            checked.update(path)
         return any(
             k in DENIED_RETENTION or source_attribution(k) == "external_or_tool_report_unverified"
             for k in kinds

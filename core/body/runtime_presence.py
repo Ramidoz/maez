@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import uuid
 from dataclasses import dataclass, asdict
@@ -101,7 +102,26 @@ def _state_path(explicit=None) -> Path:
     return base / _STATE_NAME
 
 
-def _human(seconds: float) -> str:
+def latest_exchange_timestamp(history) -> str | None:
+    """Compare only the supplied exchanges, by instant (ADR 0034)."""
+    from core.time.temporal_spine import try_canonical_utc
+
+    latest = stamp = None
+    for row in history or ():
+        meta = row.get("metadata") if isinstance(row, dict) else None
+        value = meta.get("timestamp") if isinstance(meta, dict) else None
+        if not isinstance(value, str):
+            continue
+        try:
+            instant = try_canonical_utc(value, field_name="event_at")
+        except OverflowError:
+            continue
+        if instant is not None and (latest is None or instant > latest):
+            latest, stamp = instant, value
+    return stamp
+
+
+def _human(seconds: float, *, ceiling: bool = False) -> str:
     """Render a duration without materially understating it.
 
     2026-09-02 REPRESENTATION-TRUTH DEFECT. This floored: 119.867 s — very
@@ -113,6 +133,10 @@ def _human(seconds: float) -> str:
     if 0 < seconds < 1:
         # An exact sub-second gap is not "no gap".
         return "<1s"
+    if ceiling:
+        # Round outward at the resolution the formatter actually retains.
+        unit = 3600 if seconds >= 48 * 3600 else 1
+        seconds = math.ceil(seconds / unit) * unit
     seconds = max(0, int(seconds))
     if seconds < 60:
         return f"{seconds}s"
@@ -180,22 +204,27 @@ def _append_boundary(record: dict, *, history_path=None) -> None:
 
 def read_boundaries(*, history_path=None) -> list[dict]:
     """READ-ONLY: every recorded lifecycle event, oldest first."""
+    return [row for row in _boundary_rows(history_path) if row is not None]
+
+
+def _boundary_rows(history_path) -> list[dict | None]:
+    """Retain the position of unreadable rows for the interval fold only."""
+    out = []
     try:
         path = _history_path(history_path)
-        if not path.exists():
-            return []
-        out = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
+        for line in path.read_bytes().splitlines():
+            if not line.strip():
                 continue
             try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+                row = json.loads(line)
+            except (UnicodeError, json.JSONDecodeError):
+                row = None
+            out.append(row if isinstance(row, dict) else None)
         return out
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError:
+        return [None]
 
 
 def _read_state(path: Path) -> dict:
@@ -241,7 +270,9 @@ def begin_instance(*, now: datetime | None = None, state_path=None) -> RuntimeCo
             previous_last_seen_alive=prev_seen.isoformat() if prev_seen else "",
             previous_clean_shutdown_at=prev_clean.isoformat(),
             shutdown_time_known=True,
-            offline_seconds_exact=max(0.0, (moment - prev_clean).total_seconds()),
+            offline_seconds_exact=(
+                (moment - prev_clean).total_seconds() if moment >= prev_clean else None
+            ),
         )
     else:
         continuity = RuntimeContinuity(
@@ -251,7 +282,7 @@ def begin_instance(*, now: datetime | None = None, state_path=None) -> RuntimeCo
             previous_last_seen_alive=prev_seen.isoformat() if prev_seen else "",
             shutdown_time_known=False,
             offline_seconds_upper_bound=(
-                max(0.0, (moment - prev_seen).total_seconds()) if prev_seen else None
+                (moment - prev_seen).total_seconds() if prev_seen and moment >= prev_seen else None
             ),
         )
 
@@ -399,8 +430,11 @@ class OwnerGapContinuity:
     most_recent_break_seconds: float | None = None
     most_recent_break_exact: bool = False
     known_offline_lower_bound: float = 0.0
-    possible_offline_upper_bound: float = 0.0
+    possible_offline_upper_bound: float | None = None
     coverage: str = "incomplete"
+    # This process's own start is a break inside the interval. Damage
+    # elsewhere in the file cannot undo that.
+    restarted_in_interval: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -508,50 +542,94 @@ def summarize_since(
     anchor = _parse(since) if isinstance(since, str) else since
     if anchor is None:
         return OwnerGapContinuity(since="", anchor_available=False)
-    all_records = read_boundaries(history_path=history_path)
-    invalidated, corrections_readable = _invalidations(all_records)
-    records = [
-        r for r in all_records
-        if r.get("event") == "instance_start"
-        and str(r.get("instance_id") or "") not in invalidated
-    ]
+    end = _now(now)
+    rows = _boundary_rows(history_path)
+    own = _CURRENT if history_path is None else None
+    if own and not any(
+        r and r.get("event") == "instance_start" and r.get("instance_id") == own.instance_id for r in rows
+    ):
+        # The file lost this process's own start. The process still holds it.
+        rows += [None, {"event": "instance_start", **own.to_dict()}]
+    invalidated, corrections_readable = _invalidations(r for r in rows if r is not None)
     # Coverage is INCOMPLETE unless the history reaches back past the
     # anchor — otherwise boundaries may have happened that were never
     # recorded, and absence of a record is not evidence of continuity.
-    earliest = min((_parse(r.get("started_at")) for r in records if _parse(r.get("started_at"))), default=None)
-    covers_anchor = earliest is not None and earliest <= anchor
-
+    covers_anchor = False
+    damaged = unreadable = False
+    previous = None
+    previous_time = None
     in_window = []
-    for r in records:
+    for r in rows:
+        if r is None:
+            unreadable = True
+            continue
+        if r.get("event") != "instance_start" or str(r.get("instance_id") or "") in invalidated:
+            continue
         started = _parse(r.get("started_at"))
-        if started is not None and started >= anchor:
+        if started is None:
+            unreadable = True
+            continue
+        # Check append order before any interval filtering. Sorting a clock
+        # rollback can move a real restart out of the interval entirely.
+        observed = _parse(r.get("previous_clean_shutdown_at")) or _parse(
+            r.get("previous_last_seen_alive")
+        )
+        if started > end or (observed and observed > started and observed >= anchor):
+            damaged = True
+        if previous_time is not None and previous_time >= anchor and started < previous_time:
+            damaged = True
+        if started <= anchor:
+            covers_anchor = True
+        if started < anchor:
+            # This start provides a new baseline after earlier torn records.
+            unreadable = False
+        if anchor <= started <= end:
+            marker = r.get("continuity_break")
+            if type(marker) is not bool or (not marker and (
+                r.get("previous_instance_id") or r.get("classification") in (BREAK_EXACT, BREAK_BOUNDED)
+            )):
+                damaged = True
+            # Legacy summaries have no predecessor field. Current records
+            # carry it even for first observation and unreadable state.
+            if previous is not None and "previous_instance_id" in r and (
+                not r["previous_instance_id"] or r["previous_instance_id"] != previous
+            ):
+                damaged = True
+            if observed and previous_time and observed < previous_time:
+                damaged = True
             in_window.append((started, r))
-    in_window.sort(key=lambda pair: pair[0])
+        previous, previous_time = r.get("instance_id"), started
+    if history_path is None and _CURRENT and previous != _CURRENT.instance_id:
+        damaged = True
 
     breaks = [(t, r) for t, r in in_window if r.get("continuity_break")]
     lower = 0.0
     upper = 0.0
     unknown_start = 0
     durations: list[tuple[float, bool]] = []
-    for _t, r in breaks:
+    measured = (None, False)
+    for started, r in breaks:
         exact = r.get("offline_seconds_exact")
         bound = r.get("offline_seconds_upper_bound")
+        seconds = exact if exact is not None else bound
+        if exact is None:
+            unknown_start += 1
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+            damaged = True
+            measured = (None, False)
+            continue
+        duration = min(seconds, (started - anchor).total_seconds())
+        measured = (duration, exact is not None)
         if exact is not None:
-            lower += float(exact)
-            upper += float(exact)
-            durations.append((float(exact), True))
-        elif bound is not None:
-            # Lower bound gains NOTHING: the process may have died an
-            # instant before the restart. Only the ceiling is known.
-            upper += float(bound)
-            unknown_start += 1
-            durations.append((float(bound), False))
-        else:
-            unknown_start += 1
+            lower += duration
+        upper += duration
+        durations.append((duration, exact is not None))
 
     longest = max(durations, key=lambda d: d[0]) if durations else (None, False)
     recent = durations[-1] if durations else (None, False)
-    if not corrections_readable:
+    mine = own.instance_id if own else previous
+    restarted = any(r.get("instance_id") == mine for _, r in breaks)
+    if damaged or unreadable or not corrections_readable or anchor > end:
         # A correction we cannot validate leaves the interval's true shape
         # unknown. Never silently fall back to the uncorrected reading.
         coverage = "unknown"
@@ -561,6 +639,12 @@ def summarize_since(
         coverage = "bounded"
     else:
         coverage = "exact"
+    if coverage == "unknown":
+        # Neither rank nor interval bounds follow from an unverified chain.
+        # What this process measured about its own start is not part of that.
+        longest = (None, False)
+        recent = measured if restarted and breaks[-1][1].get("instance_id") == mine else (None, False)
+        lower = 0.0
     return OwnerGapContinuity(
         since=anchor.isoformat(),
         anchor_available=True,
@@ -572,30 +656,32 @@ def summarize_since(
         most_recent_break_seconds=recent[0],
         most_recent_break_exact=recent[1],
         known_offline_lower_bound=lower,
-        possible_offline_upper_bound=upper,
+        possible_offline_upper_bound=upper if coverage in {"bounded", "exact"} else None,
         coverage=coverage,
+        restarted_in_interval=restarted,
     )
 
 
 def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
     """Constant-size rendering: identical line count for 1 break or 50."""
     anchor = _parse(summary.since)
-    when = anchor.astimezone().strftime("%H:%M") if anchor else "?"
+    when = anchor.astimezone().strftime("%Y-%m-%d %H:%M %z") if anchor else "?"
     if not summary.anchor_available:
         return ["- interval since your previous message: anchor unavailable"]
 
     def bound(seconds, exact):
         if seconds is None:
             return "none recorded"
-        return f"~{_human(seconds)}" if exact else f"at most ~{_human(seconds)} (start unknown)"
+        return f"~{_human(seconds)}" if exact else f"at most ~{_human(seconds, ceiling=True)} (start unknown)"
 
-    incomplete = summary.coverage == "incomplete"
+    uncertain = summary.coverage == "unknown"
+    incomplete = uncertain or summary.coverage == "incomplete"
     # When the history does not reach back to the anchor, the recorded
     # figures bound the RECORDED PORTION and say nothing about the rest.
     # Publishing them as interval totals would repeat the erasure this
     # organ exists to fix, in a new dress: a small true number standing in
     # for an interval it does not cover.
-    unknown = "unknown — history begins after that message"
+    unknown = "unknown" if uncertain else "unknown — history begins after that message"
     suffix = " (recorded)" if incomplete else ""
     lines = [f"- since your previous message ({when}):"]
     lines.append(f"    runtime instances started: {summary.instances_started}{suffix}")
@@ -607,13 +693,17 @@ def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
     )
     lines.append(
         "    most recent absence: "
-        + bound(summary.most_recent_break_seconds, summary.most_recent_break_exact)
+        + (unknown if uncertain and summary.most_recent_break_seconds is None
+           else bound(summary.most_recent_break_seconds, summary.most_recent_break_exact))
     )
+    lower = int(summary.known_offline_lower_bound)
+    if lower >= 600:
+        lower -= lower % (3600 if lower >= 48 * 3600 else 60)
     lines.append(
         "    offline total: "
         + (unknown if incomplete else
-           f"at least {_human(summary.known_offline_lower_bound)}, "
-           f"at most ~{_human(summary.possible_offline_upper_bound)}")
+           f"at least {_human(lower)}, "
+           f"at most ~{_human(summary.possible_offline_upper_bound, ceiling=True)}")
     )
     lines.append(
         f"    coverage: {summary.coverage}"
@@ -625,7 +715,7 @@ def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
     )
     lines.append(
         "- continuous presence across that interval: "
-        + ("no" if summary.continuity_breaks
+        + ("no" if summary.continuity_breaks and (summary.restarted_in_interval or not uncertain)
            else ("unknown" if incomplete else "yes, no recorded break"))
     )
     return lines
@@ -671,7 +761,7 @@ def describe(continuity: RuntimeContinuity | None) -> str:
     lines.append("- exact shutdown time: unknown")
     if continuity.offline_seconds_upper_bound is not None:
         lines.append(
-            f"- offline interval: at most ~{_human(continuity.offline_seconds_upper_bound)} "
+            f"- offline interval: at most ~{_human(continuity.offline_seconds_upper_bound, ceiling=True)} "
             f"(start unknown)"
         )
     return "\n".join(lines)

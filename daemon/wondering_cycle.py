@@ -58,6 +58,10 @@ def run_probe_with_identity(cmd: str, *, timeout: int) -> tuple[str, str, Option
     root = new_root_id()
     started = _t.time()
     stdout, stderr, rc = tool_loop.run_shell(cmd, timeout=timeout)
+    # Match the store's exit-code contract before building the receipt.
+    # In particular, False compares equal to a successful exit of zero.
+    if type(rc) is not int and _wonderings.outcome_integrity_enabled():
+        rc = None
     # rc is None when the process returned no exit code (timeout, runner
     # error): it did not complete, and the reason is tool_loop's stderr marker.
     if rc is None:
@@ -448,8 +452,11 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         return None
     exec_timeout = max(3, min(int(remaining - 2), tool_loop.TOOL_TIMEOUT_SEC))
     stdout, stderr, rc, _probe_root = run_probe_with_identity(cmd, timeout=exec_timeout)
-    logger.info("wondering #%d probe ran: `%s` (rc=%s, %d bytes stdout)",
-                wid, cmd[:100], rc, len(stdout))
+    guarded = _wonderings.outcome_integrity_enabled()
+    incomplete = guarded and rc is None
+    if not incomplete:
+        logger.info("wondering #%d probe ran: `%s` (rc=%s, %d bytes stdout)",
+                    wid, cmd[:100], rc, len(stdout))
 
     # 5) Synthesis — evidence-tied learning, split sentinels:
     #    - LEARNING_SYNTH_TIMEOUT: no synth call, out of budget (benign)
@@ -459,7 +466,12 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     learning = ""
     evidence_tied = False
     synth_state: str
-    if remaining >= 3.0:
+    if incomplete:
+        # No synthesis was attempted. Neither a rejected synthesis nor a
+        # lack of synthesis time describes an interrupted process.
+        learning = _wonderings.LEARNING_NO_EXIT
+        synth_state = "na"
+    elif remaining >= 3.0:
         synth_prompt = _synthesis_prompt(wondering, cmd, stdout, stderr, rc)
         synth_reply = _call_llm(system_prompt, synth_prompt,
                                  _SYNTH_LLM_TOKENS, model)
@@ -480,9 +492,12 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         evidence_tied = False
         synth_state = "timeout"
 
+    # Keep the legacy recorder call shape when the guard is off.
+    lineage = {"execution_root_id": _probe_root} if guarded else {}
     probe_id = store.record_probe(
         wid, cmd=cmd, stdout=stdout, stderr=stderr, rc=rc,
         learning=learning, evidence_tied=evidence_tied, deferred=False,
+        **lineage,
     )
 
     # 6) Mirror the learning into long-term memory when we actually tied
@@ -507,11 +522,15 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         except Exception as e:
             logger.debug("memory mirror of wondering failed: %s", e)
 
-    _emit_outcome(wondering=wondering, action="advanced",
+    action = "incomplete" if incomplete else "advanced"
+    # The outer loop logs the returned dict too. Keep interrupted command
+    # details in the probe, out of the free-text telemetry fields.
+    reported_cmd = "" if incomplete else cmd
+    _emit_outcome(wondering=wondering, action=action,
                    evidence_tied=evidence_tied, synth_state=synth_state,
-                   rc=rc, cmd=cmd)
+                   rc=rc, cmd=reported_cmd)
     return {
-        "wondering_id": wid, "action": "advanced",
-        "cmd": cmd, "rc": rc, "evidence_tied": evidence_tied,
+        "wondering_id": wid, "action": action,
+        "cmd": reported_cmd, "rc": rc, "evidence_tied": evidence_tied,
         "probe_id": probe_id, "learning": learning,
     }

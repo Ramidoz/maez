@@ -1492,17 +1492,20 @@ def test_presence_never_shows_another_hardware_bodys_look_as_this_ones(bi):
     assert (look.ledger_digest, look.hardware_epoch) == ("d" * 64, 0)
     bi.mark_look_delivered([look], look.line)
     now_only = {"lived_ticks", "hardware_epoch", "channels", "arrived"}
-    assert set(bi.presence_summary(body=body)) > now_only
+    # Use the same synthetic clock for publication and observation, including after live().
+    assert set(bi.presence_summary(body=body, now_ns=body.now_ns - 1)) == now_only
+    assert bi.presence_summary(body=body, now_ns=body.now_ns)["last_look_age_s"] == 0
+    assert set(bi.presence_summary(body=body, now_ns=body.now_ns)) > now_only
     for change in (dict(digest="e" * 64), dict(epoch=1), dict(state_dir="/life/b")):
         before = {name: getattr(body, name) for name in change}
         vars(body).update(change)
         body.live(1)
-        assert set(bi.presence_summary(body=body)) == now_only, change
+        assert set(bi.presence_summary(body=body, now_ns=body.now_ns)) == now_only, change
         vars(body).update(before)
         body.live(1)
-        assert set(bi.presence_summary(body=body)) > now_only
+        assert set(bi.presence_summary(body=body, now_ns=body.now_ns)) > now_only
     body.peek = lambda **_: None  # what cannot be tied to this body is not shown as its own
-    assert set(bi.presence_summary(body=body)) == now_only
+    assert set(bi.presence_summary(body=body, now_ns=body.now_ns)) == now_only
 
 
 def test_presence_projects_a_closed_bounded_summary_and_old_files_still_parse(

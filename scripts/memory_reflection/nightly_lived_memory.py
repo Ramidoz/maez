@@ -416,6 +416,47 @@ def _load_followups(repo_root: Path) -> list[dict]:
     return out
 
 
+def _grounded_sources(rows: list[dict]) -> list[dict]:
+    """Filter before flattening loses trust and revision links. Never modify history."""
+    from core.memory.recall_provenance import external_untrusted
+    from core.plastic.belief_ledger import get_live_belief_ledger
+    from memory.memory_manager import remembered_note_fields
+
+    now = datetime.now(timezone.utc)
+    ledger = get_live_belief_ledger()
+    claims = ledger.snapshot_memory_epistemic() if ledger else {}
+    withheld = set()
+    for row in rows:
+        mid, meta = row.get("id"), row.get("metadata") or {}
+        if not isinstance(mid, str) or not mid.strip():
+            continue
+        if not isinstance(meta, dict):
+            withheld.add(mid)
+            continue
+        source = meta.get("source", "")
+        claim = claims.get(mid)
+        if (
+            not isinstance(source, str) or not source.isprintable()
+            or meta.get("superseded_by") or external_untrusted(row)
+            or external_untrusted(meta, source_kind=getattr(claim, "source_kind", None))
+            or (claim and claim.status == "refuted" and claim.matches(row.get("content")))
+        ):
+            withheld.add(mid)
+            continue
+        # Older corrections and daily summaries intentionally predate note tiers.
+        if source == "maez_remember":
+            origin, stamp = remembered_note_fields(meta, now)
+            if origin is None or stamp is None:
+                withheld.add(mid)
+                continue
+        if isinstance(meta.get("supersedes"), str):
+            withheld.add(meta["supersedes"])
+    return [
+        row for row in rows
+        if isinstance(row.get("id"), str) and row["id"].strip() and row["id"] not in withheld
+    ]
+
+
 def _load_memories_from_chroma() -> Iterable[dict]:
     """Read high-signal memories from the live MemoryManager + project
     open-loop ledger.
@@ -434,11 +475,16 @@ def _load_memories_from_chroma() -> Iterable[dict]:
     corpora previously made probe failures look like cognition
     failure when it was just ingestion failure.
     """
+    from core.infra.env_flags import strict_env_flag
     from memory.memory_manager import MemoryManager
 
     mm = MemoryManager()
     out: list[dict] = []
-    for ep in mm.get_all_core() or []:
+    grounded = strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING")
+    core = mm.get_all_core() or []
+    if grounded:
+        core = _grounded_sources(core)
+    for ep in core:
         # MemoryManager nests provenance fields under .metadata. The
         # earlier loader looked at ep["source"] (top-level), which is
         # always empty for ChromaDB-derived rows — silently dropping
@@ -471,8 +517,10 @@ def _load_memories_from_chroma() -> Iterable[dict]:
             "explicitly; do not patch the symptom by re-adding a "
             "broad except."
         )
-    daily_recent = mm.get_recent_daily(limit=30)
-    for d in daily_recent or []:
+    daily_recent = mm.get_recent_daily(limit=30) or []
+    if grounded:
+        daily_recent = _grounded_sources(daily_recent)
+    for d in daily_recent:
         meta = d.get("metadata") or {}
         out.append(
             {

@@ -1274,16 +1274,9 @@ async def run_inbound_turn(
                 try:
                     from core.body.runtime_presence import temporal_packet as _tp
 
-                    _tp_anchor = None
-                    for _entry in chat_history or []:
-                        if not isinstance(_entry, dict):
-                            continue
-                        _meta = _entry.get("metadata")
-                        _ts = _meta.get("timestamp") if isinstance(_meta, dict) else None
-                        if isinstance(_ts, str) and _ts and (
-                            _tp_anchor is None or _ts > _tp_anchor
-                        ):
-                            _tp_anchor = _ts
+                    from core.body.runtime_presence import latest_exchange_timestamp
+
+                    _tp_anchor = latest_exchange_timestamp(chat_history)
                     _temporal_packet, _temporal_receipt = _tp(
                         _tp_anchor, message_arrival=message_arrival
                     )

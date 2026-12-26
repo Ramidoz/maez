@@ -79,6 +79,20 @@ CREATE TRIGGER IF NOT EXISTS trg_{t}_no_replace BEFORE INSERT ON {t}
 WHEN EXISTS (SELECT 1 FROM {t} WHERE {k} = NEW.{k})
 BEGIN SELECT RAISE(ABORT, '{t} is append-only: REPLACE forbidden'); END;
 """ for t, k in (("atoms", "atom_id"), ("chain", "atom_id")))
+# SQLite REPLACE may evict a *different* atom via a secondary unique index,
+# bypassing DELETE triggers on clients without recursive_triggers enabled.
+_TRIGGERS += """
+CREATE TRIGGER IF NOT EXISTS trg_chain_no_resequence BEFORE INSERT ON chain
+WHEN EXISTS (SELECT 1 FROM chain WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'chain sequence is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_atoms_no_rekey BEFORE INSERT ON atoms
+WHEN (NEW.kind = 'channel_outcome' AND EXISTS (
+    SELECT 1 FROM atoms WHERE kind = 'channel_outcome'
+    AND execution_root_id = NEW.execution_root_id AND source_sha256 = NEW.source_sha256))
+OR (NEW.kind = 'witnessed_join' AND EXISTS (
+    SELECT 1 FROM atoms WHERE kind = 'witnessed_join' AND join_key = NEW.join_key))
+BEGIN SELECT RAISE(ABORT, 'atom reference is append-only'); END;
+"""
 
 
 def transition_shadow_db_path() -> Path:
@@ -150,9 +164,33 @@ def _append(con, content: dict, *, source_sha256=None, join_key=None) -> str:
     return aid
 
 
-def append_frame(path: Path, build) -> str:
+class FrameCommit:
+    """A single-use acknowledgement, issued in memory only after COMMIT.
+
+    A durable atom ID identifies content. Reading it back is not evidence of
+    an append by the current invocation.
+    """
+
+    def __init__(self):
+        self._issued: dict[Path, str] = {}
+
+    def confirms(self, path: Path, returned: str) -> bool:
+        return type(returned) is str and self._issued.get(path) == returned
+
+    def _take(self, path: Path) -> str | None:
+        frame_id = self._issued.pop(path, None)
+        self.discard()
+        return frame_id
+
+    def discard(self) -> None:
+        self._issued.clear()
+
+
+def append_frame(path: Path, build, *, commit: FrameCommit | None = None) -> str:
     """build(commitment) -> frame content. The commitment is taken inside the write
     transaction, so it names exactly the atoms that existed before this frame."""
+    if commit is not None:
+        commit.discard()
     with _Held():
         con = _writer(path)
         try:
@@ -160,8 +198,13 @@ def append_frame(path: Path, build) -> str:
             seq, head, last = _head(con)
             commitment = {"eligibility": sc.ELIGIBILITY, "chain_seq": seq, "chain_head_sha256": head,
                           "last_atom_id": last, "ineligible_sources": list(sc.INELIGIBLE_SOURCES)}
-            aid = _append(con, build(commitment))
+            frame = build(commitment)
+            if frame.get("kind") != sc.KIND_FRAME:
+                raise sc.AtomRefused("only a decision frame can be appended here")
+            aid = _append(con, frame)
             con.execute("COMMIT")
+            if commit is not None:
+                commit._issued[path] = aid
             return aid
         except BaseException:
             try:
@@ -172,9 +215,11 @@ def append_frame(path: Path, build) -> str:
             raise
 
 
-def append_outcome(path: Path, outcome: dict, make_join) -> dict:
+def append_outcome(path: Path, outcome: dict, make_join, *, frame_commit: FrameCommit | None = None) -> dict:
     """Insert the outcome (idempotent on its exact receipt line) and, in the same
-    transaction, the join the frozen inventory admits. Returns what happened."""
+    transaction, the join the frozen inventory admits. Only the current dispatch's
+    committed frame can authorize a join. An unbound outcome remains evidence."""
+    frame_id = frame_commit._take(path) if type(frame_commit) is FrameCommit else None
     with _Held():
         con = _writer(path)
         try:
@@ -186,20 +231,7 @@ def append_outcome(path: Path, outcome: dict, make_join) -> dict:
                 con.execute("COMMIT")
                 return {"status": "already_present", "outcome_atom_id": prior[0], "join_atom_id": None}
             oid = _append(con, outcome, source_sha256=src)
-            frames = [json.loads(r[0]) for r in con.execute(
-                "SELECT content FROM atoms WHERE kind=? AND execution_root_id=? AND process_instance=?",
-                (sc.KIND_FRAME, root, outcome["process_instance"]))]
-            jid, why = None, "no frame for this root in this process"
-            others = con.execute("SELECT COUNT(*) FROM atoms WHERE kind=? AND execution_root_id=? AND atom_id<>?",
-                                 (sc.KIND_OUTCOME, root, oid)).fetchone()[0]
-            if others:
-                why = "conflict: another outcome already exists for this root"
-            elif len(frames) > 1:
-                why = "more than one frame for this root in this process"
-            elif frames:
-                join, why = make_join(frames[0], sc.atom_id(frames[0]), outcome, oid)
-                if join is not None:
-                    jid = append_join(con, join)
+            jid, why = _join_dispatch(con, frame_id, outcome, oid, make_join)
             con.execute("COMMIT")
             return {"status": "inserted", "outcome_atom_id": oid, "join_atom_id": jid, "join_refused": why if not jid else None}
         except BaseException:
@@ -211,10 +243,36 @@ def append_outcome(path: Path, outcome: dict, make_join) -> dict:
             raise
 
 
+def _join_dispatch(con, frame_id, outcome, oid, make_join):
+    """Verify the selected pair. Other rows can veto a join, never supply its identity."""
+    if frame_id is None:
+        return None, "no committed frame for this dispatch"
+    root = outcome["execution_root_id"]
+    if con.execute("SELECT 1 FROM atoms WHERE kind=? AND execution_root_id=? AND atom_id<>? LIMIT 1",
+                   (sc.KIND_OUTCOME, root, oid)).fetchone():
+        return None, "conflict: another outcome already exists for this root"
+    frames = con.execute("SELECT atom_id, content FROM atoms WHERE kind=? AND execution_root_id=? LIMIT 2",
+                         (sc.KIND_FRAME, root)).fetchall()
+    if len(frames) > 1:
+        return None, "more than one frame for this root"
+    if not frames or frames[0][0] != frame_id:
+        return None, "frame does not match this dispatch"
+    join, why = make_join(json.loads(frames[0][1]), frame_id, outcome, oid)
+    if join is None:
+        return None, why
+    return _append(con, join, join_key=_join_key(join)), None
+
+
+def _join_key(content: dict) -> str:
+    return f"{content['frame_atom_id']}|{content['outcome_atom_id']}|{content['witness_rule']}"
+
+
 def append_join(con, content: dict) -> str:
-    key = f"{content['frame_atom_id']}|{content['outcome_atom_id']}|{content['witness_rule']}"
-    prior = con.execute("SELECT atom_id FROM atoms WHERE join_key=?", (key,)).fetchone()
-    return prior[0] if prior else _append(con, content, join_key=key)
+    """Exact redelivery only. New joins must share the outcome transaction."""
+    prior = con.execute("SELECT atom_id FROM atoms WHERE join_key=?", (_join_key(content),)).fetchone()
+    if not prior or prior[0] != sc.atom_id(content):
+        raise sc.AtomRefused("no independent authority to append a join")
+    return prior[0]
 
 
 def read_atoms(path: Path) -> list[dict]:

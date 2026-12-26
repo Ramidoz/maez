@@ -235,7 +235,8 @@ def valid_file_params(params):
             and bool(params['lease_id']) and type(params['revision']) is int and params['revision']>0
             and (params['operation']=='read' or isinstance(params.get('content'),str)))
 
-def dispatch(engine,action,params,reasoning,tier,action_id='',proof=None,authority_error=None,authorization_params=None):
+def dispatch(engine,action,params,reasoning,tier,action_id='',proof=None,authority_error=None,authorization_params=None,
+             *,predicted_by=None,shadow_frame=None):
     """Called only for exact new actions; normal ActionEngine path unchanged."""
     from core.actions.action_engine import ActionResult
     from core.actions.execution_identity import new_root_id
@@ -272,7 +273,9 @@ def dispatch(engine,action,params,reasoning,tier,action_id='',proof=None,authori
         success=False;status='authority_refused';decision='refused';phase='authority';reason=str(e)
     except Exception as e:
         success=False;started=started or isinstance(e,Interrupted);status='runtime_error' if started else 'input_error';decision='permitted' if started else 'unknown';phase='runtime' if started else 'dispatch';reason=str(e)
-    engine._receipt(root,action,params,tier,start,authority_decision=decision,execution_started=started,execution_completed=success,result_status=status,failure_phase=phase,failure_reason=reason,output=output,state_transition=transition)
+    engine._receipt(root,action,params,tier,start,predicted_by=predicted_by,shadow_frame=shadow_frame,
+                    authority_decision=decision,execution_started=started,execution_completed=success,result_status=status,
+                    failure_phase=phase,failure_reason=reason,output=output,state_transition=transition)
     return ActionResult(action,tier,success,output=output,error=reason,duration=time.time()-start,execution_root_id=root,authority_decision=decision,execution_started=started,execution_completed=success,result_status=status,failure_phase=phase,failure_reason=reason)
 
 

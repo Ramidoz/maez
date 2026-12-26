@@ -60,11 +60,15 @@ class ProcessClassDecidesTheSink(unittest.TestCase):
         self.assertIn(str(os.getpid()), str(base))
 
     def test_ordinary_life_reaches_canonical_storage(self):
-        from core.paths import home
+        # Asked of a separate program: this process is running a test, whatever its environment says.
         env = _env_without("PYTEST_CURRENT_TEST", "MAEZ_PROVENANCE_CLASS", "MAEZ_TURN_TRACES_DIR")
-        with mock.patch.dict(os.environ, env, clear=True):
-            base = self._base()
-        self.assertEqual(base, Path(home()) / "logs" / "traces")
+        with tempfile.TemporaryDirectory() as home:
+            env.update(MAEZ_HOME=home, PYTHONPATH=os.pathsep.join([str(REPO), *filter(None, sys.path)]))
+            base = subprocess.check_output(
+                [sys.executable, "-S", "-B", "-c",
+                 "from core.turn_traces import trace_writer as tw; print(tw.default_writer()._base)"],
+                cwd=home, env=env, text=True).strip()
+            self.assertEqual(base, str(Path(home) / "logs" / "traces"))
 
     def test_explicit_override_is_honoured_for_any_class(self):
         with tempfile.TemporaryDirectory() as d:

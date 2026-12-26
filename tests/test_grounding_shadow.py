@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import importlib
+import subprocess
 import sys
 import time
 import unittest
@@ -472,13 +472,28 @@ class HookTests(unittest.TestCase):
         self.assertEqual(out, "enqueued")
 
     def test_daemon_module_does_not_import_transformers(self):
-        for module in [
-            key for key in sys.modules if key.startswith(("transformers", "torch"))
-        ]:
-            del sys.modules[module]
-        importlib.reload(gs)
-        self.assertNotIn("transformers", sys.modules)
-        self.assertNotIn("torch", sys.modules)
+        # Other tests can hold native modules across discovery. Test a cold
+        # import without deleting their bindings or reloading a shared module.
+        import httpx
+
+        source = Path(__file__).resolve().parents[1]
+        deps = Path(httpx.__file__).resolve().parents[1]
+        probe = """
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+sys.path.append(sys.argv[2])
+from core.cognition import grounding_shadow
+assert Path(grounding_shadow.__file__).resolve() == root / "core/cognition/grounding_shadow.py"
+assert "transformers" not in sys.modules
+assert "torch" not in sys.modules
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", probe, str(source), str(deps)],
+            cwd=source, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_call_site_keeps_reply_unchanged(self):
         from core.safety import audited_output

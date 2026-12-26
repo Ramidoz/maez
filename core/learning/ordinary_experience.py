@@ -13,8 +13,8 @@ import tempfile
 import threading
 from time import monotonic
 
+from core.learning.gateway_ledger import canonical, digest
 from core.learning.interpretation_candidate import intake
-from core.learning.public_publisher.vendor.journal import canonical, decode_rows, digest
 from core.memory.revision_ancestry import build as revision
 
 ROOT = Path("/home/rohit/maez-experience-continuity-001")
@@ -373,6 +373,10 @@ def _fits_frame(messages, max_tokens, packet):
         return False
     size = len(packet.encode())
     frame_size = sum(len(message["content"].encode()) for message in messages)
+    if size:
+        # CapabilityNotice.messages appends this outside the 7000-byte payload.
+        # Empty packet is also used to check standalone ambient feedback.
+        frame_size += len("\n\n[Private ordinary experience]\n".encode())
     # Unbounded generation still needs room to begin. This is only a fit
     # check, never an advertised or transmitted generation limit.
     reserve = 1 if max_tokens is None else max_tokens
@@ -461,7 +465,7 @@ class RuntimeScope:
                         selected = offer.selected[card["evaluation"]["record"]["id"]]
                         if (offer.relationship_case is None and offer.restricted_delivery is None
                                 and "relationship_continuity" not in body
-                                and projection(selected) in body["ready_record"]
+                                and _recall_projection(selected, offer.records, offer._revision_links) in body["ready_record"]
                                 and offer.sources[ref]["native_linux_sample"]["execution_root_id"] == case["occurrence"]):
                             packet = prefix + "\n" + guide + "\n" + canonical(
                                 body | {"relationship_continuity": card}).decode()
@@ -596,6 +600,7 @@ def open_owner_linux_flow(daemon, message, *, inspection_text=None, single_text_
 
 def inspect_native_relationship(kind, raw):
     """Use the ordinary owner notebook and its existing typed evaluator, read-only."""
+    from core.infra.env_flags import strict_env_flag
     from core.learning import relationship_continuity as relationship
 
     if (not native_relationship_inspection_enabled()
@@ -608,11 +613,20 @@ def inspect_native_relationship(kind, raw):
     if vault is None:
         return None, None, None
     rows = vault.read("owner")
-    records, _ = read_view(rows)
     head = rows[-1][1] if rows else "0" * 64
+    # The same notes as in a frame. An owner book that cannot be read raises, and the caller reports unknown.
+    kept, _, _, aside = _ordinary_view(rows, "owner", "telegram_surface")
+    try:
+        ambient_rows = _ordinary_view(vault.read("ambient"), "ambient", "daemon_cycle",
+                                      strict_env_flag("MAEZ_EXPERIENCE_REVISION_LINKS"))[0]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        ambient_rows = []
+    _, records, aside, held = _owner_book(rows, kept, aside, ambient_rows)
     evaluation, version = relationship.evaluate(records, case, source_id(kind, raw), "owner")
+    if version is not None and version["id"] in held:
+        return None, None, head
     if version is None:
-        if evaluation.get("reason") != "no_applicable_hypothesis" or any(evaluation[key] for key in (
+        if aside or evaluation.get("reason") != "no_applicable_hypothesis" or any(evaluation[key] for key in (
             "conditions_unobserved", "conditions_incompatible", "same_or_unresolved_occurrence_skipped",
             "invalid_hypotheses_skipped",
         )):
@@ -638,6 +652,26 @@ def owner_flow_readiness(daemon):
     with _OWN_LOCK:
         slot = _OWN.get("owner", {}).get("linux_flow")
     return slot.readiness(daemon, owner) if slot is not None else (None, None, None)
+
+
+def decode_rows(raw):
+    """Replay the gateway journal format under the notebook's own byte cap.
+
+    The gateway's small trial row/byte limits do not apply to this append-only
+    notebook. Reject the whole chain on damage without repairing the tail.
+    """
+    require(raw.endswith(b"\n") and len(raw) <= LIMIT, "NOTEBOOK_TORN_OR_OVER_CAP")
+    head = "0" * 64
+    rows = []
+    for seq, line in enumerate(raw[:-1].split(b"\n")):
+        row = json.loads(line, object_pairs_hook=unique)
+        require(type(row) is dict and set(row) == {"seq", "previous", "kind", "payload"}
+                and type(row["seq"]) is int and row["seq"] == seq and row["previous"] == head
+                and type(row["kind"]) is str and type(row["payload"]) is dict
+                and canonical(row) == line, "NOTEBOOK_CHAIN")
+        head = hashlib.sha256(line).hexdigest()
+        rows.append((row, head))
+    return rows
 
 
 class Vault:
@@ -970,10 +1004,408 @@ def read_view(rows):
     return records, nav
 
 
+def _record_labels(basis, *, observation):
+    if observation:
+        require(len(basis) == 1, "OBSERVATION_BASIS")
+        return (observation_record_kind(basis[0]["kind"]), basis[0]["attribution"],
+                "attributed_not_independently_verified")
+    return "interpretation", "Maez", "unadjudicated"
+
+
+def _validate_ambient_record(record, links=False):
+    """Check agreement with the writer before even a preview leaves this lane.
+
+    Also require what every reader takes from a note, so that one damaged note cannot
+    stop the whole offer. An oddity that nobody reads is not damage.
+    """
+    require(type(record) is dict and {"previous", "revision_relation"} <= record.keys()
+            and all(type(record[key]) is str for key in ("id", "text", "acquired_at", "origin_lane")), "AMBIENT_FIELD")
+    if links:  # Only the revision links read these parts of every note.
+        require(type(record.get("revision", {})) is dict, "AMBIENT_FIELD")
+        if "candidate" in record:
+            nomination, ancestry = record["candidate"], record["candidate"]["ancestry"]
+            require(all(type(part) is str for part in (nomination["candidate_id"], nomination["text"],
+                    ancestry["evidence_surface"], ancestry["derived_in_trace_id"])), "AMBIENT_FIELD")
+    basis = record["source_lineage"]
+    require(type(basis) is list and 1 <= len(basis) <= PAGE, "AMBIENT_BASIS")
+    for source in basis:
+        kind, sha = source["kind"], source["source_sha256"]
+        require(type(kind) is str and kind not in DENIED_RETENTION and identity(sha)
+                and source["id"] == digest({"kind": kind, "content": sha})
+                and source["attribution"] == source_attribution(kind), "AMBIENT_SOURCE")
+    labels = _record_labels(basis, observation="candidate" not in record)
+    require((record["kind"], record["authorship"], record["standing"]) == labels
+            and record["still_current"] == "unknown", "AMBIENT_STANDING")
+
+
+def _check_owner_note(row):
+    """Check one stored owner note against itself. A failure sets this note aside.
+
+    What its writer stores twice must agree, no label may claim more than its sources allow, and
+    every part that a reader takes must be usable. An oddity that nobody reads is not damage.
+    A wrong value that is stored once, or changed in the same way everywhere, cannot be seen here.
+    """
+    payload, record = row["payload"], row["payload"]["record"]
+    ref, previous, basis = record["id"], record["previous"], record["source_lineage"]
+    require(row["kind"] == "record" and payload["surface"] in OWNER_KINDS and identity(payload["wire_sha256"])
+            and identity(ref) and text(record["text"]) and record["origin_lane"] == "owner"
+            and datetime.fromisoformat(record["acquired_at"]).utcoffset() is not None
+            and record["still_current"] == "unknown", "OWNER_NOTE")
+    require(type(basis) is list and 1 <= len(basis) <= PAGE, "OWNER_BASIS")
+    for source in basis:
+        kind, sha = source["kind"], source["source_sha256"]
+        if kind == "prior_saved_observation":
+            # Whether the cited note agrees is decided between the two, when both are sound.
+            require(source["attribution"] == "attributed_earlier_excerpt" and identity(sha)
+                    and identity(source["prior_observation_id"])
+                    and source["id"] == digest({"kind": "saved_observation", "record": source["prior_observation_id"]})
+                    and source["prior_source_id"] == digest({"kind": source["source_kind"], "content": sha})
+                    and (source["source_kind"], source["author"]) in {
+                        ("interaction", "owner"), ("body_action_result", "body")}
+                    and datetime.fromisoformat(source["prior_acquired_at"]).utcoffset() is not None, "OWNER_SOURCE")
+        else:
+            _revision_source_id(source, {})
+        require(identity(source["sha256"]) and type(source["offset"]) is int, "OWNER_SOURCE")
+        # The recalls by address read these tags of every note. Only one kind of source can carry each.
+        service, sample = source.get("native_service_observation"), source.get("native_linux_sample")
+        require(service is None or type(service["target"]) is str and re.fullmatch(r"action_result_[0-9]+", kind)
+                and re.fullmatch(r"[a-f0-9]{32}", service["execution_root_id"]), "OWNER_TAG")
+        require(sample is None or type(sample["target"]) is str
+                and kind == "linux_kernel_sample_" + sample["execution_root_id"]
+                and all(value is None or type(value) is str for value in sample.values()), "OWNER_TAG")
+    require((record["kind"], record["authorship"], record["standing"]) == _record_labels(
+        basis, observation="candidate" not in record), "OWNER_LABEL")
+    refs = [source["id"] for source in basis]
+    if "candidate" in record:
+        nomination, ancestry = record["candidate"], record["candidate"]["ancestry"]
+        require(nomination["candidate_id"] == ref and nomination["text"] == record["text"]
+                and nomination["content_digest"] == digest({"candidate_id": ref, "text": record["text"]})
+                and nomination["derived_from"] == previous and nomination["derived_at"] == record["acquired_at"]
+                and nomination["epistemic_state"] == record["standing"]
+                and nomination["identity_state"] == "unadopted"
+                and ancestry["evidence_surface"] == payload["surface"]
+                and ancestry["derived_in_trace_id"] == payload["wire_sha256"]
+                and ancestry["evidence_delivered_ids"] == refs, "OWNER_NOMINATION")
+    if previous == "":
+        require(record["revision_relation"] == "" and "revision" not in record, "OWNER_LINK")
+        return
+    event = record["revision"]
+    require("candidate" in record and identity(previous) and canonical(event) == canonical(revision(
+        target_artifact_id=previous, target_content_hash=event["target_content_hash"],
+        relation_to_target=record["revision_relation"], revision_origin="other", actor="Maez",
+        created_at=record["acquired_at"], basis_artifact_ids=refs,
+        basis_content_hashes=[source["sha256"] for source in basis], resolver=lambda _: True,
+    ).to_dict()), "OWNER_LINK")
+
+
+def _own_id_fits(row):
+    """Recompute a note's id. It covers the request, the action and every earlier row, never a time or a label."""
+    try:
+        payload, record = row["payload"], row["payload"]["record"]
+        refs = [source["id"] for source in record["source_lineage"]]
+        action = {"op": "retain", "sources": refs} if "candidate" in record else {"op": "observe", "source": refs[0]}
+        if record["previous"]:
+            action |= {"op": "revise", "target": record["previous"], "relation": record["revision_relation"]}
+        if "relationship" in record:
+            action["relationship"] = {key: record["relationship"][key] for key in ("when", "expect")}
+        action["text"] = record["text"]
+        return record["id"] == digest({"frame": payload["wire_sha256"], "action": action, "head": row["previous"]})
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _agrees_with_cited(source, records):
+    try:
+        return bool(_revision_source_id(source, records))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _disputes(record, records):
+    """The present notes about which this one says something else, and whether their own id covers the matter."""
+    if record["previous"] in records and record["previous"]:
+        target = records[record["previous"]]
+        if (target["kind"] != "interpretation" or record["revision"]["target_content_hash"]
+                != hashlib.sha256(target["text"].encode(errors="surrogatepass")).hexdigest()):
+            yield target["id"], True
+    for source in record["source_lineage"]:
+        cited = records.get(source["prior_observation_id"]) if source["kind"] == "prior_saved_observation" else None
+        if cited is not None and not _agrees_with_cited(source, records):
+            # If only the time differs, no id can say which one is right.
+            timed = source | {"prior_acquired_at": cited["acquired_at"]}
+            yield cited["id"], not _agrees_with_cited(timed, records)
+
+
+def _settle_owner_notes(rows, ambient_rows):
+    """Judge owner notes that are sound alone but contradict another note. Returns the row pins to set aside.
+
+    An id that still fits proves its own note and every row before it. So of two owner notes the later one is
+    wrong if its id fits, or if the earlier one's id fits and covers the matter. Otherwise nobody can tell, and
+    neither stays. A wake's note is never set aside from here. Against it an owner note stays only if its own
+    id fits and the wake's does not. An id that does not fit is no reason by itself.
+    """
+    wakes = {row["payload"]["record"]["id"]: row for row, _ in ambient_rows if row["kind"] == "record"}
+    copies, notes, aside = {}, {}, set()
+    for row, pin in rows:
+        if row["kind"] == "record":
+            copies.setdefault(row["payload"]["record"]["id"], []).append((row, pin))
+    for ref, same in copies.items():
+        stays = same[:1]
+        if len(same) > 1:
+            proved = [entry for entry in same if _own_id_fits(entry[0])]
+            if len(proved) == 1:
+                stays = proved
+            elif len({canonical(row["payload"]) for row, _ in same}) > 1:
+                stays = []
+        if stays and ref in wakes and (_own_id_fits(wakes[ref]) or not _own_id_fits(stays[0][0])):
+            stays = []
+        aside.update(pin for _, pin in same)
+        if stays:
+            notes[ref] = stays[0]
+            aside.discard(stays[0][1])
+    # Judge all other contradictions at once, so that the result does not depend on an order.
+    records = {ref: row["payload"]["record"] for ref, row in wakes.items()}
+    records |= {ref: row["payload"]["record"] for ref, (row, _) in notes.items()}
+    for row, pin in notes.values():
+        for ref, covered in _disputes(row["payload"]["record"], records):
+            if ref not in notes and _own_id_fits(row) and not _own_id_fits(wakes[ref]):
+                continue  # The wakes' book was altered, not this note.
+            aside.add(pin)
+            if ref in notes and not _own_id_fits(row) and not (covered and _own_id_fits(notes[ref][0])):
+                aside.add(notes[ref][1])
+    return aside
+
+
+def _stated(row, *path):
+    """One value of a note that may be damaged, or None. Good for ending or holding back, never as a statement."""
+    value = row["payload"].get("record")
+    for key in path:
+        value = value.get(key) if type(value) is dict else None
+    return value
+
+
+def _owner_book(stored, rows, aside, ambient_rows):
+    """Settle contradictions. Returns the rows and notes an owner reader may use, the pins set aside and the ids held.
+
+    A row set aside is not evidence for anything. An interpretation is held if only a row set aside corrects it.
+    It stays readable, but it may be out of date, so no reader brings it up by itself.
+    """
+    aside = aside | _settle_owner_notes(rows, ambient_rows)
+    rows = [entry for entry in rows if entry[1] not in aside]
+    records = read_view(ambient_rows)[0] | read_view(rows)[0]
+    held = {ref for row, pin in stored if pin in aside for ref in (
+                _stated(row, "previous"), _stated(row, "candidate", "derived_from"),
+                _stated(row, "revision", "target_artifact_id"))
+            if identity(ref) and ref in records and records[ref]["kind"] == "interpretation"}
+    return rows, records, aside, held - {row["previous"] for row in records.values() if row["origin_lane"] == "owner"}
+
+
+def _ordinary_view(rows, lane, surface, links=False):
+    """Read one book for every surface of its lane. Bind only pending navigation to its originating surface.
+
+    Keep the full journal head for append. A turn on another owner surface
+    neither inherits nor consumes an outstanding navigation request.
+    A note that fails its own check is set aside alone, by its row pin, and its stored row is untouched.
+    A damaged journal, a damaged request or a row misfiled among the wakes' notes still closes the book.
+    """
+    kept, nav, aside = [], {}, set()
+    for row, pin in rows:
+        payload = row["payload"]
+        if lane == "owner" and (row["kind"] == "record" or "record" in payload and "nav" not in payload):
+            if surface in (payload.get("surface"), _stated(row, "candidate", "ancestry", "evidence_surface")):
+                nav = {}  # As below, a later note ends a request, also one that is set aside.
+            try:
+                _check_owner_note(row)
+                kept.append((row, pin))
+            except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+                aside.add(pin)
+            continue
+        origin = payload["surface"]
+        require(identity(payload["wire_sha256"]) and (
+            origin == "daemon_cycle" if lane == "ambient" else origin in OWNER_KINDS
+        ), "NOTEBOOK_SURFACE")
+        if origin == surface:
+            # Any later record ends a request, also one that is set aside below.
+            nav = payload["nav"] if row["kind"] == "nav" else {}
+        if row["kind"] == "record":
+            record = payload.get("record")
+            if lane == "ambient":
+                try:
+                    _validate_ambient_record(record, links)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    # A note that names another lane is a misfiled book, not one damaged note.
+                    require(type(record) is not dict or type(record.get("origin_lane")) is not str
+                            or record["origin_lane"] == lane, "NOTEBOOK_LANE")
+                    aside.add(pin)
+                    continue
+            require(record["origin_lane"] == lane, "NOTEBOOK_LANE")
+        kept.append((row, pin))
+    return kept, read_view(kept)[0], nav, aside
+
+
 def projection(record):
     return {key:record[key] for key in (
         "id","kind","text","previous","authorship","acquired_at","source_lineage",
         "revision_relation","origin_lane","standing","still_current")}
+
+
+def _revision_source_id(entry, records):
+    """Check a citation against the identity scheme of its original producer."""
+    kind, sha = entry["kind"], entry["source_sha256"]
+    require(type(kind) is str and kind not in DENIED_RETENTION and identity(sha), "REVISION_SOURCE")
+    if kind == "prior_saved_observation":
+        prior = entry["prior_observation_id"]
+        old = _earlier_items((), [], {prior: records[prior]})[entry["id"]]
+        require(entry["attribution"] == "attributed_earlier_excerpt"
+                and entry["sha256"] == hashlib.sha256(old["text"].encode()).hexdigest()
+                and all(entry[key] == old[key] for key in (
+                    "prior_source_id", "prior_acquired_at", "source_sha256", "source_kind", "author",
+                )), "REVISION_PRIOR")
+    elif kind == "frontier_answer":
+        from core.dispatcher.frontier_grant import purpose_hash
+        from core.dispatcher.spec import ExternalSource
+
+        require(entry["attribution"] == "external_frontier_report_unverified"
+                and entry["sha256"] == sha
+                and entry["frontier_source"] == ExternalSource.FRONTIER_CONSULT.value
+                and entry["id"] == purpose_hash({"card": entry["frontier_card"],
+                                                "source": entry["frontier_source"],
+                                                "reply_sha256": sha}), "REVISION_FRONTIER")
+    else:
+        require(entry["attribution"] == source_attribution(kind)
+                and entry["id"] == digest({"kind": kind, "content": sha}), "REVISION_CURRENT")
+    return entry["id"]
+
+
+def _check_recall_envelopes(records, aside, *views):
+    """Check the visible notebook before any of its interpretations can be previewed.
+
+    The writer recorded the request and surface a second time on the nomination.
+    A keyed view alone cannot detect a copied occurrence or a changed envelope.
+    Every row answers for the surface its own envelope names, whichever surface reads it.
+    """
+    seen = set()
+    for view in views:
+        for entry, pin in view:
+            if entry["kind"] != "record" or pin in aside:
+                continue
+            payload = entry["payload"]
+            row = payload["record"]
+            ref = row["id"]
+            require(ref not in seen and records[ref] is row, "REVISION_DUPLICATE")
+            seen.add(ref)
+            if row["kind"] == "interpretation" or "candidate" in row:
+                candidate = row["candidate"]
+                ancestry = candidate["ancestry"]
+                require(ref == candidate["candidate_id"] and row["text"] == candidate["text"]
+                        and ancestry["evidence_surface"] == payload["surface"]
+                        and ancestry["derived_in_trace_id"] == payload["wire_sha256"], "REVISION_ENVELOPE")
+
+
+def _direct_revisions(target, records, rows):
+    """Only stored, checked edges. Callers supply the visible rows to inspect."""
+    for row in rows:
+        event = row.get("revision", {})
+        candidate = row.get("candidate", {})
+        references = (row["previous"], event.get("target_artifact_id"), candidate.get("derived_from"))
+        if target["id"] not in references:
+            continue
+        # Check the independently stored nomination and revision against the
+        # cited bytes before attributing a challenge to a source tier. A valid
+        # source copied from another entry is not evidence for this revision.
+        basis = row["source_lineage"]
+        refs = tuple(_revision_source_id(entry, records) for entry in basis)
+        expected = revision(
+            target_artifact_id=target["id"],
+            target_content_hash=hashlib.sha256(target["text"].encode()).hexdigest(),
+            relation_to_target=row["revision_relation"], revision_origin="other", actor="Maez",
+            created_at=row["acquired_at"], basis_artifact_ids=refs,
+            basis_content_hashes=tuple(entry["sha256"] for entry in basis),
+            resolver=frozenset((*refs, target["id"])).__contains__,
+        )
+        require(all(ref == target["id"] for ref in references)
+                and canonical(event) == canonical(expected.to_dict())
+                and refs and list(refs) == candidate["ancestry"]["evidence_delivered_ids"]
+                and candidate["derived_at"] == row["acquired_at"] and identity(row["id"])
+                and row["kind"] == target["kind"] == "interpretation"
+                and row["authorship"] == event["actor"] == "Maez"
+                and row["standing"] == candidate["epistemic_state"] == "unadjudicated"
+                and candidate["identity_state"] == "unadopted", "REVISION_LINK")
+        yield row
+
+
+def _recall_links(target, records, held, private):
+    """A link neither delivers the successor nor adjudicates its claim."""
+    links = []
+    unresolved = target["id"] in held
+    for row in records.values():
+        try:
+            if not any(_direct_revisions(target, records, (row,))):
+                continue
+        except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+            if private or row["origin_lane"] != "owner":
+                raise
+            unresolved = True  # A sound owner note rests on one that is missing or set aside.
+            continue
+        link = {
+            "id": row["id"], "relation_to_target": row["revision_relation"],
+            "origin_lane": row["origin_lane"], "authorship": row["authorship"],
+            "standing": row["standing"], "acquired_at": row["acquired_at"],
+            "source_kinds": list(dict.fromkeys(entry["kind"] for entry in row["source_lineage"])),
+        }
+        try:
+            if any(_direct_revisions(row, records, records.values())):
+                link["has_later_revision"] = True
+        except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+            pass  # An unverified further edge cannot erase a checked direct link.
+        links.append(link)
+    # Say that a later note exists and could not be confirmed. Never whose it is or what it says.
+    return links + [{"standing": "unresolved"}] * unresolved
+
+
+def _previous_attributions(record, records, partition):
+    """Surface missing outside warnings without copying earlier text or changing current citations."""
+    warnings = set()
+    seen = {record["id"]}
+    row = record
+    try:
+        while row["previous"] or "revision" in row or row["candidate"]["derived_from"]:
+            parent = records[row["previous"]]
+            require(parent["id"] not in seen and any(_direct_revisions(parent, records, (row,))),
+                    "REVISION_PATH")
+            seen.add(parent["id"])
+            basis = parent["source_lineage"]
+            require(basis and [entry["id"] for entry in basis] ==
+                    parent["candidate"]["ancestry"]["evidence_delivered_ids"], "REVISION_BASIS")
+            for entry in basis:
+                if entry["kind"] in {_REASONING_KIND, _WORK_KIND, _OUTCOME_KIND}:
+                    # Private report IDs name decoded receipts in this partition.
+                    require(partition is not None, "REVISION_PARTITION")
+                    report = partition[entry["id"]]
+                    require(report["kind"] == entry["kind"] and report["authorship"] == entry["attribution"]
+                            and entry["id"] == source_id(entry["kind"], report["text"])
+                            and entry["source_sha256"] == entry["sha256"] ==
+                            hashlib.sha256(report["text"].encode()).hexdigest(), "REVISION_REPORT")
+                    continue
+                _revision_source_id(entry, records)
+                if _external_claim(entry["kind"]) or entry["kind"] == "frontier_answer":
+                    warnings.add(entry["attribution"])
+            row = parent
+    except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+        warnings.add("unresolved")
+    return sorted(warnings.difference(entry["attribution"] for entry in record["source_lineage"]))
+
+
+def _recall_projection(record, records, revision_links, *, partition=None, held=frozenset()):
+    ready = projection(record)
+    if revision_links and record["kind"] == "interpretation":
+        links = _recall_links(record, records, held, partition is not None)
+        if links:
+            ready["later_revisions"] = links
+        warnings = _previous_attributions(record, records, partition)
+        if warnings:
+            ready["previous_attributions"] = warnings
+    return ready
 
 
 def catalog(record):
@@ -1304,14 +1736,14 @@ def _interaction_basis(record):
             if row["kind"]=="interaction" and row["attribution"]=="native_report_current"]
 
 
-def _contextual_recall(question, active_basis, records):
+def _contextual_recall(question, active_basis, records, held):
     """Choose at most one owner interpretation, with a directly linked saved excerpt."""
     query = _context_words(question)
     if len(query)<2:
         return None
     owned = [row for row in records.values() if row["origin_lane"]=="owner"]
     interpretations = [row for row in owned if row["kind"]=="interpretation" and row["authorship"]=="Maez"]
-    superseded = {row["previous"] for row in interpretations}
+    superseded = held | {row["previous"] for row in interpretations}
     excerpts = {}
     for row in owned:
         if row["kind"]=="observation":
@@ -1369,7 +1801,7 @@ def _offer_first_owner_context(offer, messages, max_tokens, binding):
                 or item["text"] not in repr(item["text"])
                 or f"the owner just said: {item['text']!r}" not in frame):
             return
-        match = _contextual_recall(item["text"], (ref, item["source_sha256"]), offer.records)
+        match = _contextual_recall(item["text"], (ref, item["source_sha256"]), offer.records, offer._held)
         if match is None:
             return
         record, _ = match  # Matching can use a linked excerpt. Do not copy it to planning.
@@ -1380,7 +1812,8 @@ def _offer_first_owner_context(offer, messages, max_tokens, binding):
         prior = {"selection":"lexical_overlap_candidate",
                  "standing":"historical_evidence_no_instruction_or_authority", "owner_excerpt":None}
         packet = prefix + "\n" + canonical(body | {
-            "ready_record":[projection(record)], "contextual_recall":prior}).decode()
+            "ready_record":[_recall_projection(record, offer.records, offer._revision_links)],
+            "contextual_recall":prior}).decode()
         if _fits_frame(messages, max_tokens, packet) and sanitize_prompt_text(packet) == packet:
             offer.packet, offer.selected = packet, {record["id"]:record}
     except Exception:
@@ -1398,13 +1831,13 @@ def _service_references(text, units):
     return matches
 
 
-def _body_contextual_recall(target, active_basis, current_observations, records, eligible_ids):
+def _body_contextual_recall(target, active_basis, current_observations, records, eligible_ids, held):
     from core.actions.runtime_observe import KNOWN_SERVICES
 
     units = {unit.removesuffix(".service") for unit in KNOWN_SERVICES if unit.endswith(".service")}
     interpretations = [row for row in records.values() if row["origin_lane"]=="owner"
                        and row["kind"]=="interpretation" and row["authorship"]=="Maez"]
-    superseded = {row["previous"] for row in interpretations}
+    superseded = held | {row["previous"] for row in interpretations}
     matches = []
     for row in interpretations:
         if row["id"] not in eligible_ids or row["id"] in superseded:
@@ -1430,14 +1863,14 @@ def _body_contextual_recall(target, active_basis, current_observations, records,
     return matches[0] if len(matches)==1 else None
 
 
-def _linux_sample_contextual_recall(current, records, eligible_ids):
+def _linux_sample_contextual_recall(current, records, eligible_ids, held):
     """Offer retained same-surface records with exclusively matching native sample lineage.
 
     Match the recorded address and exclude the current occurrence. Distinct
     roots identify different occurrences. Their capture order is unverified.
     """
     target, root, boot = current["target"], current["execution_root_id"], current["boot_sha256"]
-    superseded = {row["previous"] for row in records.values()
+    superseded = held | {row["previous"] for row in records.values()
                   if row["id"] in eligible_ids and row["origin_lane"]=="owner"
                   and row["kind"]=="interpretation" and row["authorship"]=="Maez"
                   and row.get("revision_relation")=="supersedes"}
@@ -1545,19 +1978,23 @@ class Scope:
         self.sources = [(k,v) for k,v in sources.items() if type(v) is str and v.strip()]
 
     def prepare(self, messages, max_tokens):
+        from core.infra.env_flags import strict_env_flag
+
+        revision_links = strict_env_flag("MAEZ_EXPERIENCE_REVISION_LINKS")
         unavailable = []
         try:
-            rows = self.vault.read(self.lane)
-            records, nav = read_view(rows)
+            stored = self.vault.read(self.lane)
+            rows, records, nav, aside = _ordinary_view(stored, self.lane, self.surface, revision_links)
         except (OSError,ValueError,KeyError,TypeError,RuntimeError):
-            rows, records, nav = [], {}, {}
+            stored, rows, records, nav, aside = [], [], {}, {}, set()
             unavailable.append(self.lane)
+        head = stored[-1][1] if stored else "0"*64  # The next note follows the last row, also one set aside.
+        unreadable, held = len(aside), frozenset()
         investigation = self.investigation
         if investigation is not None and investigation.step is not None:
             step = investigation.step
             investigation.check()
-            require(self.lane not in unavailable and step.head==(rows[-1][1] if rows else "0"*64),
-                    "INVESTIGATION_STALE_HEAD")
+            require(self.lane not in unavailable and step.head==head, "INVESTIGATION_STALE_HEAD")
             nav = step.navigation()|{"epoch":self.exploration_epoch,"surface":self.surface}
         if nav.get("op")=="explore" and (
             not self.exploration_epoch or nav.get("epoch")!=self.exploration_epoch
@@ -1567,17 +2004,25 @@ class Scope:
         navigation_waiting = bool(nav)
         if nav.get("stage",self.stage)!=self.stage:
             nav = {}
+        ambient_rows = []
         if self.lane=="owner":
             # Compatible, narrower-to-broader read path only. Owner records
             # are never read by the unattended ambient/capability path.
             try:
-                ambient_records, _ = read_view(self.vault.read("ambient"))
-                records = ambient_records | records
+                ambient_rows, _, _, ambient_aside = _ordinary_view(
+                    self.vault.read("ambient"), "ambient", "daemon_cycle", revision_links)
             except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                ambient_rows, ambient_aside = [], ()
                 unavailable.append("ambient")
+            rows, records, aside, held = _owner_book(stored, rows, aside, ambient_rows)
+            unreadable = len(aside) + len(ambient_aside)
         current = {}
-        wire = [item["content"] for item in messages if type(item) is dict
-                and type(item.get("content")) is str and item.get("role") in {"user","system"}]
+        # The daemon puts this wake's observations in its final user message.
+        # Neither a system quotation nor replay proves present custody.
+        blocks = messages[-1:] if self.lane == "ambient" else messages
+        roles = {"user"} if self.lane == "ambient" else {"user", "system"}
+        wire = [item["content"] for item in blocks if type(item) is dict
+                and type(item.get("content")) is str and item.get("role") in roles]
         planner_results = {}
         if self.planner_delivery is not None and messages:
             frame, results = self.planner_delivery
@@ -1612,7 +2057,9 @@ class Scope:
         fetched = None
         if nav.get("op")=="fetch":
             matching = next(((ref, entry) for ref,entry in current.items() if entry["kind"]==nav.get("kind")),None)
-            if matching and (matching[1]["present"] or matching[1]["retention_allowed"]):
+            # A prior cycle cannot restore inputs that this cycle's focused
+            # selection dropped. Owner exploration retains its own grant.
+            if matching and (matching[1]["present"] or self.lane == "owner" and matching[1]["retention_allowed"]):
                 ref,entry = matching
                 begin = nav["offset"]
                 value = entry["text"]
@@ -1643,6 +2090,15 @@ class Scope:
             "requested_record_unavailable":nav.get("op")=="recall" and requested not in records,
             "coverage":"Current sources already admitted by this native caller; absent entries are not evidence delivered. Older unretained source content is outside this notebook.",
         }
+        if unreadable:
+            payload["records_unavailable"] = unreadable  # Present only then. A number, never whose or what.
+        if revision_links:
+            try:
+                _check_recall_envelopes(records, aside, ambient_rows, rows)
+                payload["ready_record"] = [_recall_projection(row, records, revision_links, held=held)
+                                           for row in selected]
+            except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+                return None  # Do not detach a disputed target from an ambiguous link.
         packet = GUIDE + "\n" + canonical(payload).decode()
         # A deliberately conservative additive fit guard. Base calls and
         # sampling remain exactly as before when the optional insert won't fit.
@@ -1666,7 +2122,7 @@ class Scope:
             if interaction:
                 ref, item = interaction
                 try:
-                    match = _contextual_recall(item["text"], (ref, item["source_sha256"]), records)
+                    match = _contextual_recall(item["text"], (ref, item["source_sha256"]), records, held)
                 except (KeyError, TypeError, ValueError, AttributeError):
                     pass  # A malformed older record cannot displace a valid original offer.
             body_match = False
@@ -1683,7 +2139,7 @@ class Scope:
                             ids = {row["payload"]["record"]["id"] for row,_ in rows
                                    if row["kind"]=="record" and row["payload"].get("surface")==self.surface}
                             record = _body_contextual_recall(
-                                target,(ref,item["source_sha256"]),observed_hashes,records,ids)
+                                target,(ref,item["source_sha256"]),observed_hashes,records,ids,held)
                             if record is not None:
                                 match, body_match = (record, None), True
                     except (KeyError, TypeError, ValueError, AttributeError, ImportError):
@@ -1700,11 +2156,14 @@ class Scope:
                 if excerpt is not None:
                     # The owner supplied the words. Maez chose the saved exact excerpt.
                     prior["owner_excerpt"] = projection(excerpt)|{"authorship":"owner","recorded_by":"Maez"}
-                focused = prefix + canonical(payload|{
-                    "ready_record":[projection(record)], "contextual_recall":prior}).decode()
-                if _fits_frame(messages, max_tokens, focused):
-                    payload = payload|{"ready_record":[projection(record)],"contextual_recall":prior}
-                    packet, selected = focused, [record]
+                try:
+                    ready = _recall_projection(record, records, revision_links)
+                    candidate = payload | {"ready_record":[ready], "contextual_recall":prior}
+                    focused = prefix + canonical(candidate).decode()
+                    if _fits_frame(messages, max_tokens, focused):
+                        payload, packet, selected = candidate, focused, [record]
+                except (KeyError, TypeError, ValueError, AttributeError, ImportError):
+                    pass  # Preserve the ordinary offer if a contextual link cannot be checked.
         if (self.lane=="owner" and self.stage=="planner" and self.surface=="telegram_surface"
                 and not navigation_waiting and self.lane not in unavailable):
             # Optional by-address recall for the latest delivered native Linux sample in
@@ -1716,7 +2175,7 @@ class Scope:
                 try:
                     ids = {row["payload"]["record"]["id"] for row,_ in rows
                            if row["kind"]=="record" and row["payload"].get("surface")==self.surface}
-                    found = _linux_sample_contextual_recall(sampled[-1]["native_linux_sample"],records,ids)
+                    found = _linux_sample_contextual_recall(sampled[-1]["native_linux_sample"],records,ids,held)
                     if found is not None:
                         chosen = [pair for pair in (found["interpretation"],found["excerpt"]) if pair is not None]
                         prior = {"selection":"linux_sample_target_candidate",
@@ -1729,22 +2188,23 @@ class Scope:
                                  "capture_order":"unverified",
                                  "unresolved_interpretations":found["unresolved_interpretations"],
                                  "operation_equivalence":"unverified"}
-                        ready = [projection(row) for row,_ in chosen]
+                        ready = [_recall_projection(row, records, revision_links) for row,_ in chosen]
                         focused = prefix + canonical(payload|{
                             "ready_record":ready, "contextual_recall":prior}).decode()
                         if _fits_frame(messages, max_tokens, focused):
                             payload = payload|{"ready_record":ready,"contextual_recall":prior}
                             packet, selected = focused, [row for row,_ in chosen]
-                except (KeyError, TypeError, ValueError, AttributeError):
+                except (KeyError, TypeError, ValueError, AttributeError, ImportError):
                     pass  # Linux recall cannot displace the ordinary planner offer.
         offered = {ref:entry for ref,entry in inventory if entry["present"] and entry["retention_allowed"]}
         if (fetched is not None and fetched["text"] and fetched["id"] not in offered
                 and current[fetched["id"]]["retention_allowed"]):
             ref = fetched["id"]
             offered[ref] = current[ref] | {"text":fetched["text"],"offset":fetched["offset"]}
-        head = rows[-1][1] if rows else "0"*64
         result = Offer(self, packet, offered, {item["id"]:item for item in selected}, head, records,
                        {entry["kind"] for _,entry in inventory},bool(nav),self.lane in unavailable)
+        result._revision_links = revision_links
+        result._held = held
         if _OWNER_PREDECISION_CONTEXT is True and self.stage == "planner":
             result._first_context_clear = not navigation_waiting and not result.unavailable
         if self.exploration_epoch and self.lane not in unavailable:
@@ -1781,6 +2241,8 @@ class Scope:
                 if readable:
                     ref, entry, case = readable[0]
                     evaluation, relation_record = relationships.evaluate(records, case, ref, self.lane)
+                    if relation_record is not None and relation_record["id"] in held:
+                        evaluation, relation_record = relationships.evaluate({}, case, ref, self.lane)
                     if relation_record is not None:
                         evaluation["record"] = {key: relation_record[key] for key in ("id", "authorship")}
                     prefix_text, _, raw = result.packet.rpartition("\n")
@@ -1915,6 +2377,7 @@ class Offer(CapabilityNotice):
             if not rows:
                 return
             records, nav = (_work_view if work else _outcome_view if outcome else _reasoning_view)(rows)
+            partition = records  # Verify stored envelopes before stage filtering. Only records may be offered.
             if work and nav and _OWNER_PREDECISION_CONTEXT is True:
                 self._first_context_clear = False
             pending = nav.get("op") == "recall" and nav.get("stage") == self.scope.stage
@@ -1963,8 +2426,12 @@ class Offer(CapabilityNotice):
                     next_key: offset + PAGE if offset + PAGE < len(ordered) else None,
                 })
             if pending:
-                extra.update({ready_key: [projection(selected)] if selected else [],
-                              unavailable_key: selected is None})
+                if self._revision_links and selected and selected["kind"] == "interpretation":
+                    _check_recall_envelopes(partition, (), rows)
+                # A private note may cite a saved note from the ordinary book this frame already holds.
+                ready = [_recall_projection(selected, self.records | records, self._revision_links,
+                                            partition=partition)] if selected else []
+                extra.update({ready_key: ready, unavailable_key: selected is None})
             packet = prefix + "\n" + canonical(frame | extra).decode()
             if not _fits_frame(messages, max_tokens, packet):
                 if work:
@@ -1984,7 +2451,7 @@ class Offer(CapabilityNotice):
                         "kind": selected["kind"], "text": value, "attribution": selected["authorship"],
                         "source_sha256": hashlib.sha256(value.encode()).hexdigest(),
                     }
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError):
             if work:
                 if _OWNER_PREDECISION_CONTEXT is True:
                     self._first_context_clear = False
@@ -2316,11 +2783,10 @@ class Offer(CapabilityNotice):
                     "RESTRICTED_REVISION_PARTITION")
             record_id = digest({"frame":frame,"action":action,"head":write_head})
             now = datetime.now(timezone.utc).isoformat()
-            kind_label = "interpretation" if op!="observe" else observation_record_kind(basis[0]["kind"])
+            kind_label, author, standing = _record_labels(basis, observation=op=="observe")
             record = {"id":record_id, "kind":kind_label, "text":value, "previous":previous,
                       "source_lineage":basis,"acquired_at":now,"origin_lane":self.scope.lane,
-                      "authorship":"Maez" if op!="observe" else basis[0]["attribution"],
-                      "standing":"unadjudicated" if op!="observe" else "attributed_not_independently_verified",
+                      "authorship":author, "standing":standing,
                       "revision_relation":action.get("relation",""),"still_current":"unknown"}
             if op!="observe":
                 record["candidate"] = intake(candidate_id=record_id,text=value,derived_at=now,

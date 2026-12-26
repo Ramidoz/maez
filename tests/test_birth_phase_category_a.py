@@ -33,6 +33,7 @@ import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import core.memory.birth_phase as bp
 from core.ledger import migrate as mg
@@ -43,7 +44,7 @@ from tests.test_birth_authorization_rail import authorized_ceremony_fixture
 class A6PhaseTruthMatrix(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ["MAEZ_S1_PHASE_TRUTH"] = "1"
+        cls.enterClassContext(mock.patch.dict(os.environ, MAEZ_S1_PHASE_TRUTH="1"))
         cls._td = TemporaryDirectory(dir="/var/tmp")
         cls.T = Path(cls._td.name)
         kwargs, _ = authorized_ceremony_fixture(cls.T)

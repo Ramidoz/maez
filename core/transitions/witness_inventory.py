@@ -58,6 +58,12 @@ def frozen(path: Path = INVENTORY_PATH) -> bool:
         return False
 
 
+def ordering(frame: dict, outcome: dict) -> dict:
+    """The ordering proof is copied from both atoms, never caller-selected."""
+    return {"frame_mono_ns": frame["recorded_mono_ns"], "outcome_mono_ns": outcome["recorded_mono_ns"],
+            "basis": "same_process_monotonic"}
+
+
 def admit(frame: dict, outcome: dict) -> tuple[str, str] | tuple[None, str]:
     """(witness_rule, join_class) when the frozen inventory admits the pair, else (None, why)."""
     if frame.get("kind") != sc.KIND_FRAME or outcome.get("kind") != sc.KIND_OUTCOME:
@@ -68,14 +74,32 @@ def admit(frame: dict, outcome: dict) -> tuple[str, str] | tuple[None, str]:
         return None, "root mismatch"
     if (frame["process_instance"], frame["clock_domain"]) != (outcome["process_instance"], outcome["clock_domain"]):
         return None, "different process instance or clock domain"
-    if not frame["recorded_mono_ns"] < outcome["recorded_mono_ns"]:
+    if any(not isinstance(value, str) or value.rsplit(":", 1)[-1] in ("", "unknown")
+           for value in (frame["process_instance"], frame["clock_domain"])):
+        # The price: where /proc hides the boot number or the start time, no real action is witnessed.
+        return None, "unknown process instance or clock domain"
+    if (type(frame["recorded_mono_ns"]) is not int or type(outcome["recorded_mono_ns"]) is not int
+            or not 0 <= frame["recorded_mono_ns"] < outcome["recorded_mono_ns"]):
         return None, "frame does not precede outcome"
+    # Tier, writer, origin and turn: stricter than the frozen text, which does not name them. Kept by the
+    # owner's decision of 26 December 2026. The text stays as it is until the owner reviews it.
+    if (type(frame["tier"]) is not int or type(outcome["tier"]) is not int
+            or any(frame[k] != outcome[k] for k in ("tier", "procedure_sha256", "provenance_class", "turn_root_id"))
+            or outcome["receipt_turn_root_id"] != outcome["turn_root_id"]
+            or outcome["receipt_provenance_class"] != outcome["provenance_class"]):
+        return None, "inconsistent episode identity"
+    if (type(outcome["execution_started"]) is not bool or type(outcome["execution_completed"]) is not bool
+            or (outcome["returncode"] is not None and type(outcome["returncode"]) is not int)
+            or not all(isinstance(frame[k], str) and frame[k] for k in ("action", "execution_fingerprint"))):
+        return None, "invalid execution facts"
     if (frame["action"], frame["execution_fingerprint"]) != (outcome["action"], outcome["execution_fingerprint"]):
         return None, "action or fingerprint mismatch"
     boundary = sc.execution_boundary(outcome)          # re-derived, never trusted from the atom
     if boundary == "none":                             # includes every refusal (boundary is "none" unless permitted)
         return RULE_WA, sc.JOIN_ATTEMPT
     if boundary == "state_transition":
+        if "pre_sha256" not in outcome["state_transition"]:
+            return None, "missing file pre-state"
         return RULE_WI2, sc.JOIN_WITNESSED
     return RULE_WI1, sc.JOIN_WITNESSED
 
@@ -104,6 +128,8 @@ def admit_for_replay(frame: dict, outcome: dict, stored_inventory_sha256: str) -
     V1-join downgrade spoofs on V2 substrate-witnessed outcomes.
     """
     if stored_inventory_sha256 == INVENTORY_SHA256:
+        if not isinstance(outcome.get("source_sha256"), str) or not sc._HEX64.fullmatch(outcome["source_sha256"]):
+            return None, "invalid receipt reference"
         if outcome.get("execution_boundary") != sc.execution_boundary(outcome):
             return None, "outcome execution_boundary mismatches pinned v2 inventory"
         return admit(frame, outcome)

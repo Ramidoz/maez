@@ -44,6 +44,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -130,6 +131,35 @@ def bind_turn_root(root_id: str) -> Iterator[str]:
 # --------------------------------------------------------------------------
 # provenance
 # --------------------------------------------------------------------------
+#: The functions of unittest that are on a stack only while it runs tests.
+_UNITTEST_RUN = frozenset({
+    ("unittest.main", "__init__"), ("unittest.suite", "run"),
+    ("unittest.case", "run"), ("unittest.case", "debug"),
+})
+
+
+def _unittest_is_running() -> bool:
+    """Is unittest running tests in this process right now, on any thread?
+
+    pytest says so in the environment, unittest says it nowhere. Having the
+    library loaded proves nothing (torch loads it in the daemon), so this
+    looks for the run itself. Every thread is asked, because a test may act
+    through a worker thread.
+    """
+    if "unittest.case" not in sys.modules:
+        return False
+    for frame in sys._current_frames().values():
+        while frame is not None:
+            if (frame.f_globals.get("__name__"), frame.f_code.co_name) in _UNITTEST_RUN:
+                return True
+            frame = frame.f_back
+    return False
+
+
+def _a_test_is_running() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or _unittest_is_running()
+
+
 def provenance_class(env: "dict[str, str] | None" = None) -> str:
     """Which life this process is living, mechanically.
 
@@ -138,16 +168,21 @@ def provenance_class(env: "dict[str, str] | None" = None) -> str:
            smoke harness or a maintenance job says what it is;
         2. `PYTEST_CURRENT_TEST` present — pytest sets it for the
            duration of every test; a row written under it is a test row;
-        3. otherwise ordinary life.
+        3. unittest is running tests in this process — it sets no marker,
+           so the run itself is the marker;
+        4. otherwise ordinary life.
 
     An explicit value outside the vocabulary is `unknown`, not ordinary:
-    a typo must not promote a research run into Maez's life.
+    a typo must not promote a research run into Maez's life. A caller that
+    hands in `env` asks about that environment, not about this process.
     """
     source = os.environ if env is None else env
     explicit = str(source.get(PROVENANCE_ENV, "") or "").strip().lower()
     if explicit:
         return explicit if explicit in _KNOWN_PROVENANCE else PROVENANCE_UNKNOWN
     if source.get("PYTEST_CURRENT_TEST"):
+        return PROVENANCE_TEST
+    if env is None and _unittest_is_running():
         return PROVENANCE_TEST
     return PROVENANCE_ORDINARY
 
@@ -179,28 +214,42 @@ def isolated_sink(default: Path) -> Path:
     marker is `unknown` and fails closed into `<tmp>/maez-unknown-sinks/`
     rather than being guessed as ordinary life. Only an explicit sink
     override (handled by each sink's own path function) bypasses this.
+
+    An explicit `ordinary_life` marker decides the label on a row, not where
+    a running test may write: it can be inherited from a shell by accident.
     """
     cls = provenance_class()
-    if cls == PROVENANCE_ORDINARY:
+    ordinary = cls == PROVENANCE_ORDINARY
+    if ordinary and not _a_test_is_running():
         return default
     import tempfile
 
-    folder = "maez-test-sinks" if cls == PROVENANCE_TEST else f"maez-{cls}-sinks"
+    folder = "maez-test-sinks" if ordinary or cls == PROVENANCE_TEST else f"maez-{cls}-sinks"
     base = Path(tempfile.gettempdir()) / folder / str(os.getpid())
     return base / default.name
 
 
-def receipts_path() -> Path:
-    override = os.environ.get(RECEIPTS_ENV)
-    if override:
-        return Path(override)
+def receipts_path(named: "str | Path | None" = None) -> Path:
+    """The receipt file of this process: `named`, else the environment's, else the default.
+
+    A named file is taken at its word, with one exception: a running test
+    that names an ordinary-life log has redirected nothing.
+    """
+    if named is None:
+        named = os.environ.get(RECEIPTS_ENV) or None
+    logs = [Path(__file__).resolve().parents[2] / "logs"]
     try:
         from core.infra import paths as _paths
 
-        default = Path(_paths.logs_dir()) / "execution_receipts.jsonl"
+        logs = [Path(_paths.logs_dir()), *logs, Path(_paths._LEGACY_DEFAULT_HOME) / "logs"]
     except Exception:  # pragma: no cover - path resolution is best effort
-        default = Path(__file__).resolve().parents[2] / "logs" / "execution_receipts.jsonl"
-    return isolated_sink(default)
+        pass
+    ordinary = [folder / "execution_receipts.jsonl" for folder in logs]
+    if named is not None and not (
+        _a_test_is_running() and os.path.realpath(named) in map(os.path.realpath, ordinary)
+    ):
+        return Path(named)
+    return isolated_sink(ordinary[0])
 
 
 def sha256_text(text: "str | None") -> str:
@@ -288,8 +337,8 @@ def build_execution_receipt(
 
 def record_execution_receipt(row: dict, *, sink_path: "Path | None" = None) -> bool:
     """Append one receipt. Never raises into the execution path."""
-    target = Path(sink_path) if sink_path is not None else receipts_path()
     try:
+        target = receipts_path(sink_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
