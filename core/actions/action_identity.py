@@ -73,10 +73,12 @@ def execution_params(action: str, params: dict | None) -> dict:
             out[key] = value
             continue
         # "0" and 0 are the same position.
-        if isinstance(value, str) and value.strip().lstrip("-").isdigit():
-            out[key] = int(value.strip())
-        else:
-            out[key] = value
+        if isinstance(value, str) and value.strip().removeprefix("-").isdecimal():
+            try:
+                value = int(value.strip())
+            except ValueError:
+                pass  # Overlong integers remain text. Never echo an invalid argument.
+        out[key] = value
     for key, default in _IMPLICIT_DEFAULTS.get(action, {}).items():
         if out.get(key) in (None, ""):
             out[key] = default

@@ -5,6 +5,7 @@ persistence. Registry facts, route eligibility, authorization and observations
 are deliberately separate. Existing callers own all execution and consent.
 """
 from __future__ import annotations
+from functools import wraps
 import inspect
 import json
 import re
@@ -177,6 +178,66 @@ class SelectionRefused(ValueError):
     pass
 
 
+INSPECTION_METADATA = frozenset({"reason", "reasoning"})
+PRIVATE_INSPECTIONS = ("self_diagnostic", "self_dev.propose_tests")
+INSPECTIONS = (*PRIVATE_INSPECTIONS, "read_file", "search_files", "self_inspect")
+
+
+def private_inspection(action, completed):
+    """Keep rejected local arguments out of observation and replay channels."""
+    return action in (PRIVATE_INSPECTIONS if completed else INSPECTIONS)
+
+
+def call_params(call, *, selector="action"):
+    """Preserve one argument map. Never turn a malformed inspection into defaults."""
+    key = "params" if "params" in call else "arguments"
+    params = call.get(key)
+    if str(call.get(selector)).strip() not in INSPECTIONS:
+        return {} if params is None else params
+    if key not in call:
+        return {k: v for k, v in call.items() if k != selector}
+    if call.keys() - {selector, key} - INSPECTION_METADATA:
+        return None  # mixed argument locations
+    return params
+
+
+def inspection_error(accepted, params):
+    """Report names only. The same check covers direct calls and engine dispatch."""
+    if not accepted:
+        return None
+    unknown = set(params).difference(INSPECTION_METADATA, accepted)
+    if unknown:
+        names = ", ".join(sorted(k if isinstance(k, str) and k.isidentifier() else ascii(k) for k in unknown))
+        return ValueError(f"Unknown parameters: {names}. Accepted parameters: {', '.join(accepted)}")
+
+
+def inspection(*first):
+    """Keep positional compatibility while showing the primary keywords first."""
+    def decorate(method):
+        keys = tuple(inspect.signature(method).parameters)[1:]
+        accepted = tuple(sorted(keys, key=lambda k: k not in first))
+
+        @wraps(method)
+        def checked(self, /, *args, **params):
+            if error := inspection_error(accepted, params):
+                raise error
+            return method(self, *args, **{k: v for k, v in params.items() if k not in INSPECTION_METADATA})
+
+        checked.inspection_keys = accepted
+        return checked
+    return decorate
+
+
+def inspection_keys(engine, action):
+    if action not in INSPECTIONS:
+        return ()
+    if action == "self_inspect":
+        return engine._capability_registry().get("scoped", {}).get(action, {}).get("params", ())
+    resolve = getattr(engine, "_resolve_action_handler", None)
+    keys = getattr(resolve(action), "inspection_keys", ()) if resolve else ()
+    return keys if isinstance(keys, tuple) else ()
+
+
 def expose(*, owner='direct', ambient=False, family='operation', alias_of='', prerequisites=(), alternative='', unavailable_reason=''):
     """Local handler routing declaration, not a grant. Unknown tier0 stays closed."""
     if owner not in ('direct','approval_pipeline','unavailable') or type(ambient) is not bool:
@@ -344,10 +405,16 @@ def describe(engine,*,operation='list',name='',offset=0):
 
 def bootstrap(engine,*,mode='owner'):
     rows=registry(engine)
+    def hint(name, row):
+        if mode == "owner" and row["owner_route"] == "direct" and name in INSPECTIONS:
+            return " (" + " ".join(row["prerequisites"]) + ")"
+        return ""
+
     names='; '.join(n+'='+('EXPERIENCE' if r['kind']=='EXPERIENCE_directive'
                          else 'unavailable_alias' if _unavailable_write_alias(r)
                          else 'owner_proposal' if r['owner_route']=='approval_pipeline' and mode=='owner'
                          else ('selectable' if route(engine,n,mode=mode)['selectable'] else 'conditional_or_separate'))
+                    +hint(n,r)
                     for n,r in rows.items())
     from core.search.query import SEARCH_CONTRACT
 

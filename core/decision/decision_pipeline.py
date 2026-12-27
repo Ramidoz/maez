@@ -282,7 +282,6 @@ _REQUIRED_PARAMS: dict[str, tuple[str, ...]] = {
     "write_file": ("path", "content"),
     "append_to_file": ("path", "content"),
     "read_file": ("path",),
-    "search_files": ("query",),
     "web_search": ("query",),
     "query_system": ("cmd",),
 }
@@ -479,7 +478,13 @@ class DecisionPipeline:
         channel: str = "telegram_text",
         execution_root_id: str = "",
     ) -> PipelineResult:
+        from core.cognition import capability_discovery as discovery
+
         params = dict(params or {})
+        keys = discovery.inspection_keys(self.action_engine, action)
+        if error := discovery.inspection_error(keys, params):
+            return PipelineResult(status=PipelineStatus.REFUSED_INVALID, message=str(error),
+                                  classification=None, injection_matches=[])
         plain_english = params.pop("plain_english", None)  # LLM-authored human description, not a command param
 
         # ---- Step 0: required-param guard ----

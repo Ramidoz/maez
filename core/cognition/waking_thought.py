@@ -395,6 +395,7 @@ class WakingThought:
         return body
 
     def tool(self, action, params, ok, output, *, external=False):
+        from core.cognition.capability_discovery import private_inspection
         from core.self_dev.workshop_runtime import result_is_web_tainted
 
         self.tainted |= (
@@ -406,7 +407,7 @@ class WakingThought:
             dict(
                 step=len(self.tools) + 1,
                 action=action,
-                params=params,
+                params={} if private_inspection(action, ok) else params,
                 ok=ok,
                 output=output,
                 web_tainted=self.tainted,

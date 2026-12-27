@@ -1,7 +1,10 @@
 """Exercise actual discovery, dispatch, S7 and host-selected source roots."""
+import json
 import os
 from pathlib import Path
 import re
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,6 +31,234 @@ def home(tmp_path, monkeypatch):
 def fields(view):
     assert len(view) <= PLANNER_EVIDENCE_BUDGET
     return dict(re.findall(r"(\w+)=(\w+)", view.splitlines()[0]))
+
+
+SEARCH_KEYS = "directory, content_query, pattern, offset, limit"
+READ_KEYS = "path, start_line, end_line, offset, limit"
+
+
+def test_inspection_live_search_typo_never_lists_default_root(engine, home, caplog):
+    from core.actions import action_engine
+
+    (home / "core/unrelated.py").touch()
+    params = dict(path="/home/rohit/maez/daemon", query="_enter_watchdog_safe_standby")
+    with caplog.at_level("DEBUG"):
+        result = engine._execute_action("search_files", params, "inspect", tier=0)
+    assert not result.success and not result.output
+    assert not result.execution_started and result.result_status == "input_error"
+    assert "path, query" in result.error and SEARCH_KEYS in result.error
+    receipt = json.loads((home / "receipts.jsonl").read_text())
+    assert receipt["failure_reason"] == result.error and receipt["failure_phase"] == "dispatch"
+    evidence = str((receipt, caplog.text, action_engine._quality_tracker.record_proposed.call_args))
+    assert all(value not in evidence for value in params.values())
+    action_engine._quality_tracker.record_outcome.assert_called_once_with(result.execution_root_id, "failed")
+
+
+@pytest.mark.parametrize("action,extra,accepted", [
+    ("search_files", "scope_only", SEARCH_KEYS),
+    ("read_file", "line", READ_KEYS),
+    ("read_file", "lines", READ_KEYS),
+    ("self_diagnostic", "scope_only", "component"),
+    ("self_dev.propose_tests", "path", "module"),
+])
+def test_inspection_unknown_key_is_a_value_free_dispatch_failure(engine, home, caplog, action, extra, accepted):
+    path = home / "core/m.py"
+    path.write_text("unrelated")
+    params = {extra: "PRIVATE_VALUE", "reason": "PRIVATE_REASON", "reasoning": "PRIVATE_NOTE"}
+    if action == "read_file":
+        params["path"] = str(path)
+    with caplog.at_level("DEBUG"):
+        result = discovery.dispatch_selected(engine, action, params)
+    assert not result.success and not result.execution_started and not result.output
+    assert result.result_status == "input_error" and result.failure_phase == "dispatch"
+    assert extra in result.error and accepted in result.error and "reason" not in result.error
+    assert "PRIVATE_" not in result.error + caplog.text + (home / "receipts.jsonl").read_text()
+    with pytest.raises(ValueError) as exc:
+        engine._resolve_action_handler(action)(**params)
+    assert str(exc.value) == result.error
+
+
+def test_inspection_metadata_is_inert_on_direct_and_discovered_calls(engine, home):
+    path = home / "core/search/example.py"
+    path.write_text("def example(): pass\n")
+    for action, params in [
+        ("search_files", {"content_query": "example"}),
+        ("read_file", {"path": str(path), "start_line": 1}),
+        ("self_diagnostic", {}),
+        ("self_dev.propose_tests", {"module": "core/search/example.py"}),
+    ]:
+        request = dict(params, reason="why", reasoning="more")
+        assert discovery.dispatch_selected(engine, action, request).success
+        assert engine._resolve_action_handler(action)(**request)
+        assert all(p["kind"] != "VAR_KEYWORD" for p in discovery.registry(engine)[action]["interface"])
+
+
+def test_inspection_scoped_dispatch_keeps_its_own_contract(engine, home):
+    with request_scope(inspection=InspectionScope([home / "core"])):
+        params = dict(operation="status", reason="why", reasoning="more")
+        assert engine._execute_action("self_inspect", params, "", 0).success
+        result = engine._execute_action("self_inspect", dict(params, query="PRIVATE_VALUE"), "", 0)
+        assert not result.success and "query" in result.error and "content_query" in result.error
+        assert "PRIVATE_VALUE" not in result.error
+
+
+def test_inspection_search_pipeline_accepts_the_native_optional_arguments():
+    from core.decision.decision_pipeline import _missing_required_params
+
+    assert _missing_required_params("search_files", {"content_query": "signal"}) == []
+    assert _missing_required_params("search_files", {}) == []
+
+
+def test_inspection_invalid_search_never_reaches_pipeline_audit(engine, monkeypatch):
+    from core.decision import decision_pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "audit_action", lambda **kw: pytest.fail("invalid request reached audit"))
+    result = pipeline.DecisionPipeline(engine, Mock(), Mock()).handle_action(
+        action="search_files", params={"query": "PRIVATE_VALUE"}, reason="inspect")
+    assert result.status == pipeline.PipelineStatus.REFUSED_INVALID
+    assert "query" in result.message and SEARCH_KEYS in result.message and "PRIVATE_VALUE" not in result.message
+
+
+def test_inspection_owner_catalogue_includes_native_hints(engine):
+    catalogue = discovery.bootstrap(engine)
+    for name in ("search_files", "read_file", "self_diagnostic", "self_dev.propose_tests"):
+        hint, = discovery.registry(engine)[name]["prerequisites"]
+        assert catalogue.count(hint) == 1
+
+
+@pytest.mark.parametrize("body", [
+    '{"action":"search_files","query":"needle"}',
+    '{"action":"search_files","arguments":{"query":"needle"}}',
+])
+def test_inspection_parsers_preserve_the_requested_keys(body):
+    from core.brain.brain_loop import _parse_tool_call
+    from core.cognition.capability_nomination import parse_nomination
+    from core.self_dev.autonomous_explore import parse_tool_call
+
+    text = "TOOL_CALL: " + body
+    nomination = parse_nomination(text, manifest_capabilities={"search_files"},
+                                  additional_read_capabilities={"search_files"}, producer_pass_id="ip_0123456789abcdef")
+    assert nomination.params == _parse_tool_call(text)["params"] == _parse_tool_call(body)["params"] == (
+        parse_tool_call(text)[0]["params"]) == {"query": "needle"}
+    assert parse_tool_call(text.replace("search_files", " search_files "))[0]["params"] == {"query": "needle"}
+
+
+@pytest.mark.parametrize("text", [
+    'TOOL_CALL: {"action":"search_files","params":{"query":"x","query":"y"}}',
+    'TOOL_CALL: {"action":"search_files","params":{},"query":"x"}',
+    '<tool_call>search_files {"query":broken}</tool_call>',
+])
+def test_inspection_ambiguous_input_never_becomes_an_empty_search(text):
+    from core.brain.brain_loop import _parse_tool_call
+    from core.cognition.capability_nomination import NominationRefused, parse_nomination
+    from core.self_dev.autonomous_explore import parse_tool_call
+
+    with pytest.raises(NominationRefused):
+        parse_nomination(text, manifest_capabilities={"search_files"}, additional_read_capabilities={"search_files"},
+                         producer_pass_id="ip_0123456789abcdef")
+    assert _parse_tool_call(text) is None and parse_tool_call(text)[0] is None
+
+
+def test_inspection_autonomous_continuation_keeps_keys_and_no_values(engine, home):
+    from core.self_dev.autonomous_explore import run_autonomous_session
+
+    (home / "core/example.py").write_text("find_me")
+    calls = iter([{"query": "PRIVATE_VALUE"}, {"content_query": "find_me"}])
+    frames = []
+
+    def step(messages):
+        frames.append(str(messages))
+        params = next(calls, None)
+        return "TOOL_CALL: " + json.dumps(dict(action="search_files", params=params)) if params else "DONE"
+
+    def execute(action, params):
+        result = discovery.dispatch_selected(engine, action, params, mode="ambient")
+        return result.success, result.output or result.error
+
+    session = run_autonomous_session(seed_prompt="inspect", system_prompt="fixture", llm_step=step,
+                                     execute_tool=execute, allowed_actions={"search_files"})
+    assert (session.tool_failed, session.tool_succeeded, session.failed_request) == (1, 1, False)
+    assert SEARCH_KEYS in frames[1] and "find_me" in session.transcript[1]["output"]
+    assert "PRIVATE_VALUE" not in str((frames, session.transcript))
+
+
+@pytest.mark.parametrize("malformed", [
+    '{"action":"search_files","params":{},"query":"PRIVATE_VALUE"}',
+    '{"action":" search_files ","query":"PRIVATE_VALUE"}',
+])
+def test_inspection_malformed_bare_call_never_enters_trace(engine, monkeypatch, malformed):
+    from core.brain import brain_loop
+
+    response = SimpleNamespace(message=SimpleNamespace(content=malformed), done_reason="stop")
+    monkeypatch.setenv("MAEZ_RECALL_TRIAD_ENABLED", "0")
+    monkeypatch.setattr(brain_loop._llm_client, "chat", lambda **kwargs: response)
+    turn = Mock()
+    result = brain_loop.run_brain_loop(
+        "Check the source", action_engine=engine, get_pipeline=lambda: None,
+        surface="telegram_surface", user_id="fixture", chat_id="fixture", model="fixture",
+        max_iters=1, turn=turn, return_structured=True,
+    )
+    assert turn.llm_call.call_args.kwargs["output"] == "[tool request omitted]"
+    assert "PRIVATE_VALUE" not in str((result.transcript, result.tool_calls))
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_inspection_redacted_nomination_allows_one_default_retry(repair):
+    from core.self_dev.autonomous_explore import run_autonomous_session
+
+    bad = 'TOOL_CALL: {"action":"search_files","params":{"query":"PRIVATE_VALUE"}}'
+    receipt = ("search_files", {}, False, "unknown parameter")
+    replies = iter(([bad] if repair else []) + ['TOOL_CALL: {"action":"search_files","params":{}}'] * 2 + ["DONE"])
+    execute = Mock(return_value=(False, "scope unavailable"))
+    session = run_autonomous_session(
+        seed_prompt="inspect", system_prompt="fixture", llm_step=lambda _: next(replies),
+        initial_tool_call=None if repair else receipt,
+        first_nomination=(lambda *_: receipt) if repair else None,
+        execute_tool=execute, allowed_actions={"search_files"},
+    )
+    execute.assert_called_once_with("search_files", {})
+    assert session.tool_failed == 2 and not session.failed_request
+
+
+@pytest.mark.parametrize("action,typo,value,accepted", [
+    ("search_files", "query", "PRIVATE_VALUE", SEARCH_KEYS),
+    ("search_files", "query", "--9876", SEARCH_KEYS),
+    ("read_file", "lines", "PRIVATE_VALUE", READ_KEYS),
+    ("read_file", "why", "PRIVATE_VALUE", READ_KEYS),
+])
+def test_inspection_planner_gets_safe_schema_then_can_correct(engine, home, monkeypatch, action, typo, value, accepted):
+    from core.brain import brain_loop
+
+    path = home / "daemon/probe.py"
+    path.write_text("first\nfind_me\n")
+    good = (dict(directory=str(path.parent), content_query="find_me") if action == "search_files"
+            else dict(path=str(path), start_line=2))
+    bad = {} if action == "search_files" else good.copy()
+    bad[typo] = value
+    replies = iter(["TOOL_CALL: " + json.dumps(dict(action=action, params=p)) for p in (bad, good)] + ["DONE"])
+    frames, turn = [], Mock()
+
+    def chat(**kwargs):
+        frames.append(str(kwargs["messages"]))
+        return SimpleNamespace(message=SimpleNamespace(content=next(replies)), done_reason="stop")
+
+    monkeypatch.setenv("MAEZ_RECALL_TRIAD_ENABLED", "0")
+    monkeypatch.setattr(brain_loop._llm_client, "chat", chat)
+    result = brain_loop.run_brain_loop(
+        "Can you check the daemon source?", action_engine=engine, get_pipeline=lambda: None,
+        surface="telegram_surface", user_id="fixture", chat_id="fixture", model="fixture",
+        return_structured=True, max_iters=3, turn=turn,
+    )
+    assert len(frames) == 3 and len(result.tool_calls) == 2
+    first, corrected = result.tool_calls
+    assert first["exec_state"]["result_status"] == "input_error"
+    assert typo in first["error_summary"] and accepted in first["error_summary"]
+    assert first["error_summary"] in frames[1]
+    assert value not in str((frames, result.transcript, result.tool_calls, turn.mock_calls))
+    assert corrected["status"] == "ok" and "find_me" in corrected["output_summary"]
+    for name in ("search_files", "read_file", "self_diagnostic"):
+        hint, = discovery.registry(engine)[name]["prerequisites"]
+        assert hint in frames[0]
 
 
 def test_real_daemon_symbol_then_direct_line_jump(engine, home):

@@ -13,6 +13,7 @@ import logging
 import re
 import time
 
+from core.cognition import capability_discovery as discovery
 from core.routing.cancellable_brain_call import BrainPreempted
 from core.routing.generation_boundary import length_feedback, prompt_size
 from core.routing.llm_client import visible_content
@@ -91,16 +92,17 @@ def _parse_visible_call(cleaned):
         return None, "ambiguous_search_call"
     if ambiguous_search_call(obj, allow_flat=True):
         return None, "ambiguous_search_call"
-    from core.cognition.capability_discovery import NAME
-
-    action = obj.get("action") or obj.get("capability") or obj.get("name")
+    selector = "action" if obj.get("action") else "capability" if obj.get("capability") else "name"
+    action = obj.get(selector)
     if not isinstance(action, str) or not action.strip():
         return None, "missing_action_name"
     action = action.strip()
-    if not NAME.fullmatch(action):
+    if not discovery.NAME.fullmatch(action):
         return None, "invalid_action_name"
     params = obj.get("params")
-    if params is None:
+    if action in discovery.INSPECTIONS:
+        params = discovery.call_params(obj, selector=selector)
+    elif params is None:
         params = {k: v for k, v in obj.items() if k not in ("action", "capability", "name")}
     if not isinstance(params, dict):
         return None, "params_not_object"
@@ -327,7 +329,7 @@ def run_autonomous_session(
             res.stop_reason = "context_exhausted"
             res.feedback += f" No room for the next request within n_ctx={n_ctx}."
 
-    def observed(action, params, ok, output, reply, reserve, public_status=None):
+    def observed(action, params, ok, output, reply, reserve, public_status=None, *, from_receipt=False):
         nonlocal page_note
         page_note = ""
         res.steps_taken += 1
@@ -339,9 +341,16 @@ def run_autonomous_session(
         )
         if action == "workshop_write":
             seen.clear()
-        seen[_call_fingerprint(action, params)] = params.get("wondering_id")
+        private = discovery.private_inspection(action, ok)
+        # An initial receipt with withheld arguments cannot identify a
+        # subsequent request for the default view.
+        if not (from_receipt and private and not ok and not params):
+            seen[_call_fingerprint(action, params)] = params.get("wondering_id")
         failures.clear()
-        if action in ("web_search", "fetch_url"):
+        if private:
+            params = {}
+            reply = "[inspection arguments omitted]"
+        elif action in ("web_search", "fetch_url"):
             from core.search.query import web_receipt_params
 
             res.failed_request |= not ok
@@ -412,7 +421,7 @@ def run_autonomous_session(
             return
         failures.add(kind)
         # No request in this branch has passed public-topic screening.
-        if unverified:
+        if unverified or action in discovery.INSPECTIONS:
             reply = "[unexecuted tool request omitted]"
         messages.extend([{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}])
 
@@ -421,7 +430,7 @@ def run_autonomous_session(
         if initial_tool_call is not None:
             act, params, ok, output = initial_tool_call
             reply = "TOOL_CALL: " + json.dumps(dict(action=act, params=params), ensure_ascii=False)
-            observed(act, params, ok, output, reply, initial_completion_tokens)
+            observed(act, params, ok, output, reply, initial_completion_tokens, from_receipt=True)
         if initial_feedback:
             res.feedback = initial_feedback
             messages[-1]["content"] += "\n" + initial_feedback
@@ -525,6 +534,7 @@ def run_autonomous_session(
                 return
             res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS
             public_status = None
+            from_receipt = first_nomination is not None
             try:
                 with (
                     background_workshop_scope(),
@@ -566,6 +576,7 @@ def run_autonomous_session(
                 reply,
                 reserve,
                 public_status,
+                from_receipt=from_receipt,
             )
 
     try:

@@ -186,7 +186,7 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         output=str(getattr(result,'output','') or '') if completed else ''
         metadata=capability=='capability_discover'
         family=discovery.registry(engine)[capability]['family']
-        if capability in ("self_diagnostic", "self_dev.propose_tests"):
+        if discovery.private_inspection(capability, completed):
             params = {}  # Do not journal caller-supplied text, including rejected values.
         return ExecutionReceipt(nominating_pass_id=str(getattr(nomination,'producer_pass_id','')),
             capability=capability,params=params,query_text='',query_sha256=_sha(''),

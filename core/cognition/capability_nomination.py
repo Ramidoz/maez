@@ -35,6 +35,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from core.cognition import capability_discovery as discovery
 from core.cognition.capability_manifest import (
     EFFECT_READ,
     V0_DECLARED,
@@ -132,8 +133,7 @@ def _candidates(text: str):
             if isinstance(obj, dict) and obj.get("action"):
                 # The history preflight reads names only. Defer the refusal
                 # to parse_nomination where the cycle can record it.
-                raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
-                cand_params = {} if raw_params is None else raw_params
+                cand_params = discovery.call_params(obj)
                 rest = m.group(1)[len(blob):]
                 trailing_ambiguous = str(obj["action"]) in ("web_search", "fetch_url") and (
                     trailing_search_declaration(text[:m.start()])
@@ -156,21 +156,23 @@ def _candidates(text: str):
     if m:
         blob = _balanced(m.group(2))
         rest = m.group(2)[len(blob):] if blob else m.group(2)
-        duplicate_key = False
+        invalid = False
         try:
             params = loads_strict_json(blob) if blob else {}
         except ValueError as exc:
-            if "duplicate_" in str(exc):
-                duplicate_key = True
+            invalid = "duplicate_" in str(exc) or m.group(1) in discovery.INSPECTIONS
             params = {}
         except Exception:
+            invalid = m.group(1) in discovery.INSPECTIONS
             params = {}
         trailing_ambiguous = m.group(1) in ("web_search", "fetch_url") and (
             not blob
             or trailing_search_declaration(text[:m.start()])
             or trailing_search_declaration(rest, inside_tag=True)
         )
-        if duplicate_key or trailing_ambiguous or ambiguous_search_params(m.group(1), params):
+        if m.group(1) in discovery.INSPECTIONS and not blob:
+            params = None
+        if invalid or trailing_ambiguous or ambiguous_search_params(m.group(1), params):
             params = None
         span_end = m.start(2) + (len(blob) if blob else len(m.group(2)))
         yield str(m.group(1)), params, text[m.start(0):span_end]
@@ -206,6 +208,8 @@ def parse_nomination(text: str, *, manifest_capabilities,
             )
         if action in ("web_search", "fetch_url") and not isinstance(params, dict):
             raise NominationRefused("ambiguous search subject or argument location")
+        if action in discovery.INSPECTIONS and not isinstance(params, dict):
+            raise NominationRefused("ambiguous inspection arguments")
         if action == "technical_history" and params != {"operation":"recorded_ram_window_v1"}:
             raise NominationRefused("closed history operation required; model cannot supply scope")
         return Nomination(

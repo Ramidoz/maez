@@ -1762,6 +1762,7 @@ def _should_run_jarvis_loop(text: str) -> bool:
 # Returns {"action": str, "params": dict} or None.
 def _parse_tool_call(text: str) -> dict | None:
     import re as _re
+    from core.cognition import capability_discovery as discovery
     from core.search.query import (
         _unsafe_value,
         ambiguous_search_call,
@@ -1786,8 +1787,7 @@ def _parse_tool_call(text: str) -> dict | None:
             if isinstance(obj, dict) and obj.get("action"):
                 if ambiguous_search_call(obj):
                     return None
-                raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
-                params = {} if raw_params is None else raw_params
+                params = discovery.call_params(obj)
                 if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                     return None
                 rest = m.group(1)[len(blob):]
@@ -1816,6 +1816,8 @@ def _parse_tool_call(text: str) -> dict | None:
         name = m.group(1)
         blob = _extract_balanced_json(m.group(2))
         rest = m.group(2)[len(blob):] if blob else m.group(2)
+        if name in discovery.INSPECTIONS and not blob:
+            return None
         if name in ("web_search", "fetch_url") and (
             not blob
             or trailing_search_declaration(s[:m.start()])
@@ -1825,10 +1827,12 @@ def _parse_tool_call(text: str) -> dict | None:
         try:
             params = loads_strict_json(blob) if blob else {}
         except ValueError as exc:
-            if "duplicate_" in str(exc):
+            if name in discovery.INSPECTIONS or "duplicate_" in str(exc):
                 return None
             params = {}
         except Exception:
+            if name in discovery.INSPECTIONS:
+                return None
             params = {}
         if isinstance(params, dict):
             if ambiguous_search_params(name, params):
@@ -1871,8 +1875,7 @@ def _parse_tool_call(text: str) -> dict | None:
                     if isinstance(obj, dict) and obj.get("action"):
                         if ambiguous_search_call(obj):
                             return None
-                        raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
-                        params = {} if raw_params is None else raw_params
+                        params = discovery.call_params(obj)
                         if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                             return None
                         rest = s[brace + len(blob):]
@@ -3062,7 +3065,8 @@ def run_brain_loop(
     # fingerprint -> {"result_recorded": bool}. The flag lets the
     # suppression message point at an earlier result only when one was
     # actually appended to the transcript.
-    _seen_keys: dict[str, dict] = {}
+    seen_requests: dict[str, dict] = {}
+    rejected_inspections: dict[str, dict] = {}
 
     def _emit_tool_trace(action, params, output, ok, step):
         """Record one tool dispatch into the turn's trace. `ok` may be
@@ -3267,6 +3271,15 @@ def run_brain_loop(
             break
 
         call = None if boundary else _parse_tool_call(text)
+        # The generation trace precedes dispatch. Screen names before any
+        # trace, transcript, repeat notice or failure memory can echo values.
+        invalid_inspection = private_call = False
+        if call and isinstance(call.get("action"), str):
+            name = call["action"].strip()  # Privacy only. Dispatch still requires an exact name.
+            private_call = name in web_containment.WEB_TOOLS or name in discovery.PRIVATE_INSPECTIONS
+            keys = discovery.inspection_keys(action_engine, name)
+            invalid_inspection = discovery.inspection_error(keys, call["params"]) is not None
+            private_call |= invalid_inspection
         # Record the planning LLM call into the turn trace. Silent on
         # failure — observability never breaks brain_loop.
         try:
@@ -3284,8 +3297,9 @@ def run_brain_loop(
                 _llm_meta["neuromod_active"] = _nm_decision.active_modulation
             # Truncated and malformed proposals never reach the handler's
             # parameter screen. Keep the generation metadata without the payload.
-            omit_proposal = (str(call.get("action")) in web_containment.WEB_TOOLS if call else
-                             "tool_call" in text.casefold() or any(name in text for name in web_containment.WEB_TOOLS))
+            omit_proposal = (private_call if call else "tool_call" in text.casefold() or any(
+                name in text for name in (*web_containment.WEB_TOOLS, *discovery.INSPECTIONS)
+            ))
             turn.llm_call(
                 name=f"planner_iter_{step}",
                 model=model,
@@ -3374,8 +3388,7 @@ def run_brain_loop(
         # Keep the exact arguments for dispatch and dedup only. No refused
         # request may echo private terms into the next prompt or transcript.
         dispatch_params = params
-        if isinstance(action, str) and (action in web_containment.WEB_TOOLS
-                                       or action in ("self_diagnostic", "self_dev.propose_tests")):
+        if private_call:
             params = {}
             call = dict(action=action, params=params)
         if _trial is not None:
@@ -3438,6 +3451,9 @@ def run_brain_loop(
             (action == "workshop_process" and params.get("action") in ("tail", "list"))
             or (action == "workshop_write" and params.get("mode") == "append")
         )
+        # Explanatory keys such as "why" are absent from execution identity.
+        # Rejecting one must not suppress the subsequent corrected request.
+        _seen_keys = rejected_inspections if invalid_inspection else seen_requests
         _prior = _seen_keys.get(_fingerprint)
         if _prior is not None and not repeatable:
             # Say only what is structurally known. The earlier request

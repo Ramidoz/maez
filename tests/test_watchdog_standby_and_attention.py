@@ -646,6 +646,46 @@ def _saturate_progress(bus, monkeypatch):
     monkeypatch.setattr(bus, "poll_counterfactual_credit", high_progress)
 
 
+@pytest.mark.parametrize("action", ["search_files", "read_file"])
+@pytest.mark.parametrize("corrected", [False, True])
+def test_inspection_wake_only_credits_a_corrected_observation(wake, engine, tmp_path, monkeypatch, action, corrected):
+    from core.actions.inspection_scope import InspectionScope
+    from core.actions.workspace_lease import request_scope
+    from core.cognition import capability_discovery as disc, capability_manifest as cm, capability_router as cr
+
+    d, chat, *_, bus = wake
+    path = tmp_path / "example.py"
+    path.write_text("first\nfind_me\n")
+    if action == "search_files":
+        bad, good = {"query": "PRIVATE_VALUE"}, {"content_query": "find_me"}
+    else:
+        bad, good = dict(path=str(path), lines="PRIVATE_VALUE"), dict(path=str(path), start_line=2)
+    monkeypatch.setattr(cm, "build_manifest", lambda **kw: [SimpleNamespace(capability=action)])
+    monkeypatch.setattr(disc, "registry", lambda *_: real_registry(engine))
+    dispatch = disc.dispatch_selected
+    monkeypatch.setattr(disc, "dispatch_selected", lambda _, *args, **kw: dispatch(engine, *args, **kw))
+    _saturate_progress(bus, monkeypatch)
+    with request_scope(inspection=InspectionScope([tmp_path])):
+        receipt = cr.route_nomination(
+            nomination=SimpleNamespace(capability=action, params=bad, producer_pass_id="fixture-pass"),
+            engine=engine, manifest_capabilities=[action],
+        )
+        d._route_capability_nomination.return_value = receipt
+        replies = [_call7(action, **bad)]
+        if corrected:
+            replies.append(_call7(action, **good))
+        chat.side_effect = [_reply7(text) for text in [*replies, "DONE"]]
+        with pytest.raises(_Boundary):
+            d._loop()
+    summary = d._last_cycle_tool_summary
+    _assert_wake_credit(wake, observed=corrected, expected_reward=1.50 if corrected else -0.30)
+    assert not receipt.executed and not cr.nomination_ok(receipt)
+    assert summary["tool_failed"] == 1
+    feedback = str(chat.call_args_list[1].kwargs["messages"])
+    assert receipt.failure_reason and receipt.failure_reason in feedback
+    assert "PRIVATE_VALUE" not in feedback + str(receipt.to_dict())
+
+
 def _assert_wake_credit(wake, *, observed, expected_reward=None):
     from core.plastic.sensory_world import CausalOrigin, SensoryEvent
 

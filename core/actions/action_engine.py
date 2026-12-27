@@ -150,7 +150,7 @@ _covenant_logger.addHandler(_covenant_handler)
 def _covenant_log(action: str, params: dict, reasoning: str, error: str):
     """Write a one-line entry to the covenant refusal log."""
     try:
-        if action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests"):
+        if action in ("fetch_url", "web_search") or action in discovery.PRIVATE_INSPECTIONS:
             params, reasoning, error = {}, "", "public request refused"
         params_str = json.dumps(params, default=str)[:400]
         _covenant_logger.info(
@@ -1286,7 +1286,7 @@ class ActionEngine:
     def _log_action(self, tier: int, action: str, reasoning: str,
                     params: dict, outcome: str, duration: float = 0):
         # The request, reason and result preview can all echo private terms.
-        if action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests"):
+        if action in ("fetch_url", "web_search") or action in discovery.PRIVATE_INSPECTIONS:
             params, reasoning, outcome = {}, "", outcome.partition(":")[0]
         params_str = json.dumps(params, default=str)[:500]
         entry = f"T{tier} | {action} | {reasoning[:200]} | {params_str} | {outcome} | {duration:.2f}s"
@@ -1419,11 +1419,19 @@ class ActionEngine:
         if (_trial := _technical_trial()) is not None:
             _trial.before_dispatch(action, params)
         del s7_authorized
+        # Screen names before the proposal log or S7 classification. In
+        # particular, only the closed local test scan can reach its gate.
+        from core.cognition import capability_discovery as discovery
+        accepted = discovery.inspection_keys(self, action)
+        input_error = discovery.inspection_error(accepted, params)
+        if accepted:
+            params = {k: v for k, v in params.items() if k not in discovery.INSPECTION_METADATA}
         # Generate ID for Tier 0 direct executions (not queued)
         if not action_id:
             action_id = _new_root_id()
             # This proposal is durable before any public-topic checks run.
-            private = action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests")
+            private = (input_error is not None or action in ("fetch_url", "web_search")
+                       or action in discovery.PRIVATE_INSPECTIONS)
             _quality_tracker.record_proposed(action_id, tier, action, "" if private else reasoning,
                                              {} if private else params)
         observer = getattr(self, "technical_experience", None)
@@ -1483,6 +1491,27 @@ class ActionEngine:
             with shadow_frame.settling():
                 return self._receipt(action_id, action, params, tier, start, predicted_by=predicted_by,
                                      shadow_frame=shadow_frame, **fields)
+
+        def record_counters(outcome: str) -> None:
+            # A counter failure cannot replace a receipt or exit status.
+            counter = "quality"
+            try:
+                _quality_tracker.record_outcome(action_id, outcome)
+                counter = "trust"
+                _trust_tracker.record_outcome(action, outcome)
+            except sqlite3.Error as exc:  # a damaged file raises DatabaseError
+                logger.warning("Action %s counter update failed (%s)", counter,
+                               getattr(exc, "sqlite_errorname", type(exc).__name__))
+
+        if input_error:
+            message = str(input_error)
+            self._log_action(tier, action, "", {}, f"ERROR: {message} ({action_id})")
+            fields = dict(authority_decision=AUTHORITY_UNKNOWN, execution_started=False,
+                          execution_completed=False, result_status=RESULT_INPUT_ERROR,
+                          failure_phase=PHASE_DISPATCH, failure_reason=message)
+            settle(**fields)
+            record_counters("failed")
+            return ActionResult(action, tier, False, error=message, execution_root_id=action_id, **fields)
 
         # Same intent/frame/audit plumbing as ordinary actions. Only these new
         # closed actions use the lease authority check; S7 enrollment is consumed
@@ -1598,18 +1627,6 @@ class ActionEngine:
                     _snap_err,
                 )
 
-        def record_counters(outcome: str) -> None:
-            # The primitive already ran. A counter failure cannot replace its
-            # witness or exit status. Keep trust downstream of quality, once.
-            counter = "quality"
-            try:
-                _quality_tracker.record_outcome(action_id, outcome)
-                counter = "trust"
-                _trust_tracker.record_outcome(action, outcome)
-            except sqlite3.Error as exc:  # a damaged file raises DatabaseError
-                logger.warning("Action %s counter update failed (%s)", counter,
-                               getattr(exc, "sqlite_errorname", type(exc).__name__))
-
         execution_started = False
         try:
             # Same authoritative dotted map is read by discovery, no second name list.
@@ -1630,7 +1647,7 @@ class ActionEngine:
                     _line_request(**{k: params[k] for k in ("start_line", "end_line", "offset", "limit")
                                      if k in params})
             except TypeError as bind_error:
-                if action in ("self_diagnostic", "self_dev.propose_tests"):
+                if action in discovery.PRIVATE_INSPECTIONS:
                     raise ValueError("invalid inspection arguments") from None
                 raise ValueError(
                     f"dispatch: {action} arguments do not match its primitive: {bind_error}"
@@ -2591,7 +2608,8 @@ class ActionEngine:
 
     @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
                       prerequisites=("module: optional source .py path; test references inside scope only",))
-    def _do_self_dev_propose_tests(self, module: str = "", reason: str = "") -> str:
+    @discovery.inspection()
+    def _do_self_dev_propose_tests(self, module: str = "") -> str:
         """Inspect public functions and in-scope test calls. Never runs tests or contacts a provider."""
         from core.self_dev import gather_test_evidence
         try:
@@ -2601,6 +2619,7 @@ class ActionEngine:
 
     @discovery.expose(owner="direct", ambient=True, family="service-metadata",
                       prerequisites=("component: optional detail name from the utility overview",))
+    @discovery.inspection()
     def _do_self_diagnostic(self, component: str = "") -> str:
         """Read recent utility receipts. No provider probe, owner data or promotion authority."""
         from core.self_dev.diagnostic_report import diagnostic_view
@@ -2619,8 +2638,9 @@ class ActionEngine:
     @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
                       prerequisites=("absolute scoped path; offset/limit in chars or start_line and optional "
                                      "inclusive end_line (1-based); continue via next_start_line",))
+    @discovery.inspection("path", "start_line", "end_line")
     def _do_read_file(self, path: str, offset: int = 0, limit: int = READ_FILE_WINDOW,
-                      start_line=UNSET, end_line=UNSET, **_ignored) -> str:
+                      start_line=UNSET, end_line=UNSET) -> str:
         """Bounded nonprivate source or explicitly host-authorized ordinary data."""
         from core.actions.workspace_lease import readable_scope
         try:
@@ -3154,8 +3174,9 @@ class ActionEngine:
     @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
                       prerequisites=("absolute scoped directory, basename pattern defaults *, optional literal "
                                      "content_query for path:line: snippets; offset/limit page matches",))
+    @discovery.inspection("directory", "content_query")
     def _do_search_files(self, pattern: str = "*", directory: str = "",
-                         offset: int = 0, limit: int = 20, content_query=UNSET, **_ignored) -> str:
+                         offset: int = 0, limit: int = 20, content_query=UNSET) -> str:
         """Scoped descriptor traversal; no subprocess or global absence claim."""
         from core.actions.workspace_lease import readable_scope
         try:

@@ -124,8 +124,8 @@ def test_direct_diagnostic_reads_real_action_receipts_without_reprobing(engine, 
 def test_diagnostic_does_not_log_rejected_text(engine, caplog):
     from core.actions import action_engine
     with caplog.at_level("DEBUG"):
-        result = engine._execute_action("self_diagnostic", {"PRIVATE_SENTINEL": True}, "PRIVATE_SENTINEL", tier=0)
-    assert not result.success
+        result = engine._execute_action("self_diagnostic", {"detail": "PRIVATE_SENTINEL"}, "PRIVATE_SENTINEL", tier=0)
+    assert not result.success and "detail" in result.error
     assert "PRIVATE_SENTINEL" not in result.error + caplog.text + str(
         action_engine._quality_tracker.record_proposed.call_args)
 
