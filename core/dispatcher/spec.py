@@ -32,6 +32,7 @@ class SubstrateSource(StrEnum):
 
 class ExternalSource(StrEnum):
     WEB_SEARCH = "WEB_SEARCH"
+    TAVILY_SEARCH = "TAVILY_SEARCH"
     LIVE_REDDIT = "LIVE_REDDIT"
     FETCH_URL = "FETCH_URL"
     ARXIV_OR_PAPERCLIP = "ARXIV_OR_PAPERCLIP"

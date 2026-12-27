@@ -10,6 +10,7 @@ import yaml
 PRODUCTION_ROOT = Path(".")
 MIGRATED_HTTP_FILES = {
     "skills/web_search.py",
+    "core/search/tavily_client.py",
     "core/actions/action_engine.py",
 }
 DIRECT_CALLER_INVENTORY = {
@@ -18,11 +19,12 @@ DIRECT_CALLER_INVENTORY = {
     # the native handler, capability imports, formatting, and scheduled RSS.
     ("cli.py", 242),
     ("gui.py", 213),
-    ("core/actions/action_engine.py", 3154),
+    ("core/actions/action_engine.py", 3153),
     ("core/cognition/capability_card.py", 74),
+    ("core/infra/runtime_services.py", 317),
     ("core/cognition/capability_manifest.py", 150),
-    ("daemon/maez_daemon.py", 10300),
-    ("daemon/maez_daemon.py", 13194),
+    ("daemon/maez_daemon.py", 10306),
+    ("daemon/maez_daemon.py", 13200),
     ("skills/surface/maez_adapter.py", 1469),
 }
 
@@ -84,6 +86,10 @@ class _HttpCallVisitor(ast.NodeVisitor):
             "urllib.request.urlopen",
             "requests.get",
             "httpx.get",
+            "httpx.post",
+            "requests.post",
+            "httpx.Client.post",
+            "httpx.AsyncClient.post",
             "httpx.Client.get",
             "httpx.AsyncClient.get",
         }:
@@ -124,6 +130,7 @@ class ExternalFetchInventoryTests(unittest.TestCase):
             "skills/surface/maez_adapter.py",
             "core/dispatcher/external_sources.py",
             "core/cognition/capability_card.py",
+            "core/infra/runtime_services.py",
             "core/cognition/capability_manifest.py",
             "core/actions/action_engine.py",
         }:

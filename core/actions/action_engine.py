@@ -2042,11 +2042,11 @@ class ActionEngine:
                 f"plan_id={plan_id} already at status="
                 f"{row['plan_status']!r} — no-op"
             )
-        store.upsert(
-            queue_id=row["queue_id"],
-            capability_id=row["capability_id"],
-            plan_status="plan_approved",
-            plan_json=row["plan_json"],
+        from core.governance.operator_user_boundary import canonical_hash
+        store.approve_draft(
+            plan_id, queue_id=params.get("queue_id", row["queue_id"]),
+            capability_id=params.get("capability_id", row["capability_id"]),
+            plan_digest=params.get("plan_digest", canonical_hash(row["plan_json"])),
         )
         return (
             f"Plan {plan_id} approved (capability_id="
@@ -3130,17 +3130,16 @@ class ActionEngine:
         return permissioned_history.read(operation)
 
     def web_search(self, query: str, reasoning: str, max_results: int = 5, *,
-                   subject_kind: str = "public_topic") -> ActionResult:
+                   subject_kind: str = "public_topic", topic: str = "general") -> ActionResult:
         """Execute a nominated public search through the normal receipt path."""
-        return self._execute_action(
-            "web_search",
-            {"query": query, "max_results": max_results, "subject_kind": subject_kind},
-            reasoning, tier=0,
-        )
+        params = {"query": query, "max_results": max_results, "subject_kind": subject_kind}
+        if topic != "general":
+            params["topic"] = topic
+        return self._execute_action("web_search", params, reasoning, tier=0)
 
     @discovery.expose(owner='direct',ambient=True,family='public-web',prerequisites=('existing authority/scope/handler checks apply; not authorization',))
     def _do_web_search(self, query: str = "", max_results: int = 5,
-                       subject_kind: str = "public_topic", **_ignored) -> str:
+                       subject_kind: str = "public_topic", topic: str = "general", **_ignored) -> str:
         # Bug A fix (2026-04-15 intelligence audit): defaulted `query` to
         # "" so a malformed tool call from the LoRA (TOOL_CALL emitted
         # with empty params {}) returns the "empty query" string instead
@@ -3156,7 +3155,8 @@ class ActionEngine:
             return ExecutionOutput(f"web_search skill unavailable: {e}", status="unavailable")
         if not isinstance(query, str) or not query.strip():
             return ExecutionOutput("empty query", status="refused")
-        result = _web_search(query.strip(), max_results=int(max_results), subject_kind=subject_kind)
+        result = _web_search(query.strip(), max_results=int(max_results), subject_kind=subject_kind,
+                             **({"topic": topic} if topic != "general" else {}))
         # The diagnostic tail may fall outside the planner window. Carry only
         # this return's typed facts beside the unchanged text, never a shared last result.
         output = ExecutionOutput(
@@ -3171,7 +3171,7 @@ class ActionEngine:
             )
         organ = result.get("organ")
         if (type(organ) is dict and organ.get("schema") == "search-organ-outcome-v1"
-                and result.get("source") == organ.get("backend") == "searxng"
+                and result.get("source") == organ.get("backend") in ("searxng", "tavily", "invalid")
                 and organ.get("query") == result.get("query")
                 and type(organ.get("query")) is str
                 and organ["query"].strip().lower() == str(query).strip().lower()):

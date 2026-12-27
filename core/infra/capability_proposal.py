@@ -278,6 +278,7 @@ def _compose_card_action_payload(
         "proposal_id": proposal_id,
     }
     if fetch_mapping is not None:
+        params["requires_external_http"] = True
         params["fetch_mapping"] = dict(fetch_mapping)
         plain_english = (
             plain_english
@@ -341,6 +342,7 @@ def _make_proposal(
         acquisition=getattr(entry, "acquisition", "self-dev"),
         plain_english=plain,
         proposal_id=proposal_id,
+        fetch_mapping=(getattr(entry, "raw_front_matter", None) or {}).get("fetch_mapping"),
     )
     return CapabilityProposal(
         proposal_id=proposal_id,

@@ -211,6 +211,22 @@ class IntegrationPlanStore:
             con.commit()
         return plan_id
 
+    def approve_draft(self, plan_id, *, queue_id, capability_id, plan_digest):
+        """Check the signed draft and change only its status under one write lock."""
+        from core.governance.operator_user_boundary import canonical_hash
+
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT * FROM integration_plans WHERE plan_id=? AND queue_id=? "
+                "AND capability_id=? AND plan_status='draft'",
+                (plan_id, queue_id, capability_id),
+            ).fetchone()
+            if not row or canonical_hash(_row_to_dict(row)["plan_json"]) != plan_digest:
+                raise ValueError("integration draft changed before approval")
+            con.execute("UPDATE integration_plans SET plan_status='plan_approved', "
+                        "updated_at=? WHERE plan_id=?", (time.time(), plan_id))
+
     def get_by_queue_id(self, queue_id: str) -> Optional[dict]:
         with self._connect() as con:
             row = con.execute(

@@ -12,7 +12,7 @@ import time
 import uuid
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -128,6 +128,11 @@ class FetchRegistry:
 def build_fetch_registry() -> FetchRegistry:
     registry = FetchRegistry()
     registry.register_fetch_type(
+        "tavily_search",
+        threat_model_class=PUBLIC_LOOKUP,
+        result_origin_class="tool_result_public",
+    )
+    registry.register_fetch_type(
         "web_search",
         threat_model_class=PUBLIC_LOOKUP,
         result_origin_class="tool_result_public",
@@ -216,6 +221,7 @@ def _write_diagnostic(
     url: str,
     query: str = "",
     host: str = "",
+    request_bytes: int = 0,
 ) -> None:
     row = {
         "schema_version": SCHEMA_VERSION,
@@ -233,7 +239,7 @@ def _write_diagnostic(
         "query_digest": _hmac_digest(query or ""),
         "response_digest": _hmac_digest(result.text.encode("utf-8", errors="replace")),
         "status_code": result.status_code,
-        "request_bytes": 0,
+        "request_bytes": request_bytes,
         "response_bytes": result.response_bytes,
         "preflight_status": result.preflight_status,
         "preflight_refusal_kind": result.preflight_refusal_kind,
@@ -439,7 +445,7 @@ def fetch_text(
     entry = registry.require_fetch_type(fetch_type)
     request_id = request_id or str(uuid.uuid4())
 
-    if str(method or "").upper() != "GET":
+    if fetch_type == "tavily_search" or str(method or "").upper() != "GET":
         result = _result(
             entry=entry,
             ok=False,
@@ -572,3 +578,109 @@ def fetch_text(
 
 async def fetch_text_async(**kwargs) -> ExternalFetchResult:
     return await asyncio.to_thread(fetch_text, **kwargs)
+
+
+# Separate from generic GET. There is no caller-controlled URL, auth header,
+# arbitrary JSON body, proxy, redirect handler or retry on this path.
+_TAVILY_URL = "https://api.tavily.com/search"
+_TAVILY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirectHandler, _NoHttpErrorProcessor,
+)
+
+
+def _tavily_key():
+    from core.infra.secrets import get_secret
+    key = get_secret("TAVILY_API_KEY")
+    return key if key and key.isascii() and key.isprintable() and key.strip() else None
+
+
+def tavily_credentials_ready() -> bool:
+    return bool(_tavily_key())
+
+
+def post_tavily_search(*, query: str, subject_kind, max_results: int, topic: str):
+    """One basic search. Return a rail result and content-free budget counters."""
+    from core.governance import operator_user_boundary as s7
+    from core.search.query import is_public_topic
+    from core.search.tavily_allowance import TavilyAllowance, autonomous_search
+
+    entry = build_fetch_registry().require_fetch_type("tavily_search")
+    request_id = str(uuid.uuid4())
+    status = None
+    budget = {}
+    sent = False
+    body = b""
+
+    def finish(reason=None, text="", refusal=None):
+        result = _result(
+            entry=entry, ok=not reason, text=text, decision="block" if reason else "allow",
+            reason_codes=(reason or "public_lookup_allowed",), status_code=status,
+            request_id=request_id, preflight_status="allowed" if sent else "refused",
+            preflight_refusal_kind=refusal,
+        )
+        try:
+            _write_diagnostic(result=result, caller="skills.web_search.search.tavily", url=_TAVILY_URL,
+                              host="api.tavily.com", request_bytes=len(body) if sent else 0)
+        except OSError:
+            # Preserve the dispatch receipt even when the diagnostic sink fails.
+            result = replace(result, ok=False, decision="block", text="",
+                             reason_codes=(reason or "diagnostic_unavailable",))
+        return result, budget
+
+    if not is_public_topic(subject_kind):
+        return finish("subject_boundary")
+    if (type(query) is not str or not query.strip() or type(max_results) is not int
+            or not 1 <= max_results <= 20 or topic not in ("general", "news")):
+        return finish("invalid_query")
+    if (os.environ.get("MAEZ_SEARCH_BACKEND") != "tavily" or s7.derive_work_class(
+        action=s7.METERED_CONSUMPTION_ACTION,
+        params={"source": "TAVILY_SEARCH", "operation": "public_topic_search",
+                "subject_kind": "public_topic"},
+    ) != "metered_external_resource_use"):
+        return finish("allowance_revoked")
+    key = _tavily_key()
+    if not key:
+        return finish("missing_credentials")
+    body = json.dumps({"query": query, "max_results": max_results, "topic": topic,
+                       "search_depth": "basic", "include_answer": False,
+                       "include_published_date": True}).encode()
+    request = urllib.request.Request(_TAVILY_URL, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+    request.add_unredirected_header("Authorization", "Bearer " + key)
+    ledger = TavilyAllowance()
+    autonomous = autonomous_search()
+    budget = ledger.reserve(autonomous=autonomous, request_id=request_id)
+    if budget["reason"]:
+        return finish(budget["reason"])
+    try:
+        check = _preflight_url(_TAVILY_URL, resolver=None)
+        refusal = check.refusal_kind or _resolve_and_validate(check.host, None)
+    except OSError:
+        refusal = "preflight_refused_dns_resolution"
+    sent = ledger.settle(request_id, send=not refusal)
+    if not sent:
+        budget = ledger.status(autonomous=autonomous)
+        return finish(budget["reason"] or "backend_unreachable", refusal=refusal)
+
+    # From this point even a timeout may have cost a credit. Never refund it.
+    try:
+        with _TAVILY_OPENER.open(request, timeout=10.0) as response:
+            status = _response_status(response)
+            raw = _read_response_body(response, 512 * 1024 + 1) if status == 200 else b""
+    except Exception:
+        return finish("backend_unreachable")
+    if status in (401, 403):
+        return finish("auth_failed")
+    if status == 429:
+        return finish("rate_limited")
+    if status and 300 <= status < 400:
+        return finish("backend_redirect_refused")
+    if not status or status >= 500:
+        return finish("backend_unreachable")
+    if status != 200 or len(raw) > 512 * 1024 or key.encode() in raw:
+        return finish("backend_invalid_response")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return finish("backend_invalid_response")
+    return finish(text=text)

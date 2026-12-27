@@ -185,7 +185,9 @@ class S7DecisionPipelineExecutionGateTests(unittest.TestCase):
     def _guarded_lane2_card(self, *, chat_id: str = "chat_guarded"):
         return self.card_store.create_card(
             action="capability.acquire",
-            params={"capability_id": "s7-sensitive-capability"},
+            params={"capability_id": "recursive-context-engine", "source": "manual",
+                    "manual_source_path": "docs/maez_manual/recursive-context-engine.md",
+                    "acquisition": "self-dev", "proposal_id": "prop-guarded"},
             reason="install a new capability",
             audit_verdict=AuditVerdict(
                 decision=Decision.APPROVE_WITH_CARD,

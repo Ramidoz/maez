@@ -1,0 +1,105 @@
+"""Decision 20 card targets. Scope follows the manual and the actual stores.
+
+Stable resource names group repeated proposals. Content digests separately
+bind the approval to the reviewed definition and draft, even across upserts.
+"""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import re
+import sqlite3
+
+from core.infra import capability_acquisition_queue as queue
+from core.infra import capability_integration_plans as plans
+from core.infra.capability_manual import CapabilityManualError, load_capability, validate_capability
+
+CARD_ACTIONS = frozenset({"capability.acquire", "integration.review_plan"})
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _required(params, *names):
+    for name in names:
+        value = params.get(name)
+        if type(value) is not str or not value.strip():
+            raise ValueError(f"missing capability field: {name}")
+
+
+def _manual(params):
+    _required(params, "capability_id", "manual_source_path", "acquisition", "proposal_id")
+    cid = params["capability_id"]
+    if params.get("source") != "manual" or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", cid):
+        raise ValueError("invalid capability source")
+    relative = f"docs/maez_manual/{cid}.md"
+    path = _ROOT / relative
+    if (params["manual_source_path"] not in (relative, str(path))
+            or path.resolve(strict=True) != path or not path.is_file()):
+        raise ValueError("invalid capability manual path")
+    entry = load_capability(path)
+    if (entry.capability_id != cid or entry.acquisition != params["acquisition"]
+            or entry.covenant.consent_card_required is not True or entry.status == "deprecated"
+            or any(i.severity == "error" for i in validate_capability(entry, repo_root=_ROOT))):
+        raise ValueError("invalid capability manual definition")
+    for filename in entry.implementation_files:
+        target = _ROOT / filename
+        if (Path(filename).is_absolute() or target.resolve(strict=True) != target
+                or not target.is_file()):
+            raise ValueError("invalid capability implementation path")
+    mapping = entry.raw_front_matter.get("fetch_mapping")
+    if "fetch_mapping" in params or "requires_external_http" in params:
+        if (not mapping or params.get("requires_external_http") is not True
+                or params.get("fetch_mapping") != mapping
+                or params["fetch_mapping"].get("class_exists") is not True):
+            raise ValueError("capability fetch mapping mismatch")
+    if mapping is not None:
+        from core.egress.external_fetch import build_fetch_registry
+
+        registered = build_fetch_registry().require_fetch_type(mapping["fetch_type"])
+        if (mapping.get("class_exists") is not True or not isinstance(mapping.get("destination_family"), str)
+                or not mapping["destination_family"].strip()
+                or mapping.get("threat_model_class") != registered.threat_model_class
+                or mapping.get("result_origin_class") != registered.result_origin_class):
+            raise ValueError("invalid declared fetch mapping")
+    return relative, hashlib.sha256(path.read_bytes()).hexdigest(), entry
+
+
+def card_scope(action, params):
+    """Return stable affected refs and current preconditions or refuse."""
+    from core.governance.operator_user_boundary import canonical_hash
+
+    try:
+        if action == "capability.acquire":
+            if params.keys() - {"capability_id", "source", "manual_source_path", "acquisition",
+                                "proposal_id", "fetch_mapping", "requires_external_http"}:
+                raise ValueError("unexpected acquisition parameter")
+            relative, digest, _ = _manual(params)
+            target = "memory/capability_acquisition_queue.db"
+            state = {"queue": canonical_hash(str(queue._default_queue_path().resolve()))}
+        elif action == "integration.review_plan":
+            if set(params) != {"capability_id", "queue_id", "plan_id"}:
+                raise ValueError("invalid integration review parameters")
+            _required(params, "queue_id", "capability_id", "plan_id")
+            qid = params["queue_id"]
+            if not re.fullmatch(r"acq-[0-9a-f]{12}", qid) or not re.fullmatch(
+                    r"plan-[0-9a-f]{12}", params["plan_id"]):
+                raise ValueError("malformed integration target")
+            intent = queue.AcquisitionQueue().get(qid)
+            if not intent or intent["status"] != "queued" or intent["capability_id"] != params["capability_id"]:
+                raise ValueError("integration review requires matching queued intent")
+            relative, digest, entry = _manual(intent)
+            store = plans.IntegrationPlanStore()
+            row = store.get_by_queue_id(qid)
+            if (not row or row["plan_status"] != "draft" or row["plan_id"] != params["plan_id"]
+                    or row["capability_id"] != params["capability_id"]):
+                raise ValueError("integration review requires matching draft")
+            plan = row["plan_json"]
+            from core.infra.capability_integration_planner import matches_manual_draft
+            if not matches_manual_draft(plan, row=intent, entry=entry):
+                raise ValueError("integration draft diverges from intent")
+            target = "memory/capability_integration_plans.db"
+            state = {"plan_digest": canonical_hash(plan), "plans": canonical_hash(str(store.db_path.resolve()))}
+        else:
+            raise ValueError("unknown capability card")
+        return ("file:" + relative, "file:" + target), dict(state, manual_digest=digest)
+    except (OSError, sqlite3.Error, CapabilityManualError, TypeError, AttributeError, KeyError) as exc:
+        raise ValueError("cannot validate capability scope") from exc

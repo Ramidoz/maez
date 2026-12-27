@@ -2642,7 +2642,7 @@ class S7SemanticReaderAttemptStore:
 
     def put(self, attempt: S7SemanticReaderAttemptEvidence) -> None:
         with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO s7_semantic_reader_attempts (
                     semantic_reader_attempt_hash,
@@ -2657,6 +2657,7 @@ class S7SemanticReaderAttemptStore:
                     grounding_response_span_quote,
                     grounding_response_span_offset
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(semantic_reader_attempt_hash) DO NOTHING
                 """,
                 (
                     attempt.semantic_reader_attempt_hash,
@@ -2672,6 +2673,12 @@ class S7SemanticReaderAttemptStore:
                     attempt.grounding_response_span_offset,
                 ),
             )
+            # Route evidence is content-addressed. Two distinct cards may
+            # yield identical reader facts. Never replace or trust a mismatch.
+            if not inserted.rowcount and self.get(
+                attempt.semantic_reader_attempt_hash, connection=conn
+            ) != attempt:
+                raise ValueError("semantic reader attempt mismatch")
             conn.commit()
 
     def get(

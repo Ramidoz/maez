@@ -43,7 +43,7 @@ RESERVED_SOURCES: frozenset[SourceLabel] = frozenset(
 #: caller's wish. Kept separate from RESERVED_SOURCES because "reserved"
 #: means not-yet-built while these are built and gated.
 PAID_SOURCES: frozenset[SourceLabel] = frozenset(
-    {ExternalSource.FRONTIER_CONSULT}
+    {ExternalSource.FRONTIER_CONSULT, ExternalSource.TAVILY_SEARCH}
 )
 
 
@@ -144,6 +144,24 @@ class InventoryRegistry:
                 SourceAvailability.RESERVED_UNAVAILABLE,
                 AvailabilityLimitation.RESERVED_SOURCE_UNAVAILABLE,
             )
+
+        if source is ExternalSource.TAVILY_SEARCH:
+            if paid_context != "public_topic_search":
+                return (SourceAvailability.AUTHORIZATION_REQUIRED,
+                        AvailabilityLimitation.PAID_SOURCE_AUTHORIZATION_REQUIRED)
+            # No proxy or completion probe. The paid search rail authorizes
+            # each use again atomically, regardless of this snapshot.
+            from core.search.tavily_client import TavilyBackend
+            reason = TavilyBackend().readiness()
+            if reason in ("missing_credentials", "allowance_revoked"):
+                return (SourceAvailability.AUTHORIZATION_REQUIRED,
+                        AvailabilityLimitation.PAID_SOURCE_AUTHORIZATION_REQUIRED)
+            if reason in ("daily_budget_exhausted", "monthly_budget_exhausted"):
+                return (SourceAvailability.EXECUTABLE_ABSENT,
+                        AvailabilityLimitation.FETCH_BUDGET_EXHAUSTED)
+            if reason:
+                return (SourceAvailability.EXECUTABLE_UNKNOWN, AvailabilityLimitation.INVENTORY_UNKNOWN)
+            return (SourceAvailability.EXECUTABLE_PRESENT, None)
 
         # 1. Is the service reachable at all? A down proxy is not an
         #    authorization problem.

@@ -4,13 +4,13 @@
 """
 web_search.py — Real web search for Maez
 
-Uses DuckDuckGo (no API key required) to search the web
-and return summarized results. Injected into reasoning
-context when Maez needs current information.
+Explicit public-topic search. Legacy flag-off callers keep the original
+DuckDuckGo path only when no backend was selected.
 """
 
 import json
 import logging
+import os
 import re
 import time
 import urllib.parse
@@ -29,13 +29,23 @@ logger = logging.getLogger("maez")
 _cache = {}
 _cache_ttl = 300  # 5 minutes
 _SENSE_BACKEND = None
+_TAVILY_BACKEND = None
 _last_search_status: tuple[float, str] | None = None
+
+
+def selected_backend() -> str:
+    name = os.environ.get("MAEZ_SEARCH_BACKEND", "searxng")
+    return name if name in ("searxng", "tavily") else "invalid"
 
 
 def recent_search_status(max_age_s: float) -> str:
     """Read recent transport availability without issuing a query or retaining terms."""
+    if selected_backend() == "invalid":
+        return "down"
+    if selected_backend() == "tavily":
+        return _sense_backend().recent_status(max_age_s)
     last = _last_search_status
-    if not sense_enabled() or last is None or time.monotonic() - last[0] >= max_age_s:
+    if (not sense_enabled() and "MAEZ_SEARCH_BACKEND" not in os.environ) or last is None or time.monotonic() - last[0] >= max_age_s:
         return "unknown"
     return last[1]
 
@@ -93,7 +103,12 @@ def _single_line(value: object) -> str:
 
 def _sense_backend():
     """Lazy singleton so the flag-off path never imports/builds SearXNG."""
-    global _SENSE_BACKEND
+    global _SENSE_BACKEND, _TAVILY_BACKEND
+    if selected_backend() == "tavily":
+        if _TAVILY_BACKEND is None:
+            from core.search.tavily_client import TavilyBackend
+            _TAVILY_BACKEND = TavilyBackend()
+        return _TAVILY_BACKEND
     if _SENSE_BACKEND is None:
         from core.search.searxng_client import SearxngBackend
 
@@ -115,6 +130,7 @@ def search(
     max_results: int = 5,
     *,
     subject_kind=SubjectKind.PUBLIC_TOPIC,
+    topic: str = "general",
 ) -> dict:
     """Execute an explicit public-topic query. Check scope before cache or transport."""
     if not isinstance(query, str) or not query.strip():
@@ -135,31 +151,37 @@ def search(
             "refused": "subject_boundary",
         }
 
-    if not sense_enabled():
+    if "MAEZ_SEARCH_BACKEND" not in os.environ and not sense_enabled():
         return _ddg_search(query, max_results)
 
-    cache_key = query.lower().strip()
-    if cache_key in _cache:
+    backend = selected_backend()
+    cache_key = (backend, query.lower().strip(), max_results, topic)
+    cacheable = type(max_results) is int and type(topic) is str
+    if cacheable and cache_key in _cache and (backend != "tavily" or not _sense_backend().readiness()):
         age = time.time() - _cache[cache_key]["timestamp"]
         if age < _cache_ttl:
-            logger.debug("Web search cache hit: %s", query)
+            logger.debug("Web search cache hit (%s)", backend)
             cached = dict(_cache[cache_key]["result"])
             if "organ" in cached:                   # a cached answer is labelled, never presented as fresh
                 cached["organ"] = dict(cached["organ"], cache={"hit": True, "age_s": int(age)})
             return cached
 
-    logger.info("Web search (searxng sense): %s", query[:100])
+    logger.info("Web search (%s)", backend)
     # Search Organ V1: the organ reports what mechanically happened; nothing here
     # chooses another capability or retries.
     try:
-        organ = _sense_backend().search_detailed(query, max_results=max_results)
-    except Exception as e:
-        logger.warning("searxng sense failed: %s", _without_queries(e))
+        if backend == "invalid":
+            raise ValueError
+        options = {"topic": topic, "subject_kind": subject_kind} if backend == "tavily" else {}
+        organ = _sense_backend().search_detailed(query, max_results=max_results, **options)
+    except Exception:
+        reason = "invalid_backend" if backend == "invalid" else "organ_error"
+        logger.warning("Search unavailable (%s)", reason)
         organ = {"schema": "search-organ-outcome-v1", "query": query, "outcome": "unavailable",
-                 "reason": "organ_error", "results": [], "result_count": 0, "backend_result_count": 0,
+                 "reason": reason, "results": [], "result_count": 0, "backend_result_count": 0,
                  "providers": [], "latency_ms": 0, "paced_ms": 0, "attempted_set_known": False,
                  "timing_known": False, "engines_selected_by_query": False, "malformed_backend_entries": 0,
-                 "backend": "searxng", "backend_reason": type(e).__name__}
+                 "backend": backend, "backend_reason": reason}
 
     global _last_search_status
     outcome = organ.get("outcome")
@@ -168,13 +190,17 @@ def search(
         status = "healthy"
     elif outcome in ("partial_results", "unavailable", "zero_results_incomplete"):
         status = "degraded"
-    _last_search_status = (time.monotonic(), status)
+    if backend == "searxng":
+        _last_search_status = (time.monotonic(), status)
 
     results = []
     for r in organ.get("results") or []:
         row = {"title": r.get("title") or "", "url": r.get("url") or "", "snippet": r.get("content") or ""}
         if r.get("engines"):                        # provenance: which providers returned it, when known
             row["engines"] = list(r["engines"])
+        for key in ("score", "published_date"):
+            if key in r:
+                row[key] = r[key]
         results.append(row)
     record = {k: v for k, v in organ.items() if k != "results"}
     record["cache"] = {"hit": False, "age_s": 0}
@@ -184,12 +210,12 @@ def search(
         "results": results,
         "result_count": len(results),
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "searxng",
+        "source": backend,
         "organ": record,
     }
     logger.info("search organ: outcome=%s reason=%s providers=%s", record.get("outcome"), record.get("reason"),
                 ",".join(f"{p.get('name')}={p.get('status')}" for p in record.get("providers") or []))
-    if result["success"]:
+    if result["success"] and cacheable:
         _cache[cache_key] = {"result": result, "timestamp": time.time()}
     return result
 
@@ -208,7 +234,7 @@ def _ddg_search(query: str, max_results: int = 5) -> dict:
     if cache_key in _cache:
         age = time.time() - _cache[cache_key]['timestamp']
         if age < _cache_ttl:
-            logger.debug("Web search cache hit: %s", query)
+            logger.debug("Web search cache hit (duckduckgo)")
             return _cache[cache_key]['result']
 
     logger.info("Web search: %s", query)
@@ -368,6 +394,8 @@ def format_for_context(result: dict, *, include_quality: bool = False) -> str:
     "could not search" are never the same sentence.
     """
     organ = result.get("organ")
+    if organ and organ.get("outcome") == "unavailable" and organ.get("backend") != "searxng":
+        return f"[WEB SEARCH] Search unavailable. {_organ_line(organ)}"
     if not result.get('success') or not result.get('results'):
         base = f"[WEB SEARCH: '{result.get('query', '')}'] No results found."
         return f"{base} {_organ_line(organ)}" if organ else base
@@ -381,6 +409,8 @@ def format_for_context(result: dict, *, include_quality: bool = False) -> str:
         title = _single_line(r.get("title")) if emit_quality else r["title"]
         snippet = _single_line(r.get("snippet")) if emit_quality else r["snippet"]
         lines.append(f"  {i}. {title}")
+        if r.get("published_date"):
+            lines.append(f"     Published: {_single_line(r['published_date'])}")
         lines.append(f"     {snippet[:200]}")
         if r.get('url'):
             url = _single_line(r.get("url")) if emit_quality else r["url"]

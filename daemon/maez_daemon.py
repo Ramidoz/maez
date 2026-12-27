@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 # dedicated loader before importing surfaces that read os.environ.
 try:
     from core.infra.secrets import (
-        SECRET_NAMES as _MAEZ_SECRET_NAMES,
+        DAEMON_SECRET_NAMES as _MAEZ_SECRET_NAMES,
         SecretLoadError as _SecretLoadError,
         credential_health as _credential_health,
         load_ordinary_config_for_process as _load_ordinary_config_for_process,
@@ -598,7 +598,13 @@ def _s7_authorization_route_material(
         allowed_credentials = store.allow_credentials_for_authorization()
         credential_ref = allowed_credentials[0] if allowed_credentials else ""
 
-    envelope = pipe._s7_request_envelope_for_card(card)
+    try:
+        envelope = pipe._s7_request_envelope_for_card(card)
+    except ValueError:
+        return _s7_route_error("s7_invalid_scope", 409)
+    if action in {"capability.acquire", "integration.review_plan"} and (
+            card.state_hash == "empty" or not pipe._s7_card_precondition_fresh(card)):
+        return _s7_route_error("s7_stale_capability_scope", 409)
     maez_voice_consultation = _s7_route_voice_consultation(pipe, card, envelope)
     if envelope.derived_work_class in s7.VOICE_SEAT_WORK_CLASSES and maez_voice_consultation is None:
         return _s7_route_error(
@@ -17405,8 +17411,8 @@ class MaezDaemon:
                 card = pipe.card_store.get(request_id)
                 if card is None:
                     return jsonify({"ok": False, "error": "s7_request_not_found"}), 404
-                if card.action == "workspace_lease_create":
-                    result = pipe.execute_workspace_owner_authorization(card,
+                if callable(getattr(pipe, "direct_s7_intent", None)) and pipe.direct_s7_intent(card) is True:
+                    result = pipe.execute_guarded_intent(card,
                         authorization.kwargs["s7_execution_authorization"])
                 else:
                     if not callable(getattr(pipe, "_is_pending_dialog_card", None)):

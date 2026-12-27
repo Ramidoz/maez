@@ -32,7 +32,10 @@ OUTCOMES = ("results", "partial_results", "zero_results", "zero_results_incomple
             "unavailable")
 UNAVAILABLE_REASONS = ("backend_unreachable", "backend_invalid_response", "backend_redirect_refused",
                        "all_providers_failed", "no_provider_ran", "all_providers_cooling_down",
-                       "no_providers_enabled", "organ_error")
+                       "no_providers_enabled", "organ_error", "invalid_backend",
+                       "missing_credentials", "allowance_revoked", "daily_budget_exhausted",
+                       "monthly_budget_exhausted", "allowance_unavailable", "auth_failed",
+                       "rate_limited", "subject_boundary", "invalid_query", "diagnostic_unavailable")
 # Provider statuses, each tied to one mechanical fact:
 #   returned_results / responded_empty  SearXNG's Server-Timing lists the engine (it completed a request)
 #   throttled / challenged / access_denied / timed_out / error   SearXNG's unresponsive_engines lists it
@@ -104,6 +107,10 @@ def _parse_server_timing(header: str) -> dict[str, int] | None:
 class SearchBackend(abc.ABC):
     @abc.abstractmethod
     def search(self, query: str, max_results: int = 8) -> list[dict]:
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    def search_detailed(self, query: str, max_results: int = 8) -> dict:
         raise NotImplementedError
 
     @abc.abstractmethod

@@ -71,9 +71,9 @@ def reset_card_cache() -> None:
 
 def _web_sense_probe() -> str:
     # A live health() probe itself performs a search, even on a quiet turn.
-    from skills.web_search import recent_search_status
+    from skills.web_search import recent_search_status, selected_backend
 
-    return "searxng " + recent_search_status(_CARD_TTL_S)
+    return selected_backend() + " " + recent_search_status(_CARD_TTL_S)
 
 
 def _flag_probe(
@@ -235,6 +235,10 @@ def capability_prompt_block(
         return ""
 
     now = time.time()
+    selection = os.environ.get("MAEZ_SEARCH_BACKEND")
+    if _CARD_CACHE.get("selection") != selection:
+        reset_card_cache()
+        _CARD_CACHE["selection"] = selection
     if _CARD_CACHE["text"] is not None and (now - float(_CARD_CACHE["ts"])) < _CARD_TTL_S:
         return str(_CARD_CACHE["text"])
 

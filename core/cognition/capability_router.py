@@ -78,7 +78,10 @@ class ExecutionReceipt:
     public_status: tuple | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        row = asdict(self)
+        if self.public_status is not None:
+            row["public_status"] = list(self.public_status)
+        return row
 
 
 def web_observed(action, result) -> bool:
@@ -94,6 +97,9 @@ def web_observed(action, result) -> bool:
 def observation_ok(action, output, *, web_observed=False, public_status=None) -> bool:
     """Require evidence from this call. Unknown contracts confer no wake credit."""
     if action in _PRIMARY_PARAM:
+        if action == "web_search" and public_status is not None:
+            if not isinstance(public_status, tuple) or public_status[:1] not in (("results",), ("partial_results",)):
+                return False
         return web_observed is True
     if public_status is not None:
         return isinstance(public_status, tuple) and public_status[:1] == ("results",)
@@ -214,8 +220,9 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
     stamped = time.strftime("%Y-%m-%dT%H:%M:%S%z",
                             time.localtime(now if now is not None else time.time()))
 
-    if capability == "web_search" and "subject_kind" in params:
-        result = entry(primary, reasoning, subject_kind=params["subject_kind"])
+    if capability == "web_search":
+        options = {k: params[k] for k in ("subject_kind", "topic", "max_results") if k in params}
+        result = entry(primary, reasoning, **options)
     else:
         result = entry(primary, reasoning)
 
@@ -237,6 +244,7 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         provenance_source=PROVENANCE_EXTERNAL_WEB,
         trust_tier=TRUST_UNTRUSTED,
         web_observed=completed and web_observed(capability, result),
+        public_status=getattr(result, "public_status", None),
         # The edge points result -> the pass that asked for it. Read backwards
         # it answers the only question that matters: who chose this?
         ancestry={

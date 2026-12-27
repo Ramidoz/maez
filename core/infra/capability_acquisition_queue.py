@@ -230,13 +230,7 @@ def _repo_manual_root() -> Path:
     ``<repo>/docs/maez_manual``. Anchoring on the actual repo root
     prevents an attacker from creating ``/tmp/docs/maez_manual/``
     and slipping a fake entry through."""
-    try:
-        from core import paths as _paths
-        return (_paths.home() / "docs" / "maez_manual").resolve()
-    except Exception:
-        # Defensive fallback — if core.paths is unavailable, refuse
-        # the broad ancestor match by returning a non-existent path.
-        return Path("/dev/null/docs/maez_manual")
+    return Path(__file__).resolve().parents[2] / "docs" / "maez_manual"
 
 
 def _is_path_inside_manual(path_str: str) -> bool:
@@ -311,6 +305,8 @@ def handle_capability_acquire(
     manual_source_path = params.get("manual_source_path")
     if not manual_source_path or not isinstance(manual_source_path, str):
         raise ValueError("manual_source_path is required")
+    if not Path(manual_source_path).is_absolute():
+        manual_source_path = str(_repo_manual_root().parents[1] / manual_source_path)
     if not _is_path_inside_manual(manual_source_path):
         raise ValueError(
             f"manual_source_path {manual_source_path!r} is not "

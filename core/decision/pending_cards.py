@@ -432,6 +432,14 @@ class PendingCardStore:
         user_id: Optional[str] = None,
         execution_root_id: Optional[str] = None,
     ) -> CardRecord:
+        # Both the direct D20 producers and the decision pipeline land here.
+        # Validate BEFORE superseding a good pending card in this chat.
+        if action in {"capability.acquire", "integration.review_plan"}:
+            from core.infra.capability_scope import card_scope
+            try:
+                _, state_fields = card_scope(action, params)
+            except ValueError as exc:
+                raise CardStoreError(str(exc)) from exc
         request_id = secrets.token_hex(12)
         now = time.time()
         state_hash = compute_state_hash(state_fields)

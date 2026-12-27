@@ -100,6 +100,7 @@ METERED_CONSUMPTION_ACTION = "source.consume_metered"
 #: named here.
 NON_MUTATING_METERED_OPERATIONS = frozenset({
     "self_dev.propose_tests",
+    "public_topic_search",
     "frontier_investigate",  # finer scope and exact owner approval at the spend boundary
 })
 
@@ -945,6 +946,11 @@ def _canonical_affected_refs(refs: tuple[str, ...]) -> tuple[str, ...]:
 def derive_affected_refs(*, action: str, params: dict[str, Any] | None = None) -> tuple[str, ...]:
     """Derive target refs from signed action material; caller refs are not authority."""
     params = dict(params or {})
+    if action in {"capability.acquire", "integration.review_plan"}:
+        from core.infra.capability_scope import card_scope
+
+        refs, _ = card_scope(action, params)
+        return _canonical_affected_refs(refs)
     if action in {"workspace_lease_create", "workspace_lease_revoke"}:
         root = params.get("root")
         if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/"):
@@ -1051,7 +1057,11 @@ def _derives_metered_external_resource_use(action: str, params: dict) -> bool:
         return False
     # The SOURCE POLICY decides what is metered. A caller cannot make a
     # free source paid, nor a paid one free, by naming it differently.
-    return source in PAID_SOURCES
+    if source not in PAID_SOURCES:
+        return False
+    if source is ExternalSource.TAVILY_SEARCH:
+        return operation == "public_topic_search" and params.get("subject_kind") == "public_topic"
+    return source is ExternalSource.FRONTIER_CONSULT and operation != "public_topic_search"
 
 
 def derive_work_class(
@@ -1091,7 +1101,7 @@ def derive_work_class(
         return classify_backup_operation(action)
     if action in _NON_GUARDED_DIRECT_ACTIONS:
         return "routine_custody"
-    if action == "capability.acquire" or _INSTALL_RE.search(lowered):
+    if action in {"capability.acquire", "integration.review_plan"} or _INSTALL_RE.search(lowered):
         return "capability_acquisition"
     if action in {
         "register_founder_webauthn_credential",
@@ -5409,6 +5419,15 @@ def render_request_statement(
         f"Maez voice consultation hash: {consultation_hash or 'none'}",
     ]
     lines.extend(workspace_lines)
+    if envelope.action in {"capability.acquire", "integration.review_plan"}:
+        lines.extend(f"Target: {ref}" for ref in envelope.affected_refs)
+        if envelope.action == "integration.review_plan":
+            if not isinstance(action_params, dict) or canonical_hash(action_params) != action_params_hash:
+                raise ValueError("plan review signed parameter hash mismatch")
+            lines.append(f"Review draft {action_params['plan_id']} for intent {action_params['queue_id']}.")
+        else:
+            lines.append("Queue the acquisition intent.")
+        lines.append("No installation or spending is authorized.")
     rendered_text = "\n".join(lines)
     return RenderedRequestStatement(
         action=envelope.action,

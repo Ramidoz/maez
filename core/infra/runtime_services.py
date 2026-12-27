@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -313,21 +314,27 @@ def runtime_services_snapshot(
         unit_name="maez-web.service",
         port=("127.0.0.1", 11437),
     )
-    add_service(
-        "search_body",
-        required_by=_required_by("MAEZ_SEARCH_AS_SENSE_ENABLED"),
-        unit_name="maez-searxng.service",
-        port=("127.0.0.1", 8888),
-        contract=(
-            {
-                "kind": "tcp_liveness_only",
-                "ok": True,
-                "latency_ms": 0,
-            }
-            if _flag_enabled("MAEZ_SEARCH_AS_SENSE_ENABLED")
-            else None
-        ),
-    )
+    from skills.web_search import recent_search_status, selected_backend
+
+    backend = selected_backend()
+    selected = "MAEZ_SEARCH_BACKEND" in os.environ
+    required = ["MAEZ_SEARCH_BACKEND"] if selected else _required_by("MAEZ_SEARCH_AS_SENSE_ENABLED")
+    if backend == "searxng":
+        add_service(
+            "search_body", required_by=required, unit_name="maez-searxng.service",
+            port=("127.0.0.1", 8888),
+            contract={"kind": "tcp_liveness_only", "ok": True, "latency_ms": 0} if required else None,
+        )
+    else:
+        # Remote service. No local unit/port and no paid liveness query.
+        observed = recent_search_status(30)
+        degraded = observed in ("degraded", "down")
+        services["search_body"] = {
+            "configured": True, "required_by": required, "unit": None, "port": None,
+            "contract": {"kind": "passive", "backend": backend, "ok": observed == "healthy", "observed": observed},
+            "status": "degraded" if degraded else observed,
+            "degraded_reasons": [] if not degraded else ["invalid_backend" if backend == "invalid" else observed],
+        }
     support_required = _required_by(
         "MAEZ_SUPPORT_GATE_ENABLED",
         "MAEZ_GROUNDING_SHADOW_ENABLED",

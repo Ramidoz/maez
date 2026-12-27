@@ -39,6 +39,14 @@ reference_papers:
   - "Author et al. (Year), arxiv:NNNN.NNNNN — short why-it-matters"
 implementation_files:
   - path/to/code/if-already-shipped.py
+# Optional HTTP declaration for a registered external capability. The
+# proposed card and signed scope must agree with this manual definition.
+fetch_mapping:
+  fetch_type: tavily_search
+  threat_model_class: public_lookup
+  result_origin_class: tool_result_public
+  destination_family: api.tavily.com
+  class_exists: true
 superseded_by: # optional, for deprecated entries; must resolve to a real capability_id
 
 # Optional hardware constraints (read by the capability_evaluator).
@@ -106,6 +114,7 @@ The five-stage pipeline from [Decision 20](../governance/BETA_ARCHITECTURE_DECIS
 
 | capability_id | status | what it addresses |
 |---|---|---|
+| [public-web-search](public-web-search.md) | experimental | Distinguishing an empty public search from a provider failure under a bounded allowance |
 | [recursive-context-engine](recursive-context-engine.md) | aspirational | Cross-month memory synthesis, repo-wide audits, deep offline reasoning |
 | [multi-session-entity-linking](multi-session-entity-linking.md) | aspirational | Connecting evidence across sessions about the same person/place/thing |
 | [temporal-arithmetic-at-recall](temporal-arithmetic-at-recall.md) | aspirational | "When did X happen?" / "How long after Y?" answered with computed durations, not token matches |

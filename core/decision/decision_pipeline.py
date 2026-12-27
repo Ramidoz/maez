@@ -73,6 +73,7 @@ from core.pending_cards import (
     compute_state_hash,
 )
 from core.infra.env_flags import strict_env_flag
+from core.infra.capability_scope import CARD_ACTIONS
 
 
 # ------------------------------------------------------------------ #
@@ -323,6 +324,15 @@ def _fingerprint_for_action(action: str, params: dict) -> dict:
     same function is called again; if the hash differs, the card
     expires.
     """
+    if action in CARD_ACTIONS:
+        from core.infra.capability_scope import card_scope
+
+        try:
+            return card_scope(action, params)[1]
+        except ValueError:
+            # Freshness must fail if a reviewed draft disappeared or changed.
+            # The envelope builder itself refuses invalid material.
+            return {"invalid_capability_scope": True}
     fields: dict = {
         "cwd": os.getcwd(),
         "ts_bucket_min": int(time.time() // 60),  # changes every minute by design
@@ -705,7 +715,7 @@ class DecisionPipeline:
             self._s7_scope_is_constructible(
                 action, params, state_fields=state_fields,
             )
-            if verdict.decision == Decision.ESCALATE
+            if verdict.decision == Decision.ESCALATE or action in CARD_ACTIONS
             else (True, "")
         )
         if not constructible:
@@ -757,6 +767,8 @@ class DecisionPipeline:
         msg = (
             "Self-modification / heavy-scrutiny card created. Waiting for your ratification."
             if status == PipelineStatus.PENDING_DIALOG
+            else "Capability card created. A signed S7 approval is required."
+            if action in CARD_ACTIONS
             else "Approval card created. I'll run this when you say yes."
         )
 
@@ -1183,7 +1195,8 @@ class DecisionPipeline:
         it. The defect is ordering, not policy. Ask the real envelope
         builder first, using the same code path the card would take.
 
-        A non-ValueError failure is treated as constructible: that is a
+        Except for manual-backed cards, a non-ValueError failure is
+        treated as constructible. That is a
         bug rather than a scope verdict, and the later real attempt
         still fails closed.
         """
@@ -1204,6 +1217,8 @@ class DecisionPipeline:
         except ValueError as e:
             return False, str(e)
         except Exception:
+            if action in CARD_ACTIONS:
+                return False, "cannot validate capability scope"
             return True, ""
         return True, ""
 
@@ -1220,7 +1235,7 @@ class DecisionPipeline:
             proposed_change_class = "config_change"
         elif "protection" in lowered:
             proposed_change_class = "protection_change"
-        elif card.action in {"capability.acquire", "workspace_lease_create", "workspace_lease_revoke"}:
+        elif card.action in {"capability.acquire", "integration.review_plan", "workspace_lease_create", "workspace_lease_revoke"}:
             proposed_change_class = "capability_install_intent"
         elif card.action in {"write_any_file", "write_file", "append_to_file"}:
             proposed_change_class = "code_change"
@@ -1265,7 +1280,7 @@ class DecisionPipeline:
             ),
             proposed_change_class=proposed_change_class,
             why_self_fix_failed_class="needs_human_authority",
-            affected_refs=s7.derive_affected_refs(action=card.action, params=card.params),
+            affected_refs=(),  # the builder derives trusted refs from the card
             content_exposure_risk=content_exposure_risk,
             precondition_hash=s7.canonical_hash({
                 "card_state_hash": card.state_hash,
@@ -1276,7 +1291,7 @@ class DecisionPipeline:
             predicted_effect_class=predicted_effect_class,
             rollback_path_class=(
                 "manual_review"
-                if proposed_change_class == "protection_change" or card.action in {"workspace_lease_create", "workspace_lease_revoke"}
+                if proposed_change_class in {"protection_change", "capability_install_intent"}
                 else "revert_patch"
                 if derived in s7.GUARDED_WORK_CLASSES
                 else "no_rollback_needed"
@@ -1733,43 +1748,36 @@ class DecisionPipeline:
             dialog_reply_text=turn.reply_text,
         )
 
-    def execute_workspace_owner_authorization(self,card,authorization):
-        """Narrow existing S7 consume/approve seat, not a new approval source."""
+    @staticmethod
+    def direct_s7_intent(card: CardRecord) -> bool:
+        if card.action == "workspace_lease_create":
+            return True
+        return (card.action in CARD_ACTIONS and not DecisionPipeline._is_pending_dialog_card(card)
+                and card.audit_decision in (None, Decision.APPROVE_WITH_CARD.value)
+                and card.state_hash != "empty")
+
+    def execute_guarded_intent(self, card, authorization):
+        """Send only a signed, non-dialog intent through the existing S7 consume seat."""
+        from types import SimpleNamespace
         from core.governance import operator_user_boundary as s7
-        if card.action!='workspace_lease_create' or not isinstance(authorization,s7.S7ExecutionAuthorization):
-            return self._block_s7_card(card,reason='workspace S7 authorization required')
-        params=self._execution_params_for_card(card)
-        rendered=authorization.rendered
-        envelope=self._s7_request_envelope_for_card(card)
-        if (not authorization.artifact_id
-                or rendered.request_envelope_hash!=s7.work_request_envelope_hash(envelope)
-                or authorization.precondition_hash!=envelope.precondition_hash
-                or authorization.derived_work_class!=envelope.derived_work_class
-                or authorization.derived_aggregation_group!=envelope.derived_aggregation_group):
-            return self._block_s7_card(card,reason='workspace current card envelope mismatch')
-        if (rendered.action!=card.action or rendered.request_id!=card.request_id
-                or authorization.action_params_hash!=s7.canonical_hash(params)):
-            return self._block_s7_card(card,reason='workspace S7 binding mismatch')
-        # Preserve native will-I, freshness, card transition, action/audit receipts.
-        # consume_for_execution verifies the stored human artifact and exact
-        # rendered envelope; no grant or human presence is minted here.
+
+        if not self.direct_s7_intent(card) or not isinstance(authorization, s7.S7ExecutionAuthorization):
+            return self._block_s7_card(card, reason="S7 authorization required")
+
         def consume(transition):
-            return authorization.store.consume_for_execution(
-                authorization.artifact_id,rendered=rendered,
-                action_params_hash=s7.canonical_hash(params),
-                authority_context=authorization.authority_context,
-                precondition_hash=authorization.precondition_hash,
-                derived_work_class=authorization.derived_work_class,
-                derived_aggregation_group=authorization.derived_aggregation_group,
-                now=authorization.now,
-                covenant_ceremony_evidence=authorization.covenant_ceremony_evidence,
-                after_consume_before_commit=transition)
-        class Classification:
-            source='founder_webauthn_workspace_card'
-            reasoning='existing founder-bound S7 authorization, exact workspace-create card'
-        return self._on_approve(card,Classification(),getattr(card,'user_id',None) or 'owner',
-            pre_execute_hook=consume,s7_artifact_id=authorization.artifact_id,
-            pre_execute_block_reason='workspace S7 consume refused')
+            return self._consume_s7_execution_authorization(
+                authorization, card=card, dialog=None, after_consume_before_commit=transition,
+            )
+
+        classification = SimpleNamespace(
+            source=("founder_webauthn_workspace_card" if card.action == "workspace_lease_create"
+                    else "founder_webauthn_capability_card"),
+            reasoning="founder-bound S7 authorization for exact intent",
+        )
+        return self._on_approve(
+            card, classification, card.user_id or "owner", pre_execute_hook=consume,
+            s7_artifact_id=authorization.artifact_id, pre_execute_block_reason="S7 consume refused",
+        )
 
     def _consume_s7_execution_authorization(
         self,
@@ -1789,12 +1797,17 @@ class DecisionPipeline:
         action_matches = card.action == rendered.action
         if not action_matches:
             return False, None
-        if getattr(dialog, "s7_artifact_id", None) != authorization.artifact_id:
-            return False, None
-        if (
-            getattr(dialog, "s7_request_envelope_hash", None)
-            != authorization.rendered.request_envelope_hash
-        ):
+        if dialog is None:
+            if not self.direct_s7_intent(card) or not authorization.artifact_id:
+                return False, None
+            envelope = self._s7_request_envelope_for_card(card)
+            if (rendered.request_envelope_hash != s7.work_request_envelope_hash(envelope)
+                    or authorization.precondition_hash != envelope.precondition_hash
+                    or authorization.derived_work_class != envelope.derived_work_class
+                    or authorization.derived_aggregation_group != envelope.derived_aggregation_group):
+                return False, None
+        elif (getattr(dialog, "s7_artifact_id", None) != authorization.artifact_id
+              or getattr(dialog, "s7_request_envelope_hash", None) != rendered.request_envelope_hash):
             return False, None
         execute_params = self._execution_params_for_card(card)
         actual_action_params_hash = s7.canonical_hash(execute_params)
@@ -1826,6 +1839,8 @@ class DecisionPipeline:
             summary = card.proposed_action_summary or card.plain_english
             if summary is not None:
                 execute_params.setdefault("plain_english", summary)
+        elif card.action == "integration.review_plan":
+            execute_params["plan_digest"] = card.state_fields["plan_digest"]
         elif card.action == "write_soul_note":
             return {"note": execute_params.get("note", "")}
         elif card.action == "edit_soul_section":
@@ -2280,6 +2295,15 @@ class DecisionPipeline:
         # S7 keeps binding the full execute_params (s7_authorization_params
         # below); only the primitive's argument set drops card links (R5b).
         engine_execute_params = _primitive_params_for_card(card.action, execute_params)
+        # The orchestrator and draft poller can create cards directly, without
+        # a judge verdict. Only the winning S7 transition writes this audit.
+        outcome_id = _resolve_audit_request_id(card)
+        if card.action in CARD_ACTIONS and not card.audit_request_id:
+            outcome_id = self.audit_log.record(
+                action=card.action, params=dict(card.params, card_request_id=card.request_id),
+                classification=card, injection_matches=None, verdict=None,
+                action_root_id=card.execution_root_id,
+            )
         try:
             from core.actions.workspace_host import owner_execution_scope
             with owner_execution_scope(card.action, execute_params):
@@ -2323,7 +2347,7 @@ class DecisionPipeline:
                     "outcome recorded to audit only", card.request_id, e,
                 )
             self.audit_log.record_outcome(
-                _resolve_audit_request_id(card),
+                outcome_id,
                 outcome="approved_and_ran",
                 notes=out[:400],
             )
@@ -2336,7 +2360,7 @@ class DecisionPipeline:
                     "outcome recorded to audit only", card.request_id, e,
                 )
             self.audit_log.record_outcome(
-                _resolve_audit_request_id(card),
+                outcome_id,
                 outcome="approved_and_failed",
                 notes=err[:400],
             )

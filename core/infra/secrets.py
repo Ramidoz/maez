@@ -41,6 +41,10 @@ SECRET_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# Process-private search credential. The watchdog and proxy use the shared profile.
+DAEMON_SECRET_NAMES = SECRET_NAMES | {"TAVILY_API_KEY"}
+
+
 _SECRET_NAME_MARKERS: tuple[str, ...] = (
     "TOKEN",
     "API_KEY",
@@ -244,7 +248,9 @@ def load_secrets_for_process(
         )
         if populate_environ:
             for name, value in secrets.items():
-                target[name] = value
+                if name != "TAVILY_API_KEY":
+                    target[name] = value
+            target.pop("TAVILY_API_KEY", None)
         _LAST_REPORT = report
         return report
 
@@ -284,9 +290,10 @@ def load_secrets_for_process(
         rollback_enabled=False,
     )
     if populate_environ:
-        _purge_secret_environ(target, keep=set(secrets))
-        for name, value in secrets.items():
-            target[name] = value
+        exported = secrets.keys() - {"TAVILY_API_KEY"}
+        _purge_secret_environ(target, keep=exported)
+        for name in exported:
+            target[name] = secrets[name]
     _LAST_REPORT = report
     return report
 
@@ -331,6 +338,7 @@ def find_secret_pattern_hits(text: str) -> list[str]:
 
 __all__ = [
     "SECRET_NAMES",
+    "DAEMON_SECRET_NAMES",
     "SecretLoadError",
     "SecretLoadReport",
     "credential_health",

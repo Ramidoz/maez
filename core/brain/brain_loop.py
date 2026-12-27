@@ -3669,6 +3669,10 @@ def run_brain_loop(
                 }
                 else nullcontext()
             )
+            if (action == "web_search" and experience_owner is True and surface in ("telegram_surface", "cockpit")
+                    and _trial is None and recovery_seed is None):
+                from core.search.tavily_allowance import owner_search_turn
+                scope = owner_search_turn()
             with scope, _remember_scope:
                 result = discovery.dispatch_selected(
                     action_engine,action,params,mode='owner',

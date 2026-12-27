@@ -1192,7 +1192,12 @@ def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatc
     store = plans.IntegrationPlanStore(tmp_path / "plans.db")
     cards = pending_cards.PendingCardStore(tmp_path / "cards.db")
     monkeypatch.setattr(plans, "IntegrationPlanStore", lambda: store)
-    monkeypatch.setattr(queue, "AcquisitionQueue", Mock())
+    monkeypatch.setattr(queue, "_DEFAULT_QUEUE_PATH", tmp_path / "queue.db")
+    queue.handle_capability_acquire({
+        "capability_id": "public-web-search", "source": "manual", "proposal_id": "prop-fixture",
+        "manual_source_path": "docs/maez_manual/public-web-search.md", "acquisition": "external-service",
+    })
+    plan_id, = plans.poll_and_plan(queue=queue.AcquisitionQueue(), plans=store)
     monkeypatch.setattr(pending_cards, "PendingCardStore", lambda: cards)
     monkeypatch.setattr(plans, "poll_and_plan", lambda **kw: [])
 
@@ -1206,9 +1211,6 @@ def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatc
         monkeypatch.setattr(md.time, "sleep", sleep)
         d._capability_planning_loop()
 
-    plan_id = store.upsert(
-        queue_id="fixture", capability_id="test", plan_status="draft", plan_json={}
-    )
     boot()
     (card,) = cards.list_open_by_action("integration.review_plan")
     assert card.params["plan_id"] == plan_id

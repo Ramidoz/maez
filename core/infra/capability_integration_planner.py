@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -344,6 +344,16 @@ def _build_plan(
 # ── revalidation ──────────────────────────────────────────────────
 
 
+def matches_manual_draft(plan, *, row, entry) -> bool:
+    """Re-derive the declared targets, evidence and consents before signing."""
+    if not isinstance(plan, dict) or plan.get("status") != "draft":
+        return False
+    expected = asdict(_build_plan(row=row, entry=entry))
+    # The planner generates a fresh internal id and timestamp independently
+    # of the store's row id. S7 binds the latter and the full stored JSON.
+    return all(plan.get(k) == v for k, v in expected.items() if k not in {"plan_id", "created_at"})
+
+
 def _is_path_inside(candidate: Path, root: Path) -> bool:
     """True iff ``candidate`` (resolved) is a real file under
     ``root`` (resolved). Mirrors the queue's repo-anchored
@@ -365,13 +375,8 @@ def _is_path_inside(candidate: Path, root: Path) -> bool:
 def _resolve_manual_root(override: Path | str | None) -> Path:
     if override is not None:
         return Path(override).resolve()
-    try:
-        from core.infra import paths as _paths
-        return (_paths.home() / "docs" / "maez_manual").resolve()
-    except Exception:
-        # Defensive: refuse the broad ancestor match by returning a
-        # non-existent path. Same posture as the queue handler.
-        return Path("/dev/null/docs/maez_manual")
+    from core.infra.capability_acquisition_queue import _repo_manual_root
+    return _repo_manual_root()
 
 
 def _revalidate(
