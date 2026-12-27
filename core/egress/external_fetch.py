@@ -332,6 +332,7 @@ def _resolve_and_validate(
     resolver: Callable[[str], Iterable[str]] | None,
     *,
     allow_loopback: bool = False,
+    distinguish_policy: bool = False,
 ) -> str | None:
     try:
         ipaddress.ip_address(host)
@@ -346,7 +347,9 @@ def _resolve_and_validate(
     for answer in answers:
         refusal = _classify_ip(str(answer), allow_loopback=allow_loopback)
         if refusal:
-            if direct_literal or refusal == "preflight_refused_ipv4_mapped_ipv6":
+            # Page readers distinguish an empty DNS answer from a resolved
+            # address forbidden by policy. Preserve other rails' diagnostics.
+            if distinguish_policy or direct_literal or refusal == "preflight_refused_ipv4_mapped_ipv6":
                 return refusal
             return "preflight_refused_dns_resolution"
     return None
@@ -357,6 +360,7 @@ def _preflight_url(
     *,
     resolver: Callable[[str], Iterable[str]] | None,
     allow_loopback_ports: Iterable[int] = (),
+    distinguish_policy: bool = False,
 ) -> _PreflightResult:
     if not url or not str(url).strip():
         return _PreflightResult(False, str(url or ""), status="refused", refusal_kind="preflight_refused_empty_url")
@@ -374,7 +378,8 @@ def _preflight_url(
         if allow_loopback:
             return _PreflightResult(True, str(url), host=parsed.hostname, query=parsed.query)
         return _PreflightResult(False, str(url), host=parsed.hostname, query=parsed.query, status="refused", refusal_kind="preflight_refused_loopback")
-    refusal = _resolve_and_validate(parsed.hostname, resolver, allow_loopback=allow_loopback)
+    refusal = _resolve_and_validate(parsed.hostname, resolver, allow_loopback=allow_loopback,
+                                    distinguish_policy=distinguish_policy)
     if refusal:
         return _PreflightResult(False, str(url), host=parsed.hostname, query=parsed.query, status="refused", refusal_kind=refusal)
     return _PreflightResult(True, str(url), host=parsed.hostname, query=parsed.query)
@@ -496,6 +501,7 @@ def fetch_text(
         current_url,
         resolver=resolver,
         allow_loopback_ports=allow_loopback_ports,
+        distinguish_policy=fetch_type == "fetch_url",
     )
     if not preflight.ok:
         result = _result(
@@ -519,6 +525,7 @@ def fetch_text(
             preflight.host,
             resolver,
             allow_loopback=_current_port in {int(p) for p in (allow_loopback_ports or ())},
+            distinguish_policy=fetch_type == "fetch_url",
         )
         if reconnect_refusal:
             result = _result(
@@ -553,20 +560,25 @@ def fetch_text(
                     return result
                 location = _response_header(response, "Location")
                 next_url = urllib.parse.urljoin(current_url, location or "")
-                redirected = _preflight_url(
-                    next_url,
-                    resolver=resolver,
-                    allow_loopback_ports=allow_loopback_ports,
-                )
+                refusal = ""
+                if fetch_type == "fetch_url":
+                    from core.search.query import page_refusal
+                    refusal = page_refusal(next_url, "public_topic")
+                redirected = (_PreflightResult(False, next_url, refusal_kind=refusal) if refusal else
+                              _preflight_url(next_url, resolver=resolver, allow_loopback_ports=allow_loopback_ports,
+                                             distinguish_policy=fetch_type == "fetch_url"))
                 if not redirected.ok:
+                    reason = "preflight_refused_redirect_target"
+                    if fetch_type == "fetch_url" and refusal not in ("invalid_url", "invalid_scheme"):
+                        reason = redirected.refusal_kind or reason
                     result = _result(
                         entry=entry,
                         ok=False,
                         decision="block",
-                        reason_codes=("preflight_refused_redirect_target",),
+                        reason_codes=(reason,),
                         request_id=request_id,
                         preflight_status="refused",
-                        preflight_refusal_kind="preflight_refused_redirect_target",
+                        preflight_refusal_kind=reason,
                     )
                     _write_diagnostic(result=result, caller=caller, url=next_url, query=redirected.query, host=redirected.host)
                     return result

@@ -207,7 +207,7 @@ def test_failed_page_fetch_does_not_supply_a_page_or_a_probe(
 
     monkeypatch.setattr(daemon.actions, "fetch_url", capture)
     receipt = nominate(daemon, 'TOOL_CALL: ' + json.dumps({
-        "action": "fetch_url", "params": {"url": SOURCE},
+        "action": "fetch_url", "params": {"url": SOURCE, "subject_kind": "public_topic"},
     }))
     result, = results
     # The handler completed. This does not mean that any page was returned.

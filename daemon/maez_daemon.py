@@ -3416,6 +3416,8 @@ def _cycle_wake_outcome(result: str | None, tools: dict, *, preempted: bool) -> 
         return "preempted"
     if result is None:
         return "error"
+    if tools.get("tool_failed", 0) > 0 and not tools.get("tool_succeeded", 0):
+        return "tool_failed"
     text = result.strip()
     if text == _HEARTBEAT_OK:
         return "heartbeat_ok"
@@ -8800,7 +8802,7 @@ class MaezDaemon:
 
                 # Preserve handler completion in the model transcript and
                 # wake history. Only returned observations count for credit.
-                def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str]:
+                def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str, tuple | None]:
                     nonlocal _nm_tool_ok
                     res_a = _ae_disc.dispatch_selected(
                         self.actions,
@@ -8823,9 +8825,13 @@ class MaezDaemon:
                         public_status=getattr(res_a, "public_status", None),
                     ):
                         _nm_tool_ok += 1
+                    status = getattr(res_a, "public_status", None)
                     if _thought is not None:
+                        if act_name in ("web_search", "fetch_url"):
+                            from core.search.query import web_receipt_params
+                            act_params = web_receipt_params(act_name, act_params, completed=ok_a, status=status)
                         _thought.tool(act_name, act_params, ok_a, out_a, external=act_name in _public_actions)
-                    return ok_a, out_a
+                    return ok_a, out_a, status
 
                 def _initial_observation():
                     nonlocal _nm_tool_ok

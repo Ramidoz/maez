@@ -7,7 +7,7 @@ closed audit envelope. It does not choose sources or run recall.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import hashlib
 import json
@@ -158,11 +158,41 @@ def _template_id(framing: ProvenanceFraming, ask_shape: AskShape) -> str:
     return f"{ask_shape.value.lower()}.{base}.v1"
 
 
+def external_planner_context(turn, *, cap: int = 4000) -> str:
+    """Only actual fresh summaries carry web taint. No inference from prompt text."""
+    from core.infra.bounded_text import bounded
+
+    summaries = getattr(turn, "source_summaries", ())
+    if not any(s.role in (SourceRole.FRESH_EVIDENCE, SourceRole.FRESH_CONTEXT) and s.text
+               for s in summaries):
+        return ""
+    if len(turn.prompt_block) <= cap:
+        return turn.prompt_block
+
+    # The reply still gets the full dispatcher block. Fit all planner sources
+    # before wrapping, accounting for marker replacement and framing overhead.
+    width = cap // len(summaries)
+    while width > 0:
+        fitted = []
+        for summary in summaries:
+            text = bounded(summary.text, width)
+            fitted.append(replace(summary, text=text, content_digest=_digest_text(text)))
+        block, _ = _render_prompt_block(
+            turn.effective_spec, ask_shape=AskShape.CONVERSATIONAL,
+            source_summaries=fitted, receipt_cap=cap,
+        )
+        if len(block) <= cap:
+            return block
+        width -= max(1, (len(block) - cap + len(fitted) - 1) // len(fitted))
+    return "[External evidence omitted at the planner context limit.]"
+
+
 def _render_prompt_block(
     spec,
     *,
     ask_shape: AskShape,
     source_summaries: list[SourceSummary],
+    receipt_cap: int | None = None,
 ) -> tuple[str, list[str]]:
     rendered_roles: list[str] = []
     _contain = fetch_containment_enabled()
@@ -182,6 +212,8 @@ def _render_prompt_block(
         return summary.text
 
     def _emit_dispatcher_receipt(block: str) -> None:
+        if receipt_cap is not None and len(block) > receipt_cap:
+            return
         if not (_contain and _fresh_digests):
             return
         from core.routing import web_containment as _wc  # local import: keep off provenance_renderer's import path (no cycle)

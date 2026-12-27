@@ -15,7 +15,7 @@ place for the rules to drift.
 WHY THE RECEIPT IS THE DELIVERABLE. The claim being tested is not "Maez can
 browse". It is "the choice was genuinely Maez's, and the provenance held". Both
 halves are only inspectable if the receipt names the inference pass whose output
-carried the nomination, the exact string sent, and the exact bytes returned. A
+carried the nomination, a digest of the request, and the bytes returned. A
 receipt reconstructed afterwards would prove neither.
 
 WHAT RETRIEVAL DOES NOT CONFER. Fetching text does not make it true, does not
@@ -222,34 +222,38 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
     stamped = time.strftime("%Y-%m-%dT%H:%M:%S%z",
                             time.localtime(now if now is not None else time.time()))
 
-    if capability == "web_search":
-        from core.search.query import ambient_search_allowed
-        if not ambient_search_allowed(params):
-            # Never persist refused personal terms in the nomination ledger.
-            return ExecutionReceipt(
-                nominating_pass_id=pass_id, capability=capability, params={},
-                query_text="", query_sha256="", result_text="", result_sha256="",
-                fetched_at=stamped, authority_decision="refused", executed=False,
-                provenance_source="nomination_not_executed", trust_tier="no_returned_result",
-                ancestry={"result_of_pass_id": pass_id}, failure_reason="subject_boundary",
-                public_status=("refused", None, None), execution_root_id=_new_root_id(),
-            )
-        options = {k: params[k] for k in ("subject_kind", "topic", "max_results") if k in params}
-        result = entry(primary, reasoning, **options)
-    else:
-        options = {k: params[k] for k in ("offset", "max_chars", "subject_kind") if k in params}
-        result = entry(primary, reasoning, **options)
+    from core.search.query import ambient_web_refusal, web_receipt_params
+
+    refusal = ambient_web_refusal(capability, params)
+    if refusal:
+        status = (("authority_refused", refusal, None) if capability == "fetch_url"
+                  else ("refused", None, None))
+        return ExecutionReceipt(
+            nominating_pass_id=pass_id, capability=capability, params={},
+            query_text="", query_sha256="", result_text="", result_sha256="",
+            fetched_at=stamped, authority_decision="refused", executed=False,
+            provenance_source="nomination_not_executed", trust_tier="no_returned_result",
+            ancestry={"result_of_pass_id": pass_id}, failure_reason=refusal,
+            public_status=status, execution_root_id=_new_root_id(),
+        )
+    keys = (("subject_kind", "topic", "max_results") if capability == "web_search"
+            else ("offset", "max_chars", "subject_kind"))
+    result = entry(primary, reasoning, **{k: params[k] for k in keys if k in params})
 
     completed = bool(getattr(result, "execution_completed", False)) and \
         bool(getattr(result, "success", False))
     output = str(getattr(result, "output", "") or "") if completed else ""
+    status = getattr(result, "public_status", None)
+    params = web_receipt_params(capability, params, status=status,
+                                completed=completed and getattr(result, "authority_decision", "") != "refused")
+    digest = _sha(primary) if params else ""
 
     return ExecutionReceipt(
         nominating_pass_id=pass_id,
         capability=capability,
         params=params,
-        query_text=primary,
-        query_sha256=_sha(primary),
+        query_text=params.get(primary_key, ""),
+        query_sha256=digest,
         result_text=output,
         result_sha256=_sha(output) if completed else "",
         fetched_at=stamped,
@@ -258,13 +262,13 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         provenance_source=PROVENANCE_EXTERNAL_WEB,
         trust_tier=TRUST_UNTRUSTED,
         web_observed=completed and web_observed(capability, result),
-        public_status=getattr(result, "public_status", None),
+        public_status=status,
         # The edge points result -> the pass that asked for it. Read backwards
         # it answers the only question that matters: who chose this?
         ancestry={
             "result_of_pass_id": pass_id,
             "capability": capability,
-            "query_sha256": _sha(primary),
+            "query_sha256": digest,
         },
         failure_reason=str(getattr(result, "failure_reason", "") or ""),
         execution_root_id=str(getattr(result, "execution_root_id", "") or ""),

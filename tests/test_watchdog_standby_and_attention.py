@@ -522,6 +522,7 @@ def test_halt_between_nightly_steps_stops_handoffs(monkeypatch, stage):
         "exception",
         "no_text",
         "http404", "http500", "paywall", "private", "binary", "redirect", "timeout",
+        "subscription", "bot_check", "waiting", "punctuation", "bare_heartbeat", "private_continuation",
         "refused",
         "no_search",
         "continuation",
@@ -539,15 +540,24 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
 
     d, chat, *_, bus = wake
     action = "web_search" if case in ("refused", "no_search", "search") else "fetch_url"
-    params = {"query": "fixture", "subject_kind": "public_topic"} if action == "web_search" else {"url": "https://example.test/a"}
+    params = {"query": "fixture", "subject_kind": "public_topic"} if action == "web_search" else {
+        "url": "https://example.test/a", "subject_kind": "public_topic"}
+    stubs = {
+        "subscription": "<p>Subscription required</p>",
+        "bot_check": "<p>Verify you are human</p>",
+        "waiting": "<p>Please wait...</p><noscript>Enable Javascript</noscript>",
+        "punctuation": "<article><h1>Results</h1><p>Survey results.</p></article>",
+    }
+    if case == "punctuation":
+        params["max_chars"] = 1
     failures = {"private": "preflight_refused_private_range",
                 "redirect": "preflight_refused_redirect_target", "timeout": "timeout"}
     fetched = SimpleNamespace(
-        ok=case in ("text", "no_text", "http404", "http500", "paywall", "binary"),
-        status_code={"http404": 404, "http500": 500}.get(case, 200 if case not in failures else None),
+        ok=case in stubs or case in ("text", "no_text", "http404", "http500", "paywall", "binary"),
+        status_code={"http404": 404, "http500": 500, "bare_heartbeat": 404}.get(case, 200 if case not in failures else None),
         reason_codes=(failures.get(case, "unavailable"),),
         content_type="application/pdf" if case == "binary" else "text/html",
-        text={"no_text": "<script>blank</script>", "paywall": "<p>Subscribe to continue reading</p>"}
+        text={**stubs, "no_text": "<script>blank</script>", "paywall": "<p>Subscribe to continue reading</p>"}
         .get(case, "<article><p>Data from the survey.</p></article>"),
     )
     fetch = Mock(return_value=fetched, side_effect=OSError() if case == "exception" else None)
@@ -563,9 +573,16 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
     )
     assert receipt.executed == (case != "refused")  # diagnostics can still mean handler completion
     d._route_capability_nomination.return_value = receipt
-    if case in ("unavailable", "http404", "http500", "paywall", "private", "binary", "redirect", "timeout"):
+    if case in stubs or case in ("bare_heartbeat", "unavailable", "http404", "http500", "paywall", "private", "binary", "redirect", "timeout"):
         _saturate_progress(bus, monkeypatch)
     replies = [_reply7(_call7(action, **params))]
+    if case == "private_continuation":
+        fetch.return_value = SimpleNamespace(ok=False, reason_codes=("preflight_refused_loopback",))
+        monkeypatch.setattr(capability_discovery, "registry", lambda *_: real_registry(engine))
+        dispatch_selected = capability_discovery.dispatch_selected
+        monkeypatch.setattr(capability_discovery, "dispatch_selected",
+                            lambda _, *args, **kw: dispatch_selected(engine, *args, **kw))
+        replies.append(_reply7(_call7(action, url="https://127.0.0.1/hidden_value", subject_kind="public_topic")))
     if case == "continuation":
         d._route_capability_nomination.return_value = SimpleNamespace(
             capability=action,
@@ -578,10 +595,14 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
             side_effect=lambda *_a, **kw: engine.fetch_url("https://example.test/b", "fixture")
         )
         monkeypatch.setattr(capability_discovery, "dispatch_selected", dispatch)
-        replies.append(_reply7(_call7(action, url="https://example.test/b")))
-    chat.side_effect = replies + [_reply7("<final>Finished.\nHEARTBEAT_OK</final>")]
+        replies.append(_reply7(_call7(action, url="https://example.test/b", subject_kind="public_topic")))
+    final = "HEARTBEAT_OK" if case == "bare_heartbeat" else "Finished.\nHEARTBEAT_OK"
+    chat.side_effect = replies + [_reply7(f"<final>{final}</final>")]
     with pytest.raises(_Boundary):
         d._loop()
+    if case == "private_continuation":
+        assert fetch.call_count == 2, str(chat.call_args.kwargs["messages"][-1])
+        assert "hidden_value" not in str(chat.call_args.kwargs["messages"])
     if case == "continuation":
         dispatch.assert_called_once()
     if case in ("unavailable", "continuation"):

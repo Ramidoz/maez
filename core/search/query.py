@@ -1,11 +1,12 @@
 """Shared wire contract for Maez's public-topic search action."""
 from contextlib import closing
+import ipaddress
 import json
 import re
 import sqlite3
 from types import SimpleNamespace
 import unicodedata
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit
 
 from core.policies.exceptions import SubjectBoundaryRefused
 from core.policies.third_party_subject_gate import SubjectKind, enforce_subject_boundary
@@ -83,6 +84,7 @@ def _contains_known_person(query: str) -> bool:
 def public_search_allowed(query: str, subject_kind: object) -> bool:
     """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
     from core.safety.cloud_redactor import redact_for_cloud
+    from core.search.page_extract import contains_sensitive_url
 
     if type(query) is not str or not query.strip():
         return False
@@ -95,6 +97,8 @@ def public_search_allowed(query: str, subject_kind: object) -> bool:
         # Screen the complete original and normalized forms, never send a
         # redacted approximation or cache a private query.
         decoded = unquote_plus(query)
+        if contains_sensitive_url(decoded):
+            return False
         if redact_for_cloud(query).changed or redact_for_cloud(_fold_search_text(decoded)).changed:
             return False
         # Decision 37 protects people in the owner's relational field.
@@ -106,6 +110,60 @@ def public_search_allowed(query: str, subject_kind: object) -> bool:
 def ambient_search_allowed(params: dict) -> bool:
     return (not ambiguous_search_params("web_search", params)
             and public_search_allowed(params.get("query"), params.get("subject_kind")))
+
+
+def page_refusal(url: str, subject_kind: object) -> str:
+    """Screen URL terms before egress, using the same identities and PII rules as search."""
+    from core.search.page_extract import has_sensitive_query
+
+    if not is_public_topic(subject_kind):
+        return "subject_boundary"
+    if not isinstance(url, str) or not url.strip():
+        return "empty_url"
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return "invalid_url"
+    if parts.scheme not in ("http", "https"):
+        return "invalid_scheme"
+    if not parts.hostname or parts.username is not None:
+        return "invalid_url"
+    if has_sensitive_query(url):
+        return "sensitive_query"
+    # Numeric addresses have their own policy at the egress seam. A DNS
+    # label can carry a person's name just as readily as a path segment.
+    try:
+        ipaddress.ip_address(parts.hostname)
+        host = ""
+    except ValueError:
+        host = parts.hostname
+    terms = " ".join((host, parts.path or "/", parts.query, parts.fragment))
+    return "" if public_search_allowed(unquote_plus(terms), subject_kind) else "subject_boundary"
+
+
+def ambient_web_refusal(action: str, params: dict) -> str:
+    if action == "web_search":
+        return "" if ambient_search_allowed(params) else "subject_boundary"
+    if ambiguous_search_params(action, params):
+        return "subject_boundary"
+    return page_refusal(params.get("url"), params.get("subject_kind"))
+
+
+def web_receipt_params(action: str, params: dict, *, completed: bool, status=None) -> dict:
+    """Retain only the screened request fields. URL suffixes are execution-only."""
+    if not completed or (status or ())[:1] in (("authority_refused",), ("refused",)):
+        return {}
+    keep = {key: params[key] for key in ("offset", "max_chars", "max_results")
+            if type(params.get(key)) is int}
+    if is_public_topic(params.get("subject_kind")):
+        keep["subject_kind"] = "public_topic"
+    if action == "fetch_url":
+        url = params.get("url")
+        if isinstance(url, str):
+            keep["url"] = url.partition("#")[0].partition("?")[0]
+    elif action == "web_search" and isinstance(params.get("query"), str):
+        keep["query"] = params["query"]
+    return keep
 
 
 def _is_subject_kind_alias(key: object) -> bool:
@@ -240,7 +298,7 @@ def loads_strict_json(raw: str) -> object:
 
 def ambiguous_search_params(action: object, params: object) -> bool:
     """Reject non-dict params, non-canonical subjectKind aliases, or nested subject_kind declarations."""
-    if str(action or "").strip() != "web_search":
+    if str(action or "").strip() not in ("web_search", "fetch_url"):
         return False
     if not isinstance(params, dict):
         return True
@@ -259,7 +317,7 @@ def ambiguous_search_call(call: dict, *, allow_flat: bool = False) -> bool:
     if not isinstance(call, dict):
         return False
     action = str(call.get("action") or call.get("capability") or call.get("name") or "").strip()
-    if action != "web_search":
+    if action not in ("web_search", "fetch_url"):
         return False
     if "params" in call and "arguments" in call:
         return True

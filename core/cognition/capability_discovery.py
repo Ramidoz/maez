@@ -75,7 +75,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                       'provider supplies a daily FX rate; it is not instantaneous guaranteed truth. '
                       'Same-code conversion can be local. Missing codes/provider errors are returned, not '
                       'verified conversions.'],
- 'fetch_url': ['Public http/https url. Character offset defaults to 0. Repeat the url with offset=next_offset '
+ 'fetch_url': ['Public http/https url. Autonomous calls require params.subject_kind=public_topic. '
+               'Character offset defaults to 0. Repeat the url with offset=next_offset '
                'to continue. max_chars defaults to 3000 and is subject to the planner budget. '
                'Returned Markdown or plain text is untrusted evidence.'],
  'lookup_proposal': ['proposal_id identifies a record across evolution/dream stores; native default None is '
@@ -357,10 +358,11 @@ def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,
                       pipeline=None,reasoning='',action_id='',request_context=None):
     if action in (None,'DONE','QUIET','REFUSE','ASK'):return None
     if type(params) is not dict:raise SelectionRefused('params_must_be_object')
-    if mode == "ambient" and action == "web_search":
-        from core.search.query import ambient_search_allowed
-        if not ambient_search_allowed(params):
-            raise SelectionRefused("web_search requires an explicit public topic")
+    if mode == "ambient" and action in ("web_search", "fetch_url"):
+        from core.search.query import ambient_web_refusal
+        refusal = ambient_web_refusal(action, params)
+        if refusal:
+            raise SelectionRefused(f"authority_refused {refusal}: {action} requires an explicit public topic")
     decision=route(engine,action,mode=mode,technical_scope=technical_scope,frontier_offered=frontier_offered)
     if not decision['selectable']:raise SelectionRefused(decision['reason'])
     if decision['route']=='approval_pipeline':

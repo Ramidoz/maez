@@ -149,6 +149,8 @@ _covenant_logger.addHandler(_covenant_handler)
 def _covenant_log(action: str, params: dict, reasoning: str, error: str):
     """Write a one-line entry to the covenant refusal log."""
     try:
+        if action in ("fetch_url", "web_search"):
+            params, reasoning, error = {}, "", "public request refused"
         params_str = json.dumps(params, default=str)[:400]
         _covenant_logger.info(
             "REFUSED | %s | %s | %s | %s",
@@ -1243,6 +1245,9 @@ class ActionEngine:
 
     def _log_action(self, tier: int, action: str, reasoning: str,
                     params: dict, outcome: str, duration: float = 0):
+        # The request, reason and result preview can all echo private terms.
+        if action in ("fetch_url", "web_search"):
+            params, reasoning, outcome = {}, "", outcome.partition(":")[0]
         params_str = json.dumps(params, default=str)[:500]
         entry = f"T{tier} | {action} | {reasoning[:200]} | {params_str} | {outcome} | {duration:.2f}s"
         if tier == 0:
@@ -1377,7 +1382,10 @@ class ActionEngine:
         # Generate ID for Tier 0 direct executions (not queued)
         if not action_id:
             action_id = _new_root_id()
-            _quality_tracker.record_proposed(action_id, tier, action, reasoning, params)
+            # This proposal is durable before any public-topic checks run.
+            web = action in ("fetch_url", "web_search")
+            _quality_tracker.record_proposed(action_id, tier, action, "" if web else reasoning,
+                                             {} if web else params)
         observer = getattr(self, "technical_experience", None)
         if observer is not None and not getattr(observer, 'prepare_after_gates', False):
             try:
@@ -2306,6 +2314,7 @@ class ActionEngine:
             f"[Promoted: {reason}] {content}",
             source="promotion",
             promoted_from=[memory_id],
+            trust_tier="untrusted" if getattr(_REMEMBER_TURN_STATE, "saw_external_web", False) else None,
         )
         return f"Promoted to core: {core_id}"
 
@@ -3165,7 +3174,11 @@ class ActionEngine:
             return ExecutionOutput(f"web_search skill unavailable: {e}", status="unavailable")
         if not isinstance(query, str) or not query.strip():
             return ExecutionOutput("empty query", status="refused")
-        result = _web_search(query.strip(), max_results=int(max_results), subject_kind=subject_kind,
+        try:
+            limit = int(max_results)
+        except (ValueError, TypeError, OverflowError):
+            return ExecutionOutput("invalid max_results", status="refused")
+        result = _web_search(query.strip(), max_results=limit, subject_kind=subject_kind,
                              **({"topic": topic} if topic != "general" else {}))
         # The diagnostic tail may fall outside the planner window. Carry only
         # this return's typed facts beside the unchanged text, never a shared last result.
@@ -3205,8 +3218,8 @@ class ActionEngine:
                       offset: int = 0, subject_kind: str = "public_topic", **_ignored) -> ExecutionOutput:
         from core.egress import external_fetch
         from core.infra.bounded_text import page_window
-        from core.search.page_extract import PageFailure, has_sensitive_query, read_page, transport_failure
-        from core.search.query import is_public_topic
+        from core.search.page_extract import PageFailure, read_page, transport_failure
+        from core.search.query import page_refusal
 
         def page_output(view, code, coverage=None, *, kind="", reason=""):
             output = ExecutionOutput(view)
@@ -3232,14 +3245,9 @@ class ActionEngine:
                 message, coverage = page_window(**window, metadata=" " + message)
             return page_output(message, code, coverage, kind=kind, reason=reason)
 
-        if not isinstance(url, str) or not url.strip():
-            return failed("authority_refused", "empty_url")
-        if not url.strip().lower().startswith(("http://", "https://")):
-            return failed("authority_refused", "invalid_scheme")
-        if not is_public_topic(subject_kind):
-            return failed("authority_refused", "subject_boundary")
-        if has_sensitive_query(url):
-            return failed("authority_refused", "sensitive_query")
+        refusal = page_refusal(url, subject_kind)
+        if refusal:
+            return failed("authority_refused", refusal)
         try:
             start = _window_arg(offset, name="offset", default=0)
             limit = _window_arg(max_chars, name="max_chars", default=3000)
@@ -3266,8 +3274,9 @@ class ActionEngine:
         window = dict(text=page.text[start:start + limit], offset=start, total=len(page.text))
         metadata = (f" date={page.date}" if page.date else "") + (f" title={page.title}" if page.title else "")
         view, coverage = page_window(**window, metadata=metadata)
-        if not view.partition("\n")[2].strip():
-            reason = "empty_window" if coverage["returned_chars"] else "offset_past_end"
+        visible = view.partition("\n")[2]
+        if not any(c.isalnum() for c in visible):
+            reason = "no_text_extracted" if visible else "offset_past_end"
             window["text"] = window["text"][:coverage["returned_chars"]]
             return failed("content_failure", reason, code, window=window)
         return page_output(view, code, coverage)

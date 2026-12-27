@@ -423,8 +423,10 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
 
         # Lane 0 — execute without asking
         if lane == 0:
-            from core.routing.web_containment import render_tool_text
+            from core.routing.web_containment import WEB_TOOLS, render_tool_text
+            from core.search.query import web_receipt_params
 
+            result = None
             try:
                 result = _execute(actions, action, params)
                 ok  = result.success
@@ -434,6 +436,8 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
                     out = result.error or "error"
             except Exception as e:
                 ok, out = False, f"error: {e}"
+            if action in WEB_TOOLS:
+                params = web_receipt_params(action, params, completed=ok, status=getattr(result, "public_status", None))
             transcript.append((action, params, out, ok))
             view = render_tool_text(action, out, path="cli_planner")
             loop_history.append(

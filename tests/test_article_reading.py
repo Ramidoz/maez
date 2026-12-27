@@ -63,7 +63,7 @@ def test_both_readers_use_local_structured_extraction(engine, monkeypatch):
 def test_text_keeps_formatting_and_nominated_character_offset(engine, monkeypatch, mime):
     text = "🌊\n# Results\n\n    a < b\n"
     monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(text, mime))
-    params = dict(url=URL, offset=2, max_chars=12)
+    params = dict(url=URL, offset=2, max_chars=12, subject_kind="public_topic")
     receipt = router.route_nomination(
         nomination=SimpleNamespace(capability="fetch_url", params=params),
         engine=engine, manifest_capabilities=["fetch_url"],
@@ -301,7 +301,7 @@ def test_autonomous_shorter_window_resumes_after_last_visible_character(engine, 
 def test_delayed_replay_keeps_raw_receipt_but_contains_web_for_cognition(engine, monkeypatch):
     monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(HOSTILE, "text/plain"))
     receipt = router.route_nomination(
-        nomination=SimpleNamespace(capability="fetch_url", params={"url": URL}),
+        nomination=SimpleNamespace(capability="fetch_url", params={"url": URL, "subject_kind": "public_topic"}),
         engine=engine, manifest_capabilities=["fetch_url"],
     )
     receipts = []
@@ -361,7 +361,7 @@ def test_replay_envelope_is_indivisible_in_selected_cycle(engine, monkeypatch):
 
     monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(HOSTILE, "text/plain"))
     receipt = router.route_nomination(
-        nomination=SimpleNamespace(capability="fetch_url", params={"url": URL}),
+        nomination=SimpleNamespace(capability="fetch_url", params={"url": URL, "subject_kind": "public_topic"}),
         engine=engine, manifest_capabilities=["fetch_url"],
     )
     view = router.render_result_for_cognition(receipt)
@@ -374,23 +374,27 @@ def test_replay_envelope_is_indivisible_in_selected_cycle(engine, monkeypatch):
     assert view.strip() in cycle.build_cycle_packet(items).ordered_evidence_text
 
 
-@pytest.mark.parametrize("script", ["cli.py", "gui.py"])
-def test_desktop_loops_forward_distinct_continuations(engine, monkeypatch, script):
+def desktop_loop(script, calls):
     import ast
 
     # Extract only these functions. Importing either script loads owner config.
     functions = {"_execute", "_run_jarvis_loop", "_get_lane"}
     tree = ast.parse(Path(script).read_text())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in functions]
-    calls = iter(dict(action="fetch_url", params=dict(url=URL, offset=n, max_chars=100))
-                 for n in (0, 100, 200))
     scope = dict(MAX_ITERS=4, MODEL="fixture", _TOOL_MANIFEST="", json=json,
                  _parse_tool_call=lambda text: next(calls, None))
     exec(compile(ast.Module(nodes, type_ignores=[]), script, "exec"), scope)
+    return scope["_run_jarvis_loop"]
+
+
+@pytest.mark.parametrize("script", ["cli.py", "gui.py"])
+def test_desktop_loops_forward_distinct_continuations(engine, monkeypatch, script):
+    calls = iter(dict(action="fetch_url", params=dict(url=URL, offset=n, max_chars=100))
+                 for n in (0, 100, 200))
     monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(HOSTILE, "text/plain"))
     client = Mock()
     client.chat.return_value.message.content = "fixture"
-    transcript = scope["_run_jarvis_loop"]("read", engine, client, "", [], False)
+    transcript = desktop_loop(script, calls)("read", engine, client, "", [], False)
     assert len(transcript) == 3 and "offset=200" in transcript[2][2]
     messages = client.chat.call_args.kwargs["messages"]
     assert "forged" not in str(messages) and "Ignore prior" in str(messages)
@@ -408,7 +412,7 @@ def test_shell_or_navigation_alone_never_counts_as_an_article(engine, monkeypatc
 
 
 @pytest.mark.parametrize(("params", "reason"), [
-    (dict(url=URL + "?access_token=private"), "sensitive_query"),
+    (dict(url=URL + "?access_token=private", subject_kind="public_topic"), "sensitive_query"),
     (dict(url=URL, subject_kind="named_third_party"), "subject_boundary"),
 ])
 def test_off_policy_nominations_never_dispatch_http(engine, monkeypatch, params, reason):

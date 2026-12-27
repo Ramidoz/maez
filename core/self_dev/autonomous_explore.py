@@ -95,7 +95,7 @@ def _parse_visible_call(cleaned):
     if not isinstance(params, dict):
         return None, "params_not_object"
     if ambiguous_search_params(action, params) or (
-        action == "web_search"
+        action in ("web_search", "fetch_url")
         and (
             trailing_search_declaration(cleaned[:m.start()])
             or trailing_search_declaration(tail[end:])
@@ -239,7 +239,7 @@ def run_autonomous_session(
     seed_prompt: str,
     system_prompt: str,
     llm_step: Callable[[list[dict[str, str]]], object],
-    execute_tool: Callable[[str, dict], tuple[bool, str]],
+    execute_tool: Callable[[str, dict], tuple[bool, str] | tuple[bool, str, tuple | None]],
     allowed_actions: set[str] | frozenset[str],
     initial_tool_call: tuple[str, dict, bool, str] | None = None,
     first_nomination: Callable[[str, object], tuple[str, dict, bool, str] | None] | None = None,
@@ -314,7 +314,7 @@ def run_autonomous_session(
             res.stop_reason = "context_exhausted"
             res.feedback += f" No room for the next request within n_ctx={n_ctx}."
 
-    def observed(action, params, ok, output, reply, reserve):
+    def observed(action, params, ok, output, reply, reserve, public_status=None):
         nonlocal page_note
         page_note = ""
         res.steps_taken += 1
@@ -328,6 +328,11 @@ def run_autonomous_session(
             seen.clear()
         seen.add(_call_fingerprint(action, params))
         failures.clear()
+        if action in ("web_search", "fetch_url"):
+            from core.search.query import web_receipt_params
+
+            params = web_receipt_params(action, params, completed=ok, status=public_status)
+            reply = "TOOL_CALL: " + json.dumps(dict(action=action, params=params), ensure_ascii=False)
         res.transcript.append(
             dict(step=res.steps_taken, action=action, params=params, ok=ok, output=output)
         )
@@ -378,15 +383,16 @@ def run_autonomous_session(
             show(render(n), final=True)
             page_note = receipt(n)
 
-    def correction(kind, reply, feedback):
+    def correction(kind, reply, feedback, *, action=None):
         if kind in failures:
             res.stop_reason = kind
             res.feedback = feedback
             return
         failures.add(kind)
-        messages.extend(
-            [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
-        )
+        # No request in this branch has passed public-topic screening.
+        if action is None or action in ("web_search", "fetch_url"):
+            reply = "[unexecuted tool request omitted]"
+        messages.extend([{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}])
 
     def run():
         nonlocal first_nomination
@@ -473,6 +479,7 @@ def run_autonomous_session(
                     "unavailable_action",
                     reply,
                     f"Action unavailable. Available: {', '.join(sorted(allowed_actions))}.",
+                    action=action,
                 )
                 continue
             repeatable = (
@@ -483,6 +490,7 @@ def run_autonomous_session(
                     "repeated_call",
                     reply,
                     f"Repeated identical {action} suppressed. Try a different call or DONE.",
+                    action=action,
                 )
                 continue
             if stopped():
@@ -492,6 +500,7 @@ def run_autonomous_session(
             if stopped():
                 return
             res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS
+            public_status = None
             try:
                 with (
                     background_workshop_scope(),
@@ -507,7 +516,10 @@ def run_autonomous_session(
                         action, params, ok, output = admitted
                         first_nomination = None
                     else:
-                        ok, output = execute_tool(action, params)
+                        # A handler may complete with a policy refusal. Preserve
+                        # that distinction for replay without changing counts.
+                        ok, output, *status = execute_tool(action, params)
+                        public_status = status[0] if status else None
             except BrainPreempted:
                 raise
             except Exception as exc:
@@ -520,6 +532,7 @@ def run_autonomous_session(
                 str(output or ""),
                 reply,
                 reserve,
+                public_status,
             )
 
     try:

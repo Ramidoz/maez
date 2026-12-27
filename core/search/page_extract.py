@@ -26,9 +26,15 @@ SENSITIVE_QUERY_KEYS = {
 
 
 def has_sensitive_query(url: str) -> bool:
-    """Apply the dispatcher's existing query-key boundary on either page path."""
-    query = url.partition("#")[0].partition("?")[2]
-    return any(key.lower() in SENSITIVE_QUERY_KEYS for key, _ in parse_qsl(query, keep_blank_values=True))
+    """Credentials can occur in the query or in a fragment such as an OAuth response."""
+    base, _, fragment = url.partition("#")
+    fields = (base.partition("?")[2], fragment, fragment.partition("?")[2])
+    return any(key.lower() in SENSITIVE_QUERY_KEYS for field in fields
+               for key, _ in parse_qsl(field, keep_blank_values=True))
+
+
+def contains_sensitive_url(text: str) -> bool:
+    return any(has_sensitive_query(match[0]) for match in _URL_RE.finditer(text))
 
 
 def extract_first_url(text: str) -> str | None:
@@ -80,7 +86,9 @@ def read_page(fetched) -> Article:
         reason = (getattr(fetched, "reason_codes", ()) or ("network_unreachable",))[0]
         if reason.startswith("preflight_refused_redirect"):
             raise PageFailure("route_unavailable", "redirect_refused")
-        if reason.startswith("preflight_refused") or reason in {"subject_boundary", "method_not_allowed"}:
+        if reason == "preflight_refused_dns_resolution":
+            raise PageFailure("route_unavailable", "dns_error")
+        if reason.startswith("preflight_refused") or reason in {"subject_boundary", "sensitive_query", "method_not_allowed"}:
             raise PageFailure("authority_refused", reason)
         if reason == "encoding_error":
             if _mime(content_type) not in _HTML | _TEXT:
@@ -105,9 +113,32 @@ _ERROR = re.compile(
 )
 _PAYWALL = re.compile(
     r"\b(?:subscribe|sign in|log in|register)\s+to\s+(?:continue|keep|read|unlock|view|access)\b"
-    r"|\b(?:subscribers?|members?)[ -]only\b", re.I,
+    r"|\b(?:(?:subscribers?|members?)[ -]only|subscription (?:is )?required)\b", re.I,
 )
-_JS = re.compile(r"\b(?:(?:turn on|enable|requires?) javascript|javascript (?:is )?required)\b", re.I)
+_JS = re.compile(
+    r"\b(?:(?:turn on|enable|requires?) javascript|javascript (?:is )?required|"
+    r"(?:verify|verifying|checking) (?:(?:that|if) )?you(?: are|['’]re) (?:not a robot|(?:a )?human)|"
+    r"checking (?:your browser|if the site connection is secure)|"
+    r"(?:human|security) verification|bot check|captcha)\b", re.I,
+)
+_WAIT = re.compile(r"^(?:please wait|loading(?: page)?|just a moment)[. …!]*$", re.I)
+
+
+def _check_access(text: str, title: str, noscript: str, scripted: bool) -> None:
+    """Access notices describe stubs. Substantial prose can discuss the same terms."""
+    if len(text) >= 1000:
+        return
+    prose = [line.strip() for line in text.splitlines()
+             if len(line.strip()) >= 60 and not line.lstrip().startswith("#")]
+    if len(prose) >= 2 and sum(map(len, prose)) >= 200:
+        return
+    notice = f"{title}\n{text}"
+    if _PAYWALL.search(notice):
+        raise PageFailure("content_failure", "paywall")
+    lead = text.strip("# \t\r\n").partition("\n")[0]
+    if ((len(text) < 500 and _JS.search(notice)) or (not prose and _JS.search(noscript))
+            or ((scripted or noscript) and _WAIT.fullmatch(lead))):
+        raise PageFailure("content_failure", "js_required")
 
 
 def _extract(raw: str, content_type: str) -> Article:
@@ -119,6 +150,7 @@ def _extract(raw: str, content_type: str) -> Article:
     if not raw.strip():
         raise PageFailure("content_failure", "no_text_extracted")
     title = date = fallback_notice = ""
+    scripted = False
     text = raw
     if mime in _HTML:
         import trafilatura
@@ -136,6 +168,7 @@ def _extract(raw: str, content_type: str) -> Article:
             title = " ".join((tree.findtext(".//title") or metadata.title or "").split())[:200]
             date = metadata.date or ""
             fallback_notice = " ".join(tree.xpath("//noscript//text()"))
+            scripted = tree.find(".//script") is not None
             text = trafilatura.extract(
                 tree, output_format="markdown", include_formatting=True,
                 include_tables=True, include_comments=False, favor_precision=True,
@@ -144,8 +177,6 @@ def _extract(raw: str, content_type: str) -> Article:
                 # discards a page across repeated continuation requests.
                 deduplicate=LRUCache(),
             ) or ""
-            if tree.find(".//script") is not None and re.fullmatch(r"loading[. …]*", text, re.I):
-                raise PageFailure("content_failure", "js_required")
         except PageFailure:
             raise
         except Exception as exc:
@@ -154,10 +185,7 @@ def _extract(raw: str, content_type: str) -> Article:
     lead = text.lstrip("# \t\r\n").partition("\n")[0]
     if _ERROR.match(title) or _ERROR.match(lead):
         raise PageFailure("content_failure", "error_page")
-    if _PAYWALL.search(text) or _PAYWALL.search(title):
-        raise PageFailure("content_failure", "paywall")
-    if _JS.search(text[:500]) or _JS.search(title) or (not text.strip() and _JS.search(fallback_notice)):
-        raise PageFailure("content_failure", "js_required")
+    _check_access(text, title, fallback_notice, scripted)
     if not any(c.isalnum() for c in text):
         raise PageFailure("content_failure", "no_text_extracted")
     return Article(text, title, date)

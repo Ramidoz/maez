@@ -130,7 +130,7 @@ def _candidates(text: str):
                 raw_params = obj.get("params") if "params" in obj else obj.get("arguments")
                 cand_params = {} if raw_params is None else raw_params
                 rest = m.group(1)[len(blob):]
-                trailing_ambiguous = str(obj["action"]) == "web_search" and (
+                trailing_ambiguous = str(obj["action"]) in ("web_search", "fetch_url") and (
                     trailing_search_declaration(text[:m.start()])
                     or trailing_search_declaration(rest)
                 )
@@ -160,7 +160,7 @@ def _candidates(text: str):
             params = {}
         except Exception:
             params = {}
-        trailing_ambiguous = m.group(1) == "web_search" and (
+        trailing_ambiguous = m.group(1) in ("web_search", "fetch_url") and (
             not blob
             or trailing_search_declaration(text[:m.start()])
             or trailing_search_declaration(rest, inside_tag=True)
@@ -201,7 +201,7 @@ def parse_nomination(text: str, *, manifest_capabilities,
                 f"({producer_pass_id!r}); a nomination that cannot name the "
                 "pass that made it cannot be shown to be a choice"
             )
-        if action == "web_search" and not isinstance(params, dict):
+        if action in ("web_search", "fetch_url") and not isinstance(params, dict):
             raise NominationRefused("ambiguous search subject or argument location")
         if action == "technical_history" and params != {"operation":"recorded_ram_window_v1"}:
             raise NominationRefused("closed history operation required; model cannot supply scope")

@@ -188,6 +188,7 @@ class _DispatcherPathResult:
     recall_items: tuple[Any, ...] = ()
     action_intent: str = "none"
     action_lane_enabled_snapshot: bool = False
+    external_planner_context: str = ""
 
     def __post_init__(self) -> None:
         if self.action_intent not in _ACTION_INTENTS:
@@ -232,6 +233,7 @@ def make_dispatcher_result(
     transcript: str = "",
     recall_items: tuple = (),
     action_intent: str = "none",
+    external_planner_context: str = "",
 ) -> "_DispatcherPathResult":
     """The single production constructor (gate P4/R5): snapshots the
     action-lane flag so derivation cannot drift within a turn."""
@@ -242,6 +244,7 @@ def make_dispatcher_result(
         recall_items=tuple(recall_items or ()),
         action_intent=action_intent,
         action_lane_enabled_snapshot=action_lane_enabled(),
+        external_planner_context=external_planner_context,
     )
 
 
@@ -1028,6 +1031,7 @@ def _run_dispatcher_pipeline(
     )
     _routing_comprehension_veto_applied = False
     _routing_comprehension_context_block = ""
+    _routing_comprehension_prior_receipt = None
     try:
         from core.dispatcher.spec import ExternalSource as _RCExternalSource
         from core.routing import routing_comprehension as _routing_comprehension
@@ -1342,9 +1346,26 @@ def _run_dispatcher_pipeline(
         )
     except Exception as exc:
         logger.debug("routing observation dispatcher turn skipped: %s", exc)
-    _prompt_block = rendered_turn.prompt_block
+    from core.dispatcher.provenance_renderer import external_planner_context
+
+    # A follow-up can carry a prior receipt without any fresh fanout.
+    # Reserve its space before fitting the dispatcher's other evidence.
+    suffix = ""
     if _routing_comprehension_context_block:
-        _prompt_block = f"{_prompt_block}\n\n{_routing_comprehension_context_block}"
+        prior = _routing_comprehension_prior_receipt
+        if prior is not None and web_containment.containment_enabled():
+            _routing_comprehension_context_block = web_containment.render_tool_text(
+                "fetch_url" if prior.kind == "page_read" else "web_search",
+                _routing_comprehension_context_block, path="dispatcher_prior_receipt",
+            )
+        suffix = "\n\n" + _routing_comprehension_context_block
+    _prompt_block = rendered_turn.prompt_block + suffix
+    budget = 4000 - len(suffix)
+    planner_web = external_planner_context(rendered_turn, cap=budget)
+    if planner_web:
+        planner_web += suffix
+    elif suffix and _routing_comprehension_prior_receipt is not None:
+        planner_web = rendered_turn.prompt_block[:budget] + suffix
     _floor_intent = _action_intent_syntactic_floor(
         user_text, referents=action_referents
     )
@@ -1395,6 +1416,7 @@ def _run_dispatcher_pipeline(
         pass
     return make_dispatcher_result(
         transcript=_prompt_block,
+        external_planner_context=planner_web,
         action_intent=_floor_intent,
         recall_items=getattr(rendered_turn, "recall_items", ()),
     )
@@ -2569,6 +2591,7 @@ def run_brain_loop(
         dispatcher_path = bool(surface) and _dispatcher_enabled(_recall_stack_config)
 
     _dispatcher_ctx = ""
+    _dispatcher_web = ""
     _dispatcher_recall_items: tuple = ()
     if dispatcher_path:
         dispatcher_result = _run_dispatcher_pipeline(
@@ -2587,6 +2610,7 @@ def run_brain_loop(
         # Preserve recall evidence; classification cannot hide discovery.
         # DONE remains a complete no-action result of the ordinary planner.
         _dispatcher_ctx = dispatcher_result.transcript
+        _dispatcher_web = getattr(dispatcher_result, "external_planner_context", "")
         _dispatcher_recall_items = dispatcher_result.recall_items
 
     # Resolve default user_id from identity (owner.user_id in the yaml)
@@ -2948,7 +2972,7 @@ def run_brain_loop(
             _history_block += (
                 "DISPATCHER RECALL CONTEXT (substrate evidence for this "
                 "turn; ground references in it, do not restate it):\n"
-                + _dispatcher_ctx[:4000] + "\n\n"
+                + (_dispatcher_web or _dispatcher_ctx[:4000]) + "\n\n"
             )
         if chat_history:
             _parts = [
@@ -3242,6 +3266,7 @@ def run_brain_loop(
             _trial_exit('PLANNER_STAGE_EXCEPTION')
             break
 
+        call = None if boundary else _parse_tool_call(text)
         # Record the planning LLM call into the turn trace. Silent on
         # failure — observability never breaks brain_loop.
         try:
@@ -3257,11 +3282,15 @@ def run_brain_loop(
                     _llm_meta["neuromod_min_p"] = _nm_min_p
                 _llm_meta["neuromod_control"] = _nm_decision.is_control
                 _llm_meta["neuromod_active"] = _nm_decision.active_modulation
+            # Truncated and malformed proposals never reach the handler's
+            # parameter screen. Keep the generation metadata without the payload.
+            omit_proposal = (str(call.get("action")) in web_containment.WEB_TOOLS if call else
+                             "tool_call" in text.casefold() or any(name in text for name in web_containment.WEB_TOOLS))
             turn.llm_call(
                 name=f"planner_iter_{step}",
                 model=model,
                 input=_planner_messages,
-                output=text,
+                output="[tool request omitted]" if omit_proposal else text,
                 metadata=_llm_meta,
             )
         except Exception:
@@ -3309,7 +3338,6 @@ def run_brain_loop(
                 _technical_offer.observe_reply(text, getattr(resp, 'pass_id', ''))
             except Exception:
                 _technical_offer = None  # optional audit cannot redirect or retry an action
-        call = _parse_tool_call(text)
         if call is None:
             # Recovery pass + plain DONE with no prior proposal =
             # incomplete recovery. Inject a corrective history entry
@@ -3343,10 +3371,16 @@ def run_brain_loop(
         pending_boundary = ""
         action = call.get("action")
         params = call.get("params", {}) or {}
+        # Keep the exact arguments for dispatch and dedup only. No refused
+        # request may echo private terms into the next prompt or transcript.
+        dispatch_params = params
+        if isinstance(action, str) and action in web_containment.WEB_TOOLS:
+            params = {}
+            call = dict(action=action, params=params)
         if _trial is not None:
             _trial.record_pre_tool_exit('PROPOSAL_SEEN')
             try:
-                _trial.proposal(action, params)
+                _trial.proposal(action, dispatch_params)
             except Exception:
                 break  # trial-only refusal; no card, recovery or alternate action
 
@@ -3389,7 +3423,7 @@ def run_brain_loop(
             fingerprint_summary as _exec_summary,
         )
 
-        _fingerprint = _exec_fp(action, params)
+        _fingerprint = _exec_fp(action, dispatch_params)
         # Identity Spine V0: one root per planned call, minted before authority
         # and before dedup, so a refused or suppressed attempt keeps its
         # identity. The fingerprint stays what it was — the dedup identity —
@@ -3658,10 +3692,11 @@ def run_brain_loop(
 
             _remember_scope = (
                 _ae_mod.remember_turn_context(
-                    saw_external_web=any(_item_web_tainted(item) for item in transcript),
+                    saw_external_web=bool(_dispatcher_web) or any(_item_web_tainted(item) for item in transcript),
                 )
                 if action in {
                     "remember_fact",
+                    "promote_to_core_memory",
                     "schedule_wake",
                     "workshop_write",
                     "workshop_read",
@@ -3677,9 +3712,14 @@ def run_brain_loop(
                 scope = owner_search_turn()
             with scope, _remember_scope:
                 result = discovery.dispatch_selected(
-                    action_engine,action,params,mode='owner',
+                    action_engine,action,dispatch_params,mode='owner',
                     technical_scope=_technical_context is not None,
                     reasoning=legacy_reason,action_id=_call_root)
+                if action in web_containment.WEB_TOOLS:
+                    from core.search.query import web_receipt_params
+                    status = getattr(result, "public_status", None)
+                    params = web_receipt_params(action, dispatch_params, completed=result.success, status=status)
+                    call = dict(action=action, params=params)
                 if linux_request:
                     inspection_marker = information_flow.planner_inspection_marker(
                         action, params, result, _call_root)

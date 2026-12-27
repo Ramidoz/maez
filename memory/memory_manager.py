@@ -2704,11 +2704,10 @@ class MemoryManager:
             proceeds but the new core entry inherits ``untrusted``
             so 5x.C surfaces it; promotion is not free.
 
-        Caller-supplied ``trust_tier`` is OVERRIDDEN by worst-wins
-        when ``promoted_from`` is supplied — a caller cannot launder
-        a tier by lying about it on a promotion. This applies in
-        both the worst-is-concrete branch (``trust_tier=worst``) and
-        the all-legacy branch (``trust_tier=None``).
+        A caller cannot increase trust on promotion. An untrusted
+        contribution to the new text (e.g. a web-derived reason)
+        downgrades even lived or legacy ancestors without changing
+        their recorded lineage or relaxing the ancestor gate.
 
         Lineage authority: ``ancestor_tiers`` and ``promoted_from``
         are the authoritative lineage trail. The ``provenance_source``
@@ -2734,8 +2733,10 @@ class MemoryManager:
                     f"has explicitly authorized this promotion. "
                     f"ancestor_tiers={ancestor_tier_labels}"
                 )
-            # Worst-wins: ancestor lineage overrides any caller-
-            # supplied trust_tier (laundering guard).
+            # Decision 27. The promotion can introduce new untrusted
+            # content even when every ancestor was trusted.
+            if trust_tier == "untrusted":
+                worst = "untrusted"
             if worst is not None:
                 trust_tier = worst
                 # Promotion is Maez's curatorial act, not external

@@ -382,7 +382,7 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
         seen_commands[cmd_key] = seen_commands.get(cmd_key, 0) + 1
         if seen_commands[cmd_key] >= 3:
             loop_history.append(
-                f"LOOP DETECTED: you have run {cmd_key!r} {seen_commands[cmd_key]} times. "
+                f"LOOP DETECTED: you have run {action!r} {seen_commands[cmd_key]} times. "
                 "You already have the result. Do NOT run it again. "
                 "Use the result you have, try a completely different command, or write DONE."
             )
@@ -391,8 +391,10 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
         lane = _get_lane(action, params)
 
         if lane == 0:
-            from core.routing.web_containment import render_tool_text
+            from core.routing.web_containment import WEB_TOOLS, render_tool_text
+            from core.search.query import web_receipt_params
 
+            result = None
             try:
                 result = _execute(actions, action, params)
                 if action == "web_search" and result.success and search_receipts is not None:
@@ -412,6 +414,8 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
                     out = result.error or "error"
             except Exception as e:
                 ok, out = False, f"error: {e}"
+            if action in WEB_TOOLS:
+                params = web_receipt_params(action, params, completed=ok, status=getattr(result, "public_status", None))
             transcript.append((action, params, out, ok))
             view = render_tool_text(action, out, path="gui_planner")
             loop_history.append(
