@@ -82,6 +82,11 @@ class V3BundleTests(unittest.TestCase):
                 continue  # the helper's own parameter
             self.assertRegex(arg, r"^[`'\"]/api/v[123]/", arg)
 
+    def test_standby_is_identified_before_classifying_the_reasoning_thread(self):
+        rule = self.files["index.html"].split("function runningFacts(d)", 1)[1].split("function birthPhaseFact", 1)[0]
+        self.assertIn("d.status === 'safe_standby'", rule)
+        self.assertLess(rule.index("Safe standby"), rule.index("Stalled ("))
+
     def test_v3_uses_read_models(self):
         for endpoint in (
             "/api/v3/cockpit/life", "/api/v3/cockpit/turns", "/api/v3/cockpit/turn/",

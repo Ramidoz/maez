@@ -2786,18 +2786,18 @@ def process_proposal_job(job_id: int) -> dict:
 #  PROPOSAL WORKER THREAD
 # ══════════════════════════════════════════════════════════════════════
 
-def _worker_loop():
+def _worker_loop(is_running=None):
     """Background worker: polls proposal_jobs, processes one at a time."""
     logger.info("Proposal worker started (poll every %ds)", WORKER_POLL_INTERVAL)
-    while True:
+    while is_running is None or is_running():
         try:
-            _worker_tick()
+            _worker_tick(is_running)
         except Exception as e:
             logger.error("Proposal worker error: %s", e)
         time.sleep(WORKER_POLL_INTERVAL)
 
 
-def _worker_tick():
+def _worker_tick(is_running=None):
     """Single worker poll cycle: reclaim stale, then process one pending."""
     # Reclaim stale processing jobs
     cutoff = (_dt.now(_tz.utc) - __import__('datetime').timedelta(seconds=JOB_TIMEOUT_SECONDS)).isoformat()
@@ -2825,6 +2825,8 @@ def _worker_tick():
         conn.commit()
 
     # Claim one pending job
+    if is_running is not None and not is_running():
+        return
     with _rail_conn() as conn:
         row = conn.execute(
             "SELECT id FROM proposal_jobs WHERE state='pending' ORDER BY created_at ASC LIMIT 1"
@@ -2885,10 +2887,10 @@ def _worker_tick():
         logger.error("Proposal worker: job %d error: %s", job_id, e)
 
 
-def start_proposal_worker():
+def start_proposal_worker(*, is_running=None):
     """Start the proposal worker thread. Call from daemon startup."""
     import threading
-    t = threading.Thread(target=_worker_loop, daemon=True, name="proposal-worker")
+    t = threading.Thread(target=_worker_loop, args=(is_running,), daemon=True, name="proposal-worker")
     t.start()
     logger.info("Proposal worker thread started")
 

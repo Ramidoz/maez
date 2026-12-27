@@ -3404,6 +3404,22 @@ def _extract_final(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
+def _cycle_wake_outcome(result: str | None, tools: dict, *, preempted: bool) -> str:
+    """Classify credit only. Prose still goes through the audit and repetition detector."""
+    if preempted:
+        return "preempted"
+    if result is None:
+        return "error"
+    text = result.strip()
+    if text == _HEARTBEAT_OK:
+        return "heartbeat_ok"
+    if tools.get("tool_total", 0) > 0:
+        return "productive_tool" if tools.get("tool_succeeded", 0) > 0 else "tool_failed"
+    if text.rsplit(maxsplit=1)[-1:] == [_HEARTBEAT_OK]:
+        return "heartbeat_ok"
+    return "grounded_reflection"
+
+
 def _pair_history_for_chat_threading(raw_history) -> list[dict]:
     """Pair flat {role, content} history into the chat_history shape
     that handle_message expects.
@@ -5419,6 +5435,13 @@ class MaezDaemon:
         except Exception:
             return False
 
+    def _in_standby(self) -> bool:
+        return getattr(self, "watchdog_state", "") == "safe_standby"
+
+    def _autonomy_active(self) -> bool:
+        """Standby ends autonomous work for this boot. Only stop() ends service."""
+        return self.running and not self._in_standby()
+
     def _cycle_heartbeat_health(self) -> dict:
         """Content-free reasoning-loop heartbeat for /health and the project panel."""
         now = time.time()
@@ -5442,7 +5465,7 @@ class MaezDaemon:
 
         stalled_after_seconds = self._cycle_liveness_stale_after_seconds()
         cycle_stalled = (
-            bool(self.running)
+            self._autonomy_active()
             and (
                 not thread_alive
                 or (
@@ -5526,29 +5549,20 @@ class MaezDaemon:
             }
 
     def _enter_cycle_exception_safe_standby(self, exc: BaseException, *, stage: str) -> None:
-        self.watchdog_state = "safe_standby"
-        self._watchdog_halted_at = datetime.now(timezone.utc).isoformat()
-        self._watchdog_operator_resume_required = True
-        self._watchdog_halt_summary = {
-            "halt_signal_id": "cycle-exception-circuit-breaker",
-            "halt_detector": "cycle_exception_circuit_breaker",
-            "halt_reason_code": "repeated_stage_failure",
-            "window_ref": "current_process",
-            "threshold_ref": f"{self._cycle_exception_threshold()} consecutive stage failures",
-            "observed_metrics": {
+        from core.health.metacognitive_watchdog import WatchdogHalt
+
+        self._enter_watchdog_safe_standby(WatchdogHalt(
+            halt_signal_id="cycle-exception-circuit-breaker",
+            detector="cycle_exception_circuit_breaker",
+            reason_code="repeated_stage_failure",
+            window_ref="current_process",
+            threshold_ref=f"{self._cycle_exception_threshold()} consecutive stage failures",
+            observed_metrics={
                 "stage": stage,
                 "error_class": type(exc).__name__,
                 "consecutive_count": int(getattr(self, "_cycle_failure_count", 0) or 0),
             },
-        }
-        self.running = False
-        self._close_presence()
-        logger.error(
-            "Cycle exception circuit breaker entered safe_standby: stage=%s error_class=%s count=%d",
-            stage,
-            type(exc).__name__,
-            int(getattr(self, "_cycle_failure_count", 0) or 0),
-        )
+        ))
 
     def _handle_cycle_exception(self, exc: BaseException) -> bool:
         """Record a cycle failure and return True when the loop should stop."""
@@ -5649,14 +5663,12 @@ class MaezDaemon:
     def _run_reasoning_loop_supervised(self) -> None:
         """Run the existing loop body under an outside exception boundary."""
 
-        while bool(getattr(self, "running", False)):
+        while self._autonomy_active():
             try:
                 self._loop()
                 return
             except Exception as exc:
                 if self._handle_cycle_exception(exc):
-                    return
-                if not bool(getattr(self, "running", False)):
                     return
 
     def _watchdog_health(self, *, operator: bool = False) -> dict:
@@ -5673,7 +5685,6 @@ class MaezDaemon:
 
     def _enter_watchdog_safe_standby(self, halt) -> None:
         """Stop autonomous cycles after a watchdog halt without ordinary shutdown."""
-        self.watchdog_state = "safe_standby"
         self._watchdog_halted_at = datetime.now(timezone.utc).isoformat()
         self._watchdog_operator_resume_required = True
         summary = halt.health_summary() if hasattr(halt, "health_summary") else {}
@@ -5685,8 +5696,9 @@ class MaezDaemon:
             "threshold_ref": summary.get("threshold_ref", ""),
             "observed_metrics": dict(summary.get("observed_metrics") or {}),
         }
-        self.running = False
-        self._close_presence()
+        # Publish the latch after its diagnostics. Telegram and the cockpit
+        # still belong to the running service, even when the cycle thread exits.
+        self.watchdog_state = "safe_standby"
         logger.error(
             "Metacognitive watchdog safe_standby: detector=%s reason=%s signal=%s",
             self._watchdog_halt_summary.get("halt_detector"),
@@ -5819,7 +5831,7 @@ class MaezDaemon:
 
     def _watch_soul(self):
         """Watch soul.md for changes and hot-reload."""
-        while self.running:
+        while self._autonomy_active():
             try:
                 # 2026-04-23 Commit 3: hot-reload via the layered loader
                 # so changes to EITHER soul.base.md OR soul.local.md
@@ -13470,7 +13482,7 @@ class MaezDaemon:
         clock = legacy_clock_schedules_enabled()
         due_at = self._next_sleep_shadow(last_shutdown or datetime.now(timezone.utc))
         next_try, cooldown = 0.0, MIN_COOLDOWN_S
-        while self.running:
+        while self._autonomy_active():
             try:
                 if clock:
                     due = datetime.now(timezone.utc) >= due_at
@@ -13509,6 +13521,8 @@ class MaezDaemon:
         A raw UUID or split-turn link isn't a ledger citation. Don't advance
         either Chroma watermark, return a diary, or publish a clean epoch.
         """
+        import weakref
+
         from core import llm_client
         from core.consolidation import span_planner
         from core.infra import paths as maez_paths
@@ -13539,13 +13553,17 @@ class MaezDaemon:
 
         def window_open() -> bool:
             return (
-                scheduled_sleep_shadow_only() and span_planner._runtime_enabled()
+                not self._in_standby()
+                and scheduled_sleep_shadow_only() and span_planner._runtime_enabled()
                 and birth_phase.s1_enabled() and not ledger_commits_paused()
                 and self._sleep_shadow_idle()
             )
 
+        # A retained progress callback must not keep the sleep reservation alive.
+        owner = weakref.proxy(self)
+
         def give_way() -> None:
-            if GATEWAY._ordinary_waiters:
+            if GATEWAY._ordinary_waiters or owner._in_standby():
                 raise BrainPreempted("a rehearsal gives way")
 
         def digest(**request):
@@ -13556,6 +13574,8 @@ class MaezDaemon:
             # it. After three calls cut off like this, the rest waits for the next opportunity.
             tries = 3
             while True:
+                if self._in_standby():
+                    raise BrainPreempted("a rehearsal gives way")
                 left = self._sleep_shadow_time_left()
                 if left >= self._SLEEP_SHADOW_CALL_S and not (
                     GATEWAY._in_flight or GATEWAY._ordinary_waiters or self._metacognitive_watchdog._velocity_outliers
@@ -13565,7 +13585,7 @@ class MaezDaemon:
                     except BrainPreempted:
                         tries -= 1
                 time.sleep(5)
-                if not (tries and self.running and window_open()):  # asked right before the next call
+                if not (tries and self._autonomy_active() and window_open()):  # asked right before the next call
                     raise RuntimeError("rehearsal window closed or model in demand")
 
         if not window_open():
@@ -13596,6 +13616,8 @@ class MaezDaemon:
         Returns the Shelf 1 lived summary only so downstream autobiography
         callers never mistake Shelf 2 untrusted digests for lived history.
         """
+        if self._in_standby():
+            return None
         summary = None
         ext_summary = None
         self._last_consolidation_external_summary = None
@@ -13622,13 +13644,13 @@ class MaezDaemon:
 
         was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
         lived_ok = bool(summary) and not was_stub
-        if lived_ok and emit_owner_digests:
+        if lived_ok and emit_owner_digests and not self._in_standby():
             send_dev(
                 f"Memory consolidation complete.\n"
                 f"Stats: {self.memory.memory_stats()}"
             )
 
-        if hasattr(self.memory, "consolidate_external_exploration"):
+        if not self._in_standby() and hasattr(self.memory, "consolidate_external_exploration"):
             try:
                 ext_summary = self.memory.consolidate_external_exploration(
                     allow_expand_48h=False,
@@ -13640,7 +13662,7 @@ class MaezDaemon:
                         "External exploration digest complete: %d chars",
                         len(ext_summary),
                     )
-                    if emit_owner_digests and not lived_ok:
+                    if emit_owner_digests and not lived_ok and not self._in_standby():
                         send_dev(
                             f"Outside exploration notebook digest complete.\n"
                             f"Stats: {self.memory.memory_stats()}"
@@ -13697,6 +13719,10 @@ class MaezDaemon:
                     "Failed to advance Shelf 1 watermark after Shelf 2 digest: %s", e
                 )
 
+        # Finish bookkeeping for admitted work before leaving the backlog intact.
+        if self._in_standby():
+            return summary
+
         # Break Half 1 of the eternal web-taint ratchet: after any productive
         # sleep consolidation (never on a quiet-day stub with failed Shelf 2),
         # open (or defer until active wake finishes) a fresh untainted stream
@@ -13730,7 +13756,7 @@ class MaezDaemon:
         except Exception as e:
             logger.debug("Wing migration failed: %s", e)
 
-        if not emit_owner_digests:
+        if not emit_owner_digests or self._in_standby():
             return summary
 
         try:
@@ -13738,20 +13764,24 @@ class MaezDaemon:
         except Exception as e:
             logger.warning("Reflection synthesis dry-run failed: %s", e)
 
+        if self._in_standby():
+            return summary
         # Self-analysis after consolidation (rate-limited to <= 1/24h under organic rhythm)
         try:
             analysis = self_analyze(self.memory, self.actions)
-            if analysis:
+            if analysis and not self._in_standby():
                 msg = analysis_telegram(analysis)
                 send_dev(f"Consolidation self-analysis:\n{msg}")
                 logger.info("Self-analysis complete")
         except Exception as e:
             logger.error("Self-analysis failed: %s", e)
 
+        if self._in_standby():
+            return summary
         # Check action trust promotions
         try:
             candidates = self.actions.check_promotions()
-            if candidates:
+            if candidates and not self._in_standby():
                 types_str = ", ".join(c["action_type"] for c in candidates)
                 send_dev(
                     f"Maez has earned higher autonomy for: {types_str}.\n"
@@ -13794,6 +13824,8 @@ class MaezDaemon:
         try:
             from core.infra.env_flags import strict_env_flag as _evo_flag
 
+            if self._in_standby():
+                return summary
             if not _evo_flag(NIGHTLY_EVOLUTION_FLAG):
                 logger.info(
                     "nightly evolution PARKED (%s unset): no weakness "
@@ -13805,6 +13837,8 @@ class MaezDaemon:
                 from skills.self_analysis import get_weaknesses
 
                 weaknesses = get_weaknesses(self.memory)
+                if self._in_standby():
+                    return summary
                 if weaknesses:
                     logger.info("Evolution: %d weaknesses found", len(weaknesses))
                     self._evolution_summary = run_evolution_cycle(
@@ -13818,11 +13852,15 @@ class MaezDaemon:
             logger.error("Evolution cycle failed: %s", e)
 
         # Unified summary card
+        if self._in_standby():
+            return summary
         try:
             from skills.dev_notifier import send_nightly_card
             from skills.self_analysis import analyze as _self_analyze
 
             analysis = _self_analyze(self.memory, self.actions) or {}
+            if self._in_standby():
+                return summary
             top_topics = []
             send_nightly_card(
                 memories_analyzed=analysis.get(
@@ -13845,6 +13883,8 @@ class MaezDaemon:
             legacy_clock_schedules_enabled,
         )
 
+        if not self._autonomy_active():
+            return
         if legacy_clock_schedules_enabled():
             logger.info("Consolidation thread started (legacy clock target: 03:00 local)")
 
@@ -13856,7 +13896,7 @@ class MaezDaemon:
                         emit_owner_digests=False,
                     )
                     ext_summary = getattr(self, "_last_consolidation_external_summary", None)
-                    if summary or ext_summary:
+                    if (summary or ext_summary) and self._autonomy_active():
                         logger.info(
                             "Missed consolidation complete (lived=%d chars, ext=%d chars)",
                             len(summary or ""),
@@ -13869,7 +13909,7 @@ class MaezDaemon:
                     logger.error("Missed consolidation error: %s", e)
                 self._missed_consolidation = False
 
-            while self.running:
+            while self._autonomy_active():
                 now = datetime.now().astimezone()
                 target = now.replace(hour=3, minute=0, second=0, microsecond=0)
                 if now >= target:
@@ -13884,11 +13924,11 @@ class MaezDaemon:
 
                 slept = 0
                 self._next_summary_check = time.monotonic() + wait_seconds
-                while slept < wait_seconds and self.running:
+                while slept < wait_seconds and self._autonomy_active():
                     time.sleep(min(60, wait_seconds - slept))
                     slept += 60
 
-                if not self.running:
+                if not self._autonomy_active():
                     break
 
                 logger.info("=== Starting daily memory consolidation ===")
@@ -13912,12 +13952,12 @@ class MaezDaemon:
 
         # Short startup settle before first poll
         settle = 0.0
-        while settle < 60.0 and self.running:
+        while settle < 60.0 and self._autonomy_active():
             time.sleep(min(10.0, 60.0 - settle))
             settle += 10.0
 
         poll_interval_s = 300.0
-        while self.running:
+        while self._autonomy_active():
             try:
                 raw_since = self.memory.count_unconsolidated_raw()
                 plastic_pressure = 0.0
@@ -13940,7 +13980,7 @@ class MaezDaemon:
                     host_strain=host_strain,
                     owner_idle_s=owner_idle_s,
                 )
-                if dec.should_run:
+                if dec.should_run and self._autonomy_active():
                     logger.info(
                         "=== Starting organic memory consolidation (%s: raw=%d pressure=%.3f >= %.3f scale=%.1f) ===",
                         dec.reason,
@@ -13978,13 +14018,13 @@ class MaezDaemon:
                         rhythm.threshold,
                         rhythm.backlog_scale,
                     )
-                    if emit_digests:
+                    if emit_digests and self._autonomy_active():
                         try:
                             self._curiosity_checkin()
                         except Exception as e:
                             logger.error("Curiosity check-in error: %s", e)
                         rhythm.record_digest_notice()
-                    if summary and not was_stub:
+                    if summary and not was_stub and self._autonomy_active():
                         try:
                             written = self._write_journal_entry(since_ts=rhythm.last_reflection_ts or None)
                             rhythm.record_reflection_outcome(written=bool(written))
@@ -13995,7 +14035,7 @@ class MaezDaemon:
 
             slept = 0.0
             self._next_summary_check = time.monotonic() + poll_interval_s
-            while slept < poll_interval_s and self.running:
+            while slept < poll_interval_s and self._autonomy_active():
                 time.sleep(min(15.0, poll_interval_s - slept))
                 slept += 15.0
 
@@ -14018,7 +14058,7 @@ class MaezDaemon:
         # primary loops settle before this side-channel runs.
         startup_delay = 60.0
         slept = 0.0
-        while slept < startup_delay and self.running:
+        while slept < startup_delay and self._autonomy_active():
             time.sleep(min(10.0, startup_delay - slept))
             slept += 10.0
 
@@ -14032,7 +14072,7 @@ class MaezDaemon:
         _NORMAL_INTERVAL_S = 3600.0
         backoff_s = _BACKOFF_SEED_S
 
-        while self.running:
+        while self._autonomy_active():
             tick_failed = False
             try:
                 from core.infra.capability_acquisition_queue import (
@@ -14045,7 +14085,7 @@ class MaezDaemon:
 
                 q = AcquisitionQueue()
                 plans = IntegrationPlanStore()
-                new_plan_ids = poll_and_plan(queue=q, plans=plans)
+                new_plan_ids = poll_and_plan(queue=q, plans=plans, is_running=self._autonomy_active)
 
                 # For each freshly-persisted plan, surface a
                 # consent card so the owner can approve / reject
@@ -14074,7 +14114,7 @@ class MaezDaemon:
             # Sleep in 60s (or smaller) increments so shutdown
             # remains responsive even during a long backoff.
             slept = 0.0
-            while slept < next_sleep and self.running:
+            while slept < next_sleep and self._autonomy_active():
                 time.sleep(min(60.0, next_sleep - slept))
                 slept += 60.0
 
@@ -14164,7 +14204,7 @@ class MaezDaemon:
 
         logger.info("Journal thread started (legacy clock target: 23:00 local)")
 
-        while self.running:
+        while self._autonomy_active():
             now = datetime.now().astimezone()
             target = now.replace(hour=23, minute=0, second=0, microsecond=0)
             if now >= target:
@@ -14178,11 +14218,11 @@ class MaezDaemon:
             )
 
             slept = 0
-            while slept < wait_seconds and self.running:
+            while slept < wait_seconds and self._autonomy_active():
                 time.sleep(min(60, wait_seconds - slept))
                 slept += 60
 
-            if not self.running:
+            if not self._autonomy_active():
                 break
 
             try:
@@ -14190,6 +14230,8 @@ class MaezDaemon:
             except Exception as e:
                 logger.error("Curiosity check-in error: %s", e)
 
+            if not self._autonomy_active():
+                break
             logger.info("=== Writing nightly journal entry (legacy clock) ===")
             try:
                 self._write_journal_entry()
@@ -14888,7 +14930,7 @@ class MaezDaemon:
 
         previous_start = None
         self._progress_start = None
-        while self.running:
+        while self._autonomy_active():
             started_mono = time.monotonic()
             period_s = started_mono - previous_start if previous_start is not None else 0.0
             cycle_start = time.time()
@@ -15321,6 +15363,7 @@ class MaezDaemon:
             _attention_decision = None
             _attention_wake = False
             _event_bus = None
+            _cf_res = None
             _cf_started_for_wake = False
             _wake_started_mono = 0.0
             try:
@@ -15352,11 +15395,15 @@ class MaezDaemon:
                 # subsequent independent EXTERNAL events have been scored pre-update!
                 if _event_bus is not None:
                     _cf_res = _event_bus.poll_counterfactual_credit(min_external_events=4)
-                    if _cf_res is not None and _cf_res.settled:
+                    if (_cf_res is not None and _cf_res.settled
+                            and _cf_res.episode_id == getattr(self, "_pending_tool_wake", None)):
+                        self._pending_tool_wake = None
                         waking_thought.settle_effort(self, _cf_res)
                         _attention_ctrl.record_outcome(
                             episode_id=_cf_res.episode_id,
                             outcome_kind="learning_progress",
+                            # Only a completed tool wake opens this comparison.
+                            tool_succeeded=True,
                             learning_progress=_cf_res.learning_progress,
                             resource_cost=_cf_res.resource_cost,
                         )
@@ -15493,6 +15540,16 @@ class MaezDaemon:
                         pass
                 result = None
             else:
+                # A second wake changes the experienced history again. Close
+                # the old contrast as unknown before admitting any new wake.
+                if (_cf_res is not None and not _cf_res.settled
+                        and _cf_res.episode_id == getattr(self, "_pending_tool_wake", None)):
+                    _event_bus.cancel_counterfactual_episode(_cf_res.episode_id)
+                    waking_thought.cancel_effort(self, _cf_res.episode_id)
+                    self._pending_tool_wake = None
+                    _attention_ctrl.record_outcome(
+                        episode_id=_cf_res.episode_id, outcome_kind="learning_progress", tool_succeeded=True,
+                    )
                 # Patch A: which axes have been stable across the
                 # last 3 stored thoughts AND this cycle? Strip them
                 # from the prompt the LLM sees.
@@ -15574,11 +15631,18 @@ class MaezDaemon:
                         )
                         self._s1b_flush_residue_events()
                         result = None
+                    except Exception:
+                        if _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(self._effort_episode)
+                            waking_thought.cancel_effort(self, self._effort_episode)
+                        raise
                     finally:
                         self._effort_episode = None
                         if _event_bus is not None:
                             _event_bus.set_self_wake_active(False)
-            cycle_preempted = cycle_preempted or bool((self._last_cycle_tool_summary or {}).get("preempted"))
+            _w_tools = self._last_cycle_tool_summary or {}
+            cycle_preempted = cycle_preempted or bool(_w_tools.get("preempted"))
+            _wake_kind = _cycle_wake_outcome(result, _w_tools, preempted=cycle_preempted)
             if _event_bus is not None and _cycle_doorman_gate.wake and not cycle_preempted:
                 try:
                     from core.plastic.sensory_world import (
@@ -15586,13 +15650,12 @@ class MaezDaemon:
                         SensoryEvent as _BusEvent,
                     )
 
-                    _w_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
                     _event_bus.publish(
                         _BusEvent(
                             mono_ts=time.monotonic(),
                             channel="self_cognition",
                             features=(
-                                1.0 if (result and str(result).strip() != _HEARTBEAT_OK) else 0.0,
+                                1.0 if result and _wake_kind != "heartbeat_ok" else 0.0,
                                 min(1.0, float(_w_tools.get("tool_succeeded", 0)) / 5.0),
                                 min(1.0, float(_w_tools.get("tool_failed", 0)) / 5.0),
                                 0.0,
@@ -15611,47 +15674,26 @@ class MaezDaemon:
                 and _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value
             ):
                 try:
-                    _att_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
-                    if cycle_preempted or _att_tools.get("preempted"):
-                        if _event_bus is not None and _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
-                        _attention_ctrl.record_outcome(
-                            episode_id=_attention_decision.episode_id,
-                            outcome_kind="preempted",
-                        )
-                    elif result is None:
-                        if _event_bus is not None and _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
-                        _attention_ctrl.record_outcome(
-                            episode_id=_attention_decision.episode_id,
-                            outcome_kind="error",
-                        )
-                    elif str(result).strip() == _HEARTBEAT_OK:
-                        if _event_bus is not None and _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
-                        _attention_ctrl.record_outcome(
-                            episode_id=_attention_decision.episode_id,
-                            outcome_kind="heartbeat_ok",
-                        )
-                    elif int(_att_tools.get("tool_total", 0)) > 0 and int(_att_tools.get("tool_succeeded", 0)) == 0:
-                        if _event_bus is not None and _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(_attention_decision.episode_id)
-                        _attention_ctrl.record_outcome(
-                            episode_id=_attention_decision.episode_id,
-                            outcome_kind="tool_failed",
-                        )
-                    elif _event_bus is not None and _cf_started_for_wake:
-                        # Close wake window so subsequent EXTERNAL events are scored prospectively
-                        # on BOTH withheld shadow twin and experienced model!
+                    _episode = _attention_decision.episode_id
+                    # A successful execution admits the comparison, never a
+                    # tool bonus. Without one, a wake's own sensory footprint
+                    # cannot establish progress for either attention or effort.
+                    _compare = _wake_kind == "productive_tool" and _cf_started_for_wake
+                    if _compare:
                         _wake_dur_s = max(0.0, time.monotonic() - _wake_started_mono)
-                        _event_bus.finish_counterfactual_wake(
-                            _attention_decision.episode_id,
+                        _compare = _event_bus.finish_counterfactual_wake(
+                            _episode,
                             resource_cost=round(min(0.25, 0.02 + _wake_dur_s / 180.0), 4),
                         )
+                    if _compare:
+                        self._pending_tool_wake = _episode
                     else:
+                        if _cf_started_for_wake:
+                            _event_bus.cancel_counterfactual_episode(_episode)
+                            waking_thought.cancel_effort(self, _episode)
                         _attention_ctrl.record_outcome(
-                            episode_id=_attention_decision.episode_id,
-                            outcome_kind="grounded_reflection",
+                            episode_id=_episode,
+                            outcome_kind="grounded_reflection" if _wake_kind == "productive_tool" else _wake_kind,
                         )
                 except Exception as _att_rec_err:
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
@@ -15669,22 +15711,10 @@ class MaezDaemon:
 
                     _rr_live = _get_rr() if _rr_live_on() else None
                     if _rr_live is not None:
-                        _rr_tools = getattr(self, "_last_cycle_tool_summary", None) or {}
-                        if _rr_tools.get("preempted"):
-                            _rr_kind, _rr_ok = "preempted", False
-                        elif result is None:
-                            _rr_kind, _rr_ok = "error", False
-                        elif str(result).strip() == _HEARTBEAT_OK:
-                            _rr_kind, _rr_ok = "heartbeat_ok", False
-                        elif int(_rr_tools.get("tool_total", 0)) > 0:
-                            _rr_ok = int(_rr_tools.get("tool_succeeded", 0)) > 0
-                            _rr_kind = "productive_tool" if _rr_ok else "tool_failed"
-                        else:
-                            _rr_kind, _rr_ok = "grounded_reflection", False
                         _rr_live.record_outcome(
                             delivered_ids=_recalled_ids_cycle,
-                            outcome_kind=_rr_kind,
-                            tool_succeeded=_rr_ok,
+                            outcome_kind=_wake_kind,
+                            tool_succeeded=_wake_kind == "productive_tool",
                             untrusted_ids=getattr(self, "_last_cycle_untrusted_recalled_ids", ()),
                         )
                 except Exception as _rr_err:
@@ -16083,11 +16113,15 @@ class MaezDaemon:
 
                     def _run_dream_bg():
                         try:
+                            if not self._autonomy_active():
+                                return
                             _insight = self.dream.run_dream_cycle()
                             if _insight:
                                 logger.info("Dream insight: %s", _insight[:120])
                             # Session 11u: training self-evaluation
                             # (rate-limited to 1 per 24h inside the method)
+                            if not self._autonomy_active():
+                                return
                             _train_id = self.dream.maybe_propose_training()
                             if _train_id:
                                 logger.info("Training proposal #%d submitted", _train_id)
@@ -16431,7 +16465,7 @@ class MaezDaemon:
         try:
             from skills.evolution_engine import start_proposal_worker
 
-            start_proposal_worker()
+            start_proposal_worker(is_running=self._autonomy_active)
         except Exception as e:
             logger.debug("Proposal worker start failed: %s", e)
 
@@ -16825,10 +16859,27 @@ class MaezDaemon:
 
         @app.route("/health")
         def health():
+            _reasoning_loop = self._cycle_heartbeat_health()
+            lifecycle = {
+                "status": self._health_status_from_reasoning_loop(_reasoning_loop),
+                "model": MODEL,
+                "boot_time": self.boot_time,
+                "cycle_count": self.cycle_count,
+                "last_cycle": self.last_cycle_time,
+                "reasoning_loop": _reasoning_loop,
+                "resource_forensics": getattr(self, "_last_fd_forensics", {}) or {},
+                "metacognitive_watchdog": self._watchdog_health(),
+                "uptime_seconds": int(
+                    time.time() - datetime.fromisoformat(self.boot_time).timestamp()
+                ),
+            }
+            # Standby inspection must not wait for the sensor or store that
+            # may itself have tripped the cycle exception breaker.
+            if lifecycle["status"] == "safe_standby":
+                return jsonify(lifecycle)
             snap = perception_snapshot()
             gpu = snap.get("gpu") or {}
             _memory_stats = self.memory.memory_stats()
-            _reasoning_loop = self._cycle_heartbeat_health()
             _camera_presence = self._camera_presence_health()
             _desktop_presence = self._desktop_presence_health()
             _system = {
@@ -16839,17 +16890,7 @@ class MaezDaemon:
             }
             return jsonify(
                 {
-                    "status": self._health_status_from_reasoning_loop(_reasoning_loop),
-                    "model": MODEL,
-                    "boot_time": self.boot_time,
-                    "cycle_count": self.cycle_count,
-                    "last_cycle": self.last_cycle_time,
-                    "reasoning_loop": _reasoning_loop,
-                    "resource_forensics": getattr(self, "_last_fd_forensics", {}) or {},
-                    "metacognitive_watchdog": self._watchdog_health(),
-                    "uptime_seconds": int(
-                        time.time() - datetime.fromisoformat(self.boot_time).timestamp()
-                    ),
+                    **lifecycle,
                     "memory": _memory_stats,
                     "lived_episodes": {
                         "staleness": self._m1_staleness_health(),

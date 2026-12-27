@@ -145,7 +145,8 @@ class CycleExceptionContractTests(unittest.TestCase):
         second = md.MaezDaemon._handle_cycle_exception(daemon, RuntimeError("db locked"))
 
         self.assertTrue(second)
-        self.assertFalse(daemon.running)
+        self.assertTrue(daemon.running)  # service lifetime, even with the loop halted
+        self.assertFalse(daemon._autonomy_active())
         self.assertEqual(daemon.watchdog_state, "safe_standby")
         self.assertTrue(daemon._watchdog_operator_resume_required)
         self.assertEqual(daemon._watchdog_halt_summary["halt_detector"], "cycle_exception_circuit_breaker")

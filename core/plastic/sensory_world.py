@@ -33,7 +33,8 @@ with Fable 5.2, Astra 6.3, and audited by Opus 5.5 (ADR 0029 & Decision 12):
      Only independent external events can contribute credit.
    - Strictly AFTER the wake finishes, every subsequent `EXTERNAL` event is
      scored PROSPECTIVELY (pre-update loss on BOTH withheld twin and experienced
-     model, each with its own true `dt`), BEFORE either trains on that event!
+     model), BEFORE either trains on that event. Each history decays over its
+     true `dt`, but both scores price the same observable interval.
    - With identical experience (no wake), `L_withheld - L_experienced == 0.0`
      identically (zero in-sample leak, zero lopsided survival term!).
 """
@@ -628,15 +629,22 @@ class SensoryWorldModel:
         feats: tuple[float, ...],
         mask: tuple[float, ...],
         obs_indices: frozenset[int],
+        target_dt: float | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, float, float, float]:
+        # Withholding a wake changes the time since the twin's last input.
+        # Decay over that full gap, but don't charge it extra silence or
+        # give it a different next-event target in the paired comparison.
+        if target_dt is None:
+            target_dt = dt
         h_dec, lam = net.decay_state(h_prev, dt)
-        r_prev = net.rates(h_prev)
+        h_start = net.decay_state(h_prev, dt - target_dt)[0] if dt > target_dt else h_prev
+        r_prev = net.rates(h_start)
         r_dec = net.rates(h_dec)
 
         if obs_indices:
             idx_t = torch.tensor(sorted(obs_indices), dtype=torch.long)
             surv_rate = 0.5 * (r_prev[idx_t].sum() + r_dec[idx_t].sum())
-            survival_nll = surv_rate * max(0.0, min(3600.0, float(dt)))
+            survival_nll = surv_rate * max(0.0, min(3600.0, float(target_dt)))
         else:
             survival_nll = torch.tensor(0.0, dtype=torch.float32)
 
@@ -650,7 +658,7 @@ class SensoryWorldModel:
 
         # Train hipp_proj prospectively to predict incoming event 12-D representation
         hipp_pred = net.hippocampus_query(h_dec)
-        hipp_target = _event_target_12d(chan_idx, feats, mask, dt)
+        hipp_target = _event_target_12d(chan_idx, feats, mask, target_dt)
         hipp_mse = F.mse_loss(hipp_pred, hipp_target)
 
         log_lam = torch.log(lam + 1e-6)
@@ -675,6 +683,7 @@ class SensoryWorldModel:
         mask: tuple[float, ...],
         obs_indices: frozenset[int],
         exp_pre_loss: float,
+        exp_dt: float,
         score: bool,
         train: bool,
     ) -> None:
@@ -690,6 +699,7 @@ class SensoryWorldModel:
                 sh.net,
                 sh.hidden_state,
                 dt=sh_dt,
+                target_dt=exp_dt,
                 chan_idx=chan_idx,
                 feats=feats,
                 mask=mask,
@@ -791,13 +801,16 @@ class SensoryWorldModel:
             independent = event.causal_origin == CausalOrigin.EXTERNAL and not shared
             if self._shadow is not None and (independent or shared):
                 self._step_shadow_locked(
-                    score=independent and self._control is None,
+                    # Clamping a queued event to the model clock cannot turn
+                    # it into new prospective evidence.
+                    score=independent and self._control is None and event.mono_ts == mono_ts,
                     mono_ts=mono_ts,
                     chan_idx=chan_idx,
                     feats=feats,
                     mask=mask,
                     obs_indices=obs_indices,
                     exp_pre_loss=pre_loss_val,
+                    exp_dt=dt,
                     train=train,
                 )
 

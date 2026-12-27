@@ -211,6 +211,13 @@ class _Effort:
             )
 
 
+def cancel_effort(daemon, episode_id):
+    """A cancelled contrast cannot supply effort feedback, even on a later poll."""
+    pending = getattr(daemon, "_pending_effort", None)
+    if pending is not None and pending[0] == episode_id:
+        daemon._pending_effort = None
+
+
 def settle_effort(daemon, credit):
     """Fan out the existing prospective measurement once. Never poll the twin here."""
     pending = getattr(daemon, "_pending_effort", None)

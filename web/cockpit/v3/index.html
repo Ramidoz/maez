@@ -134,15 +134,17 @@ const fmtJson = (o) => JSON.stringify(o, null, 1);
 // derived-from-record helpers (each rule is written next to its use)
 // ═══════════════════════════════════════════════════════════
 function runningFacts(d) {
-  // running := daemon.running AND reasoning_loop.thread_alive AND NOT cycle_stalled, sampled ≤ 60 s ago
+  // running := daemon.running AND status != safe_standby AND reasoning_loop.thread_alive AND NOT cycle_stalled, sampled ≤ 60 s ago
   if (!d || typeof d !== 'object') return { headline: 'Daemon state: unavailable', s: 'unknown', lines: [] };
   if (d.status === 'unreachable') return { headline: 'Daemon: not reachable', s: 'unknown', lines: [`reason ${d.reason || 'not recorded'}`] };
   const rl = d.reasoning_loop || {};
   const sampledAgeS = typeof d.sampled_at === 'number' ? Math.round(Date.now() / 1000 - d.sampled_at) : null;
   const fresh = sampledAgeS !== null && sampledAgeS <= 60;
-  const running = d.running === true && rl.thread_alive === true && rl.cycle_stalled === false && fresh;
+  const standby = d.status === 'safe_standby';
+  const running = !standby && d.running === true && rl.thread_alive === true && rl.cycle_stalled === false && fresh;
   let headline;
-  if (rl.cycle_stalled) headline = `Stalled (no cycle for ${rl.cycle_age_seconds ?? '?'} s; threshold ${rl.stalled_after_seconds ?? '?'} s).`;
+  if (standby) headline = 'Safe standby. Autonomous cycles paused until operator resume.';
+  else if (rl.cycle_stalled) headline = `Stalled (no cycle for ${rl.cycle_age_seconds ?? '?'} s; threshold ${rl.stalled_after_seconds ?? '?'} s).`;
   else if (running && rl.stage === 'cycle_sleep') headline = 'Running. Between cycles.';
   else if (running) headline = `Running. In a cycle (stage ${rl.stage || 'not recorded'}).`;
   else if (d.running === false) headline = 'Daemon reports not running.';
@@ -270,7 +272,7 @@ function NowRoom({ daemon, v2state, services, rail, life, approvals, anchor, ope
           <Chip color={A.textDim}><Mark s={d && d.birth_readiness ? 'witnessed' : 'unknown'} size={9} /> birth readiness: {d && d.birth_readiness ? d.birth_readiness.overall : 'unknown'}</Chip>
           <Chip color={A.textDim}><Mark s={d && d.valence ? 'witnessed' : 'unknown'} size={9} /> felt-state reading: {d && d.valence ? `${d.valence.sign} · ${d.valence.magnitude} (${d.valence.provenance})` : 'not reported'}</Chip>
         </div>
-        <Drawer label="rule and record">{`running := daemon.running AND reasoning_loop.thread_alive AND NOT reasoning_loop.cycle_stalled, sampled ≤ 60 s ago
+        <Drawer label="rule and record">{`running := daemon.running AND status != safe_standby AND reasoning_loop.thread_alive AND NOT reasoning_loop.cycle_stalled, sampled ≤ 60 s ago
 birth phase := birth_readiness.conditions[key='birth_phase'] only (core/memory/birth_phase); ledger-writes and readiness are shown separately, never composed into a phase
 GET /api/v1/daemon/state →
 ${fmtJson(d && { status: d.status, running: d.running, cycle_count: d.cycle_count, last_cycle: d.last_cycle, reasoning_loop: d.reasoning_loop, watchdog: d.watchdog, ledger_admission: d.ledger_admission && { attention: d.ledger_admission.attention, writes_enabled: d.ledger_admission.writes_enabled }, birth_readiness: d.birth_readiness, sampled_at: d.sampled_at })}`}</Drawer>

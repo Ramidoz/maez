@@ -36,7 +36,7 @@ import os
 import sqlite3
 import time
 from dataclasses import asdict, is_dataclass
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -259,6 +259,7 @@ def poll_and_plan(
     queue: Any,
     plans: IntegrationPlanStore,
     manual_root: Path | None = None,
+    is_running: Callable[[], bool] | None = None,
 ) -> list[str]:
     """Walk the queue's open rows; for any row at status='queued'
     that doesn't already have a plan, call plan_next and persist.
@@ -299,6 +300,8 @@ def poll_and_plan(
         capability_id_hint = str(
             row.get("capability_id") or "unknown"
         )
+        if is_running is not None and not is_running():
+            break
         claimed = plans.claim(
             queue_id=queue_id, capability_id=capability_id_hint,
         )

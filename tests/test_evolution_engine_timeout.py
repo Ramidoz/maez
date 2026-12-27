@@ -83,7 +83,9 @@ class ProposalIntentTimeoutTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             db_path = os.path.join(td, "evolution_track.db")
-            with patch.object(ee, "EVOLUTION_DB", db_path):
+            with patch.object(ee, "EVOLUTION_DB", db_path), patch.object(
+                ee, "EVOLUTION_LOG", os.path.join(td, "evolution.log")
+            ):
                 ee._init_rail_schema()
                 job_id = ee.enqueue_proposal_job(
                     "weakness",
