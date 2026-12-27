@@ -19,6 +19,7 @@ from core.memory import identity
 from core.policies.exceptions import CrossBondAccessError, SubjectKindRefused
 from core.policies.diagnostics import DriveCuriosityDiagnosticSink
 from core.policies.third_party_subject_gate import SubjectKind
+from core.search.query import public_search_allowed
 
 
 class LegacyWonderingProjectionRefused(ValueError):
@@ -57,6 +58,7 @@ TIMER_ONLY_REFUSAL_SET = frozenset({"timer", "cron", "scheduler_tick"})
 DRIVE_DRIVEN_CURIOSITY_PRODUCER_REF = "drive_driven_curiosity"
 MANUAL_TEST_PRODUCER_REF = "manual_test_producer"
 DRIVE_RESOLUTION_TEMPERAMENT_SOURCE = "drive_driven_curiosity_resolution"
+MAX_DURATION_DEPTH = 2
 BASE_RESOLUTION_DELTA = 0.5
 NEUTRAL_TEMPERAMENT_VALUE_FOR_FIRST_OBSERVATION = 5.0
 TEMPERAMENT_VALUE_MIN = 0.0
@@ -277,10 +279,19 @@ def _third_party_consent_allows_external_research(
     return False
 
 
+def _check_public_question(question, kind, fields: Mapping) -> None:
+    if kind is SubjectKind.PUBLIC_TOPIC and not public_search_allowed(
+        question, kind, subject_ref=fields.get("subject_ref")
+    ):
+        _emit_subject_kind_refused(fields, "private_public_topic")
+        raise SubjectKindRefused("public topic failed subject screening")
+
+
 def _materialize_curiosity_object(fields: Mapping) -> CuriosityObject:
     if not fields.get("bond_id"):
         raise ValueError("bond_id is required for curiosity object creation")
     kind = _subject_kind(fields.get("subject_kind"), fields=fields)
+    _check_public_question(fields.get("question"), kind, fields)
     if kind is SubjectKind.NAMED_THIRD_PARTY and not _third_party_consent_allows_external_research(
         bond_id=str(fields["bond_id"]),
         subject_ref=fields.get("subject_ref"),
@@ -400,8 +411,19 @@ def register_default_encounter_producers() -> None:
                 seed,
             ),
         )
+    _register_deferred_sources()
+
+
+def _register_deferred_sources() -> None:
     for source, reason in _DEFERRED_REASONS.items():
         _REGISTERED_PRODUCERS[source] = ProducerSourceDeferred(source=source, reason=reason)
+
+
+def register_backed_encounter_producers(store: Wonderings, subjective_duration: object, *, check_origin) -> None:
+    """Only evidence-backed constructors belong in the daemon registry (ADR 0042)."""
+    register_wonderings_backed_producers(store)
+    register_subjective_duration_meaningful_event_producer(store, subjective_duration, check_origin=check_origin)
+    _register_deferred_sources()
 
 
 def _wonderings_backed_fields(
@@ -461,8 +483,9 @@ def register_subjective_duration_meaningful_event_producer(
     store: Wonderings,
     subjective_duration: object,
     *,
-    max_recursion_depth: int = 2,
+    max_recursion_depth: int = MAX_DURATION_DEPTH,
     recursion_dedupe_window_hours: int = 4,
+    check_origin: Callable | None = None,
 ) -> None:
     seen_event_ids: dict[int, datetime] = {}
 
@@ -474,6 +497,7 @@ def register_subjective_duration_meaningful_event_producer(
             seen_event_ids=seen_event_ids,
             max_recursion_depth=max_recursion_depth,
             recursion_dedupe_window_hours=recursion_dedupe_window_hours,
+            check_origin=check_origin,
         )
         return fields
 
@@ -485,19 +509,7 @@ def register_subjective_duration_meaningful_event_producer(
     )
 
 
-def _subjective_duration_meaningful_event_fields(
-    store: Wonderings,
-    subjective_duration: object,
-    *,
-    seed: Mapping,
-    seen_event_ids: dict[int, datetime],
-    max_recursion_depth: int,
-    recursion_dedupe_window_hours: int,
-) -> dict:
-    event_id_raw = seed.get("event_id")
-    if event_id_raw is None:
-        raise ValueError("event_id is required for subjective_duration producer")
-    event_id = int(event_id_raw)
+def _validated_duration_event(subjective_duration, event_id, requested_bond_id):
     event = _subjective_duration_event_by_id(subjective_duration, event_id)
     if event is None:
         raise KeyError(f"subjective_duration salience event not found: {event_id}")
@@ -506,7 +518,6 @@ def _subjective_duration_meaningful_event_fields(
     bond_id = str(event["bond_id"])
     if not bond_id or bond_id == "_LEGACY":
         raise ValueError("subjective_duration event must carry a real bond_id")
-    requested_bond_id = seed.get("bond_id")
     if requested_bond_id is not None and str(requested_bond_id) != bond_id:
         raise ValueError("bond_id mismatch for subjective_duration event")
     if bool(event["is_canary"]):
@@ -518,6 +529,26 @@ def _subjective_duration_meaningful_event_fields(
         raise ValueError("manual-test salience events cannot produce curiosity objects")
     if not producer_ref:
         raise ValueError("producer_ref is required for subjective_duration producer")
+
+    return event
+
+
+def _subjective_duration_meaningful_event_fields(
+    store: Wonderings,
+    subjective_duration: object,
+    *,
+    seed: Mapping,
+    seen_event_ids: dict[int, datetime],
+    max_recursion_depth: int,
+    recursion_dedupe_window_hours: int,
+    check_origin: Callable | None = None,
+) -> dict:
+    event_id_raw = seed.get("event_id")
+    if event_id_raw is None:
+        raise ValueError("event_id is required for subjective_duration producer")
+    event_id = int(event_id_raw)
+    event = _validated_duration_event(subjective_duration, event_id, seed.get("bond_id"))
+    bond_id = event["bond_id"]
 
     now = seed.get("now_utc")
     now_utc = _coerce_datetime(now)
@@ -534,6 +565,8 @@ def _subjective_duration_meaningful_event_fields(
         bond_id=bond_id,
         producer_event_id=str(event["producer_event_id"]),
     )
+    if check_origin is not None:
+        check_origin(event, parent)
     if parent.produced_via_subjective_duration_depth < 0:
         raise ValueError("recursion depth cannot be negative")
     if parent.produced_via_subjective_duration_depth >= int(max_recursion_depth):
@@ -547,8 +580,10 @@ def _subjective_duration_meaningful_event_fields(
         _emit_subject_kind_refused(seed, "named_third_party_without_owner_explicit_consent")
         raise SubjectKindRefused("NAMED_THIRD_PARTY requires OWNER_EXPLICIT consent")
 
+    question = _subjective_duration_question(event)
+    _check_public_question(question, subject_kind, seed)
     wondering_id = store.add(
-        _subjective_duration_question(event),
+        question,
         source=EncounterSource.SUBJECTIVE_DURATION_MEANINGFUL_EVENT.value,
         bond_id=bond_id,
     )
@@ -562,6 +597,7 @@ def _subjective_duration_meaningful_event_fields(
         salience=float(event["meaningfulness_score"]),
         subject_kind=subject_kind,
         produced_via_subjective_duration_depth=next_depth,
+        duration_event_id=event_id,
     )
     seen_event_ids[event_id] = now_utc
     obj = project_curiosity_object(store, wondering_id)
@@ -569,6 +605,18 @@ def _subjective_duration_meaningful_event_fields(
     if "diagnostic_sink" in seed:
         fields["diagnostic_sink"] = seed["diagnostic_sink"]
     return fields
+
+
+def duration_parent_id(duration, obj, event_id, digest, born_at):
+    """Read the event without advancing it or consuming the producer's dedupe window."""
+    if not event_id or digest != _hmac_shaped_digest(f"subjective_duration:{event_id}"):
+        return None
+    event = _validated_duration_event(duration, event_id, obj.bond_id)
+    if (not 1 <= obj.produced_via_subjective_duration_depth <= MAX_DURATION_DEPTH
+            or not born_at <= datetime.fromisoformat(event["ts_utc"]).timestamp() <= obj.created_at
+            or obj.question != _subjective_duration_question(event)):
+        return None
+    return _parent_wondering_id_from_producer_event_id(event["producer_event_id"])
 
 
 def _subjective_duration_event_by_id(
@@ -675,11 +723,12 @@ def record_wondering_drive_metadata(
     autonomy_lane_hints: str = "[]",
     third_party_consent_allows_external_research: bool = False,
     produced_via_subjective_duration_depth: int = 0,
+    duration_event_id: int | None = None,
 ) -> None:
     now = time.time()
     with store._lock, store._conn() as c:
         parent = c.execute(
-            "SELECT bond_id FROM wonderings WHERE id = ?",
+            "SELECT bond_id, question FROM wonderings WHERE id = ?",
             (int(wondering_id),),
         ).fetchone()
         if parent is None:
@@ -697,14 +746,16 @@ def record_wondering_drive_metadata(
             raise SidecarDuplicateWriteRefused(
                 "wondering_drive_metadata is append-only per wondering_id"
             )
+        kind = _subject_kind(subject_kind)
+        _check_public_question(parent["question"], kind, {})
         c.execute(
             """
             INSERT INTO wondering_drive_metadata (
                 wondering_id, bond_id, encounter_source, encounter_ref_digest,
                 priority_class, salience, autonomy_lane_hints, subject_kind,
                 third_party_consent_allows_external_research,
-                produced_via_subjective_duration_depth, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                produced_via_subjective_duration_depth, created_at, duration_event_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(wondering_id),
@@ -714,10 +765,11 @@ def record_wondering_drive_metadata(
                 str(priority_class),
                 float(salience),
                 str(autonomy_lane_hints),
-                _subject_kind(subject_kind).value,
+                kind.value,
                 1 if third_party_consent_allows_external_research else 0,
                 int(produced_via_subjective_duration_depth),
                 now,
+                duration_event_id,
             ),
         )
 

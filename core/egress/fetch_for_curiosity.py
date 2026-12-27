@@ -3,14 +3,13 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import quote
 
-from core.egress import external_fetch
-from core.policies.exceptions import CrossBondAccessError
+from core.policies.exceptions import CrossBondAccessError, SubjectBoundaryRefused
 from core.policies.third_party_subject_gate import (
     SubjectKind,
     enforce_subject_boundary,
 )
+from core.search.query import ambient_web_refusal, public_search_allowed
 
 
 DiagnosticSink = Callable[[dict], None]
@@ -31,9 +30,24 @@ def _digest(value: str | None) -> str | None:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _provider_url_for_query(query: ProvenancedQuery) -> str:
-    encoded = quote(query.query_text.strip(), safe="")
-    return f"https://www.google.com/search?q={encoded}"
+def build_curiosity_query(origin, *, query_text: str) -> ProvenancedQuery:
+    """D37. Terms must be separately chosen, never derived from a private seed."""
+    if (not origin.bond_id or origin.bond_id == "_LEGACY" or origin.third_party_blocked
+            or not public_search_allowed(origin.question, origin.subject_kind, subject_ref=origin.subject_ref)
+            or not public_search_allowed(query_text, origin.subject_kind)):
+        raise SubjectBoundaryRefused("public curiosity subject required")
+    return ProvenancedQuery(origin.bond_id, query_text, origin.subject_kind, origin.subject_ref)
+
+
+def public_request_allowed(origin, action: str, params: dict) -> bool:
+    """Construction gate. Both the originating question and the new target must pass."""
+    if action not in ("web_search", "fetch_url") or ambient_web_refusal(action, params):
+        return False
+    try:
+        build_curiosity_query(origin, query_text=params["query" if action == "web_search" else "url"])
+    except SubjectBoundaryRefused:
+        return False
+    return True
 
 
 def _emit_cross_bond_refusal(
@@ -79,9 +93,13 @@ def fetch_for_curiosity(
         )
         raise CrossBondAccessError("query bond_id does not match requested bond")
     enforce_subject_boundary(query, diagnostic_sink=diagnostic_sink)
-    return external_fetch.fetch_text(
-        fetch_type="web_search",
-        url=_provider_url_for_query(query),
-        caller="curiosity_probe",
-        request_id=request_id,
-    )
+    if not bond_id or bond_id == "_LEGACY" or not public_search_allowed(
+        query.query_text, query.subject_kind, subject_ref=query.subject_ref
+    ):
+        raise SubjectBoundaryRefused("public curiosity subject required")
+    # Compatibility entry point. The configured organ owns transport, request
+    # IDs, credentials, cache and allowance. No caller-selected provider.
+    from skills.web_search import search
+
+    result = search(query.query_text, subject_kind=query.subject_kind)
+    return {**result, "trust_tier": "untrusted", "provenance_source": "external_web"}

@@ -105,18 +105,18 @@ class ProvenanceSafeSearchTests(unittest.TestCase):
             subject_kind=SubjectKind.PUBLIC_TOPIC,
         )
 
-        with patch("core.egress.external_fetch.fetch_text", return_value="ok") as fetch_text:
+        with (patch("core.egress.external_fetch.fetch_text") as fetch_text,
+              patch("skills.web_search.search", return_value={"success": True}) as search):
             result = fetch_for_curiosity(bond_id="private_owner", query=query)
 
-        self.assertEqual(result, "ok")
-        _, kwargs = fetch_text.call_args
-        self.assertEqual(kwargs["fetch_type"], "web_search")
-        self.assertEqual(kwargs["caller"], "curiosity_probe")
-        self.assertIn("weather%20in%20chicago", kwargs["url"])
+        fetch_text.assert_not_called()
+        search.assert_called_once_with("weather in chicago", subject_kind=SubjectKind.PUBLIC_TOPIC)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["trust_tier"], "untrusted")
 
         from core.egress.external_fetch import build_fetch_registry
 
-        build_fetch_registry().require_fetch_type(kwargs["fetch_type"])
+        build_fetch_registry().require_fetch_type("web_search")
 
     def test_drive_layer_no_alias_import_of_fetch_text(self):
         roots = [

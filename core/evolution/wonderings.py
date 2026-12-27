@@ -391,6 +391,7 @@ class Wonderings:
                                             INTEGER NOT NULL DEFAULT 0,
                     produced_via_subjective_duration_depth
                                             INTEGER NOT NULL DEFAULT 0,
+                    duration_event_id       INTEGER,
                     resolution_marker_type  TEXT,
                     resolution_marker_utc   REAL,
                     transition_reason       TEXT,
@@ -398,6 +399,32 @@ class Wonderings:
                 )
                 """
             )
+            # Preserve old digests, never infer a typed event pointer from prose.
+            if "duration_event_id" not in {r[1] for r in c.execute("PRAGMA table_info(wondering_drive_metadata)")}:
+                try:
+                    c.execute("ALTER TABLE wondering_drive_metadata ADD COLUMN duration_event_id INTEGER")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
+            # D27/D37. Index the original untrusted capability receipts. Web
+            # attempts never become shell probes, pursuit credit or answers.
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS wondering_investigations (
+                    id INTEGER PRIMARY KEY,
+                    wondering_id INTEGER NOT NULL REFERENCES wondering_drive_metadata(wondering_id),
+                    created_at REAL NOT NULL,
+                    session_id TEXT NOT NULL,
+                    pass_id TEXT NOT NULL,
+                    execution_root_id TEXT NOT NULL UNIQUE,
+                    action TEXT NOT NULL CHECK (action IN ('web_search','fetch_url')),
+                    observed INTEGER NOT NULL CHECK (observed IN (0,1)),
+                    target TEXT NOT NULL,
+                    result_sha256 TEXT NOT NULL,
+                    trust_tier TEXT NOT NULL CHECK (trust_tier = 'untrusted')
+                )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS ix_investigation_wid "
+                      "ON wondering_investigations(wondering_id, id DESC)")
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS wondering_citations (
@@ -565,6 +592,28 @@ class Wonderings:
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def record_investigation(self, receipt, *, observed: bool) -> None:
+        """Index a journalled receipt by its own root. Never copy a refused target."""
+        with self._lock, self._conn() as c:
+            c.execute("""
+                INSERT INTO wondering_investigations (
+                    wondering_id, created_at, session_id, pass_id, execution_root_id,
+                    action, observed, target, result_sha256, trust_tier
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'untrusted')
+            """, (
+                receipt.ancestry["wondering_id"], time.time(), receipt.ancestry["curiosity_session_id"],
+                receipt.nominating_pass_id, receipt.execution_root_id, receipt.capability,
+                int(observed), receipt.query_text if observed else "", receipt.result_sha256,
+            ))
+
+    def recent_investigations(self, wondering_id: int, limit: int = 10) -> list[dict]:
+        """Newest first. Join execution_root_id to the capability journal for evidence."""
+        with self._lock, self._conn() as c:
+            return [dict(row) for row in c.execute(
+                "SELECT * FROM wondering_investigations WHERE wondering_id=? ORDER BY id DESC LIMIT ?",
+                (wondering_id, max(0, int(limit))),
+            )]
 
     def recent_probes(self, wondering_id: int, limit: int = 10) -> list[dict]:
         with self._lock, self._conn() as c:

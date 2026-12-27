@@ -3414,6 +3414,8 @@ def _cycle_wake_outcome(result: str | None, tools: dict, *, preempted: bool) -> 
     """Classify credit only. Prose still goes through the audit and repetition detector."""
     if preempted:
         return "preempted"
+    if tools.get("curiosity_failed"):
+        return "tool_failed"
     if result is None:
         return "error"
     if tools.get("tool_failed", 0) > 0 and not tools.get("tool_succeeded", 0):
@@ -8155,7 +8157,7 @@ class MaezDaemon:
 
             _ot_snap = getattr(self, "_last_open_threads_snapshot", None)
             if _ot_snap is None:
-                _ot_snap = _collect_open_threads()
+                _ot_snap = _collect_open_threads(curiosity=getattr(self, "_curiosity", None))
             _ot_block = _format_open_threads(_ot_snap)
             if _ot_block:
                 prompt += f"\n{_ot_block}\n"
@@ -8727,6 +8729,36 @@ class MaezDaemon:
         _is_quiet_read = False
         _blocked = None
         _interrupted = False
+        investigation = None
+        if getattr(self, "_curiosity", None) is not None:
+            from core.evolution.curiosity_exploration import Investigation
+            from core.plastic.attention_controller import offered_wonderings
+
+            offered_ids = (offered_wonderings(_ot_snap, chat_messages[-1]["content"])
+                           if _history_lease is None and cycle_offers else frozenset())
+            investigation = Investigation(self._curiosity, offered_ids)
+
+        def _nominate(reply, completion):
+            if investigation is None:
+                return self._route_capability_nomination(reply, completion)
+            routed = None
+            try:
+                routed = self._route_capability_nomination(reply, completion, investigation=investigation)
+            except BrainPreempted:
+                raise
+            except Exception as exc:
+                logger.debug("Capability nomination unavailable (%s)", type(exc).__name__)
+            if routed is None:
+                # Refusal, loss of the manifest, and failures between offer
+                # and journal append all leave the same unconsumed control.
+                from core.cognition import capability_nomination
+
+                investigation.failed |= any(
+                    action in ("web_search", "fetch_url") and (params is None or "wondering_id" in params)
+                    for action, params, _ in capability_nomination._candidates(reply)
+                )
+            return routed
+
         try:
             from core.actions.action_engine import remember_turn_context as _rem_ctx
             from core.self_dev.workshop_runtime import background_workshop_scope as _bg_ws, result_is_web_tainted
@@ -8737,7 +8769,7 @@ class MaezDaemon:
                 _blocked = self._exploration_boundary(owner_stamp)
                 if not _blocked:
                     with _bg_ws(), _rem_ctx(saw_external_web=_wake_web_tainted):
-                        receipt = self._route_capability_nomination(content, response)
+                        receipt = _nominate(content, response)
             if receipt is not None and getattr(receipt, "capability", None):
                 if _thought is not None:
                     _thought.receipt(receipt)
@@ -8755,6 +8787,15 @@ class MaezDaemon:
             _nm_preempted = True
         except Exception as _cap_e:
             logger.debug("capability nomination handling failed: %s", _cap_e)
+
+        # An unrecorded or invalid control request is never authored prose.
+        _discard_control = (investigation is not None and investigation.failed
+                            and (receipt is None or _history_lease is not None or not cycle_offers))
+        if _discard_control:
+            content = ""
+            _nm_tool_total = _nm_tool_fail = 1
+            _nm_nom_ok = False
+            self._last_reason_web_tainted = True
 
         # Partial generations are never nominations, even if a prefix parses.
         # The repair sees a measured receipt in place of the incomplete bytes.
@@ -8833,7 +8874,7 @@ class MaezDaemon:
                         _thought.tool(act_name, act_params, ok_a, out_a, external=act_name in _public_actions)
                     return ok_a, out_a, status
 
-                def _initial_observation():
+                def _observation(receipt):
                     nonlocal _nm_tool_ok
                     if receipt is None:
                         return None
@@ -8848,12 +8889,18 @@ class MaezDaemon:
 
                 def _repair_nomination(reply, repaired):
                     nonlocal receipt
-                    receipt = self._route_capability_nomination(reply, repaired)
+                    receipt = _nominate(reply, repaired)
                     if _thought is not None:
                         _thought.receipt(receipt)
-                    return _initial_observation()
+                    return _observation(receipt)
 
-                initial = _initial_observation()
+                def _linked_nomination(reply, completion):
+                    linked = _nominate(reply, completion)
+                    if _thought is not None:
+                        _thought.receipt(linked)
+                    return _observation(linked)
+
+                initial = _observation(receipt)
                 if _partial:
                     self._reason_progress()
                 _sess = run_autonomous_session(
@@ -8865,6 +8912,7 @@ class MaezDaemon:
                     allowed_actions=set(cycle_offers),
                     initial_tool_call=initial,
                     first_nomination=_repair_nomination if _partial else None,
+                    linked_nomination=_linked_nomination,
                     initial_completion_tokens=getattr(response, "completion_tokens", None),
                     initial_feedback=_partial,
                     initial_web_tainted=self._last_reason_web_tainted,
@@ -8942,6 +8990,11 @@ class MaezDaemon:
                 "tool_failed": int(_nm_tool_fail) if _nm_tool_total else (1 if (receipt is not None and getattr(receipt, "capability", None) and not _nm_nom_ok) else 0),
                 "preempted": False,
             }
+            if investigation is not None:
+                if investigation.observed:
+                    self._last_cycle_tool_summary["curiosity_session_id"] = investigation.session_id
+                if investigation.failed:
+                    self._last_cycle_tool_summary["curiosity_failed"] = True
             _mark_due_wakes_fired()
 
         if _nm_bg_decision is not None and _nm_bg_organ is not None:
@@ -8963,7 +9016,9 @@ class MaezDaemon:
                 pass
         if _nm_preempted:
             raise BrainPreempted("interrupted autonomous session")
-        if _blocked or (not content and (receipt is not None or _partial or (_thought and _thought.control_only))):
+        if _blocked or _discard_control or (
+            not content and (receipt is not None or _partial or (_thought and _thought.control_only))
+        ):
             return None
         # Authorship Continuity Pass (2026-09-05). "(empty response)" is a
         # substrate placeholder for a model that returned nothing. Stored
@@ -9057,7 +9112,7 @@ class MaezDaemon:
             self._history_status = "HISTORY_REFUSED"
         return True
 
-    def _route_capability_nomination(self, content: str, response):
+    def _route_capability_nomination(self, content: str, response, *, investigation=None):
         """Maez nomination -> parser -> existing authority path -> execution.
 
         Doing nothing is the ordinary outcome and is not an error: most cycles
@@ -9091,6 +9146,10 @@ class MaezDaemon:
             return
         if nomination is None:
             return
+        wid = None
+        linked = nomination.capability in ("web_search", "fetch_url") and "wondering_id" in nomination.params
+        if linked and investigation is not None:
+            nomination, wid = investigation.bind(nomination)
         try:
             receipt, feedback = _cr.route_ambient(
                 nomination=nomination, engine=self.actions,
@@ -9104,8 +9163,19 @@ class MaezDaemon:
                         self.cycle_count, refused)
             return
         # A missing witness must not drop the read or its ordinary report.
-        require_append = getattr(response, "_complete_cycle_output", False)
+        if wid is not None:
+            from dataclasses import replace
+            receipt = replace(receipt, ancestry={
+                **receipt.ancestry, "wondering_id": wid, "curiosity_session_id": investigation.session_id,
+            })
+        require_append = wid is not None or getattr(response, "_complete_cycle_output", False)
         recorded = _cr.record_receipt(receipt, **({"require_append": True} if require_append else {}))
+        if wid is not None:
+            investigation.index(receipt, recorded)
+        elif linked and investigation is not None:
+            investigation.failed = True
+        if linked and recorded is None:
+            return
         if receipt.provenance_source=='local_capability_contract':
             self._capability_discovery_result=_cr.render_result_for_cognition(receipt)
         elif feedback is not None and (getattr(self, "_pending_local_feedback", None) is None
@@ -9757,6 +9827,10 @@ class MaezDaemon:
                 from core.routing.inner_continuity_facts import build_inner_continuity_facts
 
                 inner_continuity_block = build_inner_continuity_facts()
+                if getattr(self, "_curiosity", None) is not None:
+                    history = self._curiosity.recent_history()
+                    if history:
+                        inner_continuity_block += "\nRecent public investigations (claims unverified)\n" + history
             except Exception as _inner_continuity_exc:
                 logger.debug("inner continuity facts skipped: %s", _inner_continuity_exc)
         authoritative_tool_reply = _authoritative_tool_reply(tool_calls)
@@ -14948,6 +15022,19 @@ class MaezDaemon:
                 break
             time.sleep(min(1.0, remaining))
 
+    def _start_curiosity(self):
+        """D37: register once per daemon, preserving duration-event deduplication."""
+        if getattr(self, "_curiosity", None) is None:
+            from core.evolution.curiosity_exploration import start
+            from core.evolution.subjective_duration import SubjectiveDuration
+
+            try:
+                self._curiosity = start(SubjectiveDuration)
+            except (OSError, sqlite3.Error, ValueError):
+                logger.warning("Curiosity provenance unavailable")
+                self._curiosity = None
+        return self._curiosity
+
     def _loop(self):
         """Main reasoning loop with bounded, start-to-start physiological pacing."""
         from core.routing.cancellable_brain_call import BrainPreempted
@@ -14959,6 +15046,7 @@ class MaezDaemon:
         self._plastic_life = None
         from core.cognition import waking_thought
         waking_thought.initialize()
+        self._start_curiosity()
         try:
             from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
             from core.plastic.physiology_loop import QuietLifeController
@@ -15459,6 +15547,7 @@ class MaezDaemon:
 
                 _ot_snap = _collect_open_threads(
                     recent_failures=_recent_fail_notes,
+                    curiosity=self._curiosity,
                 )
                 self._last_open_threads_snapshot = _ot_snap
                 _att_sum = _attention_ctrl.status_summary()
@@ -15947,6 +16036,8 @@ class MaezDaemon:
                         mem_metadata["web_tainted"] = True
                         mem_metadata["source"] = "autonomous_explore"
                         mem_metadata["trust_tier"] = "untrusted"
+                        if _w_tools.get("curiosity_session_id"):
+                            mem_metadata["curiosity_session_id"] = _w_tools["curiosity_session_id"]
                     self._mark_cycle_stage("memory_store")
                     _cycle_metabolic_events = self._metabolic_cycle_events(
                         cycle_start=cycle_start,

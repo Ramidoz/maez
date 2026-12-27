@@ -106,6 +106,8 @@ def _parse_visible_call(cleaned):
 
 
 def _call_fingerprint(action: str, params: dict) -> str:
+    if action in ("web_search", "fetch_url") and "wondering_id" in params:
+        params = {k: v for k, v in params.items() if k != "wondering_id"}
     payload = json.dumps({"a": action, "p": params}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -243,6 +245,7 @@ def run_autonomous_session(
     allowed_actions: set[str] | frozenset[str],
     initial_tool_call: tuple[str, dict, bool, str] | None = None,
     first_nomination: Callable[[str, object], tuple[str, dict, bool, str] | None] | None = None,
+    linked_nomination: Callable[[str, object], tuple[str, dict, bool, str] | None] | None = None,
     initial_completion_tokens: int | None = None,
     initial_web_tainted: bool = False,
     initial_feedback: str = "",
@@ -515,6 +518,15 @@ def run_autonomous_session(
                             return
                         action, params, ok, output = admitted
                         first_nomination = None
+                    elif (action in ("web_search", "fetch_url") and "wondering_id" in params
+                          and linked_nomination is not None):
+                        # The same parser, pass identity and durable receipt as
+                        # the first choice. No inferred link on later calls.
+                        admitted = linked_nomination(reply, response)
+                        if admitted is None:
+                            ok, output = False, "Linked nomination unavailable"
+                        else:
+                            action, params, ok, output = admitted
                     else:
                         # A handler may complete with a policy refusal. Preserve
                         # that distinction for replay without changing counts.

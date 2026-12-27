@@ -77,9 +77,10 @@ class SaturationInterfaceTests(unittest.TestCase):
         self.assertEqual(register.bond_id, "firstborn")
         self.assertEqual(register.open_object_count, 2)
         self.assertAlmostEqual(register.total_salience, 1.3)
-        self.assertAlmostEqual(register.weighted_salience, 0.8 + (0.5 * 0.4))
+        # e97c2760 removed category priors. Both questions carry their own salience.
+        self.assertAlmostEqual(register.weighted_salience, 0.8 + 0.5)
         self.assertAlmostEqual(register.carrying_capacity, 10.0)
-        self.assertAlmostEqual(register.press, 1.0 / 10.0)
+        self.assertAlmostEqual(register.press, 1.3 / 10.0)
         self.assertEqual(register.sampled_utc.tzinfo, UTC)
 
     def test_temperament_modulates_carrying_capacity(self):

@@ -109,6 +109,7 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
         env: dict[str, str],
         screen_obs=None,
         owner_auth: bool = True,
+        text: str = "hey",
     ):
         import daemon.maez_daemon as maez_daemon
         from core.evolution.subjective_duration import SubjectiveDurationOwnerAuth
@@ -218,7 +219,7 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
             )
             reply = maez_daemon.MaezDaemon.handle_message(
                 self._daemon(screen_obs=screen_obs),
-                "hey",
+                text,
                 source="telegram_surface",
                 subjective_duration_owner_auth=auth,
             )

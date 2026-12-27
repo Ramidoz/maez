@@ -33,6 +33,7 @@ inspected with regex/substring assertions.
 
 from __future__ import annotations
 
+import ast
 import json
 import sys
 import tempfile
@@ -271,15 +272,12 @@ class PursuitOrderingBeforeAudit(unittest.TestCase):
         # Within handle_message specifically — there are several
         # other audit callsites elsewhere in the file. Anchor the
         # search to handle_message's body.
-        hm_idx = _DAEMON_SRC.find("def handle_message")
-        self.assertGreater(hm_idx, 0, "handle_message function missing")
-        body = _DAEMON_SRC[hm_idx : hm_idx + 80000]
-        idx_pursuit = body.find("decide_pursuit(")
-        idx_audit = body.find("reply = audit_assistant_text(")
-        self.assertGreater(idx_pursuit, 0, "decide_pursuit callsite missing inside handle_message")
-        self.assertGreater(
-            idx_audit, 0, "reply = audit_assistant_text callsite missing inside handle_message"
-        )
+        method = next(node for node in ast.walk(ast.parse(_DAEMON_SRC))
+                      if isinstance(node, ast.FunctionDef) and node.name == "handle_message")
+        calls = [node for node in ast.walk(method)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
+        idx_pursuit = max(node.lineno for node in calls if node.func.id == "decide_pursuit")
+        idx_audit = min(node.lineno for node in calls if node.func.id == "audit_assistant_text")
         self.assertLess(
             idx_pursuit,
             idx_audit,

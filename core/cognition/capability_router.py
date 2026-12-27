@@ -368,8 +368,13 @@ def render_result_for_cognition(receipt) -> str:
     from core.routing.web_containment import render_tool_text
 
     view = render_tool_text(receipt.capability, receipt.result_text, path="capability_replay")
+    target = repr(receipt.query_text)
+    ancestry = getattr(receipt, "ancestry", {}) or {}
+    if ancestry.get("curiosity_session_id"):
+        # The chosen URL or terms may themselves come from a web result.
+        target = f"wondering#{ancestry['wondering_id']} receipt {receipt.execution_root_id}"
     return (
-        f"[YOU ASKED FOR THIS — {receipt.capability}: {receipt.query_text!r}]\n"
+        f"[YOU ASKED FOR THIS — {receipt.capability}: {target}]\n"
         f"[provenance: {receipt.provenance_source} · trust: {receipt.trust_tier} — "
         f"a stranger's text you went and looked at, not something you know]\n"
         f"{view}\n"

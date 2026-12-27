@@ -885,7 +885,8 @@ def test_planner_length_is_neither_parse_error_nor_tool_attempt(monkeypatch):
     assert counters["parse_errors"] == counters["tool_total"] == 0
     receipt = turn.llm_call.call_args.kwargs
     assert receipt["metadata"]["finish_reason"] == "length"
-    assert receipt["output"] == "TOOL_CALL: {"
+    # Slice 2 (1e15af8b) keeps unscreened partial tool payloads out of traces.
+    assert receipt["output"] == "[tool request omitted]"
 
 
 def test_attended_workbench_keeps_authorized_bound_and_refuses_truncated_actions(monkeypatch):

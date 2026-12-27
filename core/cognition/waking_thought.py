@@ -436,6 +436,14 @@ class WakingThought:
                 str(receipt.result_text or failure or ""),
                 external=getattr(receipt, "provenance_source", None) == "external_provider",
             )
+            ancestry = getattr(receipt, "ancestry", None) or {}
+            if ancestry.get("curiosity_session_id"):
+                self.tools[-1]["curiosity"] = {
+                    "wondering_id": ancestry["wondering_id"],
+                    "session_id": ancestry["curiosity_session_id"],
+                    "execution_root_id": receipt.execution_root_id,
+                    "trust_tier": receipt.trust_tier,
+                }
 
     def release_wake(self) -> bool:
         """Idempotently release the active-wake guard on ContinuousStream.

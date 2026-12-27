@@ -12,6 +12,7 @@ TELEGRAM = ROOT / "skills" / "telegram_voice.py"
 WEB = ROOT / "skills" / "web_interface.py"
 SURFACE_ADAPTER = ROOT / "skills" / "surface" / "maez_adapter.py"
 SELF_CARD_TIME = ROOT / "core" / "routing" / "self_card_time.py"
+TEMPORAL_ANCHOR = ROOT / "core" / "cognition" / "temporal_anchor.py"
 
 
 def _source(path: Path) -> str:
@@ -224,7 +225,7 @@ class SubjectiveDurationStaticBoundaryTests(unittest.TestCase):
         violations: list[str] = []
         # self_card_time is the Slice A reviewed read-only prompt adapter. It may
         # lazily import subjective_duration helpers, but never at module scope.
-        for path in [DAEMON, TELEGRAM, WEB, SURFACE_ADAPTER, SELF_CARD_TIME]:
+        for path in [DAEMON, TELEGRAM, WEB, SURFACE_ADAPTER, SELF_CARD_TIME, TEMPORAL_ANCHOR]:
             tree = ast.parse(_source(path), filename=str(path))
             module_level = ast.Module(body=list(tree.body), type_ignores=[])
             for node in module_level.body:
@@ -241,6 +242,8 @@ class SubjectiveDurationStaticBoundaryTests(unittest.TestCase):
             DAEMON.relative_to(ROOT),
             TELEGRAM.relative_to(ROOT),
             WEB.relative_to(ROOT),
+            SURFACE_ADAPTER.relative_to(ROOT),  # b53b5322, parity-gated owner auth
+            TEMPORAL_ANCHOR.relative_to(ROOT),  # completed owner gap, read only
             # Slice A reviewed read-only prompt adapter. It reads rhythm facts
             # for a deterministic self-card candidate; it is not an outbound
             # sender or owner-contact surface.
@@ -285,18 +288,32 @@ class SubjectiveDurationStaticBoundaryTests(unittest.TestCase):
         tree = ast.parse(text, filename=str(SURFACE_ADAPTER))
         violations: list[str] = []
 
-        self.assertNotIn("SubjectiveDurationOwnerAuth", text)
+        # Surface V2 (b53b5322) passes a typed proof only on the parity
+        # path. test_surface_parity_felttime also exercises off/zero/on.
+        self.assertIn("subjective_duration_owner_auth = None", text)
+        guarded = {
+            child for node in ast.walk(tree)
+            if (isinstance(node, ast.If) and ast.unparse(node.test) == "surface_parity_enabled()")
+            or (isinstance(node, ast.FunctionDef) and node.name == "_owner_auth_factory")
+            for stmt in node.body for child in ast.walk(stmt)
+        }
 
         for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "subjective_duration_owner_auth" for t in node.targets
+            ):
+                self.assertTrue(node in guarded or ast.unparse(node.value) == "None")
             if not isinstance(node, ast.Call):
                 continue
+            if _call_name(node) == "SubjectiveDurationOwnerAuth":
+                self.assertIn(node, guarded)
             if _call_name(node) != "handle_message":
                 continue
             for keyword in node.keywords:
                 if keyword.arg != "subjective_duration_owner_auth":
                     continue
-                if not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None):
-                    violations.append(f"{SURFACE_ADAPTER}:{node.lineno}:non-None owner auth")
+                if ast.unparse(keyword.value) not in ("None", "subjective_duration_owner_auth"):
+                    violations.append(f"{SURFACE_ADAPTER}:{node.lineno}:unguarded owner auth")
 
         self.assertEqual([], violations)
 

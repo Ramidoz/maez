@@ -44,6 +44,7 @@ class CuriosityWonderingsIntegrationTests(unittest.TestCase):
                     "subject_kind",
                     "third_party_consent_allows_external_research",
                     "produced_via_subjective_duration_depth",
+                    "duration_event_id",
                     "resolution_marker_type",
                     "resolution_marker_utc",
                     "transition_reason",
@@ -55,6 +56,7 @@ class CuriosityWonderingsIntegrationTests(unittest.TestCase):
             self.assertTrue(columns["encounter_source"]["notnull"])
             self.assertTrue(columns["encounter_ref_digest"]["notnull"])
             self.assertTrue(columns["subject_kind"]["notnull"])
+            self.assertEqual(columns["duration_event_id"]["type"], "INTEGER")
             self.assertEqual(columns["resolution_marker_utc"]["type"].upper(), "REAL")
 
             fks = con.execute(

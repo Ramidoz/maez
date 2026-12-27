@@ -9,6 +9,7 @@ import yaml
 
 PRODUCTION_ROOT = Path(".")
 MIGRATED_HTTP_FILES = {
+    "core/egress/fetch_for_curiosity.py",
     "skills/web_search.py",
     "core/search/tavily_client.py",
     "core/actions/action_engine.py",
@@ -23,8 +24,9 @@ DIRECT_CALLER_INVENTORY = {
     ("core/cognition/capability_card.py", 74),
     ("core/infra/runtime_services.py", 317),
     ("core/cognition/capability_manifest.py", 150),
-    ("daemon/maez_daemon.py", 10312),
-    ("daemon/maez_daemon.py", 13206),
+    ("core/egress/fetch_for_curiosity.py", 102),
+    ("daemon/maez_daemon.py", 10386),
+    ("daemon/maez_daemon.py", 13280),
     ("skills/surface/maez_adapter.py", 1469),
 }
 
@@ -126,6 +128,7 @@ class ExternalFetchInventoryTests(unittest.TestCase):
             "cli.py",
             "cli/maez_chat.py",
             "daemon/maez_daemon.py",
+            "core/egress/fetch_for_curiosity.py",
             "skills/telegram_voice.py",
             "skills/surface/maez_adapter.py",
             "core/dispatcher/external_sources.py",

@@ -81,12 +81,14 @@ def _contains_known_person(query: str) -> bool:
         return any(matches(name) for row in rows for name in row)
 
 
-def public_search_allowed(query: str, subject_kind: object) -> bool:
+def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str | None = None) -> bool:
     """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
     from core.safety.cloud_redactor import redact_for_cloud
     from core.search.page_extract import contains_sensitive_url
 
     if type(query) is not str or not query.strip():
+        return False
+    if subject_ref is not None and not public_search_allowed(subject_ref, subject_kind):
         return False
     try:
         enforce_subject_boundary(SimpleNamespace(
@@ -142,6 +144,14 @@ def page_refusal(url: str, subject_kind: object) -> str:
 
 
 def ambient_web_refusal(action: str, params: dict) -> str:
+    # A local reference must be resolved against this wake's public desk
+    # before routing. Never silently downgrade a stale link to a free search.
+    if isinstance(params, dict) and "wondering_id" in params:
+        return "unavailable_wondering"
+    if isinstance(params, dict) and "subject_ref" in params and not public_search_allowed(
+        params["subject_ref"], params.get("subject_kind")
+    ):
+        return "subject_boundary"
     if action == "web_search":
         return "" if ambient_search_allowed(params) else "subject_boundary"
     if ambiguous_search_params(action, params):
@@ -169,6 +179,11 @@ def web_receipt_params(action: str, params: dict, *, completed: bool, status=Non
 def _is_subject_kind_alias(key: object) -> bool:
     norm = unicodedata.normalize("NFKC", str(key or "")).lower()
     return re.sub(r"[^a-z]", "", norm) == "subjectkind"
+
+
+def _is_reference(key: object) -> bool:
+    norm = unicodedata.normalize("NFKC", str(key or "")).lower()
+    return re.sub(r"[^a-z]", "", norm) == "wonderingid"
 
 
 def _scan_balanced_object_end(text: str, start: int) -> int:
@@ -269,7 +284,7 @@ def _contains_subject_kind_alias(obj: object, *, _depth: int = 0) -> bool:
         return True  # Fail closed on excessively deep nesting.
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if _is_subject_kind_alias(k) or _contains_subject_kind_alias(v, _depth=_depth + 1):
+            if _is_reference(k) or _is_subject_kind_alias(k) or _contains_subject_kind_alias(v, _depth=_depth + 1):
                 return True
         return False
     if isinstance(obj, (list, tuple)):
@@ -305,9 +320,9 @@ def ambiguous_search_params(action: object, params: object) -> bool:
     for key, val in params.items():
         if _is_subject_kind_alias(key) and key != "subject_kind":
             return True
-        if key != "subject_kind" and _contains_subject_kind_alias(val):
+        if _is_reference(key) and key != "wondering_id":
             return True
-        if key == "subject_kind" and _contains_subject_kind_alias(val):
+        if _contains_subject_kind_alias(val):
             return True
     return False
 
@@ -326,7 +341,7 @@ def ambiguous_search_call(call: dict, *, allow_flat: bool = False) -> bool:
         for key, val in call.items():
             if key == selected_key:
                 continue
-            if _is_subject_kind_alias(key) or _contains_subject_kind_alias(val):
+            if _is_reference(key) or _is_subject_kind_alias(key) or _contains_subject_kind_alias(val):
                 return True
         chosen = call[selected_key]
         if chosen is not None and ambiguous_search_params("web_search", chosen):
@@ -337,6 +352,6 @@ def ambiguous_search_call(call: dict, *, allow_flat: bool = False) -> bool:
         return ambiguous_search_params("web_search", flat_params)
     # Non-flat callers ignore top-level keys outside params/arguments.
     return any(
-        _is_subject_kind_alias(k) or _contains_subject_kind_alias(v)
+        _is_reference(k) or _is_subject_kind_alias(k) or _contains_subject_kind_alias(v)
         for k, v in call.items()
     )

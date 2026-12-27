@@ -95,6 +95,9 @@ class OpenThread:
     summary: str
     age_seconds: float = 0.0
     terminal: bool = False
+    wondering_id: int | None = None
+    origin: str = ""
+    history: str = ""
 
 
 @dataclass(frozen=True)
@@ -167,17 +170,35 @@ def _read_pending_dreams(
     return out
 
 
-def _read_open_wonderings(wonderings_db_path: Path, *, now: float, limit: int = 4) -> list[OpenThread]:
+def _read_open_wonderings(wonderings_db_path: Path, *, now: float, curiosity=None,
+                           limit: int = 4) -> list[OpenThread]:
+    if curiosity is not None:
+        from itertools import islice
+
+        return [
+            OpenThread(
+                kind="wondering", ref_id=f"wondering#{obj.wondering_id}",
+                wondering_id=obj.wondering_id, origin=obj.encounter_source,
+                summary=" ".join(obj.question.split())[:220],
+                age_seconds=max(0.0, now - obj.created_at),
+                history=curiosity.history_summary(obj.wondering_id),
+            )
+            for obj in islice(curiosity.questions(), limit)
+        ]
+    # Compatibility for pre-drive, opened_at-only local desks. These are
+    # never valid web references. Canonical rows require the active producer.
     if not wonderings_db_path.exists():
         return []
     out: list[OpenThread] = []
     con = None
     try:
         con = sqlite3.connect(f"file:{wonderings_db_path}?mode=ro", uri=True, timeout=0.5)
+        if "bond_id" in {row[1] for row in con.execute("PRAGMA table_info(wonderings)")}:
+            return []
         # Respect the G2 constitutional quarantine on digestion-sourced wonderings.
         rows = con.execute(
             """
-            SELECT id, question, opened_at, last_advanced
+            SELECT id, question, opened_at, source
             FROM wonderings
             WHERE status = 'open' AND COALESCE(source, '') != 'digestion'
             ORDER BY COALESCE(last_advanced, opened_at, 0) ASC, id DESC
@@ -185,11 +206,11 @@ def _read_open_wonderings(wonderings_db_path: Path, *, now: float, limit: int = 
             """,
             (int(limit),),
         ).fetchall()
-        for wid, question, opened_at, last_advanced in rows:
+        for wid, question, opened_at, source in rows:
             text = " ".join(str(question or "").split()).strip()
             if not text:
                 continue
-            ref_ts = float(last_advanced or opened_at or now)
+            ref_ts = float(opened_at or now)
             age = max(0.0, now - ref_ts)
             out.append(
                 OpenThread(
@@ -197,6 +218,8 @@ def _read_open_wonderings(wonderings_db_path: Path, *, now: float, limit: int = 
                     ref_id=f"wondering#{int(wid)}",
                     summary=text[:220],
                     age_seconds=age,
+                    origin=" ".join(str(source or "unknown").split())[:48],
+                    history="history unavailable",
                 )
             )
     except Exception:
@@ -289,6 +312,7 @@ def collect_open_threads(
     *,
     dream_db_path: Path | None = None,
     wonderings_db_path: Path | None = None,
+    curiosity=None,
     workshop_dir: Path | None = None,
     wakes_db_path: Path | None = None,
     recent_failures: Sequence[str] = (),
@@ -304,7 +328,13 @@ def collect_open_threads(
 
     now_ts = time.time() if now is None else float(now)
     dreams = _read_pending_dreams(dream_db_path or DEFAULT_DREAM_DB, now=now_ts)
-    wonderings = _read_open_wonderings(wonderings_db_path or DEFAULT_WONDERINGS_DB, now=now_ts)
+    try:
+        wonderings = _read_open_wonderings(
+            wonderings_db_path or DEFAULT_WONDERINGS_DB, now=now_ts, curiosity=curiosity,
+        )
+    except (sqlite3.Error, OSError, ValueError):
+        logger.warning("Open curiosity desk unavailable")
+        wonderings = []
     root = workshop_dir or DEFAULT_WORKSHOP_DIR
     processes = [
         OpenThread(
@@ -368,6 +398,20 @@ def mark_processes_surfaced(snapshot: OpenThreadsSnapshot, prompt: str, *alterna
     return bool(ids)
 
 
+def _curiosity_line(thread: OpenThread) -> str:
+    label = "Open public question" if thread.wondering_id is not None else "Local question"
+    return (f"  • [{label} | {thread.ref_id} | {thread.origin or 'unknown'} "
+            f"age={int(thread.age_seconds)}s | {thread.history or 'history unavailable'}] {thread.summary}")
+
+
+def offered_wonderings(snapshot, prompt: str) -> frozenset[int]:
+    """A candidate omitted by the prompt budget is not an available reference."""
+    return frozenset(
+        t.wondering_id for t in getattr(snapshot, "threads", ())
+        if getattr(t, "wondering_id", None) is not None and _curiosity_line(t).strip() in prompt
+    )
+
+
 def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int = OPEN_THREADS_CHARS) -> str:
     """Render Maez's own open threads neutrally with honest per-item provenance labels."""
     if not snapshot.threads:
@@ -377,16 +421,21 @@ def format_open_threads_block(snapshot: OpenThreadsSnapshot, *, max_chars: int =
     ]
     kind_labels = {
         "dream": "Prior reflection (unverified self-note)",
-        "wondering": "Open question (self-authored)",
         "workshop": "Workshop file",
         "workshop_process": "Workshop process",
         "wake": "Pending wake",
         "failure": "Recent action error",
     }
-    used = len(lines[0])
+    if any(t.wondering_id is not None for t in snapshot.threads):
+        lines.append("Optional: params.wondering_id links a web_search or fetch_url to that number. "
+                     "Choose public terms separately. Local thought, deferral and quiet are valid.")
+    used = len("\n".join(lines))
+    if used > max_chars:
+        return ""
     for thread in snapshot.threads:
         label = kind_labels.get(thread.kind, thread.kind)
-        line = f"  • [{label} | {thread.ref_id}] {thread.summary}"
+        line = (_curiosity_line(thread) if thread.kind == "wondering"
+                else f"  • [{label} | {thread.ref_id}] {thread.summary}")
         if used + len(line) + 1 > max_chars:
             break
         lines.append(line)

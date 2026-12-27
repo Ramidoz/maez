@@ -82,6 +82,13 @@ def _frame(payload: str) -> dict:
 
 
 def _record(row: sqlite3.Row) -> str:
+    tools = json.loads(row["tools"])
+    for tool in tools:
+        if "curiosity" in tool:
+            # Keep the durable receipt link. Only the contained capability
+            # replay may deliver its external text into another prompt.
+            tool.pop("params", None)
+            tool.pop("output", None)
     return _encode(
         {
             "seq": row["seq"],
@@ -89,7 +96,7 @@ def _record(row: sqlite3.Row) -> str:
             "kind": row["kind"],
             "timestamp_ns": row["timestamp_ns"],
             "visible": row["visible"],
-            "tools": json.loads(row["tools"]),
+            "tools": tools,
             "web_tainted": bool(row["web_tainted"]),
         }
     )
@@ -183,6 +190,11 @@ class ContinuousStream:
         for tool in tools:
             # Do not serialize raw responses, prompts or hidden reasoning.
             outcome = {key: tool[key] for key in ("step", "action", "params", "ok", "output")}
+            if "curiosity" in tool:
+                outcome["curiosity"] = {
+                    key: tool["curiosity"][key]
+                    for key in ("wondering_id", "session_id", "execution_root_id", "trust_tier")
+                }
             if "web_tainted" in tool:
                 outcome["web_tainted"] = bool(tool["web_tainted"])
                 web_tainted |= outcome["web_tainted"]
