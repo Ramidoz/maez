@@ -218,7 +218,8 @@ class _FakeEngine(_Registry):
         self.calls = []
         self._result = result or _FakeResult()
 
-    def web_search(self, query, reasoning, max_results=5):
+    def web_search(self, query, reasoning, max_results=5, *, subject_kind):
+        assert subject_kind == "public_topic"
         self.calls.append(("web_search", query, reasoning))
         return self._result
 
@@ -236,6 +237,8 @@ class _FakeEngine(_Registry):
 
 
 def _nomination(capability="web_search", **params):
+    if capability == "web_search":
+        params.setdefault("subject_kind", "public_topic")
     return cn.Nomination(capability=capability, params=params,
                          producer_pass_id=PASS_ID, raw_span="TOOL_CALL: {...}")
 
@@ -457,7 +460,7 @@ def test_the_daemon_method_executes_a_real_nomination(monkeypatch, tmp_path):
     try:
         engine = _FakeEngine()
         host = _Host(engine)
-        out = 'TOOL_CALL: {"action":"web_search","params":{"query":"nvidia 595 xid"}}'
+        out = 'TOOL_CALL: {"action":"web_search","params":{"query":"nvidia 595 xid","subject_kind":"public_topic"}}'
         _daemon_method()(host, out, _Resp(PASS_ID))
         assert engine.calls[0][:2] == ("web_search", "nvidia 595 xid")
         assert "external_web" in host._capability_result_context

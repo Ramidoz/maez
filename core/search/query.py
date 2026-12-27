@@ -1,15 +1,20 @@
 """Shared wire contract for Maez's public-topic search action."""
+from contextlib import closing
 import json
 import re
+import sqlite3
+from types import SimpleNamespace
 import unicodedata
+from urllib.parse import unquote_plus
 
-from core.policies.third_party_subject_gate import SubjectKind
+from core.policies.exceptions import SubjectBoundaryRefused
+from core.policies.third_party_subject_gate import SubjectKind, enforce_subject_boundary
 
 
 SEARCH_CONTRACT = (
     "web_search is optional. Choose minimal public search terms in params.query. "
     "Omit conversation, personal details and third-party identities. "
-    "Only subject_kind=public_topic is supported."
+    "Set params.subject_kind=public_topic explicitly. Autonomous searches require it."
 )
 
 _CLOSING_TOOL_TAG_RE = re.compile(
@@ -20,11 +25,92 @@ _TRAILING_SUBJECT_KIND_RE = re.compile(
     r"s[\W_]*u[\W_]*b[\W_]*j[\W_]*e[\W_]*c[\W_]*t[\s_\-\u200b-\u200f\ufeff]*k[\W_]*i[\W_]*n[\W_]*d[\"'`\s]*[:=]",
     re.IGNORECASE,
 )
+_CONTACT_FIELD = re.compile(
+    r"\b(?:address|contact|e ?mail|(?:cell|tele)?phone|mobile)(?: (?:number|details|information))?\b"
+)
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
 def is_public_topic(subject_kind: object) -> bool:
     return subject_kind in (SubjectKind.PUBLIC_TOPIC, SubjectKind.PUBLIC_TOPIC.value)
+
+
+def _contains_known_person(normalized: str) -> bool:
+    """Consult only typed names and aliases. Never create an index or read episodes."""
+    from core.infra import paths
+    from core.memory.entity_alias_seed import load_seed_file
+    from core.memory.entity_index import normalize_entity_name
+
+    text = f" {normalized} "
+    seed = paths.config_dir() / "entity_aliases.local.yaml"
+    if seed.exists():
+        for entity in load_seed_file(seed):
+            if entity.kind.casefold() == "person" and any(
+                f" {normalize_entity_name(name)} " in text
+                for name in (entity.canonical_name, *entity.aliases)
+            ):
+                return True
+    path = paths.memory_dir() / "entity_index.db"
+    if not path.exists():
+        return False
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+        return db.execute("""
+            SELECT 1 FROM entities WHERE lower(kind)='person'
+              AND instr(?, ' ' || normalized_name || ' ')
+            UNION ALL
+            SELECT 1 FROM aliases a JOIN entities e ON e.id=a.entity_id WHERE lower(e.kind)='person'
+              AND instr(?, ' ' || a.normalized_alias || ' ') LIMIT 1
+        """, (text, text)).fetchone() is not None
+
+
+def public_search_allowed(query: str, subject_kind: object) -> bool:
+    """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
+    from core.memory.entity_index import extract_deterministic_entities, normalize_entity_name
+    from core.safety.cloud_redactor import redact_for_cloud
+
+    if type(query) is not str or not query.strip():
+        return False
+    try:
+        enforce_subject_boundary(SimpleNamespace(
+            bond_id="owner", subject_kind=subject_kind, subject_ref=None,
+        ))
+        if not is_public_topic(subject_kind):
+            return False
+        # Screen the complete original and normalized forms, never send a
+        # redacted approximation or cache a private query.
+        text = unicodedata.normalize("NFKC", unquote_plus(query))
+        text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+        if redact_for_cloud(query).changed or redact_for_cloud(text).changed:
+            return False
+        normalized = normalize_entity_name(text)
+        terms = normalize_entity_name(text.replace("_", " "))
+        if _contains_known_person(normalized) or (terms != normalized and _contains_known_person(terms)):
+            return False
+        # The extractor yields untyped entities, including places and projects.
+        # Treat a bare name pair as ambiguous. In a wider topic look for a
+        # requested contact field, even when the query has lost its casing.
+        entities = extract_deterministic_entities(text)
+        for entity in entities:
+            parts = entity.surface.split()
+            if (len(parts) == 2 and all(part.istitle() for part in parts)
+                    and normalize_entity_name(entity.surface) == normalized):
+                return False
+        for field in _CONTACT_FIELD.finditer(terms):
+            before, after = terms[:field.start()].split(), terms[field.end():].split()
+            if entities or not after or after[0] in ("for", "of"):
+                return False
+            # A name can precede the field or follow it. A qualified
+            # field can also introduce a longer, uncapitalized name.
+            if len(before) >= 2 or len(after) == 2 or (before and len(after) > 2):
+                return False
+        return True
+    except (SubjectBoundaryRefused, ValueError, OSError, sqlite3.Error):
+        return False
+
+
+def ambient_search_allowed(params: dict) -> bool:
+    return (not ambiguous_search_params("web_search", params)
+            and public_search_allowed(params.get("query"), params.get("subject_kind")))
 
 
 def _is_subject_kind_alias(key: object) -> bool:

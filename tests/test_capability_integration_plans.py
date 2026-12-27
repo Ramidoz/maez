@@ -347,23 +347,35 @@ class ActionHandler(_Base):
             IntegrationPlanStore,
         )
         store = IntegrationPlanStore(self.plans_db)
-        plan_id = store.upsert(
-            queue_id="q-approval-test",
-            capability_id="cap-x",
-            plan_status="draft",
-            plan_json={"summary": "x"},
-        )
-
-        # Build a minimal ActionEngine + drive only the handler.
-        # The handler resolves IntegrationPlanStore via
-        # _default_plans_path, which honors MAEZ_CAPABILITY_PLANS_DB
-        # set in _Base.setUp. So a default-constructed handler
-        # finds the same store.
         from core.actions.action_engine import ActionEngine
-        ae = ActionEngine.__new__(ActionEngine)
-        out = ae._do_integration_review_plan(plan_id=plan_id)
+        from core.decision.decision_pipeline import DecisionPipeline
+        from core.decision.pending_cards import PendingCardStore
+        from core.infra import capability_acquisition_queue as queue
+        from core.infra.capability_integration_plans import poll_and_plan
+        from core.infra.capability_manual import load_manual
+
+        cid = "public-web-search"
+        entry = load_manual().find_by_id(cid)
+        with mock.patch.object(queue, "_DEFAULT_QUEUE_PATH", self.queue_db):
+            queue.handle_capability_acquire(dict(
+                capability_id=cid, source="manual", acquisition=entry.acquisition,
+                manual_source_path=str(entry.source_path), proposal_id="prop-test",
+                card_request_id="origin-card", requires_external_http=True,
+                fetch_mapping=entry.raw_front_matter["fetch_mapping"],
+            ))
+            intents = queue.AcquisitionQueue()
+            plan_id, = poll_and_plan(queue=intents, plans=store)
+            queue_id = intents.list_all()[0]["id"]
+            card = PendingCardStore(self.queue_db.parent / "cards.db").create_card(
+                action="integration.review_plan",
+                params=dict(capability_id=cid, queue_id=queue_id, plan_id=plan_id),
+            )
+            ae = ActionEngine.__new__(ActionEngine)
+            with self.assertRaises(ValueError):
+                ae._do_integration_review_plan(plan_id=plan_id)
+            out = ae._do_integration_review_plan(**DecisionPipeline._execution_params_for_card(card))
         self.assertIn("plan_approved", out)
-        row = store.get_by_queue_id("q-approval-test")
+        row = store.get_by_queue_id(queue_id)
         self.assertEqual(row["plan_status"], "plan_approved")
 
     def test_idempotent_approval_is_noop(self):

@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from datetime import date
 import json
 import multiprocessing
+import socket
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -231,12 +232,12 @@ def test_owner_planner_but_no_tool_argument_can_bypass_daily_limit(http, engine,
 
 @pytest.mark.parametrize("case", ["results", "zero_results", "auth_failed", "backend_unreachable",
                                    "daily_budget_exhausted", "monthly_budget_exhausted",
-                                   "allowance_revoked", "missing_credentials", "refused"])
+                                   "allowance_revoked", "missing_credentials", "backend_invalid_response", "refused"])
 def test_tavily_real_wake_credit_requires_returned_evidence(http, engine, wake, monkeypatch, case):
     from core.cognition import capability_router as cr
     from core.search.tavily_allowance import TavilyAllowance
     d, chat, *_ = wake
-    params = {"query": "ocean"}
+    params = {"query": "ocean", "subject_kind": "public_topic"}
     if case == "refused":
         params["subject_kind"] = "unknown"
     elif case == "missing_credentials":
@@ -252,6 +253,8 @@ def test_tavily_real_wake_credit_requires_returned_evidence(http, engine, wake, 
         http.reply(401)
     elif case == "backend_unreachable":
         http.open.side_effect = TimeoutError()
+    elif case == "backend_invalid_response":
+        http.reply(data={"success": False, "results": [ROW]})
     elif case == "zero_results":
         http.reply(data={"results": []})
     receipt = cr.route_nomination(
@@ -395,7 +398,7 @@ def test_paid_diagnostic_error_is_part_of_closed_vocabulary():
 
 def test_nomination_keeps_news_and_result_limit_but_cannot_set_authority(http, engine):
     from core.cognition.capability_router import route_nomination
-    params = {"query": "ocean", "topic": "news", "max_results": 2, "foreground": True}
+    params = {"query": "ocean", "subject_kind": "public_topic", "topic": "news", "max_results": 2, "foreground": True}
     route_nomination(nomination=SimpleNamespace(capability="web_search", params=params, producer_pass_id="test"),
                      engine=engine, manifest_capabilities=["web_search"])
     payload = json.loads(http.open.call_args.args[0].data)
@@ -418,3 +421,136 @@ def test_paid_get_or_generic_post_cannot_use_search_authority(http):
 def test_invalid_topic_fails_before_cache_or_budget(http, topic):
     assert ws.search("ocean", topic=topic)["organ"]["reason"] == "invalid_query"
     http.dns.assert_not_called()
+
+
+@pytest.mark.parametrize("surface", ["nomination", "continuation"])
+def test_ambient_search_requires_explicit_public_kind(http, engine, surface):
+    from core.cognition import capability_discovery as discovery, capability_router as router
+    params = {"query": "ocean currents"}
+    if surface == "nomination":
+        receipt = router.route_nomination(
+            nomination=SimpleNamespace(capability="web_search", params=params, producer_pass_id="fixture"),
+            engine=engine, manifest_capabilities=["web_search"])
+        assert not receipt.executed and not router.nomination_ok(receipt)
+        assert receipt.failure_reason and receipt.authority_decision == "refused"
+    else:
+        with pytest.raises(discovery.SelectionRefused):
+            discovery.dispatch_selected(engine, "web_search", params, mode="ambient")
+    http.dns.assert_not_called()
+    http.open.assert_not_called()
+
+
+@pytest.mark.parametrize("query", [
+    "home address jane doe", "private email alex chen", "home address jane mary doe",
+    "email jane doe", "jane_doe_home_address", "home address", "alex chen phone number", "JANE DOE email", "address for alex chen",
+    "Jane Doe home address", "personal contact information for Alex Chen",
+    "jane doe home address", "João Silva personal phone number",
+    "Alex Chen", "look up someone@example.org", "call +1 (202) 555-0123",
+    "someone%40example.org", "Jo\u200bhn Smith private email",
+])
+def test_false_public_label_refused_at_cache_and_paid_rail(http, query):
+    from core.search.tavily_allowance import TavilyAllowance
+    ws._cache[("tavily", query.lower(), 5, "general")] = {
+        "result": {"success": True}, "timestamp": ws.time.time(),
+    }
+    result = ws.search(query, subject_kind="public_topic")
+    paid, _ = rail.post_tavily_search(query=query, subject_kind="public_topic", max_results=5, topic="news")
+    assert result.get("refused") == "subject_boundary"
+    assert not paid.ok and paid.reason_codes == ("subject_boundary",)
+    assert TavilyAllowance().status(autonomous=True)["monthly_used"] == 0
+    http.dns.assert_not_called()
+    http.open.assert_not_called()
+
+
+def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
+    from core.memory.entity_index import EntityIndex
+    monkeypatch.setenv("MAEZ_CONFIG", str(tmp_path))
+    (tmp_path / "entity_aliases.local.yaml").write_text(
+        "entities:\n  - canonical_name: Qwertina\n    kind: person\n    aliases: [zylx]\n")
+    with EntityIndex(tmp_path / "memory" / "entity_index.db") as ix:
+        ix.upsert_entity("Lorin", kind="person", aliases=["shore finch"])
+        ix.upsert_entity("Linux", kind="project")
+    for q in ("about ZYLX", "qwertina", "about SHORE finch", "lorin"):
+        assert ws.search(q, subject_kind="public_topic").get("refused") == "subject_boundary"
+    http.open.assert_not_called()
+    assert ws.search("Linux CPU accounting", subject_kind="public_topic")["success"]
+
+
+@pytest.mark.parametrize("query", ["ocean circulation research", "Python asyncio docs",
+                                     "New York weather", "Python Software Foundation",
+                                     "IPv6 address format", "email security best practices",
+                                     "NASA Mars mission news", "Linux CPU accounting"])
+def test_public_topic_control_reaches_provider(http, query):
+    assert ws.search(query, subject_kind="public_topic")["success"]
+    http.open.assert_called_once()
+
+
+@pytest.mark.parametrize("bad", [
+    {"success": "false"}, {"status": 503}, {"status": "failure"},
+    {"success": False}, {"status": "failed"}, {"status": "ERROR"}, {"error": "failed"},
+    {"url": "https://example.org:not-a-port"}, {"url": "https://example.org:0"},
+    {"url": "https://example.org:65536"}, {"url": "https://example.org:"},
+    {"url": "https://bad host/x"}, {"url": "https://bad..host"},
+    {"url": "https://-bad.example"}, {"url": "https://bad_host.test"},
+    {"url": "https://exam\nple.org"}, {"url": "https://user@host.test"},
+])
+def test_contradictory_or_malformed_success_cannot_earn_wake_credit(http, engine, bad):
+    from core.cognition import capability_router as router
+    payload = ({"results": [dict(ROW, **bad)]} if "url" in bad else {"results": [ROW], **bad})
+    http.reply(data=payload)
+    params = {"query": "ocean", "subject_kind": "public_topic"}
+    receipt = router.route_nomination(
+        nomination=SimpleNamespace(capability="web_search", params=params, producer_pass_id="fixture"),
+        engine=engine, manifest_capabilities=["web_search"])
+    assert not router.nomination_ok(receipt)
+    assert receipt.public_status == ("unavailable", False, 0)
+    assert "backend_invalid_response" in receipt.result_text
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError, socket.gaierror])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_proven_connect_failures_release_both_counters(http, error, wrapped):
+    from urllib.error import URLError
+    from core.search.tavily_allowance import TavilyAllowance
+    http.open.side_effect = URLError(error(KEY)) if wrapped else error(KEY)
+    result = ws.search("ocean")
+    assert result["organ"]["reason"] == "backend_unreachable"
+    assert result["organ"]["budget"]["monthly_used"] == 0
+    assert TavilyAllowance().status(autonomous=True)["daily_autonomous_used"] == 0
+    assert KEY not in str(result)
+
+
+@pytest.mark.parametrize("error", [TimeoutError, ConnectionResetError, ConnectionRefusedError])
+def test_post_connect_read_failure_keeps_debit(http, error):
+    from core.search.tavily_allowance import TavilyAllowance
+    http.open.return_value = nullcontext(SimpleNamespace(status=200, read=Mock(side_effect=error(KEY))))
+    assert ws.search("tides")["organ"]["reason"] == "backend_unreachable"
+    assert TavilyAllowance().status(autonomous=True)["monthly_used"] == 1
+
+
+def test_unconfigured_selector_reports_actual_legacy_route(monkeypatch):
+    monkeypatch.delenv("MAEZ_SEARCH_BACKEND", raising=False)
+    monkeypatch.delenv("MAEZ_SEARCH_AS_SENSE_ENABLED", raising=False)
+    assert ws.selected_backend() == "ddg"
+    monkeypatch.setenv("MAEZ_SEARCH_AS_SENSE_ENABLED", "1")
+    assert ws.selected_backend() == "searxng"
+
+
+@pytest.mark.parametrize("stage,expected", [("connect", 0), ("response_headers", 1)])
+def test_post_connect_opener_failure_is_distinguished_from_connect(http, monkeypatch, stage, expected):
+    from http.client import HTTPSConnection
+    from core.search.tavily_allowance import TavilyAllowance
+
+    def connect(conn):
+        if stage == "connect":
+            raise ConnectionRefusedError(KEY)
+        conn.sock = Mock()
+
+    headers = Mock(side_effect=ConnectionRefusedError(KEY))
+    monkeypatch.setattr(HTTPSConnection, "connect", connect)
+    monkeypatch.setattr(HTTPSConnection, "getresponse", headers)
+    monkeypatch.setattr(rail, "_TAVILY_OPENER", http.opener)
+    assert ws.search("tides")["organ"]["reason"] == "backend_unreachable"
+    assert headers.call_count == expected
+    budget = TavilyAllowance().status(autonomous=True)
+    assert budget["monthly_used"] == budget["daily_autonomous_used"] == expected

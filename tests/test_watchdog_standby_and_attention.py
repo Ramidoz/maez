@@ -538,7 +538,7 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
 
     d, chat, *_, bus = wake
     action = "web_search" if case in ("refused", "no_search", "search") else "fetch_url"
-    params = {"query": "fixture"} if action == "web_search" else {"url": "https://example.test/a"}
+    params = {"query": "fixture", "subject_kind": "public_topic"} if action == "web_search" else {"url": "https://example.test/a"}
     fetched = SimpleNamespace(
         ok=case in ("text", "no_text"),
         reason_codes=("unavailable",),
@@ -1193,7 +1193,10 @@ def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatc
     cards = pending_cards.PendingCardStore(tmp_path / "cards.db")
     monkeypatch.setattr(plans, "IntegrationPlanStore", lambda: store)
     monkeypatch.setattr(queue, "_DEFAULT_QUEUE_PATH", tmp_path / "queue.db")
+    from core.infra.capability_manual import load_manual
     queue.handle_capability_acquire({
+        "requires_external_http": True, "card_request_id": "origin-card",
+        "fetch_mapping": load_manual().find_by_id("public-web-search").raw_front_matter["fetch_mapping"],
         "capability_id": "public-web-search", "source": "manual", "proposal_id": "prop-fixture",
         "manual_source_path": "docs/maez_manual/public-web-search.md", "acquisition": "external-service",
     })

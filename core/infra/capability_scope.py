@@ -6,6 +6,7 @@ bind the approval to the reviewed definition and draft, even across upserts.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -15,6 +16,10 @@ from core.infra import capability_integration_plans as plans
 from core.infra.capability_manual import CapabilityManualError, load_capability, validate_capability
 
 CARD_ACTIONS = frozenset({"capability.acquire", "integration.review_plan"})
+_ACQUISITION_KEYS = frozenset({
+    "capability_id", "source", "manual_source_path", "acquisition", "proposal_id",
+    "fetch_mapping", "requires_external_http",
+})
 _ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -46,7 +51,8 @@ def _manual(params):
                 or not target.is_file()):
             raise ValueError("invalid capability implementation path")
     mapping = entry.raw_front_matter.get("fetch_mapping")
-    if "fetch_mapping" in params or "requires_external_http" in params:
+    if (mapping is not None or entry.raw_front_matter.get("requires_external_http")
+            or "fetch_mapping" in params or "requires_external_http" in params):
         if (not mapping or params.get("requires_external_http") is not True
                 or params.get("fetch_mapping") != mapping
                 or params["fetch_mapping"].get("class_exists") is not True):
@@ -63,18 +69,53 @@ def _manual(params):
     return relative, hashlib.sha256(path.read_bytes()).hexdigest(), entry
 
 
+def review_scope(params, intent, row, *, queue_path, plans_path):
+    """Check the same queue, origin and draft facts at signing and under the write lock."""
+    from core.governance.operator_user_boundary import canonical_hash
+    from core.infra.capability_integration_planner import matches_manual_draft
+
+    qid, cid = params["queue_id"], params["capability_id"]
+    if (not intent or intent["id"] != qid or intent["status"] != "queued"
+            or intent["capability_id"] != cid):
+        raise ValueError("integration review requires matching queued intent")
+    _required(intent, "card_request_id", "proposal_id", "payload_json")
+    payload = json.loads(intent["payload_json"])
+    if (not isinstance(payload, dict)
+            or payload.keys() - _ACQUISITION_KEYS - {"card_request_id", "reason"}
+            or any(payload.get(k) != intent[k] for k in (
+                "capability_id", "card_request_id", "proposal_id", "acquisition", "source", "reason"))):
+        raise ValueError("acquisition payload disagrees with queued intent")
+    relative, digest, entry = _manual(payload)
+    # Queue columns store an absolute path even for a relative signed input.
+    if intent["manual_source_path"] != str(_ROOT / relative):
+        raise ValueError("queued manual changed")
+    if (not row or row["plan_status"] != "draft" or row["plan_id"] != params["plan_id"]
+            or row["queue_id"] != qid or row["capability_id"] != cid):
+        raise ValueError("integration review requires matching draft")
+    plan = row["plan_json"]
+    if (not matches_manual_draft(plan, row=intent, entry=entry)
+            or plan["plan_id"] != row["plan_id"]
+            or not row["created_at"] <= plan["created_at"] <= row["updated_at"]):
+        raise ValueError("integration draft diverges from intent")
+    return relative, {
+        "manual_digest": digest, "plan_digest": canonical_hash(plan),
+        "intent_digest": canonical_hash(intent), "queue": canonical_hash(str(queue_path.resolve())),
+        "plans": canonical_hash(str(plans_path.resolve())),
+    }
+
+
 def card_scope(action, params):
     """Return stable affected refs and current preconditions or refuse."""
     from core.governance.operator_user_boundary import canonical_hash
 
     try:
         if action == "capability.acquire":
-            if params.keys() - {"capability_id", "source", "manual_source_path", "acquisition",
-                                "proposal_id", "fetch_mapping", "requires_external_http"}:
+            if params.keys() - _ACQUISITION_KEYS:
                 raise ValueError("unexpected acquisition parameter")
             relative, digest, _ = _manual(params)
             target = "memory/capability_acquisition_queue.db"
-            state = {"queue": canonical_hash(str(queue._default_queue_path().resolve()))}
+            state = {"queue": canonical_hash(str(queue._default_queue_path().resolve())),
+                     "manual_digest": digest}
         elif action == "integration.review_plan":
             if set(params) != {"capability_id", "queue_id", "plan_id"}:
                 raise ValueError("invalid integration review parameters")
@@ -83,23 +124,15 @@ def card_scope(action, params):
             if not re.fullmatch(r"acq-[0-9a-f]{12}", qid) or not re.fullmatch(
                     r"plan-[0-9a-f]{12}", params["plan_id"]):
                 raise ValueError("malformed integration target")
-            intent = queue.AcquisitionQueue().get(qid)
-            if not intent or intent["status"] != "queued" or intent["capability_id"] != params["capability_id"]:
-                raise ValueError("integration review requires matching queued intent")
-            relative, digest, entry = _manual(intent)
+            intents = queue.AcquisitionQueue()
             store = plans.IntegrationPlanStore()
-            row = store.get_by_queue_id(qid)
-            if (not row or row["plan_status"] != "draft" or row["plan_id"] != params["plan_id"]
-                    or row["capability_id"] != params["capability_id"]):
-                raise ValueError("integration review requires matching draft")
-            plan = row["plan_json"]
-            from core.infra.capability_integration_planner import matches_manual_draft
-            if not matches_manual_draft(plan, row=intent, entry=entry):
-                raise ValueError("integration draft diverges from intent")
+            relative, state = review_scope(
+                params, intents.get(qid), store.get_by_queue_id(qid),
+                queue_path=intents.db_path, plans_path=store.db_path,
+            )
             target = "memory/capability_integration_plans.db"
-            state = {"plan_digest": canonical_hash(plan), "plans": canonical_hash(str(store.db_path.resolve()))}
         else:
             raise ValueError("unknown capability card")
-        return ("file:" + relative, "file:" + target), dict(state, manual_digest=digest)
+        return ("file:" + relative, "file:" + target), state
     except (OSError, sqlite3.Error, CapabilityManualError, TypeError, AttributeError, KeyError) as exc:
         raise ValueError("cannot validate capability scope") from exc

@@ -74,7 +74,7 @@ def test_ambient_nominations_keep_subject_and_provenance(engine, provider):
             engine=engine, manifest_capabilities=("web_search",),
         )
 
-    result = nominate(query="Linux CPU accounting")
+    result = nominate(query="Linux CPU accounting", subject_kind="public_topic")
     assert provider.searched == ["Linux CPU accounting"]
     assert result.executed and result.trust_tier == "untrusted"
     assert result.provenance_source == "external_web"
@@ -306,7 +306,7 @@ def test_autonomous_cycle_executes_only_its_own_well_formed_nomination(engine, p
 
     assert route("I wonder what the latest news is. I might look it up.") is None
     assert not provider.searched
-    chosen = route('TOOL_CALL: {"action":"web_search","params":{"query":"Linux CPU time"}}')
+    chosen = route('TOOL_CALL: {"action":"web_search","params":{"query":"Linux CPU time","subject_kind":"public_topic"}}')
     assert chosen.executed and chosen.nominating_pass_id == response.pass_id
     assert "external_web" in daemon._capability_result_context and "CPU counters" in daemon._capability_result_context
     assert route('TOOL_CALL: {"action":"web_search","subject_kind":"unknown","params":{"query":"private"}}') is None

@@ -10,6 +10,7 @@ import os
 import socket
 import time
 import uuid
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
@@ -580,11 +581,23 @@ async def fetch_text_async(**kwargs) -> ExternalFetchResult:
     return await asyncio.to_thread(fetch_text, **kwargs)
 
 
+class _TavilyHTTPSHandler(urllib.request.HTTPSHandler):
+    def do_open(self, http_class, req, **kwargs):
+        # urllib.open includes sending the body AND reading response headers.
+        # Record the connection boundary per request, never on the shared opener.
+        class Connection(http_class):
+            def connect(self):
+                super().connect()
+                req.connected = True
+
+        return super().do_open(Connection, req, **kwargs)
+
+
 # Separate from generic GET. There is no caller-controlled URL, auth header,
 # arbitrary JSON body, proxy, redirect handler or retry on this path.
 _TAVILY_URL = "https://api.tavily.com/search"
 _TAVILY_OPENER = urllib.request.build_opener(
-    urllib.request.ProxyHandler({}), _NoRedirectHandler, _NoHttpErrorProcessor,
+    urllib.request.ProxyHandler({}), _TavilyHTTPSHandler, _NoRedirectHandler, _NoHttpErrorProcessor,
 )
 
 
@@ -601,7 +614,7 @@ def tavily_credentials_ready() -> bool:
 def post_tavily_search(*, query: str, subject_kind, max_results: int, topic: str):
     """One basic search. Return a rail result and content-free budget counters."""
     from core.governance import operator_user_boundary as s7
-    from core.search.query import is_public_topic
+    from core.search.query import public_search_allowed
     from core.search.tavily_allowance import TavilyAllowance, autonomous_search
 
     entry = build_fetch_registry().require_fetch_type("tavily_search")
@@ -627,11 +640,11 @@ def post_tavily_search(*, query: str, subject_kind, max_results: int, topic: str
                              reason_codes=(reason or "diagnostic_unavailable",))
         return result, budget
 
-    if not is_public_topic(subject_kind):
-        return finish("subject_boundary")
     if (type(query) is not str or not query.strip() or type(max_results) is not int
             or not 1 <= max_results <= 20 or topic not in ("general", "news")):
         return finish("invalid_query")
+    if not public_search_allowed(query, subject_kind):
+        return finish("subject_boundary")
     if (os.environ.get("MAEZ_SEARCH_BACKEND") != "tavily" or s7.derive_work_class(
         action=s7.METERED_CONSUMPTION_ACTION,
         params={"source": "TAVILY_SEARCH", "operation": "public_topic_search",
@@ -662,9 +675,18 @@ def post_tavily_search(*, query: str, subject_kind, max_results: int, topic: str
         budget = ledger.status(autonomous=autonomous)
         return finish(budget["reason"] or "backend_unreachable", refusal=refusal)
 
-    # From this point even a timeout may have cost a credit. Never refund it.
+    # Retain ambiguous timeouts, resets and any failure after connect.
+    request.connected = False
     try:
-        with _TAVILY_OPENER.open(request, timeout=10.0) as response:
+        opened = _TAVILY_OPENER.open(request, timeout=10.0)
+    except Exception as exc:
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if not request.connected and isinstance(cause, (socket.gaierror, ConnectionRefusedError)):
+            sent = False
+            budget = ledger.release_failed_connect(request_id, autonomous=autonomous)
+        return finish("backend_unreachable")
+    try:
+        with opened as response:
             status = _response_status(response)
             raw = _read_response_body(response, 512 * 1024 + 1) if status == 200 else b""
     except Exception:

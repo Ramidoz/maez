@@ -221,6 +221,17 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
                             time.localtime(now if now is not None else time.time()))
 
     if capability == "web_search":
+        from core.search.query import ambient_search_allowed
+        if not ambient_search_allowed(params):
+            # Never persist refused personal terms in the nomination ledger.
+            return ExecutionReceipt(
+                nominating_pass_id=pass_id, capability=capability, params={},
+                query_text="", query_sha256="", result_text="", result_sha256="",
+                fetched_at=stamped, authority_decision="refused", executed=False,
+                provenance_source="nomination_not_executed", trust_tier="no_returned_result",
+                ancestry={"result_of_pass_id": pass_id}, failure_reason="subject_boundary",
+                public_status=("refused", None, None), execution_root_id=_new_root_id(),
+            )
         options = {k: params[k] for k in ("subject_kind", "topic", "max_results") if k in params}
         result = entry(primary, reasoning, **options)
     else:

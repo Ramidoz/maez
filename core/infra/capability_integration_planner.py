@@ -37,6 +37,7 @@ Public API:
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -346,12 +347,16 @@ def _build_plan(
 
 def matches_manual_draft(plan, *, row, entry) -> bool:
     """Re-derive the declared targets, evidence and consents before signing."""
+    from core.governance.operator_user_boundary import canonical_hash
     if not isinstance(plan, dict) or plan.get("status") != "draft":
         return False
+    created = plan.get("created_at")
+    if type(created) not in (int, float) or not math.isfinite(created) or created <= 0:
+        return False
     expected = asdict(_build_plan(row=row, entry=entry))
-    # The planner generates a fresh internal id and timestamp independently
-    # of the store's row id. S7 binds the latter and the full stored JSON.
-    return all(plan.get(k) == v for k, v in expected.items() if k not in {"plan_id", "created_at"})
+    # The store binds the claimed ID. The freshly derived plan has a new clock.
+    expected.update(plan_id=plan.get("plan_id"), created_at=created)
+    return canonical_hash(plan) == canonical_hash(expected)
 
 
 def _is_path_inside(candidate: Path, root: Path) -> bool:

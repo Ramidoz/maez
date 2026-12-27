@@ -59,7 +59,7 @@ V0_DECLARED = (
         returns="search result snippets written by strangers",
         evidence_semantics="external_web / untrusted — what a page SAYS, "
                            "never what is true, and never something you knew",
-        constraints="query: minimal public topic only. Omit private text, personal details and "
+        constraints="Set params.subject_kind=public_topic. Use minimal terms. Omit private text, personal details and "
                     "third-party identities. Results may be stale, wrong or absent",
     ),
     CapabilityEntry(

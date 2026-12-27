@@ -204,11 +204,11 @@ class AutonomousChokepoints(_Sinks):
         from types import SimpleNamespace
 
         class _Engine:
-            def web_search(self, query, reason):
+            def web_search(self, query, reason, *, subject_kind):
                 return SimpleNamespace(execution_completed=True, success=True, output="r",
                                        authority_decision="permitted", failure_reason="",
                                        execution_root_id="9" * 32)
-        nom = SimpleNamespace(capability="web_search", params={"query": "q"}, producer_pass_id="p2")
+        nom = SimpleNamespace(capability="web_search", params={"query": "q", "subject_kind": "public_topic"}, producer_pass_id="p2")
         receipt = route_nomination(nomination=nom, engine=_Engine(), manifest_capabilities=("web_search",))
         self.assertEqual(receipt.execution_root_id, "9" * 32)
 

@@ -93,7 +93,7 @@ class IntegrationPlanStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        con = sqlite3.connect(str(self.db_path), timeout=2.0)
+        con = sqlite3.connect(str(self.db_path), timeout=2.0, uri=True)
         con.row_factory = sqlite3.Row
         try:
             with con:  # transaction: commit on success / rollback on error
@@ -211,20 +211,30 @@ class IntegrationPlanStore:
             con.commit()
         return plan_id
 
-    def approve_draft(self, plan_id, *, queue_id, capability_id, plan_digest):
-        """Check the signed draft and change only its status under one write lock."""
+    def approve_draft(self, plan_id, *, queue_id, capability_id, plan_digest, review_digest):
+        """Hold both writer locks from the last provenance check through approval."""
         from core.governance.operator_user_boundary import canonical_hash
+        from core.infra.capability_acquisition_queue import _default_queue_path
+        from core.infra.capability_scope import review_scope
 
+        queue_path = _default_queue_path().resolve(strict=True)
         with self._connect() as con:
+            con.execute("ATTACH DATABASE ? AS intents", (queue_path.as_uri() + "?mode=rw",))
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute(
-                "SELECT * FROM integration_plans WHERE plan_id=? AND queue_id=? "
-                "AND capability_id=? AND plan_status='draft'",
-                (plan_id, queue_id, capability_id),
+            intent = con.execute(
+                "SELECT * FROM intents.acquisition_queue WHERE id=?", (queue_id,),
             ).fetchone()
-            if not row or canonical_hash(_row_to_dict(row)["plan_json"]) != plan_digest:
-                raise ValueError("integration draft changed before approval")
-            con.execute("UPDATE integration_plans SET plan_status='plan_approved', "
+            row = con.execute(
+                "SELECT * FROM main.integration_plans WHERE plan_id=?", (plan_id,),
+            ).fetchone()
+            _, state = review_scope(
+                dict(plan_id=plan_id, queue_id=queue_id, capability_id=capability_id),
+                dict(intent) if intent else None, _row_to_dict(row) if row else None,
+                queue_path=queue_path, plans_path=self.db_path,
+            )
+            if state["plan_digest"] != plan_digest or canonical_hash(state) != review_digest:
+                raise ValueError("integration scope changed before approval")
+            con.execute("UPDATE main.integration_plans SET plan_status='plan_approved', "
                         "updated_at=? WHERE plan_id=?", (time.time(), plan_id))
 
     def get_by_queue_id(self, queue_id: str) -> Optional[dict]:
@@ -359,6 +369,8 @@ def poll_and_plan(
             payload = (
                 asdict(plan) if is_dataclass(plan) else plan.__dict__
             )
+            # Persist one plan identity across the claimed row and its payload.
+            payload["plan_id"] = claimed
             plan_id = plans.upsert(
                 queue_id=queue_id,
                 capability_id=getattr(plan, "capability_id", "unknown"),

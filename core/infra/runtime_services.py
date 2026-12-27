@@ -330,7 +330,7 @@ def runtime_services_snapshot(
         observed = recent_search_status(30)
         degraded = observed in ("degraded", "down")
         services["search_body"] = {
-            "configured": True, "required_by": required, "unit": None, "port": None,
+            "configured": bool(required), "required_by": required, "unit": None, "port": None,
             "contract": {"kind": "passive", "backend": backend, "ok": observed == "healthy", "observed": observed},
             "status": "degraded" if degraded else observed,
             "degraded_reasons": [] if not degraded else ["invalid_backend" if backend == "invalid" else observed],

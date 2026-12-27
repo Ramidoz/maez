@@ -159,7 +159,7 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                   'arbitrary file access. Requires current authenticated owner technical-turn scope; status '
                   'does not create a workspace lease.'],
  'web_search': ['query: choose minimal public search terms. Omit private conversation, personal details '
-                'and third-party identities. Only subject_kind=public_topic is supported. max_results '
+                'and third-party identities. Explicit subject_kind=public_topic required for ambient search. max_results '
                 'defaults 5. Returned snippets are external claims; provider/network/current admission can '
                 'fail.'],
  'workspace_file': ['operation create|read|edit uses a flat enrolled .txt name. Existing committed lease and '
@@ -356,6 +356,10 @@ def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,
                       pipeline=None,reasoning='',action_id='',request_context=None):
     if action in (None,'DONE','QUIET','REFUSE','ASK'):return None
     if type(params) is not dict:raise SelectionRefused('params_must_be_object')
+    if mode == "ambient" and action == "web_search":
+        from core.search.query import ambient_search_allowed
+        if not ambient_search_allowed(params):
+            raise SelectionRefused("web_search requires an explicit public topic")
     decision=route(engine,action,mode=mode,technical_scope=technical_scope,frontier_offered=frontier_offered)
     if not decision['selectable']:raise SelectionRefused(decision['reason'])
     if decision['route']=='approval_pipeline':

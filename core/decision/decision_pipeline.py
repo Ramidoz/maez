@@ -1801,10 +1801,16 @@ class DecisionPipeline:
             if not self.direct_s7_intent(card) or not authorization.artifact_id:
                 return False, None
             envelope = self._s7_request_envelope_for_card(card)
-            if (rendered.request_envelope_hash != s7.work_request_envelope_hash(envelope)
+            # Reconstruct the opened request in memory through D23's existing
+            # binding, which also re-derives the group from the affected refs.
+            opened = s7.build_request_history_record(
+                envelope=envelope, outcome="opened", created_at=envelope.created_at,
+            )
+            if (rendered.request_id != opened.request_id
+                    or rendered.request_envelope_hash != opened.request_envelope_hash
                     or authorization.precondition_hash != envelope.precondition_hash
-                    or authorization.derived_work_class != envelope.derived_work_class
-                    or authorization.derived_aggregation_group != envelope.derived_aggregation_group):
+                    or authorization.derived_work_class != opened.derived_work_class
+                    or authorization.derived_aggregation_group != opened.derived_aggregation_group):
                 return False, None
         elif (getattr(dialog, "s7_artifact_id", None) != authorization.artifact_id
               or getattr(dialog, "s7_request_envelope_hash", None) != rendered.request_envelope_hash):
@@ -1840,7 +1846,9 @@ class DecisionPipeline:
             if summary is not None:
                 execute_params.setdefault("plain_english", summary)
         elif card.action == "integration.review_plan":
+            from core.governance.operator_user_boundary import canonical_hash
             execute_params["plan_digest"] = card.state_fields["plan_digest"]
+            execute_params["review_digest"] = canonical_hash(card.state_fields)
         elif card.action == "write_soul_note":
             return {"note": execute_params.get("note", "")}
         elif card.action == "edit_soul_section":

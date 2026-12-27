@@ -481,7 +481,6 @@ class SkillAndRendering(unittest.TestCase):
         from skills import web_search as ws
         self.ws = ws
         for p in (mock.patch.object(ws, "sense_enabled", lambda: True),
-                  mock.patch.object(ws, "enforce_subject_boundary", lambda q: None),
                   mock.patch.dict(ws._cache, {}, clear=True)):
             p.start()
             self.addCleanup(p.stop)
@@ -611,7 +610,6 @@ class ThroughTheEngine(unittest.TestCase):
                 mock.patch.object(ae._covenant_logger, "handlers", [logging.FileHandler(t / "c.log")]), \
                 mock.patch.object(ae.ActionEngine, "_s7_invocation_gate", lambda self, *a, **k: None), \
                 mock.patch.object(ws, "sense_enabled", lambda: True), \
-                mock.patch.object(ws, "enforce_subject_boundary", lambda q: None), \
                 mock.patch.dict(ws._cache, {}, clear=True), \
                 mock.patch.object(ws, "_sense_backend", lambda: backend):
             r = ae.ActionEngine()._execute_action("web_search", {"query": "q"}, "r", tier=0)

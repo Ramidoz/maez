@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def acquisition(cid=CAP, method="external-service"):
     return dict(capability_id=cid, manual_source_path=f"docs/maez_manual/{cid}.md",
-                source="manual", acquisition=method, proposal_id="prop-one")
+                source="manual", acquisition=method, proposal_id="prop-one",
+                requires_external_http=True, fetch_mapping=load_manual().find_by_id(cid).raw_front_matter["fetch_mapping"])
 
 
 @pytest.fixture
@@ -62,7 +63,7 @@ def test_resource_groups_are_stable_and_derived_not_proposal_ids(stores):
         assert "file:memory/capability_acquisition_queue.db" in env.affected_refs
         groups.append(env.derived_aggregation_group)
     assert groups[0] == groups[1]
-    queue.handle_capability_acquire(acquisition())
+    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
     plan_id, = plans.poll_and_plan(queue=intents, plans=drafts)
     review = dict(plan_id=plan_id, queue_id=intents.list_all()[0]["id"], capability_id=CAP)
     card = cards.create_card(action=REVIEW, params=review)
@@ -84,7 +85,7 @@ def test_resource_groups_are_stable_and_derived_not_proposal_ids(stores):
     {"manual_source_path": "docs/maez_manual/../maez_manual/public-web-search.md"},
     {"manual_source_path": "docs/maez_manual/recursive-context-engine.md"},
     {"acquisition": "self-dev"}, {"proposal_id": ""}, {"queue_path": "/tmp/forged"},
-    {"requires_external_http": True}, {"requires_external_http": False},
+    {"requires_external_http": True, "fetch_mapping": None}, {"requires_external_http": False},
     {"path": "elsewhere"}, {"target": "anything"}, {"fetch_mapping": {}},
 ])
 def test_bad_acquisition_fails_before_card_and_cannot_borrow_scope(stores, bad):
@@ -180,7 +181,7 @@ def test_founder_ceremony_to_real_queue_then_plan_once(stores, engine, monkeypat
 
 def test_last_instant_draft_substitution_is_refused(stores, engine):
     cards, intents, drafts = stores
-    queue.handle_capability_acquire(acquisition())
+    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
     pid, = plans.poll_and_plan(queue=intents, plans=drafts)
     row, = drafts.list_all()
     card = cards.create_card(action=REVIEW, params=dict(plan_id=pid, queue_id=row["queue_id"], capability_id=CAP))
@@ -211,7 +212,7 @@ def test_identical_reader_evidence_never_overwrites_different_content(tmp_path):
 def test_acquisition_from_other_working_directory(stores, tmp_path, monkeypatch):
     _, intents, drafts = stores
     monkeypatch.chdir(tmp_path)
-    queue.handle_capability_acquire(acquisition())
+    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
     assert len(plans.poll_and_plan(queue=intents, plans=drafts)) == 1
 
 
@@ -259,10 +260,130 @@ def test_manual_definition_is_validated_before_issuance(stores, tmp_path, monkey
 @pytest.mark.parametrize("bad", [{"proposed_files": ["/outside"]}, {"required_consents": []}])
 def test_plan_target_must_match_manual_before_card(stores, bad):
     cards, intents, drafts = stores
-    queue.handle_capability_acquire(acquisition())
+    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
     pid, = plans.poll_and_plan(queue=intents, plans=drafts)
     row, = drafts.list_all()
     drafts.upsert(queue_id=row["queue_id"], capability_id=CAP, plan_status="draft",
                   plan_json={**row["plan_json"], **bad})
     with pytest.raises(CardStoreError):
         cards.create_card(action=REVIEW, params=dict(plan_id=pid, queue_id=row["queue_id"], capability_id=CAP))
+
+
+def _review_fixture(stores):
+    cards, intents, drafts = stores
+    origin = cards.create_card(action=ACQUIRE, params=acquisition())
+    queue.handle_capability_acquire(DecisionPipeline._execution_params_for_card(origin))
+    pid, = plans.poll_and_plan(queue=intents, plans=drafts)
+    row, = intents.list_all()
+    return dict(plan_id=pid, queue_id=row["id"], capability_id=CAP)
+
+
+def _alter_intent(intents, change):
+    import json
+    row, = intents.list_all()
+    if change == "cancel":
+        intents.transition(row["id"], "cancelled")
+        return
+    with intents._connect() as db:
+        if change in ("capability_id", "manual_source_path", "card_request_id", "proposal_id"):
+            db.execute(f"UPDATE acquisition_queue SET {change}='tampered'")
+            return
+        payload = json.loads(row["payload_json"])
+        if change == "mapping":
+            payload["fetch_mapping"]["destination_family"] = "elsewhere.test"
+        elif change == "omission":
+            del payload["fetch_mapping"], payload["requires_external_http"]
+        elif change == "extra":
+            payload["queue_path"] = "another.db"
+        elif change == "payload_card":
+            payload["card_request_id"] = "another-card"
+        elif change == "payload_path":
+            payload["manual_source_path"] = "/tmp/forged.md"
+        elif change == "payload_proposal":
+            payload["proposal_id"] = "another-proposal"
+        db.execute("UPDATE acquisition_queue SET payload_json=?", (json.dumps(payload),))
+
+
+@pytest.mark.parametrize("change", ["cancel", "capability_id", "manual_source_path", "card_request_id",
+                                    "proposal_id", "mapping", "omission", "payload_card", "payload_path",
+                                    "payload_proposal"])
+def test_final_transition_rechecks_queue_after_last_s7_check(stores, engine, change):
+    cards, intents, drafts = stores
+    card = cards.create_card(action=REVIEW, params=_review_fixture(stores))
+    signed = DecisionPipeline._execution_params_for_card(card)
+    assert DecisionPipeline.__new__(DecisionPipeline)._s7_card_precondition_fresh(card)
+    _alter_intent(intents, change)
+    with pytest.raises(ValueError):
+        engine._do_integration_review_plan(**signed)
+    assert drafts.list_all()[0]["plan_status"] == "draft"
+
+
+@pytest.mark.parametrize("change", ["extra", "mapping", "omission", "payload_card", "payload_path", "payload_proposal"])
+def test_review_scope_checks_origin_payload(stores, change):
+    cards, intents, _ = stores
+    params = _review_fixture(stores)
+    _alter_intent(intents, change)
+    with pytest.raises(CardStoreError):
+        cards.create_card(action=REVIEW, params=params)
+
+
+@pytest.mark.parametrize("change", [
+    {"created_at": None}, {"created_at": 1}, {"created_at": 1e12},
+    {"plan_id": ""}, {"plan_id": "plan-ffffffffffff"}, {"needs_field_search": 0},
+])
+def test_review_scope_checks_typed_draft_metadata(stores, change):
+    cards, _, drafts = stores
+    params = _review_fixture(stores)
+    row, = drafts.list_all()
+    drafts.upsert(queue_id=params["queue_id"], capability_id=CAP, plan_status="draft",
+                  plan_json={**row["plan_json"], **change})
+    with pytest.raises(CardStoreError):
+        cards.create_card(action=REVIEW, params=params)
+
+
+def test_acquisition_requires_declared_http_fields(stores):
+    params = acquisition()
+    params.pop("fetch_mapping", None)
+    params.pop("requires_external_http", None)
+    with pytest.raises(CardStoreError):
+        stores[0].create_card(action=ACQUIRE, params=params)
+
+
+def test_review_requires_an_originating_card_even_if_draft_agrees(stores):
+    cards, intents, drafts = stores
+    queue.handle_capability_acquire(acquisition())
+    pid, = plans.poll_and_plan(queue=intents, plans=drafts)
+    with pytest.raises(CardStoreError):
+        cards.create_card(action=REVIEW, params=dict(plan_id=pid, queue_id=intents.list_all()[0]["id"], capability_id=CAP))
+
+
+def test_final_approval_holds_queue_write_lock_during_validation(stores, engine, monkeypatch):
+    import sqlite3
+    from core.infra import capability_integration_planner as planner
+    cards, intents, drafts = stores
+    card = cards.create_card(action=REVIEW, params=_review_fixture(stores))
+    checked = []
+    verify = planner.matches_manual_draft
+
+    def check(*args, **kwargs):
+        with sqlite3.connect(intents.db_path, timeout=0) as competitor:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                competitor.execute("UPDATE acquisition_queue SET status='cancelled'")
+        checked.append(True)
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(planner, "matches_manual_draft", check)
+    engine._do_integration_review_plan(**DecisionPipeline._execution_params_for_card(card))
+    assert checked and drafts.list_all()[0]["plan_status"] == "plan_approved"
+
+
+def test_final_transition_rechecks_rejected_draft(stores, engine):
+    cards, _, drafts = stores
+    params = _review_fixture(stores)
+    signed = DecisionPipeline._execution_params_for_card(cards.create_card(action=REVIEW, params=params))
+    row, = drafts.list_all()
+    drafts.upsert(queue_id=params["queue_id"], capability_id=CAP,
+                  plan_status="plan_rejected", plan_json=row["plan_json"])
+    with pytest.raises(ValueError):
+        engine._do_integration_review_plan(**signed)
+    assert drafts.list_all()[0]["plan_status"] == "plan_rejected"

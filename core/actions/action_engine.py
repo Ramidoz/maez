@@ -2037,16 +2037,16 @@ class ActionEngine:
             raise ValueError(
                 f"plan_id={plan_id} not found in integration_plans store"
             )
-        if row["plan_status"] != "draft":
+        if row["plan_status"] == "plan_approved" and set(params) == {"plan_id"}:
             return (
                 f"plan_id={plan_id} already at status="
                 f"{row['plan_status']!r} — no-op"
             )
-        from core.governance.operator_user_boundary import canonical_hash
+        if not all(params.get(k) for k in ("queue_id", "capability_id", "plan_digest", "review_digest")):
+            raise ValueError("signed integration review scope required")
         store.approve_draft(
-            plan_id, queue_id=params.get("queue_id", row["queue_id"]),
-            capability_id=params.get("capability_id", row["capability_id"]),
-            plan_digest=params.get("plan_digest", canonical_hash(row["plan_json"])),
+            plan_id, queue_id=params["queue_id"], capability_id=params["capability_id"],
+            plan_digest=params["plan_digest"], review_digest=params["review_digest"],
         )
         return (
             f"Plan {plan_id} approved (capability_id="

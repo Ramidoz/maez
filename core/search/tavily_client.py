@@ -1,9 +1,11 @@
 """Tavily basic search as a Search Organ V1 provider (Decisions 26, 34, 37)."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
+import re
 import sqlite3
 import time
 from urllib.parse import urlsplit
@@ -14,9 +16,34 @@ from core.search.searxng_client import DEGRADED, DOWN, HEALTHY, OUTCOME_SCHEMA, 
 from core.search.tavily_allowance import TavilyAllowance, autonomous_search
 
 
+def _validate_result_url(value: str) -> None:
+    # urlsplit strips some control characters and validates ports lazily.
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError
+    url = urlsplit(value)
+    host = url.hostname
+    if (url.scheme not in ("http", "https") or not host or url.username is not None
+            or url.netloc.endswith(":") or url.port == 0):
+        raise ValueError
+    if url.netloc.startswith("["):
+        if "%" in host or not re.fullmatch(r"\[[^]]+\](?::[0-9]+)?", url.netloc):
+            raise ValueError
+        ipaddress.IPv6Address(host)
+        return
+    domain = host.encode("idna").decode("ascii").removesuffix(".")
+    if len(domain) > 253 or any(not re.fullmatch(
+            r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in domain.split(".")):
+        raise ValueError
+    if re.fullmatch(r"[0-9.]+", domain):
+        ipaddress.IPv4Address(domain)
+
+
 def _rows(text):
     data = json.loads(text)
-    if (not isinstance(data, dict) or "error" in data or "detail" in data
+    if (not isinstance(data, dict) or data.get("success", True) is not True or data.get("error")
+            or str(data.get("status", "ok")).strip().casefold() not in ("ok", "success", "200")
+            or "detail" in data
             or not isinstance(data.get("results"), list)):
         raise ValueError
     rows = []
@@ -24,9 +51,7 @@ def _rows(text):
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
                                                  for k in ("title", "url", "content")):
             raise ValueError
-        url = urlsplit(item["url"])
-        if url.scheme not in ("https", "http") or not url.hostname:
-            raise ValueError
+        _validate_result_url(item["url"])
         row = {k: item[k] for k in ("title", "url", "content", "published_date", "score") if k in item}
         if row.get("score") is not None and (type(row["score"]) not in (int, float)
                                              or not math.isfinite(row["score"])):

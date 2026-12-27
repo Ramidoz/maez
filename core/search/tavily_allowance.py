@@ -109,6 +109,12 @@ class TavilyAllowance:
                 budget["daily_autonomous_used"] += int(autonomous)
             return budget
 
+    def release_failed_connect(self, request_id, *, autonomous):
+        """The fixed-host opener proved the connection never reached HTTP."""
+        with self._transaction() as db:
+            db.execute("DELETE FROM searches WHERE id=? AND dispatched=1", (request_id,))
+            return self._read(db, self.today().isoformat(), autonomous)
+
     def settle(self, request_id, *, send):
         """Final revocation/period check after DNS. Never refund a dispatched call."""
         with self._transaction() as db:

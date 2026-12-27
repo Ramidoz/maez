@@ -16,12 +16,8 @@ import time
 import urllib.parse
 
 from core.egress import external_fetch
-from core.policies.exceptions import SubjectBoundaryRefused
-from core.policies.third_party_subject_gate import (
-    SubjectKind,
-    enforce_subject_boundary,
-)
-from core.search.query import is_public_topic
+from core.policies.third_party_subject_gate import SubjectKind
+from core.search.query import public_search_allowed
 from core.search.sense_flag import sense_enabled
 
 logger = logging.getLogger("maez")
@@ -34,18 +30,23 @@ _last_search_status: tuple[float, str] | None = None
 
 
 def selected_backend() -> str:
-    name = os.environ.get("MAEZ_SEARCH_BACKEND", "searxng")
+    name = os.environ.get("MAEZ_SEARCH_BACKEND")
+    if name is None:
+        return "searxng" if sense_enabled() else "ddg"
     return name if name in ("searxng", "tavily") else "invalid"
 
 
 def recent_search_status(max_age_s: float) -> str:
     """Read recent transport availability without issuing a query or retaining terms."""
-    if selected_backend() == "invalid":
+    backend = selected_backend()
+    if backend == "ddg":
+        return "unknown"
+    if backend == "invalid":
         return "down"
-    if selected_backend() == "tavily":
+    if backend == "tavily":
         return _sense_backend().recent_status(max_age_s)
     last = _last_search_status
-    if (not sense_enabled() and "MAEZ_SEARCH_BACKEND" not in os.environ) or last is None or time.monotonic() - last[0] >= max_age_s:
+    if last is None or time.monotonic() - last[0] >= max_age_s:
         return "unknown"
     return last[1]
 
@@ -116,15 +117,6 @@ def _sense_backend():
     return _SENSE_BACKEND
 
 
-class _SubjectQuery:
-    """Adapter to the SubjectBoundaryQuery protocol for body-level checks."""
-
-    def __init__(self, subject_kind, subject_ref=None):
-        self.bond_id = "owner"
-        self.subject_kind = subject_kind
-        self.subject_ref = subject_ref
-
-
 def search(
     query: str,
     max_results: int = 5,
@@ -136,13 +128,7 @@ def search(
     if not isinstance(query, str) or not query.strip():
         return {"query": "", "success": False, "results": [], "refused": "invalid_query"}
 
-    try:
-        enforce_subject_boundary(
-            _SubjectQuery(subject_kind, subject_ref=query[:80])
-        )
-        if not is_public_topic(subject_kind):
-            raise SubjectBoundaryRefused("web search requires a public topic")
-    except SubjectBoundaryRefused:
+    if not public_search_allowed(query, subject_kind):
         logger.info("web search refused pre-egress: subject_boundary")
         return {
             "query": query,
@@ -151,10 +137,10 @@ def search(
             "refused": "subject_boundary",
         }
 
-    if "MAEZ_SEARCH_BACKEND" not in os.environ and not sense_enabled():
+    backend = selected_backend()
+    if backend == "ddg":
         return _ddg_search(query, max_results)
 
-    backend = selected_backend()
     cache_key = (backend, query.lower().strip(), max_results, topic)
     cacheable = type(max_results) is int and type(topic) is str
     if cacheable and cache_key in _cache and (backend != "tavily" or not _sense_backend().readiness()):
