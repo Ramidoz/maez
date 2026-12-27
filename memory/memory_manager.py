@@ -33,6 +33,7 @@ from core.egress.gate import (
 )
 from core.egress.provenance import ProvenanceSpan, ProvenancedText
 from core.infra.env_flags import strict_env_flag
+from core.memory.turn_storage import OWNER_EXCHANGE_TYPE
 from core.llm_client import sanitize_prompt_text
 from core.routing.recent_activity_status import is_casual_presence_status_query
 from core.routing.temporal_cue import (
@@ -1927,7 +1928,7 @@ class MemoryManager:
                        provenance_source=None, trust_tier=None,
                        egress_origin_class=None, turn_link_id=None,
                        origin_surface=None, chat_id=None,
-                       delivered_text_origin=None) -> str:
+                       delivered_text_origin=None, owner_chars=None) -> str:
         """Store a Telegram exchange in the raw archive.
 
         ``provenance_source`` / ``trust_tier`` are the Step 5x.A
@@ -1970,7 +1971,7 @@ class MemoryManager:
         meta = {
             "cycle": -1,
             "timestamp": now,
-            "type": "telegram_exchange",
+            "type": OWNER_EXCHANGE_TYPE,
             "metabolic_durable_reason": "owner_interaction",
             "wing": _topic_router.detect_wing(content),
             "memory_phase": _memory_phase_tag(consumer="memory_manager.store_telegram"),
@@ -1979,6 +1980,9 @@ class MemoryManager:
         meta.update(egress_origin_extra)
         if turn_link_id:
             meta["turn_link_id"] = str(turn_link_id)
+        elif owner_chars is not None and strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW"):
+            # The writer still knows the speaker boundary, even if both sides quote it.
+            meta["owner_chars"] = owner_chars
         if origin_surface:
             meta["origin_surface"] = str(origin_surface)
         if chat_id:

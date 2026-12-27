@@ -2385,14 +2385,10 @@ def correction_span_surface_enabled() -> bool:
 
 
 def _correction_references(working_set, *, lean: bool) -> tuple:
-    """The labeled exchanges this prompt shows, as (id, label, text to prove or None).
-
-    An anchor's canonical id names its stored exchange. A recalled item's id can
-    belong to another tier or be a content hash, so the resolver must also find
-    the item's exact words under that id. The lean prompt shows no labels.
-    """
+    """Anchor by canonical id and displayed position or label. Recall also needs text proof."""
     if lean:
-        return ()
+        anchors, _ = _lean_anchor_items(working_set)
+        return tuple((a.canonical_id, n, None) for n, a in enumerate(anchors, 1) if a.canonical_id)
     shown = []
     for item in getattr(working_set, "items", None) or ():
         if not (item.text or "").strip() or f"[{item.local_label}]" not in working_set.ordered_evidence_text:

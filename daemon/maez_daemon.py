@@ -12395,7 +12395,7 @@ class MaezDaemon:
         _stored_ids: list = []
         for _spec in _specs:
             _stored_id = self.memory.store_telegram(
-                _spec.content,
+                _spec.content, owner_chars=len(_record_text) if _spec.is_owner_record else None,
                 provenance_source=_spec.provenance_source,
                 trust_tier=_spec.trust_tier,
                 turn_link_id=_spec.turn_link_id,

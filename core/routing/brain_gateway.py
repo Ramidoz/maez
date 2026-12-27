@@ -21,7 +21,7 @@ logger = logging.getLogger("brain_gateway")
 
 
 class BrainBusy(Exception):
-    """An idle-only request found the brain in use. Nothing ran and nothing waited."""
+    """The slot was unavailable. No request ran."""
 
 
 class BrainPurpose(str, Enum):
@@ -206,17 +206,21 @@ class BrainGateway:
             if self._investigation is investigation:
                 self._investigation = None
 
-    def _claim_idle(self, *, purpose: BrainPurpose, priority: int, witness) -> _InFlight:
-        """Take the slot only if nobody has, awaits, or may resume it. A refusal changes nothing."""
+    def _claim_idle(self, *, purpose: BrainPurpose, priority: int, witness, deadline) -> _InFlight:
+        """Let one background call finish, without joining the queue or invalidating follow-ups."""
         if purpose is not BrainPurpose.NEUTRAL:
             raise ValueError("idle-only admission is for neutral work")
         with self._condition:
-            active = self._investigation
-            deadline = getattr(active, "deadline", None)
-            # An expired investigation can make no further call.
-            if active is not None and deadline is not None and time.monotonic() >= deadline:
-                active = None
-            if self._in_flight is not None or self._ordinary_waiters or active is not None:
+            slot, stamp = self._in_flight, self._admission_stamp
+            if (slot and slot.purpose not in _FOREGROUND_PURPOSES
+                    and not self._ordinary_waiters and self._investigation is None):
+                grace = 2.0 if deadline is None else min(2.0, deadline - time.monotonic())
+                self._condition.wait_for(lambda: self._in_flight is not slot, timeout=grace)
+            now = time.monotonic()
+            expires = getattr(self._investigation, "deadline", None)
+            if (self._in_flight or self._ordinary_waiters or self._admission_stamp is not stamp
+                    or (deadline is not None and now >= deadline)
+                    or (self._investigation is not None and (expires is None or now < expires))):
                 raise BrainBusy()
             self._in_flight = _InFlight(purpose=purpose, priority=priority, witness=witness)
             return self._in_flight
@@ -240,7 +244,7 @@ class BrainGateway:
 
         followup = investigation is not None and investigation.step is not None
         if idle_only:
-            record = self._claim_idle(purpose=purpose, priority=priority, witness=witness)
+            record = self._claim_idle(purpose=purpose, priority=priority, witness=witness, deadline=deadline)
         with self._condition:
             stamp = object()
             if not followup and not idle_only:

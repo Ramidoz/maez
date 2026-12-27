@@ -19,7 +19,6 @@ import logging
 import os
 from pathlib import Path
 import queue
-import re
 import threading
 import time
 
@@ -35,7 +34,6 @@ _TIMEOUT_S = 20.0
 _MAX_TOKENS = 8
 _QUEUE_SIZE = 8
 _QUEUE_MAX_AGE_S = 120.0
-_INDEX = re.compile(r"0|[1-9][0-9]*", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -64,15 +62,12 @@ def answer_grammar(count: int) -> str:
 
 
 def parse_answer(text, count: int) -> tuple[str, int | None]:
-    """The whole output is one legal answer, or it is invalid. No stripping, no repair."""
-    if text == "NONE":
-        return "none", None
-    if text == "UNCERTAIN":
-        return "uncertain", None
-    if type(text) is str and len(text) <= len(str(count)) and _INDEX.fullmatch(text):
-        index = int(text)
-        if index < count:
-            return "admitted", index
+    """Allow outer whitespace around exactly one grammar alternative."""
+    text = text.strip() if isinstance(text, str) else ""
+    if text in ("NONE", "UNCERTAIN"):
+        return text.lower(), None
+    if text in map(str, range(count)):
+        return "admitted", int(text)
     return "invalid", None
 
 
@@ -88,7 +83,9 @@ def build_messages(message: str, exchanges) -> list[dict]:
             "content": (
                 f"EARLIER_EXCHANGES_JSON:\n{json.dumps(earlier, ensure_ascii=False)}\n\n"
                 f"OWNER_MESSAGE_JSON:\n{json.dumps(message, ensure_ascii=False)}\n\n"
-                "Which numbered earlier exchange, if any, does the owner's message correct?"
+                "Which numbered earlier exchange, if any, does the owner's message correct? "
+                "Even if the owner's message also discusses other topics, return the index "
+                "if any part of it corrects an earlier exchange."
             ),
         },
     ]
@@ -105,7 +102,7 @@ def _timed_out(error: BaseException, deadline: float) -> bool:
 
 
 def ask(message: str, exchanges, *, timeout_s: float = _TIMEOUT_S) -> Heard:
-    """At most one request, only if the brain is idle now. Never raises, waits or retries."""
+    """One background admission window, at most one request. Never retry preemption."""
     exchanges = tuple(exchanges)
     if not exchanges:
         return Heard("no_prior")
@@ -136,7 +133,7 @@ def ask(message: str, exchanges, *, timeout_s: float = _TIMEOUT_S) -> Heard:
     except Exception as error:
         # Its text can quote the response. Only the kind of failure leaves here.
         return Heard("timeout" if _timed_out(error, deadline) else "backend_error")
-    if getattr(response, "_whole_output", False) is not True:
+    if getattr(response, "finish_reason", None) not in (None, "stop"):
         return Heard("invalid")
     return Heard(*parse_answer(response.message.content, len(exchanges)))
 

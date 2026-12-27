@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from core.infra.env_flags import strict_env_flag
+from core.memory.turn_storage import OWNER_EXCHANGE_TYPE
 from core.plastic import meaning_ledger
 from core.plastic.meaning_ledger import (
     CorrectionEvent,
@@ -993,32 +994,28 @@ def register_pending_span_proposal(
     return _join_span(turn_ctx.event_identity, pending, ledger)
 
 
-def _owner_words(document: str) -> int | None:
-    """Where the owner's words begin in a stored exchange, after its one-line header."""
-    prefix = "the owner ("
-    header = document.find("): ", len(prefix))
-    if (
-        not document.startswith(prefix)
-        or header <= len(prefix)
-        or "\n" in document[:header]
-        or "\r" in document[:header]
-    ):
-        return None
-    return header + len("): ")
+# Transcript framing from core.memory.turn_storage, including standalone GUI and web.
+_OWNER_HEADER = re.compile(r"the owner (?:\([^\r\n)]+\)|asked): ")
 
 
-def _whole_utterance(document: str, start: int, end: int) -> bool:
-    """Is this everything the owner wrote there, without the outer whitespace Layer 0 may keep?"""
-    pos = _owner_words(document)
-    if pos is None or start < pos:
+def _whole_utterance(document: str, start: int, end: int, meta) -> bool:
+    """Check the bookmarked boundaries. Either speaker can quote a reply marker."""
+    header = _OWNER_HEADER.match(document)
+    if not header or start < header.end() or document[header.end():start].strip():
         return False
-    written, *replies = document[pos:].split("\nMaez:")
-    # With two of those marks the owner may have typed the first one himself.
-    return (
-        len(replies) < 2
-        and not document[pos:start].strip()
-        and document[start:end] == written.strip()
-    )
+    boundary = "\nMaez replied:" if document.startswith("the owner asked:") else "\nMaez:"
+    if meta.get("turn_link_id"):
+        limit = len(document)
+    elif "owner_chars" in meta:
+        limit = header.end() + meta["owner_chars"]
+        if not document.startswith(boundary, limit):
+            return False
+    else:
+        # Legacy records have no independent boundary. Only the trailing reply can follow.
+        limit = document.rfind(boundary)
+        if limit < 0:
+            limit = len(document)
+    return end <= limit and document[start:end] == document[header.end():limit].strip()
 
 
 def _owner_position(document: str, text: str, offset: int | None) -> int | None:
@@ -1028,15 +1025,14 @@ def _owner_position(document: str, text: str, offset: int | None) -> int | None:
         return None
     # core.memory.turn_storage.decide_turn_storage emits a split owner record
     # or a combined exchange. The same words may occur in the header or reply.
+    header = _OWNER_HEADER.match(document)
+    if header:
+        pos = header.end()
+        tail = document[pos + len(text):]
+        return pos if document.startswith(text, pos) and (
+            not tail or tail.startswith(("\nMaez:", "\nMaez replied:"))
+        ) else None
     if document.startswith("the owner ("):
-        pos = _owner_words(document)
-        if pos is None:
-            return None
-        end = pos + len(text)
-        if document.startswith(text, pos) and (
-            end == len(document) or document.startswith("\nMaez:", end)
-        ):
-            return pos
         return None
     pos = document.find(text)
     return pos if pos >= 0 and document.rfind(text) == pos else None
@@ -1127,21 +1123,21 @@ def _join_span(identity, half, ledger):
 
 
 def _stored_exchange(memory, row_id, scope):
-    """The Layer 0 document with exactly this id, if it is an exchange in this conversation."""
+    """Return the scoped Layer 0 exchange and its speaker boundary metadata."""
     result = memory.raw.get(ids=[row_id], include=["documents", "metadatas"])
     if list(result["ids"]) != [row_id]:
-        return None
+        return None, None
     (doc,), (meta,) = result["documents"], result["metadatas"]
     if (
         isinstance(doc, str)
-        and doc
-        and meta.get("type") == "telegram_exchange"
+        and doc.strip()
+        and meta.get("type") == OWNER_EXCHANGE_TYPE
         and meta.get("origin_surface") == scope[1]
         and meta.get("chat_id") is not None
         and str(meta["chat_id"]) == scope[2]
     ):
-        return doc
-    return None
+        return doc, meta
+    return None, None
 
 
 def _verified_correction(memory, advice, scope, delivered):
@@ -1155,23 +1151,27 @@ def _verified_correction(memory, advice, scope, delivered):
             or advice.prior_exchange_id not in delivered
         ):
             return None
-        doc = _stored_exchange(memory, advice.raw_turn_id, scope)
+        doc, meta = _stored_exchange(memory, advice.raw_turn_id, scope)
         start, end = advice.span_start, advice.span_end
         if doc is None or not _valid_span(start, end, doc):
             return None
         literal = doc[start:end]
         # The complete utterance, never a piece of it: a piece can say the opposite.
-        if _digest(literal) != advice.span_sha256 or not _whole_utterance(doc, start, end):
+        if _digest(literal) != advice.span_sha256 or not _whole_utterance(doc, start, end, meta):
             return None
-        prior = _stored_exchange(memory, advice.prior_exchange_id, scope)
+        prior, _ = _stored_exchange(memory, advice.prior_exchange_id, scope)
         label, shown = delivered[advice.prior_exchange_id]
         if prior is None:
             return None
         if shown is not None:
             from core.routing.llm_client import sanitize_prompt_text
 
-            # A recalled item can carry an id over other words. It must be this exchange.
-            if not shown.strip() or shown.strip() != sanitize_prompt_text(prior).strip():
+            # Layer 1 and bounded_text clip from the end. Only strip their terminal markers.
+            prefix = re.sub(
+                r"(?:\.\.\.\[truncated\]|…\[\+\d+ more\]|\n\[TRUNCATED — showing "
+                r"\d+ of \d+ characters; \d+ omitted\])\Z", "", shown.strip(),
+            ).rstrip()
+            if not prefix or not sanitize_prompt_text(prior).strip().startswith(prefix):
                 return None
         return label, literal
     except Exception:
@@ -1239,8 +1239,9 @@ def resolve_span_annotations(
         literals.append(literal)
         stats["verified_count"] += 1
         quoted = json.dumps(re.sub(r"[\r\n\x85\u2028\u2029]+", " ", literal), ensure_ascii=False)
+        reference = f"earlier exchange {label}" if isinstance(label, int) else f"[{label}]"
         lines.append(
-            f"correction read (model, zero weight) · about [{label}] · "
+            f"correction read (model, zero weight) · about {reference} · "
             f"owner wrote at {advice.recorded_at}: {quoted}"
         )
     if literals:

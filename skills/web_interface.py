@@ -8027,7 +8027,7 @@ def chat():
                 provenance_source="user_utterance",
                 trust_tier="lived",
                 origin_surface="web_owner",
-                chat_id="web_owner",
+                chat_id="web_owner", owner_chars=len(message),
                 # A5: never omitted. Omission would be read downstream as
                 # model_output, which is exactly the default this pass forbids.
                 delivered_text_origin=_web_reply_origin,

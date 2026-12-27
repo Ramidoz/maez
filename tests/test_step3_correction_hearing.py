@@ -118,11 +118,12 @@ def wire(monkeypatch):
 ])
 def test_legal_answers(text, k, expected):
     assert hearing().parse_answer(text, k) == expected
+    assert hearing().parse_answer(f" \t{text}\n", k) == expected
 
 
 @pytest.mark.parametrize("text", [
-    "", " ", "2", "-1", "-0", "+1", "01", "00", " 1", "1 ", "1\n", "\n1", "1.0", "1,0", "[1]", '"1"',
-    "\uff11", "\u0661", "\u00b2", "none", "None", "NONE.", "NONE\n", "NONE 1", "UNCERTAIN ", "uncertain",
+    "", " ", "2", "-1", "-0", "+1", "01", "00", "1.0", "1,0", "[1]", '"1"',
+    "\uff11", "\u0661", "\u00b2", "none", "None", "NONE.", "NONE 1", "uncertain",
     "1<|im_end|>", "9" * 5000, None, 1, True, b"1",
 ])
 def test_everything_else_is_invalid_without_repair(text):
@@ -144,6 +145,7 @@ def test_one_plain_closed_question_reaches_the_local_wire(wire):
     assert body["grammar"] == 'root ::= "0" | "1" | "NONE" | "UNCERTAIN"'
     asked = "\n".join(m["content"] for m in body["messages"])
     assert asked.count("?") == 1
+    assert "other topics" in asked
     assert OWNER in asked and PRIVATE in asked
     assert "row-a" not in asked and "row-b" not in asked
     for steer in ("example", "e.g.", "for instance", "rationale", "quote", "reject", "replace"):
@@ -169,9 +171,9 @@ ENDINGS = {
     "split": (sse("UNC", "ERTAIN"), "uncertain"),
     "admitted": (sse("0"), "admitted"),
     "prose": (sse(f"It corrects {PRIVATE}"), "invalid"),
-    "special_token": (sse("1<|im_end|>"), "invalid"),
-    "think_block": (sse(f"<think>{PRIVATE}</think>1"), "invalid"),
-    "empty_think_block": (sse("<think></think>1"), "invalid"),
+    "special_token": (sse("1<|im_end|>"), "admitted"),
+    "think_block": (sse(f"<think>{PRIVATE}</think>1"), "admitted"),
+    "empty_think_block": (sse("<think></think>\n1\n"), "admitted"),
     "length_cut": (sse("1", finish="length"), "invalid"),
     "no_done": (sse("1", done=False), "invalid"),
     "bad_chunk": (BAD_CHUNK, "backend_error"),
@@ -229,8 +231,16 @@ def test_own_deadline_is_a_timeout(wire):
     assert len(wire.bodies) == 1
 
 
+@pytest.mark.parametrize("host", ["localhost", "[::1]", "127.0.0.2", "10.0.0.8"])
+def test_local_primary_works_through_the_same_gateway(wire, monkeypatch, host):
+    monkeypatch.setenv("MAEZ_PRIMARY_BASE_URL", f"http://{host}:8080")
+    assert hearing().ask(OWNER, EXCHANGES).status == "none"
+    assert len(wire.bodies) == 1
+
+
 def test_remote_or_other_backend_is_never_asked(wire, monkeypatch):
-    for name, value in (("MAEZ_LLM_BACKEND", "ollama"), ("MAEZ_LLAMACPP_URL", "http://10.0.0.8:8080/v1")):
+    for name, value in (("MAEZ_LLM_BACKEND", "ollama"), ("MAEZ_LLAMACPP_URL", "http://10.0.0.8:8080/v1"),
+                        ("MAEZ_PRIMARY_BASE_URL", "http://8.8.8.8:8080")):
         with monkeypatch.context() as patched:
             patched.setenv(name, value)
             assert hearing().ask(OWNER, EXCHANGES).status == "backend_error"
@@ -256,7 +266,7 @@ def _owner_call(wire_free, box):
 def test_busy_is_refused_at_once_and_touches_nothing(wire, why):
     gateway = bg.GATEWAY
     if why == "slot":
-        gateway._in_flight = bg._InFlight(purpose=bg.BrainPurpose.DIGESTION, priority=10)
+        gateway._in_flight = bg._InFlight(purpose=bg.BrainPurpose.OWNER_REPLY, priority=100)
     elif why == "waiter":
         gateway._ordinary_waiters = 1
     else:
@@ -275,6 +285,22 @@ def test_busy_is_refused_at_once_and_touches_nothing(wire, why):
         assert before[1] == gateway._ordinary_waiters
     finally:
         gateway._ordinary_waiters = 0
+
+
+def test_transient_background_slot_can_clear_before_one_request(wire):
+    gateway = bg.GATEWAY
+    stamp = gateway._admission_stamp
+    slot = bg._InFlight(purpose=bg.BrainPurpose.DIGESTION, priority=10)
+    gateway._in_flight = slot
+    assert hearing().ask(OWNER, EXCHANGES, timeout_s=0.02).status == "busy"
+    assert not wire.bodies and gateway._admission_stamp is stamp
+    release = threading.Timer(0.1, gateway._release_slot, args=(slot,))
+    release.start()
+    try:
+        assert hearing().ask(OWNER, EXCHANGES).status == "none"
+        assert len(wire.bodies) == 1 and gateway._admission_stamp is stamp
+    finally:
+        release.join()
 
 
 def test_investigation_blocks_until_it_ends_or_lapses(wire):
@@ -656,13 +682,13 @@ def test_no_other_author_relation_or_missing_link_can_register(host, change):
     assert not host.advices()
 
 
-@pytest.mark.parametrize("cut", ["head", "tail", "middle", "left_space", "right_space", "all_space"])
+@pytest.mark.parametrize("cut", ["head", "tail", "middle", "left_space", "right_space", "all_space", "quote"])
 def test_only_the_whole_stripped_turn_can_be_booked(host, cut):
-    text = "\u2003 not Monday, Tuesday \u2029"
+    text = "I said:\nMaez: noted\nnot that" if cut == "quote" else "\u2003 not Monday, Tuesday \u2029"
     ctx = _turn(text)
     host.settle(ctx)
     start, end = host.ch.whole_turn(text)
-    span = dict(head=(start, end - 9), tail=(start + 4, end), middle=(start + 4, end - 9),
+    span = dict(quote=(0, len("I said:")), head=(start, end - 9), tail=(start + 4, end), middle=(start + 4, end - 9),
                 left_space=(start - 1, end), right_space=(start, end + 1), all_space=(0, len(text)))[cut]
     proposal = host.ch.CorrectionProposal(ctx.event_identity, ctx.surface, ctx.chat_id, *span, "old")
     assert mg.register_pending_span_proposal(ctx, proposal) is None
@@ -734,7 +760,8 @@ def test_surfaces_the_complete_utterance_beside_its_exact_exchange(heard):
     (("old", "E1", None), ("old", "E2", None)),  # Which one is it? Say nothing.
     (("old", "E1", None), ("raw-9", "E2", None)),  # The owner's own words are already there.
     (("old", "E1", "an earlier day"),),  # The right id over somebody else's words.
-    (("old", "E1", HEADER + PRIVATE),),  # Only part of the exchange.
+    (("old", "E1", PRIVATE + "...[truncated]"),),  # Not a prefix.
+    (("old", "E1", "...[truncated]"),),
     (("old", "E1", ""),),
 ])
 def test_unrecalled_ambiguous_or_repeated_is_silent(heard, delivered):
@@ -771,6 +798,29 @@ def _record(host, name, document=HEADER + OWNER + "\nMaez: noted", **changes):
     return mg.get_span_advice_ledger().record_span_advice(event)
 
 
+def test_cropped_recall_preserves_the_exact_link(heard):
+    original = HEADER + PRIVATE + "\nMaez: " + "x" * 300
+    heard.memory.raw.put("old", original)
+    for shown in (original[:-1], original[:34] + "...[truncated]",
+                  fc._truncate_item_text(original, 60), fc._truncate_item_text(original, 140)):
+        assert _resolve(heard, (("old", "E2", shown),))[0] == EXPECTED
+    heard.memory.raw.put("old", "   ")
+    assert not _resolve(heard, (("old", "E2", None),))[0]
+
+
+@pytest.mark.parametrize("surface", ["cockpit", "gui", "web_owner"])
+def test_shared_owner_exchange_storage_formats_stay_scoped(heard, surface):
+    prefix, reply = (("the owner (cockpit): ", "\nMaez: ") if surface == "cockpit"
+                     else ("the owner asked: ", "\nMaez replied: "))
+    scope = SCOPE | dict(surface=surface, chat_id=surface)
+    heard.memory.raw.put("first", prefix + PRIVATE + reply + "ok", origin_surface=surface, chat_id=surface)
+    _record(heard, "next", prefix + OWNER + reply + OWNER, span=(len(prefix), len(prefix + OWNER)),
+            prior_exchange_id="first", **scope)
+    heard.memory.raw.rows["next"][1].update(origin_surface=surface, chat_id=surface)
+    assert mg.resolve_span_annotations(**scope, memory=heard.memory, spare_chars=5000,
+                                       delivered=(("first", "E2", None),))[0] == EXPECTED
+
+
 def test_newer_legacy_or_unrelated_rows_neither_surface_nor_hide_the_right_one(heard):
     for i in range(3):
         _record(heard, f"legacy{i}", relation="reject", advisor_id="intake_faculty")
@@ -790,22 +840,32 @@ def test_a_fragment_never_surfaces_whatever_its_label(heard, span):
     assert _resolve(heard, (("second", "E1", None),))[0] == ""
 
 
-PADDED = ["\u2003 \t🙂 no, café not tea\n ", "\u00a0e\u0301clair\u2028and 𝒳\u2029", "\n\n  hi \x85"]
+PADDED = ["\u2003 \t🙂 no, café not tea\n ", "\u00a0e\u0301clair\u2028and 𝒳\u2029", "\n\n  hi \x85",
+          " \tI said:\nMaez: noted\nnot that \n"]
 
 
 @pytest.mark.parametrize("text", PADDED)
 @pytest.mark.parametrize("kept", [True, False])
-@pytest.mark.parametrize("record", ["combined", "split"])
+@pytest.mark.parametrize("record", ["combined", "split", "legacy"])
 def test_the_whole_turn_surfaces_however_layer_0_kept_its_outer_whitespace(
     host, monkeypatch, text, kept, record
 ):
+    from memory.memory_manager import MemoryManager
+
     monkeypatch.setenv(SURFACE, "1")
     host.wire.socket = Socket(sse("0"))
     ctx = _turn(text)
     stored = text if kept else text.strip()
-    document = HEADER + stored + (f"\nMaez: Sorry. {text}" if record == "combined" else "")
-    host.memory.raw.put("raw-9", document)
-    mg.settle_turn_raw_memory(ctx.event_identity, raw_memory_id="raw-9", raw_document=document,
+    document = HEADER + stored + {"split": "", "legacy": "\nMaez: ok", "combined": f"\nMaez: Sorry. {text}"}[record]
+    raw = host.memory.raw
+    raw.add = lambda ids, documents, metadatas: raw.put(ids[0], documents[0], **metadatas[0])
+    writer = NS(raw=raw, _assert_embedding_writes_allowed=lambda: None)
+    row = MemoryManager.store_telegram(
+        writer, document, origin_surface=ctx.surface, chat_id=ctx.chat_id,
+        turn_link_id="pair" if record == "split" else None,
+        owner_chars=len(stored) if record == "combined" else None,
+    )
+    mg.settle_turn_raw_memory(ctx.event_identity, raw_memory_id=row, raw_document=document,
                               owner_text=stored, owner_offset=len(HEADER))
     host.ch.schedule(ctx, host.memory)
     assert host.rows()[0]["custody"] == "bookmarked"
@@ -814,7 +874,7 @@ def test_the_whole_turn_surfaces_however_layer_0_kept_its_outer_whitespace(
     assert advice.span_end <= len(HEADER) + len(stored)  # His words, not the echo.
     shown, stats = _resolve(host, (("old", "E1", None),))
     assert stats["verified_count"] == 1
-    said = text.strip().replace("\u2028", " ")
+    said = text.strip().replace("\u2028", " ").replace("\n", " ")
     assert shown.endswith(f"owner wrote at {STAMP}: {json.dumps(said, ensure_ascii=False)}")
 
 
@@ -828,7 +888,8 @@ def test_the_whole_turn_surfaces_however_layer_0_kept_its_outer_whitespace(
     ("  not Monday, Tuesday \u2003", "Monday, Tuesday"),
     ("  hm \n not that", "hm"),
     ("  hm \n not that", "not that"),
-    ("I said:\nMaez: noted\nnot that\nMaez: ok", "I said:"),  # Whose line is the first "Maez:"?
+    ("I said:\nMaez: noted\nnot that\nMaez: ok", "I said:"),
+    ("I said:\nMaez: noted\nnot that\nMaez: ok", "I said:\nMaez: noted"),
 ])
 def test_a_fragment_beside_kept_whitespace_never_surfaces(host, monkeypatch, body, piece):
     monkeypatch.setenv(SURFACE, "1")
@@ -936,6 +997,22 @@ def test_prompt_is_byte_identical_without_the_proven_exchange(heard, monkeypatch
     assert OWNER not in flagged
 
 
+def test_lean_references_only_the_anchor_actually_rendered(heard, monkeypatch):
+    from dataclasses import replace
+
+    _budget(monkeypatch)
+    monkeypatch.setenv("MAEZ_LEAN_CONVERSATION_ENABLED", "1")
+    ws = _anchored(monkeypatch, heard)
+    old = next(i for i in ws.items if i.canonical_id == "old")
+    ws = replace(ws, items=[old], owner_question="how are you?")
+    system, receipt = _synthesize(ws, heard, monkeypatch)
+    assert "RECENT DIALOGUE" in system and "[E1]" not in system
+    assert system.endswith(EXPECTED.replace("[E2]", "earlier exchange 1"))
+    monkeypatch.delenv(SURFACE)
+    plain, bare = _synthesize(ws, heard, monkeypatch)
+    assert system.startswith(plain + "\n\n") and receipt.items == bare.items
+
+
 def test_references_come_from_delivered_exchanges_only():
     def item(kind, canonical, durable, label, text="x"):
         return NS(source_type=kind, canonical_id=canonical, durable_id=durable, local_label=label, text=text)
@@ -952,8 +1029,9 @@ def test_references_come_from_delivered_exchanges_only():
     ], ordered_evidence_text="[E1] x\n[E2] x\n[E3] x\n[E4] x\n[E5] x\n[E6] \n")
     # Recalled rows carry their words: an id alone proves nothing about them.
     assert fc._correction_references(ws, lean=False) == (("a", "E1", None), ("b", "E2", "x"), ("c", "E3", "x"))
-    # The lean prompt shows no labels, so there is nothing to point at.
-    assert fc._correction_references(ws, lean=True) == ()
+    ws.items += [item("dialogue_anchor", "omitted", "hash2", "E8")]
+    ws.dialogue_sequence = True
+    assert fc._correction_references(ws, lean=True) == (("a", 2, None),)
 
 
 def _annotations(host, **kwargs):

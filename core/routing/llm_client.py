@@ -763,7 +763,7 @@ def _connect_llamacpp_socket(
         raise BackendError(f"llamacpp socket connect failed: {exc!r}") from exc
     request_head = (
         f"POST {path} HTTP/1.1\r\n"
-        f"Host: {host}:{port}\r\n"
+        f"Host: {f'[{host}]' if ':' in host else host}:{port}\r\n"
         "Authorization: Bearer llamacpp\r\n"
         "Content-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n"
@@ -1470,27 +1470,6 @@ def _ordinary_terminal(stream):
             and not parser.cancelled and not parser.content_after_finish and not parser.unbound_choice)
 
 
-def _whole_output(stream, reply) -> bool:
-    """`reply` is everything the server generated: nothing stripped, hidden or cut short."""
-    return (type(stream) is _LlamaCppSocketStream and _ordinary_terminal(stream)
-            and not stream._parser.reasoning._hidden and stream.raw_output == reply)
-
-
-def _idle_route_refusal(*, stream, history_ticket, experience) -> str:
-    """Why an idle-only request cannot be sent, or "". It has no other route to fall back to."""
-    from core.learning.attended_workbench_trial import current as _workbench_current
-    from core.learning.technical_trial import current as _trial_current
-
-    if stream or history_ticket is not None or experience is not None:
-        return "idle-only requests are plain and buffered"
-    if _workbench_current() is not None or _trial_current() is not None:
-        return "idle-only requests are not for trials"
-    url = urlparse(_llamacpp_base_url())
-    if active_backend() != BACKEND_LLAMACPP or (url.scheme, url.hostname) != ("http", "127.0.0.1"):
-        return "idle-only requests need the local brain"
-    return ""
-
-
 # One producer whose every input and output is the owner's private words, asked
 # about in passing. Its answers never become occurrences or ancestry, not even
 # as a hash: a digest of "3" is "3".
@@ -1856,13 +1835,8 @@ def chat(
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
 
-    `idle_only` asks the local brain only if nobody else is using it. It raises
-    BrainBusy at once instead of waiting, and never takes another route.
+    `idle_only` gives background work a brief chance to finish, with no fallback.
     """
-    if idle_only:
-        refusal = _idle_route_refusal(stream=stream, history_ticket=history_ticket, experience=experience)
-        if refusal:
-            raise BackendError(refusal)
     deadline = None
     if timeout_s is not None:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
@@ -1871,7 +1845,25 @@ def chat(
     investigation = getattr(experience,"investigation",None)
     followup = investigation is not None and investigation.step is not None
     from core.learning import attended_workbench_trial as _aw
+    from core.learning.technical_trial import current as _trial_current, TrialRefused
     _workbench = _aw.current()
+    if idle_only:
+        from ipaddress import ip_address
+        from core.routing.model_config import openai_v1_base_url, primary_base_url_from_env
+
+        if (stream or history_ticket is not None or experience is not None
+                or _workbench is not None or _trial_current() is not None):
+            raise BackendError("idle-only requests require an ordinary buffered call")
+        url = _llamacpp_base_url()
+        host = urlparse(url).hostname
+        primary = url == openai_v1_base_url(primary_base_url_from_env())
+        try:
+            address = ip_address(host)
+            local = address.is_loopback or (primary and address.is_private)
+        except ValueError:
+            local = host == "localhost" or (primary and host == _socket.gethostname().lower())
+        if active_backend() != BACKEND_LLAMACPP or not local:
+            raise BackendError("idle-only requests need the local brain")
     if followup and (_workbench is not None or stream or history_ticket is not None):
         raise BackendError("investigation lost ordinary buffered authority")
     if _workbench is not None:
@@ -1881,7 +1873,6 @@ def chat(
             return _workbench.native_chat(lambda: chat(model=model, messages=messages,
                 stream=stream, think=think, options=options, purpose=purpose,
                 history_ticket=history_ticket))
-    from core.learning.technical_trial import current as _trial_current, TrialRefused
     if stream and _trial_current() is not None:
         raise TrialRefused('trial requires buffered gateway calls')
     if history_ticket is not None and stream:
@@ -1956,7 +1947,8 @@ def chat(
     elif idle_only:
         if getattr(brain_gateway.GATEWAY, "technical_recorder", None) is not None:
             raise brain_gateway.BrainBusy()
-        reply = brain_gateway.GATEWAY.submit(purpose=_purpose, run_streaming_fn=factory, idle_only=True)
+        reply = brain_gateway.GATEWAY.submit(purpose=_purpose, run_streaming_fn=factory,
+                                             idle_only=True, deadline=deadline)
     else:
         reply = _buffered_gateway_submit(
             brain_gateway.GATEWAY, _purpose, factory, deadline=deadline,
@@ -2109,8 +2101,11 @@ def chat(
             logger.debug("cognitive ancestry skipped", exc_info=True)
     if continuation_error is not None:
         raise continuation_error
-    fields = (raw_stream.response_fields(reply) if type(raw_stream) is _LlamaCppSocketStream
-              else {"message": _LlmMessage(content=reply)})
+    fields = {"message": _LlmMessage(content=reply)}
+    if type(raw_stream) is _LlamaCppSocketStream:
+        fields = raw_stream.response_fields(reply)
+        if idle_only and not _ordinary_terminal(raw_stream):
+            fields["finish_reason"] = "incomplete"
     response = _LlmResponse(
         **fields,
         server_prompt_ms=server_prompt_ms,
@@ -2129,8 +2124,6 @@ def chat(
     )
     if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
         response._terminal_confirmed = confirmed
-    if idle_only:
-        response._whole_output = _whole_output(raw_stream, reply)
     if (type(raw_stream) is _LlamaCppSocketStream
             and getattr(raw_stream, "_body_delivery", None) is not None
             and type(raw_stream._parser) is _LlamaCppStreamParser

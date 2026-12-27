@@ -3,6 +3,8 @@ import collections
 
 from core.infra.env_flags import strict_env_flag
 
+# All owner surfaces use the same historical Layer 0 tag.
+OWNER_EXCHANGE_TYPE = "telegram_exchange"
 
 StoreSpec = collections.namedtuple(
     "StoreSpec",
@@ -60,5 +62,5 @@ def store_surface_turn(memory, *, source, text, reply, chat_id, search_receipts,
         memory.store_telegram(
             content, provenance_source=spec.provenance_source, trust_tier=spec.trust_tier,
             delivered_text_origin=spec.delivered_text_origin, turn_link_id=spec.turn_link_id,
-            origin_surface=source, chat_id=chat_id,
+            origin_surface=source, chat_id=chat_id, owner_chars=len(text),
         )
