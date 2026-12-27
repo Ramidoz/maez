@@ -689,7 +689,9 @@ class SensoryWorldModel:
     ) -> None:
         """Advance the twin on shared observations, optionally scoring before training."""
         sh = self._shadow
-        if sh is None:
+        # Retain the completed measurements for the next poll without
+        # stepping or training the twin outside its evaluation window.
+        if sh is None or (sh.wake_finished and mono_ts > sh.deadline_mono):
             return
         sh_dt = 0.0 if sh.last_mono_ts is None else max(0.0, mono_ts - sh.last_mono_ts)
         sh.last_mono_ts = mono_ts

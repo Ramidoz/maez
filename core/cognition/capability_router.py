@@ -29,6 +29,7 @@ descends from it. A page is a stranger's claim that Maez went and looked at.
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from dataclasses import asdict, dataclass, field, replace
 
@@ -72,9 +73,40 @@ class ExecutionReceipt:
     # engine minted (the engine call is the boundary that owns the attempt);
     # refused ones mint their own, because the naming still happened.
     execution_root_id: str = ""
+    # Handler completion and returning an observation are separate facts.
+    web_observed: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def web_observed(action, result) -> bool:
+    """Only this handler's typed return can establish that it obtained data."""
+    if action == "fetch_url":
+        return getattr(result, "web_grounded", False) is True
+    search = getattr(result, "search_receipt", None)
+    return (action == "web_search" and isinstance(search, dict)
+            and search.get("status") == "ok" and search.get("result_count", 0) > 0
+            and search.get("outcome") in (None, "results", "partial_results"))
+
+
+def observation_ok(action, output, *, web_observed=False) -> bool:
+    """Check the return of a completed tool, never the wording of its output."""
+    if action in _PRIMARY_PARAM:
+        return web_observed is True
+    if action in ("workshop_read", "workshop_write", "workshop_list", "workshop_exec"):
+        try:
+            status = json.loads(output)
+        except (ValueError, TypeError):
+            return False
+        return isinstance(status, dict) and status.get("ok") is True
+    return True
+
+
+def nomination_ok(receipt) -> bool:
+    return (bool(receipt.executed) and not getattr(receipt, "failure_reason", "")
+            and observation_ok(receipt.capability, receipt.result_text,
+                               web_observed=getattr(receipt, "web_observed", False)))
 
 
 def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
@@ -171,6 +203,7 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         executed=completed,
         provenance_source=PROVENANCE_EXTERNAL_WEB,
         trust_tier=TRUST_UNTRUSTED,
+        web_observed=completed and web_observed(capability, result),
         # The edge points result -> the pass that asked for it. Read backwards
         # it answers the only question that matters: who chose this?
         ancestry={

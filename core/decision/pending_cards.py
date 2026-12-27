@@ -572,6 +572,14 @@ class PendingCardStore:
             ).fetchone()
         return _row_to_record(row) if row else None
 
+    def has_card_for_chat(self, *, action: str, chat_id: str) -> bool:
+        """Include decided and deferred cards so a restart never reissues a decision."""
+        with self._conn() as conn:
+            return conn.execute(
+                "SELECT 1 FROM pending_cards WHERE action=? AND chat_id=? LIMIT 1",
+                (action, chat_id),
+            ).fetchone() is not None
+
     def get_open_for_user(self, user_id: str) -> list[CardRecord]:
         with self._conn() as conn:
             rows = conn.execute(

@@ -68,11 +68,11 @@ class DevelopmentalHeartbeatModule(unittest.TestCase):
         for label in (
             "What I noticed:",
             "What changed in me:",
-            "What I still want:",
             "What I must be careful about:",
-            "What I owe next:",
         ):
             self.assertIn(label, prompt)
+        self.assertNotIn("What I still want:", prompt)
+        self.assertNotIn("What I owe next:", prompt)
         self.assertIn("Continuity probe summary:", prompt)
         self.assertIn("PASS=26, FAIL=0, FLAG=2", prompt)
 
@@ -80,16 +80,16 @@ class DevelopmentalHeartbeatModule(unittest.TestCase):
         raw = "\n".join((
             "What I noticed: the day had evidence.",
             "What changed in me: I got more careful.",
-            "What I still want: I want continuity.",
             "What I must be careful about: I must not invent.",
-            "What I owe next: I owe a grounded answer.",
         ))
         self.assertEqual(normalize_heartbeat(raw, _evidence()), raw)
 
-    def test_normalize_falls_back_on_missing_label(self):
+    def test_normalize_preserves_observation_and_marks_missing_labels_unknown(self):
         out = normalize_heartbeat("What I noticed: only one line", _evidence())
-        self.assertIn("What changed in me:", out)
-        self.assertIn("What I owe next:", out)
+        self.assertEqual(out.splitlines()[0], "What I noticed: only one line")
+        self.assertIn("What changed in me: (unknown", out)
+        self.assertIn("What I must be careful about: (unknown", out)
+        self.assertEqual(len(out.splitlines()), 3)
 
     def test_format_core_memory_is_dated_and_evidence_backed(self):
         body = fallback_heartbeat(_evidence())

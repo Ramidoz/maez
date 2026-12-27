@@ -307,6 +307,9 @@ def poll_and_plan(
         )
         if claimed is None:
             continue
+        if is_running is not None and not is_running():
+            plans.release_claim(queue_id=queue_id)
+            break
         try:
             plan = plan_next(
                 queue, queue_id=queue_id, manual_root=manual_root,
@@ -322,6 +325,9 @@ def poll_and_plan(
             # this queue_id from ever being planned.
             plans.release_claim(queue_id=queue_id)
             continue
+        if is_running is not None and not is_running():
+            plans.release_claim(queue_id=queue_id)
+            break
         if plan is None:
             # Same logic as the exception branch — claim must be
             # released so the next tick can retry once the upstream

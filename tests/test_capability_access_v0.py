@@ -45,7 +45,12 @@ def test_manifest_lists_reachable_capability_with_its_real_tier():
     assert "web_search" in names
     from core.actions.action_engine import ACTION_TIERS
     for e in entries:
-        assert str(ACTION_TIERS[e.capability]) in e.authority
+        if e.capability == "capability_discover":
+            assert "no authority granted" in e.authority
+        elif e.capability == "technical_history":
+            assert "explicit active host snapshot grant required" in e.authority
+        else:
+            assert str(ACTION_TIERS[e.capability]) in e.authority
 
 
 def test_registry_membership_alone_never_puts_a_capability_in_the_manifest():
@@ -198,7 +203,15 @@ class _FakeResult:
         self.failure_reason = error
 
 
-class _FakeEngine:
+class _Registry:
+    def _capability_registry(self):
+        return {"tiers": {"web_search": 0, "fetch_url": 0}}
+
+    def _resolve_action_handler(self, name):
+        return getattr(self, "_do_" + name, None)
+
+
+class _FakeEngine(_Registry):
     """Records which public entry point the router used."""
 
     def __init__(self, result=None):
@@ -428,6 +441,10 @@ def _daemon_method():
 class _Host:
     """Minimal stand-in for the daemon's own state, nothing more."""
 
+    def _route_permissioned_history(self, content, response):
+        from daemon.maez_daemon import MaezDaemon
+        return MaezDaemon._route_permissioned_history(self, content, response)
+
     def __init__(self, engine):
         self.actions = engine
         self.cycle_count = 7
@@ -494,7 +511,7 @@ def test_no_reachable_declared_capability_is_silently_omitted():
 
 
 def test_a_partially_wired_limb_is_omitted_rather_than_advertised():
-    class _HalfWired:
+    class _HalfWired(_Registry):
         def web_search(self, query, reasoning, max_results=5): ...
         def _do_web_search(self, query="", **_): ...
         def fetch_url(self, url, reasoning, max_chars=3000): ...

@@ -5683,6 +5683,30 @@ class MaezDaemon:
             state["halt_summary"] = dict(self._watchdog_halt_summary)
         return state
 
+    def _cancel_wake_comparison(self, episode=None, *, controller=None):
+        """Drop credit before fallible accounting. A halt cancels the whole active wake."""
+        from core.cognition import waking_thought
+
+        if episode is None:
+            self._pending_effort = None
+        else:
+            waking_thought.cancel_effort(self, episode)
+        self._pending_tool_wake = None
+        bus = getattr(self, "_attention_bus", None)
+        self._attention_bus = None
+        if bus is not None:
+            try:
+                bus.cancel_counterfactual_episode(episode)
+            except Exception:
+                logger.debug("Wake comparison cancellation failed", exc_info=True)
+        if controller is not None:
+            try:
+                controller.record_outcome(
+                    episode_id=episode, outcome_kind="learning_progress", tool_succeeded=True,
+                )
+            except Exception:
+                logger.debug("Interrupted wake accounting failed", exc_info=True)
+
     def _enter_watchdog_safe_standby(self, halt) -> None:
         """Stop autonomous cycles after a watchdog halt without ordinary shutdown."""
         self._watchdog_halted_at = datetime.now(timezone.utc).isoformat()
@@ -5699,6 +5723,7 @@ class MaezDaemon:
         # Publish the latch after its diagnostics. Telegram and the cockpit
         # still belong to the running service, even when the cycle thread exits.
         self.watchdog_state = "safe_standby"
+        self._cancel_wake_comparison()
         logger.error(
             "Metacognitive watchdog safe_standby: detector=%s reason=%s signal=%s",
             self._watchdog_halt_summary.get("halt_detector"),
@@ -8715,8 +8740,7 @@ class MaezDaemon:
             if receipt is not None and getattr(receipt, "capability", None):
                 if _thought is not None:
                     _thought.receipt(receipt)
-                _init_fail = str(getattr(receipt, "failure_reason", "") or "").strip()
-                _nm_nom_ok = bool(getattr(receipt, "executed", False)) and not _init_fail
+                _nm_nom_ok = _cr.nomination_ok(receipt)
                 if (str(receipt.capability) in {"web_search", "fetch_url"}
                         or getattr(receipt, "provenance_source", None) == "external_provider"):
                     self._last_reason_web_tainted = True
@@ -8775,7 +8799,10 @@ class MaezDaemon:
                         _thought.received(step_response)
                     return step_response
 
+                # Preserve handler completion in the model transcript and
+                # wake history. Only returned observations count for credit.
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str]:
+                    nonlocal _nm_tool_ok
                     res_a = _ae_disc.dispatch_selected(
                         self.actions,
                         act_name,
@@ -8792,13 +8819,19 @@ class MaezDaemon:
                         or getattr(res_a, "failure_reason", "")
                         or ""
                     )
+                    if ok_a and not getattr(res_a, "failure_reason", "") and _cr.observation_ok(
+                        act_name, out_a, web_observed=_cr.web_observed(act_name, res_a)
+                    ):
+                        _nm_tool_ok += 1
                     if _thought is not None:
                         _thought.tool(act_name, act_params, ok_a, out_a, external=act_name in _public_actions)
                     return ok_a, out_a
 
                 def _initial_observation():
+                    nonlocal _nm_tool_ok
                     if receipt is None:
                         return None
+                    _nm_tool_ok += int(_cr.nomination_ok(receipt))
                     failure = getattr(receipt, "failure_reason", "")
                     return (
                         str(receipt.capability),
@@ -8856,15 +8889,14 @@ class MaezDaemon:
                             )
                         self._generation_feedback_tainted |= self._last_reason_web_tainted
                 _nm_tool_total = _sess.tool_total
-                _nm_tool_ok = _sess.tool_succeeded
-                _nm_tool_fail = _sess.tool_failed
+                _nm_tool_fail = _nm_tool_total - _nm_tool_ok
                 _nm_parse_errs = _sess.parse_errors
                 _nm_preempted = _sess.preempted
                 self._last_reason_web_tainted = bool(
                     self._last_reason_web_tainted or _sess.saw_external_web
                 )
                 if _sess.tool_total > 0:
-                    _nm_nom_ok = bool(_sess.tool_succeeded > 0 and _sess.tool_failed == 0)
+                    _nm_nom_ok = _nm_tool_ok > 0 and _nm_tool_fail == 0
                 content = _sess.final_text
                 logger.info(
                     "Cycle %d: autonomous exploration finished (%s: steps=%d ok=%d fail=%d web=%s)",
@@ -13363,45 +13395,29 @@ class MaezDaemon:
             logger.info("WS client disconnected (%d total)", len(self._ws_clients))
 
     def _run_ws_server(self):
-        """Run WebSocket server in its own event loop.
-
-        Shutdown hygiene (2026-05-05, T1.9 second-instance fix
-        caught by Codex on the dce9fa5 deploy): unlike surface_v2,
-        the serve() coroutine here does `await asyncio.Future()`
-        — an unresolvable forever-await. There is NO cooperative
-        exit path; stop() must call `_ws_loop.call_soon_threadsafe
-        (_loop.stop)` to break us out, and that produces
-        `RuntimeError("Event loop stopped before Future
-        completed.")`. We catch that RuntimeError as the expected
-        shutdown shape WHEN we know we're shutting down
-        (`self.running` is False). A real loop-crash during
-        operation still surfaces as ERROR.
-        """
+        """Keep the socket through standby. Drain the server context at ordinary stop."""
         _install_websocket_noise_filter()
-        self._ws_loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._ws_loop)
+        self._ws_thread = threading.current_thread()
 
         async def serve():
-            async with websockets.serve(self._ws_handler, "127.0.0.1", WS_PORT):
+            async with websockets.serve(self._ws_handler, "127.0.0.1", WS_PORT, close_timeout=2):
                 logger.info("WebSocket server started on port %d", WS_PORT)
-                await asyncio.Future()  # run forever
+                await asyncio.Future()
 
-        try:
-            self._ws_loop.run_until_complete(serve())
-        except RuntimeError as e:
-            # The expected shutdown shape: stop() called
-            # _loop.call_soon_threadsafe(_loop.stop), the forever-
-            # await got interrupted, run_until_complete raised
-            # "Event loop stopped before Future completed."
-            # Recognize this as expected when self.running is
-            # False; surface it as ERROR otherwise.
+        # loop.stop() interrupts run_until_complete without unwinding serve().
+        # Runner cancels and awaits it, including the server's async close,
+        # before closing the owning loop.
+        with asyncio.Runner() as runner:
+            self._ws_loop = runner.get_loop()
             if not self.running:
-                logger.info("WebSocket server: graceful shutdown (loop stopped during shutdown)")
-            else:
-                logger.exception(
-                    "WebSocket server: unexpected runtime error while self.running=True: %s",
-                    e,
-                )
+                return
+            try:
+                self._ws_loop.run_until_complete(serve())
+            except RuntimeError:
+                if self.running:
+                    logger.exception("WebSocket server: unexpected runtime error")
+                else:
+                    logger.info("WebSocket server: graceful shutdown")
 
     def _start_health_broadcast(self):
         """Broadcast health stats every 10 seconds."""
@@ -14023,11 +14039,13 @@ class MaezDaemon:
                             self._curiosity_checkin()
                         except Exception as e:
                             logger.error("Curiosity check-in error: %s", e)
-                        rhythm.record_digest_notice()
+                        if self._autonomy_active():
+                            rhythm.record_digest_notice()
                     if summary and not was_stub and self._autonomy_active():
                         try:
                             written = self._write_journal_entry(since_ts=rhythm.last_reflection_ts or None)
-                            rhythm.record_reflection_outcome(written=bool(written))
+                            if self._autonomy_active():
+                                rhythm.record_reflection_outcome(written=bool(written))
                         except Exception as e:
                             logger.error("Post-consolidation reflection failed: %s", e)
             except Exception as e:
@@ -14071,6 +14089,7 @@ class MaezDaemon:
         _BACKOFF_CAP_S = 3600.0
         _NORMAL_INTERVAL_S = 3600.0
         backoff_s = _BACKOFF_SEED_S
+        first_poll = True
 
         while self._autonomy_active():
             tick_failed = False
@@ -14085,12 +14104,22 @@ class MaezDaemon:
 
                 q = AcquisitionQueue()
                 plans = IntegrationPlanStore()
+                if first_poll:
+                    # An operator restart may find a draft committed just
+                    # before halt, without its review card.
+                    for row in plans.list_pending_review():
+                        if not self._autonomy_active():
+                            return
+                        self._surface_integration_plan_card(plans, row["plan_id"])
+                    first_poll = False
                 new_plan_ids = poll_and_plan(queue=q, plans=plans, is_running=self._autonomy_active)
 
                 # For each freshly-persisted plan, surface a
                 # consent card so the owner can approve / reject
                 # the plan before any implementation work begins.
                 for plan_id in new_plan_ids:
+                    if not self._autonomy_active():
+                        break
                     self._surface_integration_plan_card(plans, plan_id)
             except Exception as e:
                 tick_failed = True
@@ -14167,6 +14196,10 @@ class MaezDaemon:
             # latest would be actionable. user_id stays the owner so
             # `/pending` and cockpit lookups continue to find these.
             plan_bucket = f"capability_plan:{plan_id}"
+            if store.has_card_for_chat(action="integration.review_plan", chat_id=plan_bucket):
+                return
+            if self._in_standby():
+                return
             store.create_card(
                 action="integration.review_plan",
                 params={
@@ -14410,6 +14443,8 @@ class MaezDaemon:
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
+            if self._in_standby():
+                return False
             with _brain_purpose("daemon_cycle_generation", producer="daemon.journal_entry"):
                 response = _llm_client.chat(
                     model=MODEL,
@@ -14435,6 +14470,8 @@ class MaezDaemon:
                 return False
             summary = f"Journal generation failed ({e}). Cycles: {cycle_count}, Errors: {len(errors)}."
 
+        if self._in_standby():
+            return False
         if is_nothing_notable(summary):
             logger.info("Reflection offered for %s %s: Maez declined (NOTHING_NOTABLE).", date_str, time_str)
             return False
@@ -14461,6 +14498,8 @@ class MaezDaemon:
         )
         entry = f"\n\n---\n\n{heading}\n\n{summary}\n"
 
+        if self._in_standby():
+            return False
         with open(progress_path, "a") as f:
             f.write(entry)
 
@@ -14469,6 +14508,8 @@ class MaezDaemon:
         # Pass 3A: Free-voice reflections go into raw episodic memory (searchable,
         # never auto-promoted into core memory so journals cannot clog core prompts).
         # Legacy clock mode retains the historical store_core path.
+        if self._in_standby():
+            return True
         if _legacy_clocks:
             self.memory.store_core(
                 f"[Journal {date_str}] {summary[:500]}",
@@ -14488,6 +14529,8 @@ class MaezDaemon:
                 trust_tier="lived",
             )
 
+        if self._in_standby():
+            return True
         try:
             self._write_developmental_heartbeat(
                 date_str=date_str,
@@ -14603,6 +14646,8 @@ class MaezDaemon:
             if _envelope_block:
                 _messages.append({"role": "system", "content": _envelope_block})
             _messages.append({"role": "user", "content": build_prompt(evidence)})
+            if self._in_standby():
+                return None
             with _brain_purpose("daemon_cycle_generation", producer="daemon.developmental_heartbeat"):
                 response = _llm_client.chat(
                     model=MODEL,
@@ -14618,6 +14663,8 @@ class MaezDaemon:
             logger.debug("Developmental heartbeat model failed: %s", e)
             heartbeat = fallback_heartbeat(evidence)
 
+        if self._in_standby():
+            return None
         try:
             from core.safety.audited_output import audit_assistant_text
 
@@ -14632,6 +14679,8 @@ class MaezDaemon:
         except Exception as e:
             logger.debug("Developmental heartbeat audit fail-open: %s", e)
 
+        if self._in_standby():
+            return None
         memory_id = record_if_absent(self.memory, evidence, heartbeat)
         if memory_id:
             logger.info("Developmental heartbeat stored: %s", memory_id)
@@ -14906,6 +14955,7 @@ class MaezDaemon:
     def _loop(self):
         """Main reasoning loop with bounded, start-to-start physiological pacing."""
         from core.routing.cancellable_brain_call import BrainPreempted
+        from core.health.metacognitive_watchdog import WatchdogHalt
 
         logger.info("Reasoning loop started (base interval: %ds, adaptive physiology enabled)", LOOP_INTERVAL)
         self._last_target_sleep_s = LOOP_INTERVAL
@@ -14946,15 +14996,13 @@ class MaezDaemon:
                     pass
                 try:
                     self._metacognitive_watchdog.observe_scalars(self.temperament.current())
+                except WatchdogHalt:
+                    raise
                 except Exception as exc:
                     logger.debug("metacognitive watchdog scalar sample skipped: %s", exc)
-            except Exception as halt:
-                from core.health.metacognitive_watchdog import WatchdogHalt
-
-                if isinstance(halt, WatchdogHalt):
-                    self._enter_watchdog_safe_standby(halt)
-                    break
-                raise
+            except WatchdogHalt as halt:
+                self._enter_watchdog_safe_standby(halt)
+                break
 
             if continuous_time_sense_enabled():
                 try:
@@ -15363,7 +15411,6 @@ class MaezDaemon:
             _attention_decision = None
             _attention_wake = False
             _event_bus = None
-            _cf_res = None
             _cf_started_for_wake = False
             _wake_started_mono = 0.0
             try:
@@ -15397,7 +15444,7 @@ class MaezDaemon:
                     _cf_res = _event_bus.poll_counterfactual_credit(min_external_events=4)
                     if (_cf_res is not None and _cf_res.settled
                             and _cf_res.episode_id == getattr(self, "_pending_tool_wake", None)):
-                        self._pending_tool_wake = None
+                        self._pending_tool_wake = self._attention_bus = None
                         waking_thought.settle_effort(self, _cf_res)
                         _attention_ctrl.record_outcome(
                             episode_id=_cf_res.episode_id,
@@ -15542,14 +15589,9 @@ class MaezDaemon:
             else:
                 # A second wake changes the experienced history again. Close
                 # the old contrast as unknown before admitting any new wake.
-                if (_cf_res is not None and not _cf_res.settled
-                        and _cf_res.episode_id == getattr(self, "_pending_tool_wake", None)):
-                    _event_bus.cancel_counterfactual_episode(_cf_res.episode_id)
-                    waking_thought.cancel_effort(self, _cf_res.episode_id)
-                    self._pending_tool_wake = None
-                    _attention_ctrl.record_outcome(
-                        episode_id=_cf_res.episode_id, outcome_kind="learning_progress", tool_succeeded=True,
-                    )
+                pending_episode = getattr(self, "_pending_tool_wake", None)
+                if pending_episode is not None:
+                    self._cancel_wake_comparison(pending_episode, controller=_attention_ctrl)
                 # Patch A: which axes have been stable across the
                 # last 3 stored thoughts AND this cycle? Strip them
                 # from the prompt the LLM sees.
@@ -15618,6 +15660,8 @@ class MaezDaemon:
                             _cf_started_for_wake = _event_bus.start_counterfactual_episode(
                                 _attention_decision.episode_id
                             )
+                    if _cf_started_for_wake:
+                        self._attention_bus = _event_bus
                     self._effort_episode = _attention_decision.episode_id if _cf_started_for_wake else None
                     try:
                         result = self._run_reasoning_turn(
@@ -15633,8 +15677,7 @@ class MaezDaemon:
                         result = None
                     except Exception:
                         if _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(self._effort_episode)
-                            waking_thought.cancel_effort(self, self._effort_episode)
+                            self._cancel_wake_comparison(self._effort_episode)
                         raise
                     finally:
                         self._effort_episode = None
@@ -15689,13 +15732,14 @@ class MaezDaemon:
                         self._pending_tool_wake = _episode
                     else:
                         if _cf_started_for_wake:
-                            _event_bus.cancel_counterfactual_episode(_episode)
-                            waking_thought.cancel_effort(self, _episode)
+                            self._cancel_wake_comparison(_episode)
                         _attention_ctrl.record_outcome(
                             episode_id=_episode,
                             outcome_kind="grounded_reflection" if _wake_kind == "productive_tool" else _wake_kind,
                         )
                 except Exception as _att_rec_err:
+                    if _cf_started_for_wake:
+                        self._cancel_wake_comparison(_episode)
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
             # Slice B: feed verified background-cycle consequences to ConsequenceRecallRanker
             # (strictly background cycles only — never owner_reply per ADR 0024).
@@ -16794,8 +16838,13 @@ class MaezDaemon:
         except Exception as e:
             logger.debug("Shared executor shutdown failed: %s", e)
         try:
-            if self._ws_loop is not None:
+            if self._ws_loop is not None and not self._ws_loop.is_closed():
                 self._ws_loop.call_soon_threadsafe(self._ws_loop.stop)
+                worker = getattr(self, "_ws_thread", None)
+                if worker is not None and worker is not threading.current_thread():
+                    worker.join(timeout=5)
+                    if worker.is_alive():
+                        logger.warning("WebSocket shutdown timed out")
         except Exception as e:
             logger.debug("WebSocket loop stop failed: %s", e)
         try:

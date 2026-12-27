@@ -1719,7 +1719,7 @@ def _filter_targets_by_failure(targets: list, failure_mode: str | None) -> tuple
 
 
 def _generate_patch_intent(weakness: str, evidence: dict, editable_targets: list,
-                           retry_feedback: dict | None = None) -> dict | None:
+                           retry_feedback: dict | None = None, *, is_running=None) -> dict | None:
     """Ask Gemma for structured patch intent JSON. Targets sorted by rank (scalars first).
     Filtered by failure-mode family. Retries once with top 3 on parse failure.
 
@@ -1975,6 +1975,8 @@ def _generate_patch_intent(weakness: str, evidence: dict, editable_targets: list
     }
 
     # First attempt
+    if is_running is not None and not is_running():
+        return None
     raw, intent = _call_ollama_for_intent(prompt)
     if raw == '__TIMEOUT__':
         raise ProposalIntentTimeout("proposal intent LLM timed out")
@@ -2017,7 +2019,7 @@ def _generate_patch_intent(weakness: str, evidence: dict, editable_targets: list
                         )
                         retried = _generate_patch_intent(
                             weakness, evidence, editable_targets,
-                            retry_feedback=rubric,
+                            retry_feedback=rubric, is_running=is_running,
                         )
                         if retried:
                             rv, _ = _validate_patch_intent(retried, editable_targets)
@@ -2077,6 +2079,8 @@ def _generate_patch_intent(weakness: str, evidence: dict, editable_targets: list
         f"Nothing else."
     )
 
+    if is_running is not None and not is_running():
+        return None
     raw2, intent2 = _call_ollama_for_intent(retry_prompt)
     if raw2 == '__TIMEOUT__':
         raise ProposalIntentTimeout("proposal intent LLM timed out")
@@ -2603,7 +2607,7 @@ def score_proposal_usefulness(intent: dict, evidence: dict, diff_lines_changed: 
         }
 
 
-def process_proposal_job(job_id: int) -> dict:
+def process_proposal_job(job_id: int, *, is_running=None) -> dict:
     """Process a single proposal job: intent → edit → validate → candidate."""
     target = V1_ALLOWED_TARGET
     full_path = os.path.join(MAEZ_ROOT, target)
@@ -2630,9 +2634,11 @@ def process_proposal_job(job_id: int) -> dict:
     # intent that reaches here has already failed a retry — treat as final
     # rejection rather than re-retrying a third time.)
     try:
-        intent = _generate_patch_intent(weakness, evidence, editable)
+        intent = _generate_patch_intent(weakness, evidence, editable, is_running=is_running)
     except ProposalIntentTimeout as e:
         return {'error': str(e), 'terminal': True}
+    if is_running is not None and not is_running():
+        return {}
     if not intent:
         return {'error': 'Gemma returned no valid patch intent'}
 
@@ -2683,6 +2689,8 @@ def process_proposal_job(job_id: int) -> dict:
         return {'error': f'Structural validation: {struct_reason}', 'intent': intent}
 
     # 6b: patch --dry-run
+    if is_running is not None and not is_running():
+        return {}
     import tempfile as _tf
     with _tf.NamedTemporaryFile(mode='w', suffix='.patch', delete=False) as tf:
         tf.write(diff_text)
@@ -2698,6 +2706,8 @@ def process_proposal_job(job_id: int) -> dict:
         os.unlink(patch_file)
 
     # 6c: py_compile on temp edited file
+    if is_running is not None and not is_running():
+        return {}
     with _tf.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as ef:
         ef.write(edited)
         temp_edited = ef.name
@@ -2721,7 +2731,18 @@ def process_proposal_job(job_id: int) -> dict:
     # Compute pre_patch_score_avg
     pre_score = evidence.get('avg_score', 50.0)
 
+    # Score usefulness and persist into evidence
+    diff_changed = sum(1 for l in diff_lines
+                       if (l.startswith('+') and not l.startswith('+++'))
+                       or (l.startswith('-') and not l.startswith('---')))
+    usefulness = score_proposal_usefulness(intent, evidence, diff_changed)
+    enriched_evidence['usefulness'] = usefulness
+
+    # Publish the candidate and complete its job together. A halt cannot
+    # leave a candidate behind for a requeued job to generate a second time.
     with _rail_conn() as conn:
+        if is_running is not None and not is_running():
+            return {}
         cur = conn.execute(
             "INSERT INTO candidates (state, weakness_description, target_file, diff_text, "
             "cognition_evidence, cooldown_key, pre_patch_hash, pre_patch_score_avg, "
@@ -2730,24 +2751,24 @@ def process_proposal_job(job_id: int) -> dict:
             (weakness, target, diff_text, json.dumps(enriched_evidence, default=str),
              cooldown_key, pre_hash, pre_score, now, now),
         )
-        conn.commit()
         cand_id = cur.lastrowid
+        if is_running is not None and not is_running():
+            conn.rollback()
+            return {}
+        conn.execute(
+            "UPDATE proposal_jobs SET state='done', finished_at=?, candidate_id=? WHERE id=?",
+            (now, cand_id, job_id),
+        )
+        if is_running is not None and not is_running():
+            conn.rollback()
+            return {}
 
     _log_evolution({'action': 'CANDIDATE_VALIDATED', 'target': target,
                     'result': f'id={cand_id} via job {job_id}',
                     'detail': f'{intent["target_name"]}={intent["proposed_value"]}'})
 
-    # Score usefulness and persist into evidence
-    diff_changed = sum(1 for l in diff_lines
-                       if (l.startswith('+') and not l.startswith('+++'))
-                       or (l.startswith('-') and not l.startswith('---')))
-    usefulness = score_proposal_usefulness(intent, evidence, diff_changed)
-    enriched_evidence['usefulness'] = usefulness
-    with _rail_conn() as conn:
-        conn.execute("UPDATE candidates SET cognition_evidence=? WHERE id=?",
-                     (json.dumps(enriched_evidence, default=str), cand_id))
-        conn.commit()
-
+    if is_running is not None and not is_running():
+        return {'candidate_id': cand_id}
     # Continuity mode override — only on validated candidate
     try:
         from core.continuity import set_mode_override
@@ -2761,7 +2782,7 @@ def process_proposal_job(job_id: int) -> dict:
     try:
         from skills.dev_notifier import send_proposal_card
         disp = load_candidate_for_display(cand_id)
-        if disp:
+        if disp and (is_running is None or is_running()):
             i = disp.get('intent') or {}
             send_proposal_card(
                 candidate_id=cand_id,
@@ -2799,6 +2820,11 @@ def _worker_loop(is_running=None):
 
 def _worker_tick(is_running=None):
     """Single worker poll cycle: reclaim stale, then process one pending."""
+    def active():
+        return is_running is None or is_running()
+
+    if not active():
+        return
     # Reclaim stale processing jobs
     cutoff = (_dt.now(_tz.utc) - __import__('datetime').timedelta(seconds=JOB_TIMEOUT_SECONDS)).isoformat()
     with _rail_conn() as conn:
@@ -2807,6 +2833,8 @@ def _worker_tick(is_running=None):
             (cutoff,),
         ).fetchall()
         for job_id, attempts in stale:
+            if not active():
+                return
             if attempts + 1 >= MAX_JOB_ATTEMPTS:
                 conn.execute(
                     "UPDATE proposal_jobs SET state='failed', last_error='stale processing timeout', "
@@ -2825,66 +2853,65 @@ def _worker_tick(is_running=None):
         conn.commit()
 
     # Claim one pending job
-    if is_running is not None and not is_running():
+    if not active():
         return
     with _rail_conn() as conn:
         row = conn.execute(
             "SELECT id FROM proposal_jobs WHERE state='pending' ORDER BY created_at ASC LIMIT 1"
         ).fetchone()
-        if not row:
+        if not row or not active():
             return
         job_id = row[0]
-        now = _dt.now(_tz.utc).isoformat()
+        claim = _dt.now(_tz.utc).isoformat()
         result = conn.execute(
             "UPDATE proposal_jobs SET state='processing', started_at=?, "
             "attempt_count=attempt_count+1 WHERE id=? AND state='pending'",
-            (now, job_id),
+            (claim, job_id),
         )
         if result.rowcount == 0:
-            return  # someone else claimed it
-        conn.commit()
+            return
+        if not active():
+            conn.rollback()
+            return
 
-    logger.info("Proposal worker: processing job %d", job_id)
-
-    # Process
     try:
-        result = process_proposal_job(job_id)
-        now = _dt.now(_tz.utc).isoformat()
+        if not active():
+            return
+        logger.info("Proposal worker: processing job %d", job_id)
+        try:
+            result = process_proposal_job(job_id, is_running=is_running)
+        except Exception as exc:
+            logger.error("Proposal worker: job %d error: %s", job_id, exc)
+            result = {'error': str(exc)}
+        if not active() or 'candidate_id' in result:
+            return
 
-        if 'candidate_id' in result:
-            with _rail_conn() as conn:
-                conn.execute(
-                    "UPDATE proposal_jobs SET state='done', finished_at=?, candidate_id=? WHERE id=?",
-                    (now, result['candidate_id'], job_id),
-                )
-                conn.commit()
-            logger.info("Proposal worker: job %d done → candidate %d", job_id, result['candidate_id'])
-        else:
-            error = result.get('error', 'unknown')
-            with _rail_conn() as conn:
-                row = conn.execute("SELECT attempt_count FROM proposal_jobs WHERE id=?", (job_id,)).fetchone()
-                attempts = row[0] if row else 1
-                terminal = bool(result.get('terminal'))
-                new_state = 'failed' if terminal or attempts >= MAX_JOB_ATTEMPTS else 'pending'
-                conn.execute(
-                    "UPDATE proposal_jobs SET state=?, finished_at=?, last_error=? WHERE id=?",
-                    (new_state, now, error[:500], job_id),
-                )
-                conn.commit()
-            logger.info("Proposal worker: job %d %s (%s)", job_id, new_state, error[:100])
-
-    except Exception as e:
-        now = _dt.now(_tz.utc).isoformat()
+        error = result.get('error', 'unknown')
         with _rail_conn() as conn:
             row = conn.execute("SELECT attempt_count FROM proposal_jobs WHERE id=?", (job_id,)).fetchone()
             attempts = row[0] if row else 1
-            new_state = 'failed' if attempts >= MAX_JOB_ATTEMPTS else 'pending'
+            new_state = 'failed' if result.get('terminal') or attempts >= MAX_JOB_ATTEMPTS else 'pending'
+            if not active():
+                return
             conn.execute(
-                "UPDATE proposal_jobs SET state=?, finished_at=?, last_error=? WHERE id=?",
-                (new_state, now, str(e)[:500], job_id),
+                "UPDATE proposal_jobs SET state=?, finished_at=?, last_error=? "
+                "WHERE id=? AND state='processing' AND started_at=?",
+                (new_state, _dt.now(_tz.utc).isoformat(), error[:500], job_id, claim),
             )
-            conn.commit()
-        logger.error("Proposal worker: job %d error: %s", job_id, e)
+            if not active():
+                conn.rollback()
+                return
+        logger.info("Proposal worker: job %d %s (%s)", job_id, new_state, error[:100])
+    finally:
+        # An interruption isn't a failed attempt. Release only our own
+        # unfinished claim, never a completed candidate or another worker's.
+        if not active():
+            with _rail_conn() as conn:
+                conn.execute(
+                    "UPDATE proposal_jobs SET state='pending', started_at=NULL, "
+                    "attempt_count=attempt_count-1 WHERE id=? AND state='processing' AND started_at=?",
+                    (job_id, claim),
+                )
 
 
 def start_proposal_worker(*, is_running=None):

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from tests.test_cognition_liveness_contract import _daemon_stub
+from tests.test_deliberate_web_search import engine as engine, provider as provider
 from tests.test_slice7_unblock_cognition import _call7, _reply7
 from tests.test_slice8a_continuity_and_reasoning_posture import live8 as live8
 
@@ -432,19 +433,30 @@ def test_halt_in_consolidation_preserves_backlog_without_starting_the_next_pass(
     md.send_dev.assert_not_called()
 
 
-def test_planner_finishes_one_claim_without_starting_the_next_after_halt(monkeypatch):
+@pytest.mark.parametrize("stage", ["plan", "persist"])
+def test_planner_does_not_start_a_new_stage_after_halt(monkeypatch, stage):
     from core.infra import capability_integration_plans as plans
 
     d = _daemon_stub()
     queue, store = Mock(), Mock()
     queue.list_open.return_value = [dict(id=i, status="queued") for i in (2, 1)]
     store.get_by_queue_id.return_value = None
-    store.upsert.return_value = "first"
-    monkeypatch.setattr(
-        plans, "plan_next", lambda *a, **kw: _halt(d, "watchdog") or SimpleNamespace()
-    )
-    assert plans.poll_and_plan(queue=queue, plans=store, is_running=d._autonomy_active) == ["first"]
+
+    def plan(*a, **kw):
+        if stage == "plan":
+            _halt(d, "watchdog")
+        return SimpleNamespace()
+
+    monkeypatch.setattr(plans, "plan_next", plan)
+    store.upsert.side_effect = lambda **kw: _halt(d, "watchdog") or "first"
+    created = plans.poll_and_plan(queue=queue, plans=store, is_running=d._autonomy_active)
     store.claim.assert_called_once()
+    if stage == "plan":
+        store.upsert.assert_not_called()
+        store.release_claim.assert_called_once_with(queue_id=1)
+        assert not created
+    else:
+        assert created == ["first"]
 
 
 def test_proposal_worker_rechecks_before_claim_after_stale_recovery(monkeypatch):
@@ -500,3 +512,518 @@ def test_halt_between_nightly_steps_stops_handoffs(monkeypatch, stage):
         getattr(obj, name).assert_not_called()
     md.send_dev.assert_not_called()
     dev_notifier.send_nightly_card.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unavailable",
+        "exception",
+        "no_text",
+        "refused",
+        "no_search",
+        "continuation",
+        "text",
+        "search",
+    ],
+)
+def test_web_credit_requires_a_returned_observation(wake, engine, provider, monkeypatch, case):
+    from core.cognition import (
+        capability_router as cr,
+        capability_manifest as cm,
+        capability_discovery,
+    )
+    from core.egress import external_fetch
+    from core.plastic.sensory_world import CausalOrigin, SensoryEvent
+
+    d, chat, policy, ctrl, _, decision, bus = wake
+    action = "web_search" if case in ("refused", "no_search", "search") else "fetch_url"
+    params = {"query": "fixture"} if action == "web_search" else {"url": "https://example.test/a"}
+    fetched = SimpleNamespace(
+        ok=case in ("text", "no_text"),
+        reason_codes=("unavailable",),
+        text="<p>data</p>" if case in ("text", "search") else "<script>blank</script>",
+    )
+    fetch = Mock(return_value=fetched, side_effect=OSError() if case == "exception" else None)
+    monkeypatch.setattr(external_fetch, "fetch_text", fetch)
+    if case == "refused":
+        params["subject_kind"] = "unknown"
+    if case == "no_search":
+        provider._raises = RuntimeError("unavailable")
+    monkeypatch.setattr(cm, "build_manifest", lambda **kw: [SimpleNamespace(capability=action)])
+    nomination = SimpleNamespace(capability=action, params=params, producer_pass_id="fixture-pass")
+    receipt = cr.route_nomination(
+        nomination=nomination, engine=engine, manifest_capabilities=[action]
+    )
+    assert receipt.executed == (case != "refused")  # diagnostics can still mean handler completion
+    d._route_capability_nomination.return_value = receipt
+    if case == "unavailable":
+        # Adversarial control: even a saturated measurement must not be
+        # admissible after an unsuccessful fetch. Keep the real episode ID.
+        from dataclasses import replace
+
+        poll = bus.poll_counterfactual_credit
+
+        def high_progress(**kwargs):
+            credit = poll(**kwargs)
+            return replace(credit, learning_progress=2.0) if credit and credit.settled else credit
+
+        monkeypatch.setattr(bus, "poll_counterfactual_credit", high_progress)
+    replies = [_reply7(_call7(action, **params))]
+    if case == "continuation":
+        d._route_capability_nomination.return_value = SimpleNamespace(
+            capability=action,
+            executed=False,
+            failure_reason="failed",
+            result_text="",
+            params=params,
+        )
+        dispatch = Mock(
+            side_effect=lambda *_a, **kw: engine.fetch_url("https://example.test/b", "fixture")
+        )
+        monkeypatch.setattr(capability_discovery, "dispatch_selected", dispatch)
+        replies.append(_reply7(_call7(action, url="https://example.test/b")))
+    chat.side_effect = replies + [_reply7("<final>Finished.\nHEARTBEAT_OK</final>")]
+    with pytest.raises(_Boundary):
+        d._loop()
+    if case == "continuation":
+        dispatch.assert_called_once()
+    if case in ("unavailable", "continuation"):
+        assert "RESULT (fetch_url, ok=True)" in str(chat.call_args.kwargs["messages"])
+    summary = d._last_cycle_tool_summary
+    for i in range(4):
+        bus.publish(
+            SensoryEvent(
+                time.monotonic() + i + 1, "disk_io", (0.2,), causal_origin=CausalOrigin.EXTERNAL
+            )
+        )
+    with pytest.raises(_Boundary):
+        d._loop()
+    with closing(sqlite3.connect(ctrl.db_path)) as db:
+        kind, success, reward = db.execute(
+            "SELECT outcome_kind, tool_succeeded, reward FROM attention_outcomes "
+            "WHERE episode_id=?",
+            (decision.episode_id,),
+        ).fetchone()
+    if case in ("text", "search"):
+        assert (kind, success) == ("learning_progress", 1)
+        assert policy.observe.call_args.kwargs["learning_progress"] is not None
+    else:
+        assert (kind, success, reward) == ("tool_failed", 0, -0.30)
+        assert not any(
+            c.kwargs.get("learning_progress") is not None for c in policy.observe.call_args_list
+        )
+    assert summary["tool_succeeded"] == int(case in ("text", "search"))
+
+
+def test_tool_wake_halt_cancels_shadow_and_effort(wake):
+    d, chat, _, _, _, _, bus = wake
+    _successful_tool(d)
+    chat.side_effect = [_reply7(_call7("workshop_read", path="x")), _reply7("a b c d " * 40)]
+    d._loop()
+    assert d.watchdog_state == "safe_standby"
+    assert bus.poll_counterfactual_credit() is None
+    assert d._pending_effort is None and d._pending_tool_wake is None
+
+
+def test_expired_comparison_freezes_until_polled(tmp_path):
+    from core.plastic.sensory_world import CausalOrigin, SensoryEvent, SensoryWorldModel
+
+    world = SensoryWorldModel(state_dir=tmp_path)
+    assert world.start_counterfactual_episode("wake", now_mono=1)
+    assert world.finish_counterfactual_wake("wake", now_mono=2, eval_window_s=5)
+    for ts in (4, 5, 6, 7, 8):
+        world.ingest(SensoryEvent(ts, "disk_io", (0.2,), causal_origin=CausalOrigin.EXTERNAL))
+    assert world._shadow.last_mono_ts == 7
+    assert world.poll_counterfactual_credit(now_mono=9).external_event_count == 4
+
+
+def test_scalar_halt_stops_before_inference(wake):
+    d, chat, *_ = wake
+    watchdog = d._metacognitive_watchdog
+    config = watchdog.config
+    sample = {min(config.scalar_allowlist): 0.5}
+    # The next real observation completes the last flat window.
+    for _ in range(config.scalar_window_size + config.scalar_consecutive_windows - 2):
+        watchdog.observe_scalars(sample)
+    d.temperament = SimpleNamespace(current=lambda: sample)
+    chat.return_value = _reply7("HEARTBEAT_OK")
+    d._loop()
+    chat.assert_not_called()
+    assert d.running and d.watchdog_state == "safe_standby"
+    assert d._watchdog_halt_summary["halt_detector"] == "drive_scalar_flatline"
+
+
+@pytest.mark.parametrize("fault", ["cancel_counterfactual_episode", "record_outcome"])
+def test_cancellation_error_does_not_abort_the_next_wake(wake, fault):
+    d, chat, _, ctrl, state, first, bus = wake
+    second = type(ctrl).decide(ctrl, state, force_action="wake")
+    ctrl.decide.side_effect = [first, second]
+    _successful_tool(d)
+    chat.side_effect = [
+        _reply7(_call7("workshop_read", path="x")),
+        _reply7("Read."),
+        _reply7("HEARTBEAT_OK"),
+    ]
+    with pytest.raises(_Boundary):
+        d._loop()
+    assert d._pending_effort
+    d._route_capability_nomination.return_value = None
+    target = ctrl if fault == "record_outcome" else bus
+    setattr(target, fault, Mock(side_effect=sqlite3.OperationalError("database is locked")))
+    with pytest.raises(_Boundary):
+        d._loop()
+    assert chat.call_count == 3
+    assert d._pending_effort is None and d._pending_tool_wake is None
+
+
+def test_planning_halt_blocks_card_handoff(monkeypatch):
+    from daemon import maez_daemon as md
+    from core.infra import (
+        capability_integration_plans as plans,
+        capability_acquisition_queue as queue,
+    )
+
+    d = _daemon_stub(_surface_integration_plan_card=Mock())
+    monkeypatch.setattr(md.time, "sleep", lambda _: None)
+    monkeypatch.setattr(queue, "AcquisitionQueue", Mock())
+    monkeypatch.setattr(
+        plans, "IntegrationPlanStore", lambda: SimpleNamespace(list_pending_review=lambda: [])
+    )
+    monkeypatch.setattr(plans, "poll_and_plan", lambda **kw: _halt(d, "watchdog") or ["draft"])
+    d._capability_planning_loop()
+    d._surface_integration_plan_card.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["inference", "store"])
+def test_journal_halt_stops_before_next_write_or_heartbeat(monkeypatch, tmp_path, stage):
+    from daemon import maez_daemon as md
+    from core import llm_client
+
+    d = _daemon_stub(
+        memory=Mock(),
+        system_prompt="fixture",
+        _build_audit_evidence_envelope=Mock(return_value=None),
+        _write_developmental_heartbeat=Mock(),
+    )
+    d.memory.memory_stats.return_value = dict(raw=1, daily=0, core=0)
+    monkeypatch.setattr(md, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(
+        md, "perception_snapshot", lambda: dict(cpu=dict(percent=0), ram=dict(percent=0), disk={})
+    )
+    monkeypatch.setattr("core.safety.audited_output.audit_assistant_text", lambda text, **kw: text)
+    monkeypatch.setenv("MAEZ_LEGACY_CLOCK_SCHEDULES", "1")
+
+    def chat(**kw):
+        if stage == "inference":
+            _halt(d, "watchdog")
+        return _reply7("Journal entry.")
+
+    monkeypatch.setattr(llm_client, "chat", chat)
+    if stage == "store":
+        d.memory.store_core.side_effect = lambda *a, **kw: _halt(d, "watchdog")
+    d._write_journal_entry()
+    assert d.watchdog_state == "safe_standby"
+    if stage == "inference":
+        assert not (tmp_path / "PROGRESS.md").exists()
+        d.memory.store_core.assert_not_called()
+    d._write_developmental_heartbeat.assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["select", "claim", "process", "exception"])
+def test_proposal_halt_blocks_claim_processing_and_completion(tmp_path, monkeypatch, stage):
+    from contextlib import contextmanager
+    from skills import evolution_engine as ee
+
+    d = _daemon_stub()
+    monkeypatch.setattr(ee, "EVOLUTION_DB", str(tmp_path / "rail.db"))
+    ee._init_rail_schema()
+    rail = ee._rail_conn
+    with rail() as db:
+        db.execute("INSERT INTO proposal_jobs (id) VALUES (1)")
+
+    @contextmanager
+    def guarded():
+        with rail() as db:
+
+            def execute(sql, *args):
+                cur = db.execute(sql, *args)
+                if (stage == "select" and sql.startswith("SELECT id FROM proposal_jobs")) or (
+                    stage == "claim" and "SET state='processing'" in sql
+                ):
+                    _halt(d, "watchdog")
+                return cur
+
+            yield SimpleNamespace(execute=execute, commit=db.commit, rollback=db.rollback)
+
+    def process(*args, **kwargs):
+        _halt(d, "watchdog")
+        if stage == "exception":
+            raise RuntimeError("interrupted")
+        return {"candidate_id": 42}
+
+    monkeypatch.setattr(ee, "_rail_conn", guarded)
+    monkeypatch.setattr(ee, "process_proposal_job", Mock(side_effect=process))
+    ee._worker_tick(d._autonomy_active)
+    if stage in ("select", "claim"):
+        ee.process_proposal_job.assert_not_called()
+    with rail() as db:
+        row = db.execute(
+            "SELECT state, attempt_count, candidate_id, finished_at FROM proposal_jobs"
+        ).fetchone()
+    assert row == ("pending", 0, None, None)
+
+
+@pytest.mark.parametrize("standby", [False, True])
+def test_websocket_releases_listener_and_loop_only_at_ordinary_stop(tmp_path, monkeypatch, standby):
+    import asyncio
+    import socket
+    from contextlib import asynccontextmanager
+    from daemon import maez_daemon as md
+
+    d = _daemon_stub(
+        memory=Mock(),
+        _ws_clients=set(),
+        _remove_pid=Mock(),
+        _ensure_recall_shadow_worker=Mock(),
+        _close_gateway_recorder=Mock(),
+    )
+    del d.stop  # exercise the production stop ladder
+    monkeypatch.setattr(md, "SHUTDOWN_FILE", tmp_path / "shutdown")
+    for fn in ("continuity_shutdown", "wake_word_stop", "voice_output_shutdown"):
+        monkeypatch.setattr(md, fn, Mock())
+    for fn in (
+        "core.cognition.waking_thought.shutdown",
+        "core.self_dev.living_workshop.SUPERVISOR.shutdown",
+        "core.plastic.event_bus.stop_live_event_bus",
+        "core.plastic.placenta_live_body.stop_live_continuous_body",
+        "core.health.shared_executor.shutdown_shared_executor",
+    ):
+        monkeypatch.setattr(fn, Mock())
+    listen = md.websockets.serve
+    ready = threading.Event()
+    addresses = []
+
+    @asynccontextmanager
+    async def local_server(handler, host, port, **kw):
+        async with listen(handler, host, 0, **kw) as server:
+            addresses.append(server.sockets[0].getsockname())
+            ready.set()
+            yield server
+
+    monkeypatch.setattr(md.websockets, "serve", local_server)
+    worker = threading.Thread(target=d._run_ws_server, daemon=True)
+    worker.start()
+    assert ready.wait(5)
+    loop = d._ws_loop
+    if standby:
+        _halt(d, "watchdog")
+    with socket.create_connection(addresses[0], timeout=2):
+        pass
+    d.stop()
+    worker.join(5)
+    assert not worker.is_alive()
+    try:
+        with (
+            pytest.raises(ConnectionRefusedError),
+            socket.create_connection(addresses[0], timeout=2),
+        ):
+            pass
+        assert loop.is_closed()
+    finally:
+        if not loop.is_closed():
+            tasks = asyncio.all_tasks(loop)
+            for task in tasks:
+                task.cancel()
+            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+            loop.close()
+
+
+def test_failed_workshop_receipt_does_not_admit_a_comparison(wake):
+    d, chat, _, _, _, _, bus = wake
+    _successful_tool(d)
+    d._route_capability_nomination.return_value.result_text = '{"ok":false}'
+    chat.side_effect = [
+        _reply7(_call7("workshop_read", path="x")),
+        _reply7("Finished.\nHEARTBEAT_OK"),
+    ]
+    with pytest.raises(_Boundary):
+        d._loop()
+    assert d._last_cycle_tool_summary["tool_succeeded"] == 0
+    assert bus.poll_counterfactual_credit() is None
+
+
+def test_proposal_halt_during_intent_blocks_retry(tmp_path, monkeypatch):
+    from skills import evolution_engine as ee
+
+    d = _daemon_stub()
+    monkeypatch.setattr(ee, "EVOLUTION_DB", str(tmp_path / "rail.db"))
+    ee._init_rail_schema()
+    with ee._rail_conn() as db:
+        db.execute("INSERT INTO proposal_jobs (id, weakness_description) VALUES (1, 'fixture')")
+    monkeypatch.setattr(
+        ee,
+        "_extract_editable_targets",
+        lambda _: [
+            dict(
+                name="SCORE_WEIGHT_GROUNDING", type="int", current_value=20, lineno=1, target_rank=1
+            )
+        ],
+    )
+    intent = Mock(side_effect=lambda _: _halt(d, "watchdog") or ("invalid", None))
+    monkeypatch.setattr(ee, "_call_ollama_for_intent", intent)
+    ee._worker_tick(d._autonomy_active)
+    assert intent.call_count == 1
+    with ee._rail_conn() as db:
+        assert db.execute("SELECT state, attempt_count FROM proposal_jobs").fetchone() == (
+            "pending",
+            0,
+        )
+
+
+def test_workshop_process_list_is_an_observation(wake, engine, monkeypatch, tmp_path):
+    from core.self_dev import workshop_runtime
+
+    d, chat, _, _, _, _, bus = wake
+
+    monkeypatch.setattr(workshop_runtime, "DEFAULT_WORKSHOP_DIR", tmp_path / "workshop")
+    response = engine.workshop_process("list")
+    assert response.success and "processes" in json.loads(response.output)
+    d._route_capability_nomination.return_value = SimpleNamespace(
+        capability="workshop_process",
+        executed=True,
+        failure_reason="",
+        result_text=response.output,
+        params={"action": "list"},
+    )
+    chat.side_effect = [_reply7("List processes."), _reply7("Finished.")]
+    with pytest.raises(_Boundary):
+        d._loop()
+    assert d._last_cycle_tool_summary["tool_succeeded"] == 1
+    assert bus.poll_counterfactual_credit() is not None
+
+
+@pytest.mark.parametrize("failure", ["poll", "finish"])
+def test_failed_credit_transport_cannot_leave_a_shadow(wake, monkeypatch, failure):
+    d, chat, _, _, _, _, bus = wake
+    _successful_tool(d)
+    chat.side_effect = [
+        _reply7(_call7("workshop_read", path="x")),
+        _reply7("Read."),
+        _reply7("HEARTBEAT_OK"),
+    ]
+    error = Mock(side_effect=sqlite3.OperationalError("database is locked"))
+    if failure == "finish":
+        monkeypatch.setattr(bus, "finish_counterfactual_wake", error)
+    with pytest.raises(_Boundary):
+        d._loop()
+    if failure == "poll":
+        monkeypatch.setattr(bus, "poll_counterfactual_credit", error)
+        d._route_capability_nomination.return_value = None
+        with pytest.raises(_Boundary):
+            d._loop()
+    assert bus.start_counterfactual_episode("next")
+    assert d._pending_effort is None
+
+
+def test_halt_in_developmental_heartbeat_prevents_audit_inference(monkeypatch):
+    from core import llm_client
+    from core.brain import developmental_heartbeat
+
+    d = _daemon_stub(
+        system_prompt="fixture",
+        memory=Mock(),
+        _build_audit_evidence_envelope=Mock(return_value=None),
+    )
+    monkeypatch.setattr(developmental_heartbeat, "already_recorded", lambda *a: False)
+    monkeypatch.setattr("core.brain.continuity_ledger.summarize_day", lambda _: "")
+    monkeypatch.setattr(llm_client, "chat", lambda **kw: _halt(d, "watchdog") or _reply7("entry"))
+    audit = Mock()
+    monkeypatch.setattr("core.safety.audited_output.audit_assistant_text", audit)
+    d._write_developmental_heartbeat(
+        date_str="2026-01-01",
+        day_name="Thursday",
+        journal_summary="fixture",
+        cycle_count=1,
+        error_count=0,
+        warning_count=0,
+        action_count=0,
+        alert_count=0,
+        stats={},
+    )
+    assert d.watchdog_state == "safe_standby"
+    audit.assert_not_called()
+    d.memory.store_core.assert_not_called()
+
+
+@pytest.mark.parametrize("halt", [False, True])
+def test_candidate_publication_requires_both_validators_while_active(tmp_path, monkeypatch, halt):
+    from skills import evolution_engine as ee
+
+    d = _daemon_stub()
+    monkeypatch.setattr(ee, "EVOLUTION_DB", str(tmp_path / "rail.db"))
+    ee._init_rail_schema()
+    with ee._rail_conn() as db:
+        db.execute("INSERT INTO proposal_jobs (id, weakness_description) VALUES (1, 'fixture')")
+    for name, value in {
+        "_extract_editable_targets": ["x"],
+        "_generate_patch_intent": dict(target_name="x", proposed_value=1),
+        "_validate_patch_intent": (True, ""),
+        "_synthesize_edit": ("x=0", "x=1"),
+        "score_proposal_usefulness": {"overall": "strong"},
+        "_validate_diff_structure": (True, ""),
+        "_file_sha256": "fixture",
+        "load_candidate_for_display": None,
+        "_log_evolution": None,
+    }.items():
+        monkeypatch.setattr(ee, name, Mock(return_value=value))
+    monkeypatch.setattr("core.continuity.set_mode_override", Mock())
+
+    def validator(*args, **kwargs):
+        if halt:
+            _halt(d, "watchdog")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(ee, "_subprocess", SimpleNamespace(run=Mock(side_effect=validator)))
+    ee._worker_tick(d._autonomy_active)
+    assert ee._subprocess.run.call_count == (1 if halt else 2)
+    with ee._rail_conn() as db:
+        job = db.execute("SELECT state, candidate_id FROM proposal_jobs").fetchone()
+        candidates = db.execute("SELECT id FROM candidates").fetchall()
+    assert (job, candidates) == ((("pending", None), []) if halt else (("done", 1), [(1,)]))
+
+
+def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatch):
+    from daemon import maez_daemon as md
+    from core.decision import pending_cards
+    from core.infra import (
+        capability_integration_plans as plans,
+        capability_acquisition_queue as queue,
+    )
+
+    store = plans.IntegrationPlanStore(tmp_path / "plans.db")
+    cards = pending_cards.PendingCardStore(tmp_path / "cards.db")
+    monkeypatch.setattr(plans, "IntegrationPlanStore", lambda: store)
+    monkeypatch.setattr(queue, "AcquisitionQueue", Mock())
+    monkeypatch.setattr(pending_cards, "PendingCardStore", lambda: cards)
+    monkeypatch.setattr(plans, "poll_and_plan", lambda **kw: [])
+
+    def boot():
+        d = _daemon_stub()
+
+        def sleep(seconds):
+            if seconds > 10:
+                d.running = False
+
+        monkeypatch.setattr(md.time, "sleep", sleep)
+        d._capability_planning_loop()
+
+    plan_id = store.upsert(
+        queue_id="fixture", capability_id="test", plan_status="draft", plan_json={}
+    )
+    boot()
+    (card,) = cards.list_open_by_action("integration.review_plan")
+    assert card.params["plan_id"] == plan_id
+    cards.deny(card.request_id, user_id=card.user_id, via="test")
+    boot()
+    assert not cards.list_open_by_action("integration.review_plan")
