@@ -8827,7 +8827,7 @@ class MaezDaemon:
                 _public_actions = frozenset(
                     name for name, spec in _ae_disc.registry(self.actions).items()
                     if spec.get("family") == "public-provider"
-                ) if _thought else frozenset()
+                )
 
                 def _explore_llm_step(msgs):
                     nonlocal _body_look_sent

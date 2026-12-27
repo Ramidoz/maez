@@ -522,11 +522,57 @@ def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
     "electric vehicles market news", "neutron star collisions", "C++ smart pointer documentation",
     "Python 3.14 release notes",
     "OAuth token standard", "API key best practices", "NASA Mars mission",
+    "RFC 6750 bearer token", "What is a bearer token?", "bearer bonds explained",
+    "The Secret: Dare to Dream film", "Victoria's Secret: company history",
+    '"The Secret": Dare to Dream film',
+    "what is a token: NLP tokenization explained", "password: best practices",
+    "https://en.wikipedia.org/wiki/The_Secret:_Dare_to_Dream",
 ])
 def test_public_topic_control_reaches_provider(http, query):
     assert ws.search(query, subject_kind="public_topic")["success"]
     http.open.assert_called_once()
     assert json.loads(http.open.call_args.args[0].data)["query"] == query
+
+
+@pytest.mark.parametrize("query", [
+    "api_key=fixtureSecret42", "password=fixtureSecret42", "secret=word", "token=x",
+    "Authorization: Bearer abc123", "Authorization: bEaReR short",
+    "secret: x9k2m7p4", "bearer tok98765", "password: abc123",
+    '{"password": "short"}', '"The Secret": x9k2m7p4',
+    "secret: deadbeefcafeface", "Bearer dGVzdA==", "Bearer token vs bearer tok98765",
+    "secret: Bearer tok98765", "auth_token%253DfixtureSecret42",
+])
+def test_credential_values_refused_before_cache_and_paid_rail(http, query):
+    _assert_private_before_cache_and_egress(http, query)
+
+
+@pytest.mark.parametrize("url", [
+    "https://en.wikipedia.org/wiki/The_Secret:_Dare_to_Dream",
+    "https://example.org/caf%E9",
+])
+def test_public_url_screening_preserves_wire_spelling(http, url):
+    from tests.test_egress_external_fetch_substrate import _FakeResponse
+
+    opener = Mock(return_value=_FakeResponse(b"public article"))
+    result = rail.fetch_text(fetch_type="fetch_url", url=url, caller="fixture",
+                             resolver=http.dns, opener=opener)
+    assert result.ok
+    opener.assert_called_once()
+    assert opener.call_args.args[0].full_url == url
+
+
+@pytest.mark.parametrize("path", [
+    "caf%E9/Kei%2520Sato", "caf%E9/password%253Dshort", "Andr%E9", "caf%E9/Andr%C3%A9",
+])
+def test_non_utf8_bytes_do_not_mask_private_url_terms(http, tmp_path, path):
+    (tmp_path / "entity_aliases.local.yaml").write_text(
+        "entities:\n  - canonical_name: Kei Sato\n    kind: person\n    aliases: [André]\n")
+    opener = Mock()
+    result = rail.fetch_text(fetch_type="fetch_url", url="https://example.org/" + path,
+                             caller="fixture", resolver=http.dns, opener=opener)
+    assert result.reason_codes == ("subject_boundary",)
+    http.dns.assert_not_called()
+    opener.assert_not_called()
 
 
 @pytest.mark.parametrize("bad", [

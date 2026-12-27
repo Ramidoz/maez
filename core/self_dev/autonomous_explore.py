@@ -91,9 +91,14 @@ def _parse_visible_call(cleaned):
         return None, "ambiguous_search_call"
     if ambiguous_search_call(obj, allow_flat=True):
         return None, "ambiguous_search_call"
-    action = str(obj.get("action") or obj.get("capability") or obj.get("name") or "").strip()
-    if not action:
+    from core.cognition.capability_discovery import NAME
+
+    action = obj.get("action") or obj.get("capability") or obj.get("name")
+    if not isinstance(action, str) or not action.strip():
         return None, "missing_action_name"
+    action = action.strip()
+    if not NAME.fullmatch(action):
+        return None, "invalid_action_name"
     params = obj.get("params")
     if params is None:
         params = {k: v for k, v in obj.items() if k not in ("action", "capability", "name")}
@@ -393,20 +398,21 @@ def run_autonomous_session(
             page_note = receipt(n)
 
     def correction(kind, reply, feedback, *, action=None, failed=True):
-        # A rejected attempt is still a failed step, even if a later DONE
-        # ends the session or an earlier request returned useful evidence.
+        # Keep failed steps in the count. A corrected local typo can still
+        # yield evidence, but a rejected external or malformed request sticks.
+        unverified = action is None or action in _WEB_TAINT_ACTIONS or action in external_actions
         if failed:
             res.tool_failed += 1
             res.tool_total += 1
             res.steps_taken += 1
-            res.failed_request = True
+            res.failed_request |= unverified
         if kind in failures:
             res.stop_reason = kind
             res.feedback = feedback
             return
         failures.add(kind)
         # No request in this branch has passed public-topic screening.
-        if action is None or action in ("web_search", "fetch_url"):
+        if unverified:
             reply = "[unexecuted tool request omitted]"
         messages.extend([{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}])
 

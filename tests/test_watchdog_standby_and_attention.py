@@ -1078,6 +1078,43 @@ def test_websocket_releases_listener_and_loop_only_at_ordinary_stop(
         worker.join(5)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("rejected,expected", [
+    (_call7("workshop_reed", path="y"), "productive_tool"),
+    (_call7("web_search", query="reef"), "tool_failed"),
+    (_call7("fetch_url", url=URL), "tool_failed"),
+    (_call7("frontier_investigate"), "tool_failed"),
+    (_call7("fixture_external_provider"), "tool_failed"),
+    ("TOOL_CALL: {", "tool_failed"),
+    ('TOOL_CALL: {"action": true}', "tool_failed"),
+    ('TOOL_CALL: {"action": {"query": "bad"}}', "tool_failed"),
+])
+def test_corrected_workshop_read_retains_local_wake_credit(wake, monkeypatch, rejected, expected, stream):
+    from core.cognition import capability_discovery, waking_thought
+    from daemon.maez_daemon import _cycle_wake_outcome
+
+    d, chat, _, _, _, decision, _ = wake
+    _successful_tool(d)
+    if not stream:
+        monkeypatch.setattr(waking_thought.WakingThought, "begin", lambda *args: None)
+    monkeypatch.setattr(capability_discovery, "registry", lambda engine: {
+        "fixture_external_provider": {"family": "public-provider"},
+    })
+    read = Mock(return_value=SimpleNamespace(execution_completed=True, success=True, output='{"ok":true}'))
+    monkeypatch.setattr(capability_discovery, "dispatch_selected", read)
+    chat.side_effect = [_reply7(reply) for reply in (
+        _call7("workshop_read", path="x"), rejected, _call7("workshop_read", path="y"), "DONE",
+    )]
+    with pytest.raises(_Boundary):
+        d._loop()
+    read.assert_called_once()
+    assert read.call_args.args[1:] == ("workshop_read", {"path": "y"})
+    summary = d._last_cycle_tool_summary
+    assert (summary["tool_total"], summary["tool_failed"], summary["tool_succeeded"]) == (3, 1, 2)
+    assert _cycle_wake_outcome("DONE", summary, preempted=False) == expected
+    assert (getattr(d, "_pending_tool_wake", None) == decision.episode_id) == (expected == "productive_tool")
+
+
 def test_failed_workshop_receipt_does_not_admit_a_comparison(wake):
     d, chat, _, _, _, _, bus = wake
     _successful_tool(d)

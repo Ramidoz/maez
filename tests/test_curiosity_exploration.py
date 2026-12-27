@@ -35,13 +35,17 @@ REAL_COLLECT = attention.collect_open_threads
 REAL_REGISTRY = discovery.registry
 
 
+@pytest.fixture(autouse=True)
+def isolate_duration_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAEZ_SUBJECTIVE_DURATION_LOG", str(tmp_path / "duration.jsonl"))
+
+
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setenv("MAEZ_DATA", str(tmp_path))
     monkeypatch.setenv("MAEZ_CONFIG", str(tmp_path))
     monkeypatch.setenv("MAEZ_LEDGER_DB_PATH", str(tmp_path / "ledger.db"))
     monkeypatch.setenv("MAEZ_S1_PHASE_TRUTH", "1")
-    monkeypatch.setenv("MAEZ_SUBJECTIVE_DURATION_LOG", str(tmp_path / "duration.jsonl"))
     monkeypatch.setattr(identity, "user_profile_id", lambda: BOND)
     db = wonderings.Wonderings(tmp_path / "memory/wonderings.db")
     monkeypatch.setattr(wonderings, "_store", db)
@@ -286,6 +290,8 @@ def test_resolution_scalar_seen_once_across_quiet_ticks(wake, tmp_path):
     from core.evolution.subjective_duration import SubjectiveDuration
     from core.evolution.temperament import Temperament
 
+    duration = SubjectiveDuration(db_path=tmp_path / "sd.db")
+    assert duration.diagnostic_log_path == tmp_path / "duration.jsonl"
     d = wake[0]
     d.temperament = Temperament(tmp_path / "temperament.db")
     d.watchdog_state = "observing"
@@ -293,8 +299,10 @@ def test_resolution_scalar_seen_once_across_quiet_ticks(wake, tmp_path):
         curiosity_object=drive.CuriosityObject(
             1, BOND, QUESTION, SOURCE, "world_knowledge", 0.6, PUBLIC,
             created_at=time.time() - 8 * 86400),
-        temperament=d.temperament, subjective_duration=SubjectiveDuration(db_path=tmp_path / "sd.db"),
+        temperament=d.temperament, subjective_duration=duration,
         resolution_marker_type="explicit_self_resolved", resolution_marker_utc=time.time())
+    diagnostics = [json.loads(line) for line in duration.diagnostic_log_path.read_text().splitlines()]
+    assert any(r["bond_id"] == BOND and r["event_type"] == "salience_event" for r in diagnostics)
     d._mark_cycle_stage = Mock(side_effect=_Boundary)
     for _ in range(15):
         with pytest.raises(_Boundary):

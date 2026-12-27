@@ -309,6 +309,7 @@ def test_daemon_real_reason_path_never_stores_scratch_or_routes_length(monkeypat
     daemon.running = True
     daemon._last_owner_interaction_ts = 4
     daemon.actions = Mock()
+    daemon.actions._capability_registry.return_value = {}
     daemon.system_prompt = "system"
     daemon.memory = Mock()
     daemon.memory.recall_for_cycle.return_value = {"raw": [], "daily": [], "core": []}

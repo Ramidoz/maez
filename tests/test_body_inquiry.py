@@ -1579,6 +1579,7 @@ def cycle(bi, monkeypatch):
         _prepare_permissioned_history=lambda decision: (decision, None),
         _route_capability_nomination=Mock(return_value=None),
     )  # fmt: skip
+    daemon.actions._capability_registry.return_value = {}
     daemon.memory.recall_for_cycle.return_value = {"raw": [], "daily": [], "core": []}
     daemon.memory.format_for_prompt_with_receipt.return_value = ("", {})
     daemon.memory.memory_stats.return_value = {"raw": 0, "daily": 0, "core": 0}

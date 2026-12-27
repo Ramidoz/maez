@@ -31,12 +31,33 @@ _TRAILING_DECLARATION_RE = re.compile(
     re.IGNORECASE,
 )
 _CREDENTIAL_KEY = r"(?:api[_-]?key|password|passwd|secret|(?:(?:access|auth|api)[_-]?)?token)"
-_CREDENTIAL = re.compile(
-    rf"(?<![a-z0-9]){_CREDENTIAL_KEY}"
-    r"""["']?\s*[:=]\s*["']?[^\s"'&;]|\bbearer\s+\S+""",
+_EXPLICIT_CREDENTIAL = re.compile(
+    rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*=|["']{_CREDENTIAL_KEY}["']\s*:)\s*["']?[^\s"'&;]"""
+    r"""|\bauthorization["']?\s*:\s*["']?bearer\s+\S+""",
     re.IGNORECASE,
 )
+_POSSIBLE_CREDENTIAL = re.compile(
+    rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*:\s*|bearer\s+)["']?(?=([^\s"'&;,%]+))""",
+    re.IGNORECASE,
+)
+# surrogateescape preserves individual non-UTF-8 bytes. Read just those
+# bytes as Latin-1 for name matching, leaving adjacent UTF-8 intact.
+_LEGACY_BYTES = {0xDC00 + byte: byte for byte in range(128, 256)}
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _contains_credential(text: str) -> bool:
+    if _EXPLICIT_CREDENTIAL.search(text):
+        return True
+    # Colons and bare "bearer" also occur in ordinary titles and questions.
+    # Inspect only the following token, without consuming a later label.
+    for match in _POSSIBLE_CREDENTIAL.finditer(text):
+        value = match[1].rstrip(".!?)]}")
+        if (any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
+                or re.fullmatch(r"[a-fA-F0-9]{8,}", value)
+                or re.fullmatch(r"[a-zA-Z0-9+/_-]{6,}={1,2}", value)):
+            return True
+    return False
 
 
 def is_public_topic(subject_kind: object) -> bool:
@@ -111,12 +132,12 @@ def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str 
         candidate = query
         for _ in range(5):  # original plus at most four nested URL encodings
             folded = _fold_search_text(candidate)
-            if (contains_sensitive_url(folded) or _CREDENTIAL.search(folded)
+            if (contains_sensitive_url(folded) or _contains_credential(folded)
                     or redact_for_cloud(candidate).changed
                     or (folded != candidate and redact_for_cloud(folded).changed)
                     or _contains_known_person(folded)):
                 return False
-            decoded = unquote_plus(folded, errors="strict")
+            decoded = unquote_plus(folded, errors="surrogateescape").translate(_LEGACY_BYTES)
             if decoded == folded:
                 return True
             candidate = decoded
