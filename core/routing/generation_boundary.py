@@ -64,15 +64,24 @@ def _local_json(path: str, data: dict | None = None) -> dict:
         conn.close()
 
 
-def context_window() -> int | None:
-    """Only use measured capacity. Never substitute a configured or guessed window."""
-    global _window
+def cached_context_window() -> int | None:
+    """Owner planning may read the last fresh measurement without a new RPC."""
     if llm_client.active_backend() != llm_client.BACKEND_LLAMACPP:
         return None
     url = llm_client._llamacpp_props_url()
     cached = _window
     if cached and cached[0] == url and time.monotonic() - cached[1] < prompt_budget._PROPS_TTL_S:
         return cached[2]
+    return None
+
+
+def context_window() -> int | None:
+    """Only use measured capacity. Never substitute a configured or guessed window."""
+    global _window
+    cached = cached_context_window()
+    if cached or llm_client.active_backend() != llm_client.BACKEND_LLAMACPP:
+        return cached
+    url = llm_client._llamacpp_props_url()
     try:
         props = _local_json("/props")
     except (OSError, HTTPException, ValueError):

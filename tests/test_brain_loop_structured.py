@@ -29,6 +29,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from core.actions.action_engine import ActionEngine
+
 _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
@@ -54,43 +56,30 @@ class NoToolPromptContract(unittest.TestCase):
 
 
 class ToolPlannerManifestContract(unittest.TestCase):
-    """Explicit file-creation asks must route to Maez's own write tool,
-    not prose or manual-save code dumps."""
+    """The live catalogue replaced the old per-tool instruction paragraphs."""
 
-    def test_manifest_contains_direct_file_write_rule(self):
-        src = (_REPO / "core" / "brain" / "brain_loop.py").read_text()
-        self.assertIn("DIRECT-FILE-WRITE RULE", src)
-        self.assertIn("write_any_file", src)
-        self.assertIn("Do NOT answer with code for", src)
-        self.assertIn("prose without write_any_file is not action", src)
+    def setUp(self):
+        from core.cognition import capability_discovery as discovery
+
+        self.engine = object.__new__(ActionEngine)
+        self.manifest = discovery.bootstrap(self.engine)
+        self.selectable = discovery.selectable_names(self.engine)
+
+    def test_manifest_exposes_write_proposal_without_bypassing_approval(self):
+        self.assertIn("write_any_file=owner_proposal", self.manifest)
+        self.assertIn("write_any_file", self.selectable)
+        self.assertNotIn("write_file", self.selectable)
 
     def test_manifest_allows_fetch_url_for_live_numeric_facts(self):
-        src = (_REPO / "core" / "brain" / "brain_loop.py").read_text()
-        self.assertIn("fetch_url", src)
-        self.assertIn("'fetch_url'", src)
-        self.assertIn("convert_currency", src)
-        self.assertIn("'convert_currency'", src)
-        self.assertIn("quote_stock", src)
-        self.assertIn("'quote_stock'", src)
-        self.assertIn("Volatile numeric facts", src)
-        self.assertIn("exchange rates", src)
-        self.assertIn("currency conversions", src)
-        self.assertIn("require live evidence", src)
-        self.assertIn("Use this FIRST for currency conversions", src)
-        self.assertIn("3-letter ISO currency codes", src)
-        self.assertIn("Use this\n   FIRST for ticker price questions", src)
-        self.assertIn("Do not\n   claim you lack stock-price tools", src)
-        self.assertIn("do NOT answer from\n  training memory", src)
+        for action in ("fetch_url", "convert_currency", "quote_stock"):
+            self.assertIn(action, self.selectable)
+            self.assertIn(action + "=selectable", self.manifest)
 
-    def test_manifest_contains_endpoint_discovery_rule(self):
-        src = (_REPO / "core" / "brain" / "brain_loop.py").read_text()
-        self.assertIn("LOCAL-ENDPOINT DISCOVERY RULE", src)
-        self.assertIn("do\nnot guess the port", src)
-        self.assertIn("inspect\nthe route definitions", src)
-        self.assertIn("active listeners", src)
-        self.assertIn("prefer a same-origin relative fetch", src)
-        self.assertIn("hardcoded localhost ports", src)
-        self.assertIn("pivot to route\ndiscovery", src)
+    def test_manifest_offers_endpoint_discovery_without_pinning_ports(self):
+        src = self.manifest
+        for action in ("runtime_observe", "search_files", "read_file"):
+            self.assertIn(action, self.selectable)
+            self.assertIn(action + "=selectable", src)
         self.assertNotIn("LOCAL SERVICE MAP", src)
         self.assertNotIn("maez-web Flask/cockpit backend: http://127.0.0.1:11437", src)
         self.assertNotIn("GPU stats endpoint: http://127.0.0.1:11437/api/v1/gpu", src)
@@ -233,28 +222,30 @@ class RunBrainLoopBackwardsCompat(unittest.TestCase):
         self.assertEqual(result.transcript, "")
         self.assertEqual(result.tool_calls, [])
 
-    def test_conversational_text_returns_empty_string(self):
-        """Pure greetings short-circuit; default API is still str."""
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_conversational_text_returns_empty_string(self, chat):
+        """Voluntary DONE on greetings; default API is still str."""
         from core.brain.brain_loop import run_brain_loop
 
-        # action_engine truthy but message bypasses the loop.
         result = run_brain_loop(
             "hi",
-            action_engine=object(),
+            action_engine=object.__new__(ActionEngine),
             get_pipeline=lambda *a, **kw: None,
         )
         self.assertEqual(result, "")
 
-    def test_conversational_text_structured_returns_empty_result(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_conversational_text_structured_returns_empty_result(self, chat):
         from core.brain.brain_loop import BrainLoopResult, run_brain_loop
 
         result = run_brain_loop(
             "hi",
-            action_engine=object(),
+            action_engine=object.__new__(ActionEngine),
             get_pipeline=lambda *a, **kw: None,
             return_structured=True,
         )
         self.assertIsInstance(result, BrainLoopResult)
+        chat.assert_called_once()
         self.assertEqual(result.tool_calls, [])
 
 
@@ -303,7 +294,7 @@ class ConsentIntentProducer(unittest.TestCase):
         ) as chat:
             result = run_brain_loop(
                 "approve ABCD",
-                action_engine=object(),
+                action_engine=object.__new__(ActionEngine),
                 get_pipeline=lambda: object(),
                 return_structured=True,
                 max_iters=1,
@@ -337,7 +328,7 @@ class ConsentIntentProducer(unittest.TestCase):
         system_text = chat.call_args_list[0].kwargs["messages"][0]["content"]
         self.assertEqual(
             system_text,
-            "You are Maez planning tool use. Emit ONE TOOL_CALL line per turn or write DONE.",
+            "You are Maez planning tool use. For the tool step emit ONE TOOL_CALL line or DONE.",
         )
 
 
@@ -446,13 +437,14 @@ class InternalBrainLoopEndpoint(unittest.TestCase):
 
     def test_endpoint_returns_transcript_and_tool_calls(self):
         src = (_REPO / "daemon" / "maez_daemon.py").read_text()
-        idx_route = src.find("/internal/brain_loop")
+        idx_route = src.find('@app.route("/internal/brain_loop"')
         self.assertGreater(idx_route, 0)
         # The handler region is small; pin both keys appear after the
         # route definition.
-        region = src[idx_route:idx_route + 4000]
+        region = src[idx_route:src.index("@app.route(", idx_route + 1)]
         self.assertIn('"transcript":', region)
         self.assertIn('"tool_calls":', region)
+        self.assertIn('"tool_window_closed_reason":', region)
         # And the structured request flag.
         self.assertIn("return_structured=True", region)
 

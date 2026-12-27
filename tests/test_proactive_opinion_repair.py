@@ -14,7 +14,9 @@ with no one having decided to say it.
 """
 from __future__ import annotations
 
+import os
 import unittest
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 
 from core.cognition.recent_observations import (
@@ -270,7 +272,7 @@ class PostAuditOutboundTests(unittest.TestCase):
 
 
 def _run_opinion(*, draft="a genuinely novel observation", audited=None,
-                 window_refused=False, audit_mode="noop"):
+                 window_refused=False, audit_mode="noop", deliveries=(True,), interval=None, audit_details=None):
     """Drive the real `_check_proactive_opinion` with stubbed dependencies.
 
     Stubs only the collaborators (memory, LLM, audit, telegram); the
@@ -282,17 +284,20 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
 
     from daemon import maez_daemon
 
-    audited = draft if audited is None else audited
     sent: list[tuple[str, str]] = []
 
     daemon = maez_daemon.MaezDaemon.__new__(maez_daemon.MaezDaemon)
     daemon.cycle_count = 500
-    daemon._send_telegram_notice = lambda text, *, source_ref: sent.append(
-        (str(text), source_ref)
-    )
-    daemon._strip_temporal_phrases = lambda t: t
+
+    def send(envelope):
+        sent.append((envelope.content.text, envelope.source_ref))
+        return outcomes.pop(0)
+
+    outcomes = list(deliveries)
+    daemon.telegram = types.SimpleNamespace(send_envelope=send)
+    daemon._record_speech_transition = Mock()
     daemon._build_audit_evidence_envelope = lambda **kw: None
-    daemon.memory = types.SimpleNamespace(raw=None, store=lambda *a, **k: None)
+    daemon.memory = types.SimpleNamespace(raw=None, store=Mock())
 
     if window_refused:
         rows = [("head-new", "newest", NOW, "")] + _filler(500, APRIL)
@@ -320,21 +325,30 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
     def _fake_audit(text, **kw):
         # Mirror the real out-parameter contract so the producer sees the
         # same shape production gives it.
+        if audit_mode == "raises":
+            raise RuntimeError("audit failed")
         sink = kw.get("outcome")
         if sink is not None:
-            sink.update({"mode": audit_mode, "rewritten": audited != text,
-                         "flag_count": 0})
-        return audited
+            sink.update({"mode": audit_mode, "rewritten": audited is not None and audited != text,
+                         "flag_count": 0, **(audit_details or {})})
+        return text if audited is None else audited
 
-    real_chat = llm_client.chat
-    real_audit = audited_output.audit_assistant_text
-    llm_client.chat = lambda **kw: _Resp()
-    audited_output.audit_assistant_text = _fake_audit
+    env = {maez_daemon.PROACTIVE_OPINION_FLAG: "1"}
+    if interval is not None:
+        env["MAEZ_PROACTIVE_MIN_INTERVAL_S"] = str(interval)
     try:
-        daemon._check_proactive_opinion()
+        with (
+            patch.dict(os.environ, env),
+            patch.object(llm_client, "chat", return_value=_Resp()),
+            patch.object(audited_output, "audit_assistant_text", _fake_audit),
+            patch("core.memory.root_ancestry.read_all", return_value=[]),
+            patch("core.memory.root_ancestry.record"),
+            patch("core.cognition.cognitive_ancestry.enabled", return_value=False),
+        ):
+            for _ in deliveries:
+                daemon._check_proactive_opinion()
+        assert daemon.memory.store.call_count == sum(value is True for value in deliveries[:len(sent)])
     finally:
-        llm_client.chat = real_chat
-        audited_output.audit_assistant_text = real_audit
         logger.removeHandler(handler)
         logger.setLevel(prior_level)
     return sent, stream.getvalue()
@@ -473,6 +487,89 @@ class UntouchedSurfacesTests(unittest.TestCase):
             source = handle.read().lower()
         for forbidden in ("quiet_hour", "cooldown", "dedup", "topic_ban", "blocklist"):
             self.assertNotIn(forbidden, source)
+
+
+def test_temporal_strip_both_call_shapes():
+    from daemon.maez_daemon import MaezDaemon
+
+    text = "It is Monday evening. the meeting is on Monday."
+    expected = "The meeting is on Monday."
+    assert MaezDaemon._strip_temporal_phrases(text) == expected
+    assert object.__new__(MaezDaemon)._strip_temporal_phrases(text) == expected
+
+
+def test_stripped_candidate_reaches_audit_then_transport():
+    sent, log = _run_opinion(draft="It is Monday evening. the meeting is on Monday.")
+    assert sent == [("The meeting is on Monday.", "daemon:proactive_opinion")]
+    assert "decision=speak" in log and "stage=audit" in log and "sent=true" in log
+
+
+def test_only_confirmed_delivery_starts_spacing():
+    sent, log = _run_opinion(deliveries=(False, True, True))
+    assert len(sent) == 2 and log.count("sent=true") == 1
+    assert "delivery_unconfirmed" in log and "min_interval" in log
+    sent, _ = _run_opinion(deliveries=(True, True), interval=0)
+    assert len(sent) == 2
+
+
+def test_spacing_expires_at_the_configured_interval():
+    from daemon import maez_daemon
+
+    with patch.object(maez_daemon, "time") as clock:
+        clock.monotonic.side_effect = [100, 129, 130, 131]
+        sent, log = _run_opinion(deliveries=(True, True, True), interval=30)
+    assert len(sent) == 2 and log.count("min_interval") == 1
+
+
+def test_unavailable_audit_never_authorizes_outreach():
+    for mode in ("judge_unavailable", "audit_error", "raises"):
+        sent, log = _run_opinion(audit_mode=mode)
+        assert not sent and "decision=speak" in log and "outcome=suppressed" in log
+
+
+def test_telegram_transport_requires_successful_send():
+    import asyncio
+    from types import SimpleNamespace
+
+    from core.egress.telegram_egress import owner_multispan_envelope
+    from daemon.maez_daemon import MaezDaemon
+    from skills import telegram_voice as voice
+
+    sender = object.__new__(voice.TelegramVoice)
+    sender._loop = Mock()
+    sender.token = "fixture"
+    sender.authorized_user = 123
+    ref = "daemon:proactive_opinion"
+    envelope = owner_multispan_envelope(
+        bot_route="voice_owner_private", chat_id="", source_ref=ref,
+        content=MaezDaemon._telegram_notice_content("A new observation.", source_ref=ref),
+    )
+
+    def run(coro, loop):
+        return SimpleNamespace(result=lambda timeout: asyncio.run(coro))
+
+    with (
+        patch.object(asyncio, "run_coroutine_threadsafe", run),
+        patch.object(voice, "Bot"),
+        patch.object(voice, "_bot_send_message", side_effect=[
+            SimpleNamespace(sent=False), OSError("offline"), SimpleNamespace(message_id=5),
+        ]),
+    ):
+        assert sender.send_envelope(envelope) is False
+        assert sender.send_envelope(envelope) is False
+        assert sender.send_envelope(envelope) is True
+        sender.token = ""
+        assert sender.send_envelope(envelope) is False
+
+def test_disabled_audit_is_not_permission_for_outreach():
+    sent, _ = _run_opinion(audit_details={"skipped_reason": "env_disabled"})
+    assert not sent
+
+
+def test_guard_replacement_is_not_maez_speech():
+    sent, _ = _run_opinion(audit_mode="guard_substitution", audit_details={
+        "scope": "whole_reply", "text_origin": "substrate_guard_replacement"})
+    assert not sent
 
 
 if __name__ == "__main__":

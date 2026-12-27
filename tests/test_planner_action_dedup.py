@@ -245,7 +245,7 @@ class NoPromptChangeTests(unittest.TestCase):
         from core.brain import brain_loop
 
         self.assertIn(
-            "Emit ONE TOOL_CALL line per turn or write DONE.",
+            "For the tool step emit ONE TOOL_CALL line or DONE.",
             inspect.getsource(brain_loop),
         )
 

@@ -6026,13 +6026,13 @@ class MaezDaemon:
             )
         return ProvenancedText.system_bounded_query(text, source_ref=source_ref)
 
-    def _send_telegram_notice(self, text: str | ProvenancedText, *, source_ref: str) -> None:
+    def _send_telegram_notice(self, text: str | ProvenancedText, *, source_ref: str) -> bool:
         telegram = getattr(self, "telegram", None)
         if not telegram:
-            return
+            return False
         send_envelope = getattr(telegram, "send_envelope", None)
         if not callable(send_envelope):
-            return
+            return False
         content = (
             text
             if isinstance(text, ProvenancedText)
@@ -6044,7 +6044,7 @@ class MaezDaemon:
             content=content,
             source_ref=source_ref,
         )
-        send_envelope(envelope)
+        return send_envelope(envelope) is True
 
     def _curiosity_checkin(self):
         """Ask the owner about new people who talked to Maez today."""
@@ -6092,6 +6092,18 @@ class MaezDaemon:
             to a direct message."
         """
         try:
+            # Only a confirmed send consumes spacing in this daemon lifetime.
+            interval = os.environ.get("MAEZ_PROACTIVE_MIN_INTERVAL_S", "3600")
+            try:
+                minimum = int(interval)
+                if minimum < 0:
+                    raise ValueError
+            except ValueError:
+                minimum = 3600
+            last_sent = getattr(self, "_last_proactive_delivery_mono", None)
+            if isinstance(last_sent, (int, float)) and time.monotonic() - last_sent < minimum:
+                logger.info("proactive_opinion cycle=%s reason=min_interval sent=false", self.cycle_count)
+                return
             window_size = 20
             # Correlation id for this proactive cycle. Everything below
             # logs under it so a send (or a silence) can be reconstructed
@@ -6368,7 +6380,8 @@ class MaezDaemon:
                     outcome=_audit_outcome,
                 )
             except Exception as _aud_exc:
-                logger.warning("proactive audit fail-open: %s", _aud_exc)
+                logger.warning("proactive audit failed: %s", _aud_exc)
+                _audit_outcome["mode"] = "audit_error"
 
 
             # 2026-08-30. The decision to speak was made about the
@@ -6391,6 +6404,12 @@ class MaezDaemon:
                 logger.debug("proactive fallback probe failed", exc_info=True)
                 _fully_substituted = False
             _rewritten = (result or "").strip() != (_pre_audit or "").strip()
+            from core.cognition.delivered_origin import NON_MAEZ_ORIGINS
+
+            _fully_substituted |= (
+                _audit_outcome.get("scope") == "whole_reply"
+                or _audit_outcome.get("text_origin") in NON_MAEZ_ORIGINS
+            )
             _survives = bool((result or "").strip()) and not _fully_substituted
             logger.info(
                 "proactive_opinion id=%s cycle=%s stage=audit mode=%s "
@@ -6413,12 +6432,16 @@ class MaezDaemon:
             # and nothing crosses the mouth. No retry queue — a later
             # proactive cycle decides independently whether there is still
             # something worth saying.
-            if _audit_outcome.get("mode") == "judge_unavailable":
+            audit_mode = _audit_outcome.get("mode") or "audit_error"
+            if audit_mode in ("judge_unavailable", "audit_error") or _audit_outcome.get("skipped_reason"):
                 logger.info(
                     "proactive_opinion id=%s cycle=%s stage=send "
-                    "outcome=suppressed reason=judge_unavailable "
-                    "candidate_chars=%d sent=false",
-                    opinion_id, self.cycle_count, len(result or ""),
+                    "outcome=suppressed %s candidate_chars=%d sent=false",
+                    opinion_id, self.cycle_count,
+                    "reason=judge_unavailable" if audit_mode == "judge_unavailable"
+                    else "reason=audit_skipped" if _audit_outcome.get("skipped_reason") == "env_disabled"
+                    else "reason=audit_error",
+                    len(result or ""),
                 )
                 return
             if not _survives:
@@ -6443,10 +6466,13 @@ class MaezDaemon:
                 return
 
             # Send the audited text, not the raw generation.
-            self._send_telegram_notice(
-                result,
-                source_ref="daemon:proactive_opinion",
-            )
+            if not self._send_telegram_notice(result, source_ref="daemon:proactive_opinion"):
+                logger.info(
+                    "proactive_opinion id=%s cycle=%s stage=send outcome=delivery_unconfirmed sent=false",
+                    opinion_id, self.cycle_count,
+                )
+                return
+            self._last_proactive_delivery_mono = time.monotonic()
             logger.info(
                 "proactive_opinion id=%s cycle=%s stage=send outcome=sent "
                 "origin=%s final_chars=%d sent=true",
@@ -6552,6 +6578,7 @@ class MaezDaemon:
             phase = "night"
         return f"[CIRCADIAN]\n  Time: {phase} ({hour:02d}:00)\n  Source: local system clock"
 
+    @staticmethod
     def _strip_temporal_phrases(text: str) -> str:
         """Remove or replace stale weekday/daypart phrases from model-generated text.
 
@@ -9419,6 +9446,7 @@ class MaezDaemon:
         source: str = "unknown",
         *,
         transcript: str = "",
+        tool_window_closed_reason: str = "",
         context_note: str | ProvenancedText | None = None,
         photo_analysis: "str | None" = None,
         signals_present: "list | None" = None,
@@ -10108,6 +10136,13 @@ class MaezDaemon:
                 messages.append(_history_message)
         except Exception as _hist_exc:
             logger.debug("chat_history threading skipped: %s", _hist_exc)
+        # A closure is a stage boundary, never tool evidence. In particular
+        # it must not trigger the tool-continuation audit exemption by itself.
+        from core.brain.brain_loop import tool_evidence_text, tool_window_notice
+
+        _window_notice = tool_window_notice(tool_window_closed_reason)
+        if _window_notice:
+            transcript = tool_evidence_text(transcript or "", tool_window_closed_reason)
         # Tool transcripts are synthesis context, not owner text. Earlier
         # Telegram routing spliced this block into `text`, which polluted
         # memory/search with internal instructions and made follow-up turns
@@ -10574,6 +10609,9 @@ class MaezDaemon:
             logger.debug("body_evidence packet skipped", exc_info=True)
             _body_evidence_block = ""
             _body_evidence_events = []
+        if _window_notice:
+            # Both the legacy and focused speakers receive this late packet.
+            _body_evidence_block = "\n\n".join(filter(None, (_body_evidence_block, _window_notice)))
         # 2026-08-30: card resolutions that landed AFTER the previous
         # reply. The current-turn packet covers what happened inside this
         # turn; a card blocked, denied or executed between turns reached
@@ -15486,10 +15524,11 @@ class MaezDaemon:
                                 )
                             except Exception:
                                 pass
-                            self._send_telegram_notice(
+                            if not self._send_telegram_notice(
                                 _wake_msg,
                                 source_ref="daemon:workshop_wake",
-                            )
+                            ):
+                                raise RuntimeError("timed owner delivery unconfirmed")
                             self._get_wake_store().mark_done(str(_w["id"]), status="fired")
                             logger.info("[WAKE] Delivered timed owner message (%s)", _w["id"])
                         except Exception as _we:
@@ -17784,6 +17823,7 @@ class MaezDaemon:
                     return jsonify(
                         {
                             "transcript": _result.transcript or "",
+                            "tool_window_closed_reason": getattr(_result, "tool_window_closed_reason", ""),
                             "tool_calls": list(_result.tool_calls or []),
                             "dispatcher_transcript": getattr(
                                 _result, "dispatcher_transcript", ""

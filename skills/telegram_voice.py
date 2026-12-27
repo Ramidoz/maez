@@ -3050,7 +3050,7 @@ class TelegramVoice:
     def _run_jarvis_loop(
         self,
         user_text: str,
-        max_iters: int = 4,
+        max_iters: int = 24,
         recovery_seed: Optional[dict] = None,
         *,
         search_receipts: list[dict] | None = None,
@@ -5164,10 +5164,10 @@ class TelegramVoice:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=join_timeout)
 
-    def send_envelope(self, envelope: TelegramEgressEnvelope):
+    def send_envelope(self, envelope: TelegramEgressEnvelope) -> bool:
         """Send a provenance-bearing envelope to the owner via Telegram."""
         if not self.enabled or not self._loop:
-            return
+            return False
 
         text = ""
         if envelope.content is not None:
@@ -5197,21 +5197,27 @@ class TelegramVoice:
                         cursor,
                     )
                     part_envelope = replace(part_envelope, content=chunk_content)
-                await _bot_send_message(
+                receipt = await _bot_send_message(
                     bot,
                     chat_id=self.authorized_user,
                     text=part,
                     envelope=part_envelope,
                 )
+                if not getattr(receipt, "message_id", None):
+                    return False
                 if i < len(parts) - 1:
                     await _a.sleep(0.5)
+            return bool(parts)
 
         future = asyncio.run_coroutine_threadsafe(_send_all(), self._loop)
         try:
-            future.result(timeout=30)
+            if not future.result(timeout=30):
+                return False
             logger.info("Telegram sent envelope: %s (full %d chars)", text[:80], len(text))
+            return True
         except Exception as e:
             logger.error("Telegram send failed: %s", e)
+            return False
 
     def send_message(self, text: str):
         """Retired raw-string compatibility surface.

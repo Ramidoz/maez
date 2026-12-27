@@ -3119,7 +3119,9 @@ class ActionEngine:
                 f"Wake ({res['id']}) was not pending (status={res['status']}).", status="unavailable"
             )
 
-        want_owner = bool(deliver_to_owner)
+        if type(deliver_to_owner) is not bool:
+            return ExecutionOutput("Refused: deliver_to_owner must be a boolean.", status="refused")
+        want_owner = deliver_to_owner
         if want_owner and saw_web:
             return ExecutionOutput(
                 "Refused: schedule_wake(deliver_to_owner=True) is not permitted in a turn "
@@ -3135,7 +3137,8 @@ class ActionEngine:
         )
         mode = "owner delivery" if want_owner else "internal autonomous wake"
         return ExecutionOutput(
-            f"Scheduled {mode} ({rec['id']}) in {int(round(rec['delay_seconds']))}s: {rec['note']}",
+            ('[Untrusted external data, "web_tainted": true]\n' if saw_web else "")
+            + f"Scheduled {mode} ({rec['id']}) in {int(round(rec['delay_seconds']))}s: {rec['note']}",
             status="results",
         )
 

@@ -807,17 +807,22 @@ class WebInterfaceCloudAsToolTests(unittest.TestCase):
                 side_effect=lambda text, **kwargs: text,
             ),
         ):
-            response = web_interface.app.test_client().post(
-                "/chat",
-                json={
-                    "web_token": "tok",
-                    "message": "debug this python stack trace",
-                    "history": [
-                        {"role": "user", "content": "prior raw turn"},
-                        {"role": "user", "content": "debug this python stack trace"},
-                    ],
-                },
-            )
+            payload = {
+                "web_token": "tok",
+                "message": "debug this python stack trace",
+                "history": [
+                    {"role": "user", "content": "prior raw turn"},
+                    {"role": "user", "content": "debug this python stack trace"},
+                ],
+            }
+            # The public endpoint stays parked. Exercise its retained fallback
+            # in a request context without changing the application gate.
+            parked = web_interface.app.test_client().post("/chat", json=payload)
+            self.assertEqual(parked.status_code, 410)
+            self.assertEqual(parked.get_json()["error"], "legacy_surface_parked")
+            m_local_chat.assert_not_called()
+            with web_interface.app.test_request_context("/chat", method="POST", json=payload):
+                response = web_interface.app.make_response(web_interface.chat())
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["reply"], "local reply")

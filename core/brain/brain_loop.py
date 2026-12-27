@@ -19,14 +19,9 @@ pass in:
     self-mod). Surfaces implement this per their IO layer.
   - `model` — LLM model identifier for the planning + synthesis calls
 
-The function returns the full transcript block as a string — empty
-if no tools were used. Surfaces then inject that transcript into
-their own synthesis prompt.
-
-IMPORTANT: The shape is preserved byte-for-byte from the original
-`_run_jarvis_loop` so behavior is identical across the migration.
-Changes here are mechanical: `self.X` → parameters, `MODEL` → param,
-`_send_card_message` → `send_intermediate` callback.
+Voluntary no-tool turns keep their empty transcript. If the tool window
+closes, the speaking stage receives the physical reason separately from
+tool evidence. Legacy string callers receive the notice inline.
 """
 from __future__ import annotations
 
@@ -86,6 +81,41 @@ class BrainLoopResult:
     dispatcher_transcript: str = ""
     combined_mode: bool = False
     checkpoint_findings: tuple[dict, ...] = ()
+    tool_window_closed_reason: str = ""
+
+
+def tool_window_notice(reason: str) -> str:
+    """Only host-defined states can become speaking-stage instructions."""
+    if reason not in ("max_iters", "thermal_ceiling", "context_ceiling", "zero_progress"):
+        return ""
+    return (
+        f"[tool_window_closed_reason={reason}] Tool execution for this turn has ended ({reason}). "
+        "Answer using only what you observed so far — do not emit TOOL_CALL:"
+    )
+
+
+def tool_evidence_text(transcript: str, reason: str) -> str:
+    """Separate the host notice from evidence without inferring state from tool text."""
+    notice = tool_window_notice(reason)
+    return transcript.removesuffix(notice).rstrip() if notice else transcript
+
+
+PLANNER_RUNAWAY_FUSE = 24
+
+
+def _planner_thermal_state(organ):
+    """Read the same fresh cached vitals and device limit as waking thought."""
+    if organ is not None:
+        try:
+            from core.cognition.waking_thought import _thermal_limit
+
+            vitals = organ.presence_vitals()
+            temp = vitals.get("gpu_temp_c")
+            if type(temp) in (int, float) and 0 < temp < float("inf"):
+                return temp, _thermal_limit(vitals)
+        except Exception:
+            pass  # An unavailable sensor has no authority to halt the turn.
+    return None, False
 
 
 def _record_intermediate_receipt(origin: str, text: str) -> None:
@@ -2495,7 +2525,7 @@ def run_brain_loop(
     chat_id: str = "",
     surface: str | None = None,
     model: str | None = None,  # None → use core.model_config.PRIMARY_MODEL
-    max_iters: int = 4,
+    max_iters: int = PLANNER_RUNAWAY_FUSE,
     recovery_seed=None,
     send_intermediate=None,
     chat_history=None,
@@ -2719,6 +2749,7 @@ def run_brain_loop(
             allowed.add(_frontier.OPERATION)
             _request_tool_manifest += "\n"+frontier_offer
 
+    _consequence_exposed_ids: list = []
     if recovery_seed is not None:
         # Recovery pass: an earlier approved action has just failed and
         # we're re-entering Jarvis with the failure context instead of
@@ -2857,9 +2888,7 @@ def run_brain_loop(
             f"tool call. Skip web_search.\n"
             f"  - If the error message is ambiguous, run web_search "
             f"first (one call), then propose the concrete fix based "
-            f"on what you find.\n"
-            f"  - You have up to 4 iterations total in this recovery "
-            f"pass.\n\n"
+            f"on what you find.\n\n"
             f"{_request_tool_manifest}\n\nBegin recovery."
         )
         history = [seed_msg]
@@ -2930,7 +2959,6 @@ def run_brain_loop(
         # failure on retry): this block widens to anything similar
         # within the 7-day window.
         _consequences_block = ""
-        _consequence_exposed_ids: list = []
         try:
             from core import consequence_memory as _cm
             # Use the user's current message as the retrieval query.
@@ -3105,6 +3133,7 @@ def run_brain_loop(
     _nm_temp = 0.15
     _nm_top_p = None
     _nm_min_p = None
+    max_iters = min(max_iters, PLANNER_RUNAWAY_FUSE)
     _nm_effective_max_iters = max_iters
     _nm_started_mono = time.monotonic()
     _nm_gpu_temp_before = None
@@ -3113,6 +3142,7 @@ def run_brain_loop(
     pending_boundary = ""
     _nm_exhausted = False
     _nm_backend_error = False
+    thermal_organ = None
     if _trial is None and recovery_seed is None:
         try:
             import os as _nm_os
@@ -3121,7 +3151,7 @@ def run_brain_loop(
             from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
 
             if _aw_mod.current() is None and live_plastic_active():
-                _nm_organ = get_live_plastic_organ()
+                _nm_organ = thermal_organ = get_live_plastic_organ()
                 _nm_gpu_temp_before = float(_nm_organ._cached_nm_snapshot.get("gpu_temp_c", 0.0))
                 _nm_planner_active = _nm_os.environ.get("MAEZ_NEUROMOD_PLANNER_ACTIVE", "0").strip() == "1"
                 _nm_decision = _nm_organ.begin_inference_episode(
@@ -3134,7 +3164,7 @@ def run_brain_loop(
                 _nm_temp = float(_nm_decision.transmitted_temperature)
                 _nm_top_p = _nm_decision.transmitted_top_p
                 _nm_min_p = _nm_decision.transmitted_min_p
-                _nm_effective_max_iters = int(_nm_decision.transmitted_max_iters)
+                _nm_effective_max_iters = min(max_iters, int(_nm_decision.transmitted_max_iters))
         except Exception:
             _nm_decision = None
             _nm_organ = None
@@ -3143,6 +3173,29 @@ def run_brain_loop(
             _nm_min_p = None
             _nm_effective_max_iters = max_iters
 
+    from core.routing.llm_client import LlamaCppContextRejected
+    from core.routing.prompt_budget import planner_estimate
+
+    if recovery_seed is not None and _trial is None:
+        # No worker creation or neuromodulation episode for recovery.
+        from core.plastic import bridge
+        thermal_organ = bridge._LIVE_ORGAN
+    closed_reason = ""
+    previous_usage = None
+    last_step_new_bytes = 0
+    seen_outputs = set()
+    last_suppressed = False
+    malformed = None
+    last_poll = None
+
+    def observation_bytes(output):
+        # Count unique bounded results, never request JSON or placeholders.
+        digest = _percept_hash(output)
+        if digest in seen_outputs:
+            return 0
+        seen_outputs.add(digest)
+        return len(output.encode())
+
     for step in range(_nm_effective_max_iters):
         if _trial is not None:
             _trial.check()
@@ -3150,18 +3203,6 @@ def run_brain_loop(
                 break
         transcript._current_step[0] = step
         convo = "\n\n".join(history)
-        _ordinary_experience = None
-        if experience_owner is True and _trial is None and recovery_seed is None:
-            _ordinary_experience = _planner_experience_scope(
-                surface,user_text,temporal_packet,transcript,history,convo,planner_service_result_positions,
-                capability_contracts=_capability_contracts, public_views=planner_public_views)
-            # Only the initial ordinary planner may receive this optional history.
-            # Never augment a pass that can also parse a consent decision.
-            if (step == 0 and surface == "telegram_surface" and _consent_enabled is False
-                    and _ordinary_experience is not None):
-                book = information_flow.current_book()
-                if getattr(book, "_first_owner_interaction", None) is not None:
-                    _ordinary_experience._first_owner_frame = (book, convo)
         _technical_packet = _technical_experience_packet(action_engine)
         _technical_offer = _technical_reference_offer(action_engine, _technical_packet)
         if _technical_offer is not None:
@@ -3188,6 +3229,37 @@ def run_brain_loop(
             },
             {"role": "user", "content": convo},
         ]
+        temp, too_hot = _planner_thermal_state(thermal_organ)
+        if too_hot:
+            closed_reason = "thermal_ceiling"
+            break
+        elapsed = time.monotonic() - _nm_started_mono
+        state = (
+            f"\n\n[TURN STATE] step={step + 1} elapsed_s={elapsed:.1f} context_pct={{pct}}% "
+            f"last_step_new_bytes={last_step_new_bytes} gpu_temp={temp if temp is not None else 'unknown'} "
+            "context_source=estimate"
+        )
+        # Include the sensor itself. It belongs to this frame only, never history.
+        _planner_messages[-1]["content"] = convo + state.format(pct="100.0")
+        budget = planner_estimate(_planner_messages, previous_usage)
+        if budget.exceeded:
+            closed_reason = "context_ceiling"
+            break
+        convo += state.format(pct=f"{100 * budget.prompt_tokens / budget.context_limit:.1f}")
+        _planner_messages[-1]["content"] = convo
+        last_step_new_bytes = 0
+        _ordinary_experience = None
+        if experience_owner is True and _trial is None and recovery_seed is None:
+            _ordinary_experience = _planner_experience_scope(
+                surface,user_text,temporal_packet,transcript,history,convo,planner_service_result_positions,
+                capability_contracts=_capability_contracts, public_views=planner_public_views)
+            # Only the initial ordinary planner may receive this optional history.
+            # Never augment a pass that can also parse a consent decision.
+            if (step == 0 and surface == "telegram_surface" and _consent_enabled is False
+                    and _ordinary_experience is not None):
+                book = information_flow.current_book()
+                if getattr(book, "_first_owner_interaction", None) is not None:
+                    _ordinary_experience._first_owner_frame = (book, convo)
         try:
             from core.routing.brain_gateway import with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
@@ -3227,6 +3299,11 @@ def run_brain_loop(
                     options=_planner_opts,
                     **({"experience":_ordinary_experience} if _ordinary_experience is not None else {}),
                 )
+                reported = getattr(resp, "prompt_tokens", None)
+                previous_usage = (
+                    (sum(len(m["content"].encode()) for m in _planner_messages), reported)
+                    if type(reported) is int and reported > 0 else None
+                )
                 boundary = length_feedback(resp)
                 if boundary:
                     _nm_truncations += 1
@@ -3264,12 +3341,18 @@ def run_brain_loop(
                     pass
                 _nm_decision = None
             raise
+        except LlamaCppContextRejected:
+            closed_reason = "context_ceiling"
+            break
         except Exception as e:
             _nm_backend_error = True
             logger.warning("jarvis loop LLM call failed at step %d: %s", step, e)
             _trial_exit('PLANNER_STAGE_EXCEPTION')
             break
 
+        previous_malformed, malformed = malformed, None
+        was_suppressed, last_suppressed = last_suppressed, False
+        prior_poll, last_poll = last_poll, None
         call = None if boundary else _parse_tool_call(text)
         # The generation trace precedes dispatch. Screen names before any
         # trace, transcript, repeat notice or failure memory can echo values.
@@ -3361,9 +3444,13 @@ def run_brain_loop(
             if recovery_seed is not None and _re.search(r'\bdone\b', text, _re.IGNORECASE):
                 has_concrete = any(
                     ok is True and action != "web_search"
-                    for (action, _p, _o, ok) in transcript
+                    for action, _p, _o, ok, *_ in transcript
                 )
                 if not has_concrete:
+                    malformed = "incomplete_recovery"
+                    if previous_malformed == malformed:
+                        closed_reason = "zero_progress"
+                        break
                     history.append(
                         "INCOMPLETE: You wrote DONE without a STATE_A "
                         "TOOL_CALL or STATE_B NO_RECOVERY_FOUND. This is "
@@ -3378,7 +3465,14 @@ def run_brain_loop(
             if _re.search(r'\bdone\b', text, _re.IGNORECASE):
                 _trial_exit('DONE_TOKEN_NO_TOOL')
                 break
+            if (text and recovery_seed is None and _trial is None
+                    and not _re.search(r"tool_call|consent_intent|^\s*[\[{<]|^\w+\(", text, _re.I)):
+                break  # A final non-tool answer relinquishes the planner voluntarily.
             _nm_parse_errors += 1
+            malformed = _percept_hash(text)
+            if malformed == previous_malformed and _trial is None:
+                closed_reason = "zero_progress"
+                break
             history.append("PARSE_ERROR: could not extract a TOOL_CALL from your reply. Emit exactly one line in the form TOOL_CALL: {\"action\":\"<name>\",\"params\":{...}} or write DONE.")
             continue
 
@@ -3488,6 +3582,12 @@ def run_brain_loop(
                 "brain_loop: repeat suppressed — %s (fingerprint=%s)",
                 _exec_summary(action, params), _fingerprint[:12],
             )
+            # Let the planner see and correct one suppression. Another
+            # suppressed selection without intervening work adds no evidence.
+            if was_suppressed:
+                closed_reason = "zero_progress"
+                break
+            last_suppressed = True
             continue
         if action == "workshop_write":
             # Mutating workshop files invalidates prior exec/read fingerprints so Maez can edit -> re-run.
@@ -3552,6 +3652,8 @@ def run_brain_loop(
                 ok = presult.execution_success is True
                 completed = presult.execution_success if type(presult.execution_success) is bool else None
                 result_status = "success" if ok else "runtime_error" if completed is False else "unconfirmed"
+                if ok and (presult.execution_output or "").strip():
+                    last_step_new_bytes = observation_bytes(out)
                 if not ok:
                     out = _feedback_failure(result_status, presult.execution_error)
                 transcript.append((
@@ -3807,6 +3909,15 @@ def run_brain_loop(
             transcript.append(item)
             label = information_flow.evidence_label(transcript[-1]) or "RESULT: "
             out = web_containment.render_tool_text(action, out, path="brain_loop")
+            if _raw_output:
+                last_step_new_bytes = observation_bytes(out)
+            if repeatable and action == "workshop_process":
+                # Tail/list may observe change. Stop only on identical
+                # successive polls, never on append operations or new pages.
+                last_poll = (_fingerprint, out)
+                if last_poll == prior_poll:
+                    closed_reason = "zero_progress"
+                    break
             if (action in web_containment.WEB_TOOLS and experience_owner is True and surface == "telegram_surface"
                     and _trial is None and recovery_seed is None):
                 label = _public_return_label(action, result, _call_root, _fingerprint)
@@ -3838,6 +3949,7 @@ def run_brain_loop(
 
     else:
         if _nm_effective_max_iters > 0:
+            closed_reason = "max_iters"
             _nm_exhausted = True
             _trial_exit('PARSE_EXHAUSTED')
 
@@ -3863,9 +3975,13 @@ def run_brain_loop(
             pass
 
     _trial_exit('UNCLASSIFIED')
+    notice = tool_window_notice(closed_reason)
+    if notice:
+        pending_boundary = "\n".join(filter(None, (pending_boundary, notice)))
     if not transcript and (consent_intent is not None or pending_boundary) and return_structured:
         return BrainLoopResult(
             transcript=pending_boundary,
+            tool_window_closed_reason=closed_reason,
             consent_intent=consent_intent,
             recall_items=tuple(_dispatcher_recall_items or ()),
             dispatcher_transcript=_dispatcher_ctx,
@@ -3948,6 +4064,7 @@ def run_brain_loop(
     if return_structured:
         return BrainLoopResult(
             transcript=transcript_str,
+            tool_window_closed_reason=closed_reason,
             tool_calls=[
                 _transcript_to_tool_call_dict(item) for item in transcript
             ],

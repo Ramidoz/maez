@@ -1232,6 +1232,7 @@ async def run_inbound_turn(
         _frontier_feedback = [] if _experience_direct and owner_surface_label=="telegram_surface" else None
         checkpoint_outcome = None
         jarvis_transcript = ""
+        tool_window_closed_reason = ""
         dispatcher_transcript = ""
         combined_mode = False
         jarvis_tool_calls: list[dict] = []
@@ -1430,6 +1431,7 @@ async def run_inbound_turn(
                     _effect_frontier(attention_frontier, "report_planner", getattr(_result, "tool_calls", None))
                 if hasattr(_result, "transcript"):
                     jarvis_transcript = _result.transcript or ""
+                    tool_window_closed_reason = getattr(_result, "tool_window_closed_reason", "")
                     jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
                     jarvis_recall_items = tuple(getattr(_result, "recall_items", ()) or ())
                     consent_intent = getattr(_result, "consent_intent", None)
@@ -1444,6 +1446,7 @@ async def run_inbound_turn(
         except Exception as e:
             logger.warning("brain_loop failed on %s: %s", owner_surface_label, e)
             jarvis_transcript = ""
+            tool_window_closed_reason = ""
             jarvis_tool_calls = []
             jarvis_recall_items = ()
             brain_failed = True
@@ -1597,6 +1600,7 @@ async def run_inbound_turn(
                             text,
                             owner_surface_label,
                             transcript=jarvis_transcript or "",
+                            **({"tool_window_closed_reason": tool_window_closed_reason} if tool_window_closed_reason else {}),
                             dispatcher_transcript=dispatcher_transcript,
                             combined_mode=combined_mode,
                             context_note=context_note,
@@ -1648,8 +1652,9 @@ async def run_inbound_turn(
             turn.update(output=_s4_boundary_prefix or "(quiet)")
             reply, _linux_reply_close = _s4_boundary_prefix or None, "quiet_returned"
         elif not isinstance(reply, str) or not reply.strip():
-            turn.update(output=_observed_reply(jarvis_transcript or "(empty)"))
-            reply, _linux_reply_close = jarvis_transcript or None, "empty_fallback"
+            fallback = None if tool_window_closed_reason else jarvis_transcript or None
+            turn.update(output=_observed_reply(fallback or "(empty)"))
+            reply, _linux_reply_close = fallback, "empty_fallback"
         else:
             _linux_reply_close = "reply_returned"
             # handle_message has already stripped, audited and chosen this reply.

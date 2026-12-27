@@ -29,8 +29,8 @@ DAEMON = Path("daemon/maez_daemon.py").read_text()
 
 def _store_call() -> str:
     """The proactive memory-store call, isolated structurally."""
-    i = DAEMON.index('"type": "proactive_opinion"')
-    return DAEMON[i - 1600:i + 900]
+    start = DAEMON.index("self.memory.store(", DAEMON.index("def _check_proactive_opinion("))
+    return DAEMON[start:DAEMON.index("except Exception as _store_exc", start)]
 
 
 class TheMemoryRowCarriesTruthfulAuthorship(unittest.TestCase):
@@ -85,7 +85,7 @@ class SuppressedSpeechCreatesNoMemory(unittest.TestCase):
         self.assertIsNotNone(target)
         seg = ast.get_source_segment(DAEMON, target) or ""
         send_at = seg.index("_send_telegram_notice")
-        store_at = seg.index('"type": "proactive_opinion"')
+        store_at = seg.index("self.memory.store(")
         self.assertLess(send_at, store_at,
                         "the memory row is written only after delivery")
         # and both suppression paths return before reaching it

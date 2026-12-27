@@ -212,6 +212,29 @@ def _messages_text(messages: Sequence[Any]) -> tuple[str, int]:
     return "\n".join(parts), count
 
 
+def planner_estimate(messages, previous_usage=None) -> BudgetVerdict:
+    """Local estimate only. Never send an extra copy of an owner frame for counting.
+
+    Apply the existing fallback to UTF-8 bytes. When available, anchor growth
+    to the last served prompt's usage (including template and notebook costs).
+    """
+    from core.routing.generation_boundary import cached_context_window
+
+    limit = cached_context_window()
+    if not limit:
+        configured = os.environ.get("MAEZ_CONTEXT_LIMIT_TOKENS", "")
+        limit = int(configured) if configured.isdecimal() and len(configured) < 10 else 0
+    limit = limit or _CONSERVATIVE_CONTEXT_FALLBACK
+    size = sum(len(m["content"].encode()) for m in messages)
+    overhead = len(messages) * _PER_MESSAGE_OVERHEAD_TOKENS + _TEMPLATE_PRELUDE_TOKENS
+    tokens = overhead + int(size / _FALLBACK_CHARS_PER_TOKEN)
+    if previous_usage:
+        previous_bytes, reported_tokens = previous_usage
+        tokens = max(tokens, reported_tokens + int(max(0, size - previous_bytes) / _FALLBACK_CHARS_PER_TOKEN))
+    return BudgetVerdict(tokens, limit, min(limit // 4, DEFAULT_RESERVED_OUTPUT_TOKENS),
+                         DEFAULT_SAFETY_MARGIN_TOKENS, MEASURED_ESTIMATE)
+
+
 def count_prompt_tokens(
     messages: Sequence[Any], *, timeout: float = 5.0
 ) -> tuple[int, str]:

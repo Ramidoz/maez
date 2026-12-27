@@ -20,14 +20,14 @@ DIRECT_CALLER_INVENTORY = {
     # the native handler, capability imports, formatting, and scheduled RSS.
     ("cli.py", 242),
     ("gui.py", 213),
-    ("core/actions/action_engine.py", 3250),
+    ("core/actions/action_engine.py", 3253),
     ("core/cognition/capability_card.py", 74),
     ("core/infra/runtime_services.py", 317),
     ("core/cognition/capability_manifest.py", 152),
     ("core/egress/fetch_for_curiosity.py", 102),
-    ("daemon/maez_daemon.py", 10412),
-    ("daemon/maez_daemon.py", 13308),
-    ("skills/surface/maez_adapter.py", 1469),
+    ("daemon/maez_daemon.py", 10447),
+    ("daemon/maez_daemon.py", 13346),
+    ("skills/surface/maez_adapter.py", 1473),
 }
 
 

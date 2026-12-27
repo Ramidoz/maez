@@ -5,7 +5,7 @@
 Locks in the extracted signature + helper surface. The loop itself
 talks to an LLM (`llm_client.chat`) which is a heavy integration
 surface; these tests exercise the cheap paths that don't require an
-LLM: conversational-gate early-return, missing-action-engine early-
+LLM: voluntary DONE, missing-action-engine early-
 return, and the tool-call parser.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from core.actions.action_engine import ActionEngine
 from core.brain_loop import (
     run_brain_loop,
     _should_run_jarvis_loop,
@@ -82,7 +83,8 @@ class EarlyReturns(unittest.TestCase):
 
 
 class DispatcherWiring(unittest.TestCase):
-    def test_dispatcher_enabled_path_replaces_jarvis_gate(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_dispatcher_enabled_path_replaces_jarvis_gate(self, chat):
         from core import brain_loop
 
         with (
@@ -102,16 +104,19 @@ class DispatcherWiring(unittest.TestCase):
         ):
             result = run_brain_loop(
                 "Check Reddit then",
-                action_engine=object(),
+                action_engine=object.__new__(ActionEngine),
                 get_pipeline=lambda: None,
                 surface="telegram",
+                return_structured=True,
             )
 
-        self.assertEqual(result, "DISPATCHER TRANSCRIPT")
+        chat.assert_called_once()
+        self.assertEqual(result.dispatcher_transcript, "DISPATCHER TRANSCRIPT")
         dispatcher.assert_called_once()
         self.assertEqual(dispatcher.call_args.kwargs["surface"], "telegram")
 
-    def test_dispatcher_disabled_uses_existing_jarvis_gate(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_dispatcher_disabled_still_offers_planning(self, chat):
         from core import brain_loop
 
         with (
@@ -125,13 +130,14 @@ class DispatcherWiring(unittest.TestCase):
         ):
             result = run_brain_loop(
                 "Check Reddit then",
-                action_engine=object(),
+                action_engine=object.__new__(ActionEngine),
                 get_pipeline=lambda: None,
                 surface="telegram",
             )
 
         self.assertEqual(result, "")
-        gate.assert_called_once_with("Check Reddit then")
+        gate.assert_not_called()
+        chat.assert_called_once()
 
     def test_reddit_adapter_reads_source_rows_without_full_prompt_format(self):
         from core import brain_loop
@@ -378,7 +384,8 @@ class DispatcherWiring(unittest.TestCase):
         self.assertEqual(result.recall_items, (recall_item,))
         self.assertEqual(seen["external_conversation_state"]["chat_history"], chat_history)
 
-    def test_dispatcher_enabled_never_falls_through_to_jarvis_for_external_sources(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_dispatcher_external_failure_survives_planner_done(self, chat):
         from core import brain_loop
 
         with (
@@ -398,14 +405,17 @@ class DispatcherWiring(unittest.TestCase):
         ):
             result = run_brain_loop(
                 "Search r/LocalLLaMA right now",
-                action_engine=object(),
+                action_engine=object.__new__(ActionEngine),
                 get_pipeline=lambda: None,
                 surface="web",
+                return_structured=True,
             )
 
-        self.assertIn("[no fresh evidence available:", result)
+        chat.assert_called_once()
+        self.assertIn("[no fresh evidence available:", result.dispatcher_transcript)
 
-    def test_structured_dispatcher_result_carries_recall_items(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_structured_dispatcher_result_carries_recall_items(self, chat):
         from core import brain_loop
         from core.dispatcher.layer1 import RecallItem
 
@@ -433,13 +443,15 @@ class DispatcherWiring(unittest.TestCase):
         ):
             result = run_brain_loop(
                 "what did we note around April 27?",
-                action_engine=object(),
+                action_engine=object.__new__(ActionEngine),
                 get_pipeline=lambda: None,
                 surface="telegram",
                 return_structured=True,
             )
 
-        self.assertEqual(result.transcript, "DISPATCHER TRANSCRIPT")
+        chat.assert_called_once()
+        self.assertEqual(result.transcript, "")
+        self.assertEqual(result.dispatcher_transcript, "DISPATCHER TRANSCRIPT")
         self.assertEqual(result.recall_items, (item,))
 
     def test_recovery_seed_bypasses_external_fanout(self):
@@ -456,7 +468,7 @@ class DispatcherWiring(unittest.TestCase):
             llm_client.chat.return_value = response
             result = run_brain_loop(
                 "recover",
-                action_engine=MagicMock(),
+                action_engine=MagicMock(technical_experience=None),
                 get_pipeline=MagicMock(),
                 recovery_seed={
                     "failed_action": "run_shell",
@@ -802,12 +814,14 @@ class DispatcherWiring(unittest.TestCase):
         self.assertIn("No usable recall returned from REDDIT_SOURCE", rendered)
         self.assertIn("TIMEOUT", rendered)
 
-    def test_conversational_returns_empty(self):
+    @patch("core.llm_client.chat", return_value=SimpleNamespace(message=SimpleNamespace(content="DONE")))
+    def test_conversational_returns_empty(self, chat):
         result = run_brain_loop(
             "hi",
-            action_engine=object(),
+            action_engine=object.__new__(ActionEngine),
             get_pipeline=lambda: None,
         )
+        chat.assert_called_once()
         self.assertEqual(result, "")
 
 
@@ -870,7 +884,7 @@ class ChatHistoryPrompting(unittest.TestCase):
             resp.message.content = "DONE"
             return resp
 
-        fake_action_engine = MagicMock()
+        fake_action_engine = MagicMock(technical_experience=None)
         fake_get_pipeline = MagicMock()
 
         with patch("core.brain_loop._llm_client.chat", side_effect=fake_chat):

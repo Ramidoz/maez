@@ -1329,6 +1329,7 @@ class MaezMessageHandler:
             # with the pipeline for card-or-inline decisions.
             checkpoint_outcome = None
             jarvis_transcript = ""
+            tool_window_closed_reason = ""
             jarvis_tool_calls: list[dict] = []
             jarvis_recall_items = ()
             dispatcher_transcript = ""
@@ -1379,6 +1380,7 @@ class MaezMessageHandler:
                             _result, text, getattr(event, "raw_message", None), logger)
                     if hasattr(_result, "transcript"):
                         jarvis_transcript = _result.transcript or ""
+                        tool_window_closed_reason = getattr(_result, "tool_window_closed_reason", "")
                         jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
                         jarvis_recall_items = tuple(getattr(_result, "recall_items", ()) or ())
                         dispatcher_transcript = getattr(
@@ -1392,6 +1394,7 @@ class MaezMessageHandler:
             except Exception as e:
                 logger.warning("brain_loop failed on %s: %s", SURFACE_NAME, e)
                 jarvis_transcript = ""
+                tool_window_closed_reason = ""
                 jarvis_tool_calls = []
                 jarvis_recall_items = ()
                 dispatcher_transcript = ""
@@ -1435,6 +1438,7 @@ class MaezMessageHandler:
                                 text,
                                 SURFACE_NAME,
                                 transcript=jarvis_transcript or "",
+                                **({"tool_window_closed_reason": tool_window_closed_reason} if tool_window_closed_reason else {}),
                                 context_note=event.channel_prompt,
                                 photo_analysis=getattr(
                                     event, "photo_analysis_text", None
@@ -1468,7 +1472,7 @@ class MaezMessageHandler:
             if not isinstance(reply, str) or not reply.strip():
                 from skills.web_search import strip_quality_lines
 
-                fallback = strip_quality_lines(jarvis_transcript or "")
+                fallback = "" if tool_window_closed_reason else strip_quality_lines(jarvis_transcript or "")
                 turn.update(output=fallback or "(empty)")
                 return fallback or None
 

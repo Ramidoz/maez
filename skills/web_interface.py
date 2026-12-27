@@ -7714,6 +7714,7 @@ def chat():
     # on the maez-web service to turn it on. Public/guest path is
     # NEVER routed through this — tool execution is owner-only.
     jarvis_transcript_web = ""
+    jarvis_evidence_web = ""
     if owner_bridge and os.environ.get("MAEZ_WEB_TOOL_LOOP", "").strip() in (
         "1",
         "true",
@@ -7736,7 +7737,12 @@ def chat():
             )
             with urllib.request.urlopen(bl_req, timeout=30.0) as bl_resp:
                 bl_data = json.loads(bl_resp.read())
+            from core.brain.brain_loop import tool_evidence_text
+
             jarvis_transcript_web = (bl_data.get("transcript") or "").strip()
+            jarvis_evidence_web = tool_evidence_text(
+                jarvis_transcript_web, bl_data.get("tool_window_closed_reason", "")
+            )
             _web_dispatcher_ctx = (
                 bl_data.get("dispatcher_transcript") or ""
             ).strip()
@@ -7792,17 +7798,17 @@ def chat():
                 "web /chat: brain_loop bridge failed (falling through to no-tool synthesis): %s",
                 _bl_exc,
             )
-            jarvis_transcript_web = ""
+            jarvis_transcript_web = jarvis_evidence_web = ""
 
     if owner_bridge:
         _web_tool_results = []
-        if jarvis_transcript_web:
+        if jarvis_evidence_web:
             _web_signals_present.append("owner tool-loop transcript")
             _web_tool_results.append(
                 {
                     "name": "web_tool_loop",
                     "status": "ok",
-                    "summary": jarvis_transcript_web,
+                    "summary": jarvis_evidence_web,
                 }
             )
         else:

@@ -278,7 +278,7 @@ def test_no_credit_training_attention_or_disk_side_effects(organs, tmp_path):
 
 def chat(
     o, *, focused=False, owner=True, empty=False, envelope=True, special=None, trim=None,
-    response=None, audit=None, store=None,
+    response=None, audit=None, store=None, planner=None,
 ):  # fmt: skip
     """Real handle_message, both final Qwen frames and the semantic judge's prompt."""
     from core.cognition import envelope_builder, grounding_judge
@@ -395,6 +395,8 @@ def chat(
             })
         captured["reply"] = daemon.handle_message(
             question, tool_calls=tools,
+            **({"transcript": planner.transcript,
+                "tool_window_closed_reason": planner.tool_window_closed_reason} if planner else {}),
             source="telegram_surface",
             experience_owner=owner,
             photo_analysis="A photo of a garden" if special == "photo" else None,
@@ -405,6 +407,19 @@ def chat(
         captured["focused"] = focused_call.called
     captured["timing"] = daemon._owner_timing_worker.submit
     return captured
+
+
+@pytest.mark.parametrize("focused", [True, False])
+def test_closed_tool_window_reaches_speaker_without_inventing_tool_evidence(organs, focused):
+    from core.brain.brain_loop import BrainLoopResult, tool_window_notice
+
+    reason = "context_ceiling"
+    notice = tool_window_notice(reason)
+    planner = BrainLoopResult(tool_window_closed_reason=reason, transcript=notice)
+    result = chat(organs, focused=focused, planner=planner)
+    assert result["focused"] is focused
+    assert notice and result["messages"][-1]["content"].endswith(notice)
+    assert not result["audit_assistant_text_mock"].call_args.kwargs.get("transcript")
 
 
 @pytest.mark.parametrize("focused,envelope", [(False, True), (True, True), (False, False)])

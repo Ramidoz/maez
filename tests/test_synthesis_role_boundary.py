@@ -244,9 +244,9 @@ class UnchangedElsewhereTests(unittest.TestCase):
         from core.brain import brain_loop
 
         source = inspect.getsource(brain_loop)
-        self.assertIn("Emit ONE TOOL_CALL line per turn or write DONE.",
+        self.assertIn("For the tool step emit ONE TOOL_CALL line or DONE.",
                       source)
-        self.assertIn('TOOL_CALL: {"action":"<name>","params":{...}}', source)
+        self.assertIn('TOOL_CALL: {"action":"<name>","params":{...}}', brain_loop._TOOL_MANIFEST)
 
     def test_the_legacy_stripper_is_still_present_and_unchanged(self):
         from core.brain.brain_loop import strip_tool_call_leaks
