@@ -32,37 +32,56 @@ def is_public_topic(subject_kind: object) -> bool:
     return subject_kind in (SubjectKind.PUBLIC_TOPIC, SubjectKind.PUBLIC_TOPIC.value)
 
 
-def _contains_known_person(normalized: str) -> bool:
+def _fold_search_text(raw: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", raw) if unicodedata.category(c) != "Cf")
+
+
+def _normalize_search_text(raw: str) -> str:
+    from core.memory.entity_index import normalize_entity_name
+
+    return normalize_entity_name(_fold_search_text(raw))
+
+
+def _contains_known_person(query: str) -> bool:
     """Consult only typed names and aliases. Never create an index or read episodes."""
     from core.infra import paths
     from core.memory.entity_alias_seed import load_seed_file
-    from core.memory.entity_index import normalize_entity_name
 
-    text = f" {normalized} "
+    def spellings(raw: str) -> tuple[str, str]:
+        normalized = _normalize_search_text(raw)
+        terms = " ".join(normalized.replace("_", " ").split()) if "_" in normalized else normalized
+        return f" {normalized} ", f" {terms} "
+
+    text, separated = spellings(query)
+
+    def matches(name: str) -> bool:
+        exact, words = spellings(name)
+        return exact in text or words in separated
+
     seed = paths.config_dir() / "entity_aliases.local.yaml"
     if seed.exists():
         for entity in load_seed_file(seed):
             if entity.kind.casefold() == "person" and any(
-                f" {normalize_entity_name(name)} " in text
-                for name in (entity.canonical_name, *entity.aliases)
+                matches(name) for name in (entity.canonical_name, *entity.aliases)
             ):
                 return True
     path = paths.memory_dir() / "entity_index.db"
     if not path.exists():
         return False
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-        return db.execute("""
-            SELECT 1 FROM entities WHERE lower(kind)='person'
-              AND instr(?, ' ' || normalized_name || ' ')
+        # NFC index keys may already have split a name at a format character.
+        # Screen both stored spellings without changing the shared index.
+        rows = db.execute("""
+            SELECT canonical_name, normalized_name FROM entities WHERE lower(kind)='person'
             UNION ALL
-            SELECT 1 FROM aliases a JOIN entities e ON e.id=a.entity_id WHERE lower(e.kind)='person'
-              AND instr(?, ' ' || a.normalized_alias || ' ') LIMIT 1
-        """, (text, text)).fetchone() is not None
+            SELECT a.alias, a.normalized_alias FROM aliases a JOIN entities e ON e.id=a.entity_id
+            WHERE lower(e.kind)='person'
+        """)
+        return any(matches(name) for row in rows for name in row)
 
 
 def public_search_allowed(query: str, subject_kind: object) -> bool:
     """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
-    from core.memory.entity_index import normalize_entity_name
     from core.safety.cloud_redactor import redact_for_cloud
 
     if type(query) is not str or not query.strip():
@@ -75,16 +94,11 @@ def public_search_allowed(query: str, subject_kind: object) -> bool:
             return False
         # Screen the complete original and normalized forms, never send a
         # redacted approximation or cache a private query.
-        text = unicodedata.normalize("NFKC", unquote_plus(query))
-        text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-        if redact_for_cloud(query).changed or redact_for_cloud(text).changed:
+        decoded = unquote_plus(query)
+        if redact_for_cloud(query).changed or redact_for_cloud(_fold_search_text(decoded)).changed:
             return False
-        normalized = normalize_entity_name(text)
-        terms = normalize_entity_name(text.replace("_", " "))
         # Decision 37 protects people in the owner's relational field.
-        # Capitalization and ordinary vocabulary do not establish that link.
-        return not (_contains_known_person(normalized)
-                    or (terms != normalized and _contains_known_person(terms)))
+        return not _contains_known_person(decoded)
     except (SubjectBoundaryRefused, ValueError, OSError, sqlite3.Error):
         return False
 

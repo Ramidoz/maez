@@ -450,12 +450,38 @@ def test_ambient_search_requires_explicit_public_kind(http, engine, surface, sub
 ])
 def test_false_public_label_refused_at_cache_and_paid_rail(http, tmp_path, query):
     from core.memory.entity_index import EntityIndex
-    from core.search.tavily_allowance import TavilyAllowance
 
     (tmp_path / "entity_aliases.local.yaml").write_text(
         "entities:\n  - canonical_name: Jane Doe\n    kind: person\n    aliases: [Alex Chen]\n")
     with EntityIndex(tmp_path / "memory" / "entity_index.db") as ix:
         ix.upsert_entity("John Smith", kind="person", aliases=["shore finch"])
+    _assert_private_before_cache_and_egress(http, query)
+
+
+@pytest.mark.parametrize("source", ["yaml", "sqlite"])
+@pytest.mark.parametrize("field", ["canonical", "alias"])
+@pytest.mark.parametrize("stored,query", [
+    ("Jamie Reed Ⅲ", "Jamie Reed Ⅲ"), ("Jamie Reed Ⅲ", "Jamie Reed III"),
+    ("Ｋｅｉ Ｓａｔｏ", "Ｋｅｉ Ｓａｔｏ"), ("Ｋｅｉ Ｓａｔｏ", "Kei Sato"),
+    ("Ｋｅｉ＿Ｓａｔｏ", "Kei Sato"),
+    ("Ja\u200bmie Reed Ⅲ", "Jamie_Reed_III"), ("Ｋｅｉ Ｓａｔｏ", "Kei\u200b_Sato"),
+])
+def test_unicode_person_refused_before_cache_and_egress(http, tmp_path, source, field, stored, query):
+    from core.memory.entity_index import EntityIndex
+
+    name, aliases = (stored, []) if field == "canonical" else ("Fixture Person", [stored])
+    if source == "yaml":
+        (tmp_path / "entity_aliases.local.yaml").write_text(
+            f"entities:\n  - canonical_name: {name}\n    kind: person\n    aliases: {json.dumps(aliases)}\n")
+    else:
+        with EntityIndex(tmp_path / "memory" / "entity_index.db") as ix:
+            ix.upsert_entity(name, kind="person", aliases=aliases)
+    _assert_private_before_cache_and_egress(http, f"where does {query} live")
+
+
+def _assert_private_before_cache_and_egress(http, query):
+    from core.search.tavily_allowance import TavilyAllowance
+
     ws._cache[("tavily", query.lower(), 5, "general")] = {
         "result": {"success": True}, "timestamp": ws.time.time(),
     }
