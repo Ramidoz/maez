@@ -218,13 +218,15 @@ def planner_estimate(messages, previous_usage=None) -> BudgetVerdict:
     Apply the existing fallback to UTF-8 bytes. When available, anchor growth
     to the last served prompt's usage (including template and notebook costs).
     """
-    from core.routing.generation_boundary import cached_context_window
+    from core.routing.generation_boundary import cached_context_window, context_window
 
     limit = cached_context_window()
     if not limit:
         configured = os.environ.get("MAEZ_CONTEXT_LIMIT_TOKENS", "")
         limit = int(configured) if configured.isdecimal() and len(configured) < 10 else 0
-    limit = limit or _CONSERVATIVE_CONTEXT_FALLBACK
+    # A cold/expired cache says nothing about the loaded model. The local
+    # /props GET carries no prompt and refreshes the shared capacity cache.
+    limit = limit or context_window() or _CONSERVATIVE_CONTEXT_FALLBACK
     size = sum(len(m["content"].encode()) for m in messages)
     overhead = len(messages) * _PER_MESSAGE_OVERHEAD_TOKENS + _TEMPLATE_PRELUDE_TOKENS
     tokens = overhead + int(size / _FALLBACK_CHARS_PER_TOKEN)

@@ -3184,9 +3184,18 @@ def run_brain_loop(
     previous_usage = None
     last_step_new_bytes = 0
     seen_outputs = set()
-    last_suppressed = False
-    malformed = None
+    stalled = set()
+    frontier_requests = set()
     last_poll = None
+
+    def stalled_again(kind, identity=""):
+        # A different failed proposal is not progress. Keep only opaque
+        # identities until real work breaks the cycle, allowing corrections.
+        key = (kind, identity)
+        if key in stalled:
+            return True
+        stalled.add(key)
+        return False
 
     def observation_bytes(output):
         # Count unique bounded results, never request JSON or placeholders.
@@ -3350,9 +3359,6 @@ def run_brain_loop(
             _trial_exit('PLANNER_STAGE_EXCEPTION')
             break
 
-        previous_malformed, malformed = malformed, None
-        was_suppressed, last_suppressed = last_suppressed, False
-        prior_poll, last_poll = last_poll, None
         call = None if boundary else _parse_tool_call(text)
         # The generation trace precedes dispatch. Screen names before any
         # trace, transcript, repeat notice or failure memory can echo values.
@@ -3401,6 +3407,9 @@ def run_brain_loop(
             history.append(boundary)
             if _trial is not None or getattr(resp, "experience_control_removed", False):
                 break
+            if stalled_again("length", _percept_hash(text)):
+                closed_reason = "zero_progress"
+                break
             continue
 
         if _consent_enabled:
@@ -3447,8 +3456,7 @@ def run_brain_loop(
                     for action, _p, _o, ok, *_ in transcript
                 )
                 if not has_concrete:
-                    malformed = "incomplete_recovery"
-                    if previous_malformed == malformed:
+                    if stalled_again("incomplete_recovery"):
                         closed_reason = "zero_progress"
                         break
                     history.append(
@@ -3469,8 +3477,7 @@ def run_brain_loop(
                     and not _re.search(r"tool_call|consent_intent|^\s*[\[{<]|^\w+\(", text, _re.I)):
                 break  # A final non-tool answer relinquishes the planner voluntarily.
             _nm_parse_errors += 1
-            malformed = _percept_hash(text)
-            if malformed == previous_malformed and _trial is None:
+            if _trial is None and stalled_again("malformed", _percept_hash(text)):
                 closed_reason = "zero_progress"
                 break
             history.append("PARSE_ERROR: could not extract a TOOL_CALL from your reply. Emit exactly one line in the form TOOL_CALL: {\"action\":\"<name>\",\"params\":{...}} or write DONE.")
@@ -3514,12 +3521,34 @@ def run_brain_loop(
                 "failure_phase": "selection", "failure_reason": reason,
             }))
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {msg}")
+            if _trial is None and stalled_again(
+                "unavailable", _percept_hash(_json.dumps(call, sort_keys=True))
+            ):
+                closed_reason = "zero_progress"
+                break
             continue
 
-        if action=="frontier_investigate":
+        if action == "frontier_investigate":
             # Question and raw external output never enter ordinary action
             # args, tool telemetry, the body transcript or generic fallbacks.
-            history.append("FRONTIER STATUS: "+_frontier_action(action_engine,params,frontier_feedback))
+            identity = _percept_hash(_json.dumps(params, sort_keys=True))
+            if params.get("operation") == "request":
+                # A second dispatch could mint another card for the same request.
+                if identity in frontier_requests:
+                    closed_reason = "zero_progress"
+                    break
+                frontier_requests.add(identity)
+            status = _frontier_action(action_engine, params, frontier_feedback)
+            history.append("FRONTIER STATUS: " + status)
+            # A card can change between polls. Count only the status the
+            # planner actually sees, never a private question or reply.
+            last_step_new_bytes = observation_bytes(status)
+            if last_step_new_bytes:
+                stalled.clear()
+                last_poll = None
+            if stalled_again("frontier", (identity, _percept_hash(status))):
+                closed_reason = "zero_progress"
+                break
             continue
 
         # Execution identity, not a stand-in for it. The old key was
@@ -3584,10 +3613,9 @@ def run_brain_loop(
             )
             # Let the planner see and correct one suppression. Another
             # suppressed selection without intervening work adds no evidence.
-            if was_suppressed:
+            if stalled_again("suppressed"):
                 closed_reason = "zero_progress"
                 break
-            last_suppressed = True
             continue
         if action == "workshop_write":
             # Mutating workshop files invalidates prior exec/read fingerprints so Maez can edit -> re-run.
@@ -3645,6 +3673,8 @@ def run_brain_loop(
             from core.decision_pipeline import PipelineStatus as _PS
 
             if presult.status == _PS.EXECUTED:
+                stalled.clear()
+                last_poll = None
                 from core.infra.bounded_text import bounded as _bounded_text
                 out = _bounded_text(
                     (presult.execution_output or "").strip(), 1500
@@ -3885,6 +3915,8 @@ def run_brain_loop(
                 "execution_fingerprint": _fingerprint,
             }
         if result.success:
+            stalled.clear()
+            prior_poll, last_poll = last_poll, None
             from core.infra.bounded_text import (
                 PLANNER_EVIDENCE_BUDGET as _EVIDENCE_BUDGET,
             )

@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,8 +13,24 @@ from core.plastic import attention_controller as attention, bridge
 from core.routing import generation_boundary
 from core.self_dev import workshop_runtime as workshop
 from tests.test_deliberate_web_search import engine as engine, provider as provider
-from tests.test_slice4_inspection import home as home
 from tests.test_watchdog_standby_and_attention import live8 as live8, wake as wake
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    # Import the action engine only after its module-level loggers and stores
+    # have a temporary root. Importing the inspection suite opens them early.
+    for name in ("MAEZ_HOME", "MAEZ_DATA", "MAEZ_CONFIG", "MAEZ_CACHE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    for directory in ("core", "daemon", "skills", "scripts", "docs/maez_manual", "tests", "config"):
+        (tmp_path / directory).mkdir(parents=True)
+    monkeypatch.setenv("MAEZ_CONTEXT_LIMIT_TOKENS", "40960")
+    monkeypatch.setattr(bridge, "live_plastic_active", lambda: False)
+    monkeypatch.setattr(bridge, "get_live_plastic_organ", lambda: None)
+    monkeypatch.setattr(
+        generation_boundary, "_local_json", lambda *a, **kw: pytest.fail("live lookup")
+    )
+    return tmp_path
 
 
 def request(name, **params):
@@ -30,9 +47,7 @@ def page(home):
 @pytest.fixture
 def plan(engine, home, monkeypatch):
     monkeypatch.setenv("MAEZ_RECALL_TRIAD_ENABLED", "0")
-    monkeypatch.setenv("MAEZ_CONTEXT_LIMIT_TOKENS", "40960")
     monkeypatch.setattr(generation_boundary, "_window", None)
-    monkeypatch.setattr(bridge, "live_plastic_active", lambda: False)
     monkeypatch.setattr(workshop, "DEFAULT_WAKES_DB", home / "wakes.db")
 
     def run(*replies, **kwargs):
@@ -134,6 +149,113 @@ def test_context_includes_assembled_packets_before_inference(plan, page, monkeyp
     result, frames = plan(page(1), delivery_packet="large " * 9000)
     assert frames == [] and not result.tool_calls
     assert_closed(result, "context_ceiling")
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["cold", "expired"])
+def test_planner_refreshes_loaded_window_for_long_turn(plan, page, monkeypatch, expired):
+    monkeypatch.delenv("MAEZ_CONTEXT_LIMIT_TOKENS")
+    monkeypatch.setenv("MAEZ_LLM_BACKEND", "llamacpp")
+    if expired:
+        stale = (loop._llm_client._llamacpp_props_url(), time.monotonic() - 301, 8192)
+        monkeypatch.setattr(generation_boundary, "_window", stale)
+    props = Mock(return_value={"default_generation_settings": {"n_ctx": 40960}})
+    monkeypatch.setattr(generation_boundary, "_local_json", props)
+    result, frames = plan(
+        *map(page, range(1, 8)),
+        "DONE",
+        delivery_packet="x" * 5000,
+        chat_history=[{"content": "a" * 800}] * 12,
+    )
+    assert not result.tool_window_closed_reason
+    assert len(frames) == 8 and [c["status"] for c in result.tool_calls] == ["ok"] * 7
+    props.assert_called_once_with("/props")
+    for frame in frames:
+        # Byte estimate plus template prelude and per-message overhead.
+        tokens = sum(len(m["content"].encode()) for m in frame) // 3 + 64 + 8 * len(frame)
+        pct = float(re.search(r"context_pct=([\d.]+)%", frame[-1]["content"])[1])
+        assert pct == pytest.approx(100 * tokens / 40960, abs=0.06)
+
+
+def test_offline_planner_keeps_conservative_fallback(plan, monkeypatch):
+    monkeypatch.delenv("MAEZ_CONTEXT_LIMIT_TOKENS")
+    monkeypatch.setenv("MAEZ_LLM_BACKEND", "llamacpp")
+    props = Mock(side_effect=OSError("offline"))
+    monkeypatch.setattr(generation_boundary, "_local_json", props)
+    result, frames = plan("DONE", delivery_packet="x" * 24000)
+    props.assert_called_once_with("/props")
+    assert not frames
+    assert_closed(result, "context_ceiling")
+
+
+def test_unavailable_repeat_stops_after_route_feedback(plan):
+    result, frames = plan(*([request("no_such_tool")] * 24))
+    assert_closed(result, "zero_progress")
+    assert len(frames) == 2 and "route_unavailable" in frames[-1][-1]["content"]
+    assert all(not call["exec_state"]["execution_started"] for call in result.tool_calls)
+
+
+def test_typo_recovery_resets_only_after_real_work(plan, page):
+    typo = request("no_such_tool")
+    result, frames = plan(typo, page(1), typo, page(2), "DONE")
+    assert len(frames) == 5 and not result.tool_window_closed_reason
+    assert [c["status"] for c in result.tool_calls[1::2]] == ["ok", "ok"]
+
+
+def test_identical_truncation_never_executes_parseable_prefix(plan, page):
+    truncated = SimpleNamespace(message=SimpleNamespace(content=page(1)), finish_reason="length")
+    result, frames = plan(*([truncated] * 24))
+    assert_closed(result, "zero_progress")
+    assert len(frames) == 2 and not result.tool_calls
+    assert "finish_reason=length" in result.transcript
+
+
+def test_malformed_and_suppressed_cannot_reset_each_other(plan, page):
+    result, frames = plan(page(1), *([page(1), 'TOOL_CALL: {"action":'] * 12))
+    assert_closed(result, "zero_progress")
+    assert len(frames) <= 4
+    assert sum(c["status"] == "ok" for c in result.tool_calls) == 1
+
+
+@pytest.fixture
+def frontier(monkeypatch):
+    from core.dispatcher import frontier_investigation
+
+    monkeypatch.setattr(frontier_investigation, "planner_offer", lambda: "frontier_investigate")
+    monkeypatch.setattr(loop, "_planner_experience_scope", lambda *a, **kw: None)
+    dispatch = Mock(return_value='{"authorization":"pending"}')
+    monkeypatch.setattr(loop, "_frontier_action", dispatch)
+    return dispatch
+
+
+def test_frontier_request_does_not_issue_duplicate_cards(plan, frontier):
+    proposal = request(
+        "frontier_investigate", operation="request", question="private", evidence_ids=[]
+    )
+    result, frames = plan(*([proposal] * 24), experience_owner=True, frontier_feedback=[])
+    assert_closed(result, "zero_progress")
+    assert len(frames) == 2 and "FRONTIER STATUS" in frames[-1][-1]["content"]
+    frontier.assert_called_once()
+    assert not result.tool_calls and "private" not in result.transcript
+
+
+def test_frontier_status_can_change_before_stalling(plan, frontier):
+    poll = request("frontier_investigate", operation="status", card_id="fixture")
+    frontier.side_effect = ["pending", "approved", "approved"]
+    result, frames = plan(poll, poll, poll, "DONE", experience_owner=True, frontier_feedback=[])
+    assert_closed(result, "zero_progress")
+    assert len(frames) == 3 and "FRONTIER STATUS: approved" in frames[-1][-1]["content"]
+
+
+def test_changed_frontier_status_breaks_a_stall(plan, page, frontier):
+    poll = request("frontier_investigate", operation="status", card_id="fixture")
+    typo = request("no_such_tool")
+    frontier.side_effect = ["pending", "approved"]
+    result, frames = plan(
+        poll, typo, poll, typo, page(1), "DONE", experience_owner=True, frontier_feedback=[]
+    )
+    assert not result.tool_window_closed_reason and len(frames) == 6
+    assert result.tool_calls[-1]["status"] == "ok"
+    assert "last_step_new_bytes=8 " in frames[3][-1]["content"]
 
 
 @pytest.mark.parametrize(
@@ -359,6 +481,8 @@ def test_chat_wake_reaches_daemon_once_and_unconfirmed_owner_send_fails(
     from tests.test_watchdog_standby_and_attention import _Boundary, _reply7, real_registry
 
     daemon, chat, *_ = wake
+    monkeypatch.setattr(bridge, "_LIVE_ORGAN", None)
+    monkeypatch.setattr(bridge, "LivePlasticOrgan", lambda **kw: pytest.fail("live plastic DB"))
     monkeypatch.setattr(loop.discovery, "registry", real_registry)
     result, _ = plan(
         request(
