@@ -111,10 +111,13 @@ class InspectionScope:
             return data.decode('utf-8')
         except UnicodeError as e:raise ScopeRefused('not UTF8 text') from e
 
-    def files(self, pattern, directory):
+    def files(self, pattern, directory, *, for_content=False):
         """Reuse the descriptor walk for filename, literal and test-reference scans."""
         if not isinstance(pattern,str) or len(pattern)>128 or '/' in pattern or '\\' in pattern:
             raise ScopeRefused('basename pattern only')
+        # Entries include directories and excluded names. Content search also
+        # has an independent aggregate byte budget across all selected roots.
+        entry_limit = 4096 if for_content else 256
         matches=[];seen=0;limited=False
         first=self._open(directory,directory=True)
         def walk(fd,path,depth):
@@ -123,7 +126,7 @@ class InspectionScope:
             with os.scandir(fd) as it:
                 for item in it:
                     seen+=1
-                    if seen>256:limited=True;return
+                    if seen>entry_limit:limited=True;return
                     if _private(item.name):continue
                     child=path/item.name
                     try:
@@ -135,7 +138,10 @@ class InspectionScope:
                             try:walk(n,child,depth+1)
                             finally:os.close(n)
                         elif stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_size<=self.max_bytes and fnmatch.fnmatchcase(item.name,pattern):matches.append(str(child))
-                    except (OSError,ScopeRefused):continue
+                    except ScopeRefused:
+                        continue  # deliberately outside the selected scope
+                    except OSError:
+                        limited = True
         try:walk(first,_absolute(directory),0)
         finally:os.close(first)
         return sorted(matches), limited
@@ -164,7 +170,7 @@ class InspectionScope:
         limit = min(limit, 50)
         paths, limited = [], False
         for root in self.roots if directory == "" else (directory,):
-            entries, partial = self.files(pattern, root)
+            entries, partial = self.files(pattern, root, for_content=True)
             paths.extend(entries)
             limited |= partial
         matches = used = 0
@@ -190,6 +196,8 @@ class InspectionScope:
                         size -= len(line.encode())
                         if size < 0:
                             raise ScopeRefused("source grew during search")
+                        if "\x00" in line:
+                            raise ScopeRefused("binary content")
                         pos = line.find(query)
                         if pos < 0:
                             continue

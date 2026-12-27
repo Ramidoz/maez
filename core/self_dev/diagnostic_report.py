@@ -1,7 +1,7 @@
 """Maez's v0 utility report. Project numeric facts and closed labels, never request text.
 
 One recent receipt per organ, scoped to this engine. No replay, probes, ledger
-construction or approval writes. Unknown coverage cannot establish health.
+construction or approval writes. The verdict covers observed utility only.
 """
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ import re
 import time
 
 from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+from core.infra.capability_gap_matcher import _content_tokens
+from core.search.page_extract import _ACCESS_CUE
 from core.search.searxng_client import FAILED, OUTCOMES, PROVIDER_STATUSES, UNAVAILABLE_REASONS
 
 # Safety / service interruptions lead ties within the same severity.
@@ -25,6 +27,11 @@ _PAGE_REASONS = ("html_strip_only", "no_text_extracted", "truncated_window", "en
                  "transport_error", "non_html_or_binary", "error_page", "missing_http_status", "redirect_refused", "offset_past_end", "incomplete_response")
 MAX_AGE_S = 300
 MIN_PAGE_TOKENS = 16
+_NOTICE = re.compile(
+    r"\b(?:accept|allow|enable|manage|reject)(?:\s+\w+){0,3}\s+cookies?\b"
+    r"|\b(?:sign|log)[ -]?in\b(?:\s+(?:to|for|with|or|page)\b|$)"
+    r"|\b(?:join|subscribe|sign[ -]?up)(?:\s+\w+){0,5}\s+newsletters?\b"
+)
 
 
 def _count(value):
@@ -138,8 +145,10 @@ def _assess(name, f):
     if name == "self_maintenance":
         if f.get("witness_verified") is True:
             return _row("ok", stage="witness_verified")
-        if f.get("scope_inspected") is True:
-            return _row("unknown", "witness_unobserved", stage="source_inspected")
+        if f.get("witness_verified") is False:
+            return _row("degraded", "witness_unverified")
+        # Source inspection does not run the maintenance sandbox.
+        return _row("not_probed", "no_run_recorded", scope_inspected=f.get("scope_inspected") is True)
     return _row("unknown", "utility_unobserved")
 
 
@@ -150,8 +159,7 @@ def build_report(facts, *, now: datetime):
               if rows[name]["status"] == status]
     skipped = {n: r["degraded_reason"] for n, r in rows.items()
                if r["status"] == "not_probed" or r["degraded_reason"] == "authority_refused"}
-    healthy = any(r["status"] == "ok" for r in rows.values()) and all(
-        r["status"] == "ok" or r["degraded_reason"] == "disabled" for r in rows.values())
+    healthy = not issues and any(r["status"] == "ok" for r in rows.values())
     failed = any(r["status"] == "failed" for r in rows.values())
     ledger = {}
     for action in ACTIONS:
@@ -176,15 +184,27 @@ def search_facts(result, receipt):
     if type(rows) is not list or type(providers) is not list:
         return dict(incomplete=True)
     statuses = [p["status"] for p in providers[:64] if type(p) is dict and p.get("status") in PROVIDER_STATUSES]
-    terms = set(re.findall(r"\w+", str(result.get("query", ""))[:512].casefold()))
+    query = re.findall(r"\w+", str(result.get("query", ""))[:512].casefold())
+    terms = _content_tokens(query) - {"can", "may", "shall", "will"}
+    # A whole phrase can identify an all-stopword title. A lone article cannot.
+    phrase = f" {' '.join(query)} " if not terms and len(query) > 1 else None
     useful = set()
     for row in rows[:3]:
         if type(row) is not dict:
             continue
         text = str(row.get("snippet", ""))[:200].strip().casefold()
-        words = set(re.findall(r"\w+", text))
-        if len(words) > 1 and terms.intersection(words):
-            useful.add(text)
+        # A notice can contain the topic itself. Only match independent prose.
+        for sentence in re.split(r"[.!?\n]+", text):
+            if _ACCESS_CUE.search(sentence) or _NOTICE.search(sentence):
+                continue
+            words = re.findall(r"\w+", sentence)
+            if len(set(words)) < 2:
+                continue
+            if terms.intersection(words) or (
+                phrase and len(words) > len(query) and phrase in f" {' '.join(words)} "
+            ):
+                useful.add(text)
+                break
     cache = organ.get("cache") if type(organ.get("cache")) is dict else {}
     return dict(outcome=receipt.get("outcome") if receipt.get("outcome") in OUTCOMES else None,
                 backend=receipt.get("backend") if receipt.get("backend") in ("tavily", "searxng") else None,

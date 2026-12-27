@@ -149,7 +149,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                   'directory defaults to all roots for content or first root for filenames. offset defaults 0; '
                   'limit defaults 20, clamped to 1..50. Absolute directory must be within the existing '
                   'aperture.',
-                  'Enumeration is scoped, at most depth5/256 entries; private/excluded content is not '
+                  'Enumeration stops at depth 5. Per root, filenames scan up to 256 entries and content '
+                  'up to 4096 entries. Content reads at most 16 MiB total. Private/excluded content is not '
                   'assessed. Coverage reports observed_matches/returned/offset/enumeration_complete; page '
                   'retained matches by offset plus returned, never infer global absence.'],
  'self_dev.propose_tests': ['Optional module: source path within the read roots. Bounded local Python '

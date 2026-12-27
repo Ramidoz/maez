@@ -1,4 +1,5 @@
 """Exercise actual discovery, dispatch, S7 and host-selected source roots."""
+import os
 from pathlib import Path
 import re
 
@@ -215,3 +216,48 @@ def test_manifest_marks_scoped_evidence_as_partial(engine):
     for name in ("search_files", "read_file", "self_dev.propose_tests"):
         row = next(item for item in entries if item.capability == name)
         assert "scope_only" in row.evidence_semantics
+
+
+@pytest.mark.parametrize("all_roots", [False, True], ids=["core", "all"])
+@pytest.mark.parametrize("query,rel", [
+    ("def derive_work_class", "core/governance/operator_user_boundary.py"),
+    ("class InspectionScope", "core/actions/inspection_scope.py"),
+    ("def observation_ok", "core/cognition/capability_router.py"),
+])
+def test_content_finds_real_core_symbols_across_the_full_tree(engine, all_roots, query, rel):
+    root = Path(__file__).resolve().parents[1]
+    scope = InspectionScope([root / name for name in ("core", "daemon", "scripts", "skills", "docs/maez_manual")],
+                            excluded=[root / "core/actions/workspace_host.py"])
+    directory = "" if all_roots else str(root / "core")
+    with request_scope(inspection=scope):
+        result = engine.search_files(directory=directory, content_query=query, reasoning="inspect")
+    line = next(i for i, s in enumerate((root / rel).read_text().splitlines(), 1) if s.startswith(query))
+    assert result.success and f"{rel}:{line}: {query}" in result.output
+    assert fields(result.output)["enumeration_complete"] == "true"
+
+
+def test_content_walk_has_its_own_bound_and_preserves_filename_limit(home):
+    root = home / "daemon"
+    scope = InspectionScope([root])
+    for i in range(300):
+        (root / f"file{i}.py").write_text("needle")
+    names = fields(scope.search("*", root))
+    assert names["observed_matches"] == "256" and names["enumeration_complete"] == "false"
+    content = fields(scope.search("*", root, content_query="needle", offset=299, limit=1))
+    assert content["enumeration_complete"] == "true" and content["observed_matches"] == "300"
+    assert content["returned"] == "1" and content["truncated"] == "true"
+    for i in range(300, 4097):
+        (root / f"file{i}.py").touch()
+    capped = fields(scope.search("*.md", root, content_query="needle"))
+    assert capped["enumeration_complete"] == "false" and capped["truncated"] == "true"
+
+
+def test_content_walk_discards_binary_hits_and_skips_special_files(home):
+    root = home / "daemon"
+    os.mkfifo(root / "fifo")
+    (root / "binary").write_bytes(b"needle\n" + b"x" * 12000 + b"\x00")
+    (root / "too_large").write_bytes(b"needle" + b"x" * 1048576)
+    (root / "source").write_text("needle")
+    view = InspectionScope([root]).search("*", root, content_query="needle")
+    assert fields(view)["observed_matches"] == "1"
+    assert view.splitlines()[1:] == ["daemon/source:1: needle"]

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
-from tests.test_deliberate_web_search import engine as engine
+from tests.test_deliberate_web_search import engine as engine, provider as provider
 
 NOW = datetime(2026, 12, 27, tzinfo=UTC)
 
@@ -208,3 +208,95 @@ def test_overview_distinguishes_skipped_from_probed_components(engine):
     context = view["turn_context"]
     assert "search" not in context["probed"] and context["skipped"]["search"] == "authority_refused"
     assert context["skipped"]["page_reader"] == "no_recent_receipt"
+
+
+@pytest.mark.parametrize("query,snippets,expected", [
+    ("what is the capital of France", (
+        "Accept the cookies to continue.", "This is a login page.", "Enable JavaScript to view the site.",
+    ), 0),
+    ("how to repair a bicycle chain", (
+        "Sign in to continue.", "Subscribe to our newsletter for bicycle repair tips.",
+        "Log in to view the chain repair guide.",
+    ), 0),
+    ("what is the capital of France", (
+        "The tide is rising.", "What is growing in the garden?", "A description of the solar system.",
+    ), 0),
+    ("the", (
+        "The tide is rising.", "The forecast calls for rain.", "An atlas of the solar system.",
+    ), 0),
+    ("what is the capital of France", (
+        "Paris is the capital of France. The city sits on the Seine in the north of the country. "
+        "It is the seat of the French government and the centre of the Île-de-France region.",
+        "France has its capital in Paris. The National Assembly meets at the Palais Bourbon, "
+        "on the left bank of the Seine opposite the Place de la Concorde in Paris.",
+        "The French capital, Paris, is home to the Louvre and the Eiffel Tower. "
+        "The city has served as the political centre of France for much of its recorded history.",
+    ), 3),
+], ids=["access-notices", "newsletter-with-topic", "only-function-words-overlap", "single-stopword", "paris"])
+def test_search_utility_through_real_actions(engine, provider, monkeypatch, query, snippets, expected):
+    monkeypatch.setenv("MAEZ_SEARCH_BACKEND", "searxng")
+    # Keep even the junk long enough to pass the independent snippet-volume check.
+    provider._results = [dict(content=s if len(s) >= 150 else (s + " ") * 10) for s in snippets]
+    result = engine.web_search(query, "inspect")
+    assert result.success and result.search_receipt["quality"] == "adequate"
+
+    def diagnostic(component=""):
+        answer = engine._execute_action("self_diagnostic", {"component": component}, "inspect", tier=0)
+        assert answer.success and query not in answer.output
+        return json.loads(answer.output)
+
+    detail = diagnostic("search")
+    overview = diagnostic()
+    assert provider.searched == [query]
+    assert detail["evidence"]["raw_hits"] == 3
+    assert detail["evidence"]["useful_results"] == expected
+    if expected:
+        assert detail["status"] == "ok" and "search" not in overview["warnings"]
+        assert not detail["proposals"]
+    else:
+        assert detail["status"] == "degraded" and detail["degraded_reason"] == "zero_useful_results"
+        assert "search" in overview["warnings"]
+        assert [p["status"] for p in detail["proposals"]] == ["proposed"]
+
+
+def test_stopword_only_query_requires_the_whole_phrase_and_independent_prose():
+    from core.self_dev.diagnostic_report import search_facts
+    snippets = ["To be or not to be opens a soliloquy in Hamlet.", "A guide to hiking.",
+                "Sign in to continue."]
+    facts = search_facts(dict(query="to be or not to be", results=[dict(snippet=s) for s in snippets]), {})
+    assert facts["useful_results"] == 1
+
+
+def test_notice_cannot_supply_the_topic_but_an_independent_sentence_can():
+    from core.self_dev.diagnostic_report import search_facts
+    snippets = ["Accept cookies to view this guide.", "This is a login page.",
+                "Enable JavaScript to continue. Cookies expire when the browser session ends."]
+    facts = search_facts(dict(query="cookies login javascript", results=[dict(snippet=s) for s in snippets]), {})
+    assert facts["useful_results"] == 1
+
+
+@pytest.mark.parametrize("maintenance", [None, {"scope_inspected": True}])
+def test_idle_maintenance_is_skipped_even_after_source_inspection(maintenance):
+    facts = useful()
+    facts["self_maintenance"] = maintenance
+    result = report(**facts)
+    assert result["components"]["self_maintenance"]["status"] == "not_probed"
+    assert "self_maintenance" in result["turn_context"]["skipped"]
+    assert result["overall"] == "healthy" and not result["warnings"]
+
+
+def test_one_useful_organ_suffices_only_without_degradation_or_failure():
+    facts = dict(body=useful()["body"], search={"success": True})
+    result = report(**facts)
+    assert result["components"]["search"]["status"] == "unknown"
+    assert result["overall"] == "healthy"
+    assert report()["overall"] != "healthy"
+    assert report(**facts, page_reader=dict(tokens=1, web_grounded=True))["overall"] == "degraded"
+    assert report(**facts, self_maintenance=dict(execution_failed=True))["overall"] == "unhealthy"
+
+
+def test_explicitly_unverified_maintenance_is_not_idle():
+    facts = useful()
+    facts["self_maintenance"] = dict(witness_verified=False)
+    result = report(**facts)
+    assert result["overall"] == "degraded" and result["warnings"] == ["self_maintenance"]
