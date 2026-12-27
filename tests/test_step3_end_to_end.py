@@ -1,16 +1,16 @@
 """End-to-end integration tests for unified Step 3 (3A -> 3B-2 -> 3B-1 -> 3B-3).
 
 Verifies the complete organism loop across all four merged slices:
-1. Natural owner message -> IntakeShadow + IntakeFaculty (3A) produces a host-verified
-   CorrectionProposal with unique Unicode offsets and closed-index antecedent.
-2. Authenticated ingress custody + symmetric rendezvous (3B-2) binds the proposal to the
-   exact immutable Layer-0 raw document in BOTH arrival orders (storage-first and
-   judge-first), including when Maez echoes the correction verbatim.
+1. Natural owner message -> the resident 27B (3A) names one numbered earlier exchange; the
+   host maps that number to a real Layer-0 id. Only the wire bytes are doubled.
+2. Authenticated ingress custody + symmetric rendezvous (3B-2) binds the whole owner turn to
+   the exact immutable Layer-0 raw document in BOTH arrival orders, including when Maez
+   echoes the correction verbatim.
 3. Zero-weight content-free SpanAdvice bookmark persists in 0600 SQLite span_advice_events
    (3B-1) without altering MeaningSnapshot standing or storing raw owner text.
 4. After simulated process restart + full LLM brain swap (H13), focused_synthesize (3B-3)
    re-slices Layer 0, verifies SHA-256, keeps baseline EvidenceItems 100% byte-identical,
-   stays silent in shadow-only/void/tampered/unauthenticated modes, and surfaces recorded
+   stays silent in shadow-only/void/tampered/unrecalled modes, and surfaces recorded
    conditions (never judge verdicts) in spare headroom only when explicitly enabled.
 5. Hard governance guardrails: single caller of record_correction(owner_authenticated=True),
    zero coupling to recall_ranker / transition_learner, and frozen core/transitions/ untouched.
@@ -22,23 +22,20 @@ import ast
 import hashlib
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from core.cognition import intake_faculty
-from core.cognition.intake_faculty import HttpIntakeBackend
-from core.cognition.intake_shadow import (
-    IntakeExchange,
-    IntakeShadow,
-    observe_owner_turn,
-    reset_shadow_singleton,
-    set_shadow_singleton,
-)
+from core.brain.brain_loop import recall_partitions_to_items
+from core.cognition import correction_hearing
 from core.plastic import meaning_grounding
 from core.plastic.meaning_ledger import MeaningLedger
+from core.routing import brain_gateway
 from core.routing import focused_cognition as fc
+from core.routing import llm_client
 from core.routing.focused_cognition import focused_synthesize
+from tests.test_step3_correction_hearing import Socket, sse
 
 
 class _FakeRawCollection:
@@ -70,90 +67,62 @@ class _FakeMemory:
     def get_telegram_exchanges_coalesced(self, limit=None, *, origin_surface=None, chat_id=None):
         rows = list(self.exchanges)
         if origin_surface is not None:
-            rows = [r for r in rows if r.get("origin_surface") == origin_surface]
+            rows = [r for r in rows if r["metadata"].get("origin_surface") == origin_surface]
         if chat_id is not None:
-            rows = [r for r in rows if r.get("chat_id") == chat_id]
+            rows = [r for r in rows if r["metadata"].get("chat_id") == chat_id]
         return rows[-limit:] if limit is not None else rows
-
-
-class _FakeController:
-    def get_search_offer(self, *_args, **_kwargs):
-        return None
-
-
-def _install_fake_judge(monkeypatch, payload: dict) -> HttpIntakeBackend:
-    body = json.dumps(payload, ensure_ascii=False)
-    monkeypatch.setattr(intake_faculty, "_call_judge", lambda _prompt, timeout_s=5.0: body)
-    return HttpIntakeBackend()
 
 
 def _clear_grounding_ram(monkeypatch) -> None:
     monkeypatch.delenv("MAEZ_CORRECTION_SPAN_SHADOW", raising=False)
     meaning_grounding.let_go()
-    reset_shadow_singleton()
 
 
-def _baseline_working_set(user_text: str):
+def _baseline_working_set(user_text: str, *rows):
     ws = fc.assemble_working_set(
-        transcript="[memory evidence] Earlier note about the weekend trip.",
+        transcript="",
         web_context="",
         owner_question=user_text,
-        recall_items=None,
+        recall_items=recall_partitions_to_items(
+            {"raw": [{"id": "n", "content": "Note about the weekend trip.", "metadata": {}}, *rows]},
+            role_source_type="memory_context",
+        ),
     )
     assert ws is not None and ws.items
     return ws
 
 
-@pytest.mark.parametrize("arrival_order", ["storage_first", "judge_first"])
+@pytest.mark.parametrize("arrival_order", ["storage_first", "hearing_first"])
 def test_step3_full_pipeline_restart_and_brain_swap(tmp_path: Path, monkeypatch, arrival_order: str):
     """3A -> 3B-2 -> 3B-1 -> simulated restart + brain swap -> 3B-3 surfacing."""
     _clear_grounding_ram(monkeypatch)
-    monkeypatch.setenv("MAEZ_INTAKE_FACULTY_SHADOW", "1")
+    for name in ("MAEZ_HOME", "MAEZ_DATA", "MAEZ_CACHE", "XDG_STATE_HOME"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("MAEZ_LLM_BACKEND", "llamacpp")
     monkeypatch.setenv("MAEZ_CORRECTION_SPAN_SHADOW", "1")
-    monkeypatch.delenv("MAEZ_CORRECTION_SPAN_SURFACE", raising=False)
-    monkeypatch.delenv("MAEZ_MEANING_LEDGER", raising=False)
+    for name in ("MAEZ_INTAKE_FACULTY_SHADOW", "MAEZ_CORRECTION_SPAN_SURFACE",
+                 "MAEZ_MEANING_LEDGER", "MAEZ_LLAMACPP_URL"):
+        monkeypatch.delenv(name, raising=False)
+    brain_gateway.reset_gateway_state_for_tests()
 
-    ledger_path = tmp_path / "meaning_ledger.db"
-    shadow_log = tmp_path / "intake_shadow.jsonl"
     memory = _FakeMemory()
-    memory.exchanges.append({
-        "id": "ex-prior-42",
-        "content": "the owner (telegram_surface): Remember the trip?\nMaez: You mean the weekend in Chicago?",
-        "metadata": {
-            "timestamp": "2026-12-25T10:00:00+00:00",
-            "origin_surface": "telegram_surface",
-            "chat_id": "chat-owner-1",
-        },
-    })
+    scope_meta = {
+        "type": "telegram_exchange",
+        "origin_surface": "telegram_surface",
+        "chat_id": "chat-owner-1",
+    }
+    prior_doc = "the owner (telegram_surface): Remember the trip?\nMaez: You mean the weekend in Chicago?"
+    prior_meta = scope_meta | {"timestamp": "2026-12-25T10:00:00+00:00"}
+    memory.raw.put("ex-prior-42", prior_doc, prior_meta)
+    memory.exchanges.append({"id": "ex-prior-42", "content": prior_doc, "metadata": prior_meta})
 
     owner_msg = "  nah, the one before we moved to Austin  "
-    quote = "the one before we moved to Austin"
+    quote = owner_msg.strip()
     event_id = "tg:update:9001"
     raw_memory_id = "raw-uuid-9001"
     # Maez echoes the exact correction back in the same Layer-0 container!
-    stored_doc = (
-        f"the owner (telegram_surface): {owner_msg.strip()}\n"
-        f"Maez: Got it — {quote}."
-    )
-    memory.raw.put(raw_memory_id, stored_doc)
-
-    judge_reply = {
-        "turn_kind": "continuity_reference",
-        "stance": "n_a",
-        "boundary_signal": "none",
-        "needs": "recall",
-        "referent_kind": "earlier_topic",
-        "confidence": 0.9,
-        "rationale": "replaces trip location",
-        "correction": {
-            "kind": "replace",
-            "quote": quote,
-            "prior_exchange_index": 0,
-        },
-    }
-
-    ledger_before_restart = MeaningLedger(db_path=ledger_path, speaker_id="owner")
-    recorded_seqs: list[int] = []
+    stored_doc = f"the owner (telegram_surface): {quote}\nMaez: Got it — {quote}."
+    memory.raw.put(raw_memory_id, stored_doc, scope_meta)
 
     turn_ctx = meaning_grounding.OwnerTurnSpanContext(
         event_identity=event_id,
@@ -164,91 +133,49 @@ def test_step3_full_pipeline_restart_and_brain_swap(tmp_path: Path, monkeypatch,
         observed_at="2026-12-25T10:05:00+00:00",
         owner_authenticated=True,
     )
+    requests = []
 
-    def _on_read(read):
-        assert read.correction is not None
-        assert read.correction.prior_exchange_id == "ex-prior-42"
-        assert read.correction.relation == "replace"
-        seq = meaning_grounding.register_pending_span_proposal(
-            turn_ctx,
-            read.correction,
-            ledger=ledger_before_restart,
+    def settle():
+        return meaning_grounding.settle_turn_raw_memory(
+            event_id,
+            raw_memory_id=raw_memory_id,
+            raw_document=stored_doc,
+            owner_text=quote,
+            owner_offset=len("the owner (telegram_surface): "),
         )
-        if seq is not None:
-            recorded_seqs.append(seq)
 
-    shadow = IntakeShadow(
-        backend=_install_fake_judge(monkeypatch, judge_reply),
-        telemetry_path=shadow_log,
-        timeout_s=5.0,
-    )
-    shadow.start()
-    set_shadow_singleton(shadow)
+    def connect(_url, body, **_kwargs):
+        requests.append(json.loads(body))
+        return Socket(sse("0"))
 
-    exchanges = (
-        IntakeExchange(
-            exchange_id="ex-prior-42",
-            content=memory.exchanges[0]["content"],
-        ),
-    )
+    monkeypatch.setattr(llm_client, "_connect_llamacpp_socket", connect)
+    ledger_path = meaning_grounding.get_span_advice_ledger().db_path
+    assert ledger_path.is_relative_to(tmp_path)
+    if arrival_order == "storage_first":
+        assert settle() is None  # waiting for the answer
+        monkeypatch.setattr(correction_hearing, "_WORKER", correction_hearing._Worker())
+        assert correction_hearing.schedule(turn_ctx, memory) == "scheduled"
+        telemetry = correction_hearing.telemetry_path()
+        until = time.monotonic() + 5
+        while not (telemetry.exists() and telemetry.read_text()) and time.monotonic() < until:
+            time.sleep(0.01)
+        row = telemetry.read_text()
+        assert json.loads(row)["custody"] == "bookmarked"
+        assert quote not in row and "Austin" not in row
+        assert len(requests) == 1
+    else:
+        proposal = correction_hearing.CorrectionProposal(
+            event_id, "telegram_surface", "chat-owner-1", *correction_hearing.whole_turn(owner_msg),
+            "ex-prior-42",
+        )
+        assert meaning_grounding.register_pending_span_proposal(turn_ctx, proposal) is None
+        assert settle() == 1
 
-    try:
-        if arrival_order == "storage_first":
-            seq_s = meaning_grounding.settle_turn_raw_memory(
-                event_id,
-                raw_memory_id=raw_memory_id,
-                raw_document=stored_doc,
-                owner_text=owner_msg.strip(),
-                owner_offset=len("the owner (telegram_surface): "),
-                ledger=ledger_before_restart,
-            )
-            assert seq_s is None  # waiting for async judge read
-            status = observe_owner_turn(
-                owner_msg,
-                surface="telegram_surface",
-                chat_id="chat-owner-1",
-                controller=_FakeController(),
-                memory=memory,
-                event_identity=event_id,
-                exchanges=exchanges,
-                on_read=_on_read,
-            )
-            assert status == "enqueued"
-            shadow.stop()
-        else:
-            status = observe_owner_turn(
-                owner_msg,
-                surface="telegram_surface",
-                chat_id="chat-owner-1",
-                controller=_FakeController(),
-                memory=memory,
-                event_identity=event_id,
-                exchanges=exchanges,
-                on_read=_on_read,
-            )
-            assert status == "enqueued"
-            shadow.stop()
-            seq_s = meaning_grounding.settle_turn_raw_memory(
-                event_id,
-                raw_memory_id=raw_memory_id,
-                raw_document=stored_doc,
-                owner_text=owner_msg.strip(),
-                owner_offset=len("the owner (telegram_surface): "),
-                ledger=ledger_before_restart,
-            )
-            assert seq_s is not None
-            recorded_seqs.append(seq_s)
-    finally:
-        reset_shadow_singleton()
-
-    assert len(recorded_seqs) == 1
-
-    # Privacy check: intake_shadow.jsonl and meaning_ledger.db MUST NOT contain raw owner quote!
-    assert quote not in shadow_log.read_text(encoding="utf-8")
+    # Privacy check: the ledger MUST NOT contain the raw owner words!
     assert quote.encode("utf-8") not in ledger_path.read_bytes()
     assert (ledger_path.stat().st_mode & 0o777) == 0o600
     # Zero effect on hard MeaningSnapshot standing!
-    snap = ledger_before_restart.snapshot()
+    snap = meaning_grounding.get_span_advice_ledger().snapshot()
     assert snap.resolve(quote).state == "NONE"
 
     # === SIMULATE FULL RESTART + COMPLETE BRAIN SWAP (H13) ===
@@ -275,7 +202,7 @@ def test_step3_full_pipeline_restart_and_brain_swap(tmp_path: Path, monkeypatch,
             done_reason="stop",
         )
 
-    ws = _baseline_working_set("Which trip did I mean?")
+    ws = _baseline_working_set("Which trip did I mean?", *memory.exchanges)
     span_ctx = {
         "speaker_id": "owner",
         "surface": "telegram_surface",
@@ -321,12 +248,14 @@ def test_step3_full_pipeline_restart_and_brain_swap(tmp_path: Path, monkeypatch,
     )
     surfaced_sys = brain_b_prompts[-1][0]["content"]
     assert surfaced_sys.startswith(flag_off_sys)
-    assert "intake read (model, zero weight)" in surfaced_sys
-    assert quote in surfaced_sys
+    label = next(i.local_label for i in ws.items if i.durable_id == "ex-prior-42")
+    assert f"correction read (model, zero weight) · about [{label}] · owner wrote at" in surfaced_sys
+    assert surfaced_sys.count(quote) == 1
+    assert surfaced_sys.count("weekend in Chicago") == flag_off_sys.count("weekend in Chicago") == 1
     assert res_surfaced.prompt_delivery_receipts
 
     # 3. Tampered Layer-0 doc -> SHA mismatch renders ZERO bytes (byte-identical to baseline)!
-    memory.raw.put(raw_memory_id, stored_doc.replace("Austin", "Boston"))
+    memory.raw.put(raw_memory_id, stored_doc.replace("Austin", "Boston"), scope_meta)
     focused_synthesize(
         ws,
         surface="telegram_surface",

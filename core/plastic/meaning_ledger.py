@@ -11,7 +11,7 @@ can never stop corrections from loading.
 """
 
 from calendar import monthrange
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timedelta
@@ -244,12 +244,18 @@ class SpanAdvice:
     span_end: int
     span_sha256: str
     recorded_at: str  # extended ISO-8601, UTC
-    advisor_id: Literal["intake_faculty"] = "intake_faculty"
+    advisor_id: Literal["intake_faculty", "correction_hearing"] = "intake_faculty"
     prior_exchange_id: str | None = None
-    relation: Literal["reject", "qualify", "replace"] = "qualify"
+    relation: Literal["reject", "qualify", "replace", "unspecified"] = "qualify"
     evidential_weight: float = 0.0
 
 
+# Who may say what. The intake faculty no longer writes bookmarks; its old rows
+# remain readable history. The hearing says only that a correction happened.
+_SPAN_RELATIONS = {
+    "intake_faculty": ("reject", "qualify", "replace"),
+    "correction_hearing": ("unspecified",),
+}
 _SPAN_FIELDS = frozenset(f.name for f in fields(SpanAdvice))
 _UTC_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?(Z|\+00:00)")
 
@@ -284,8 +290,8 @@ def _utc(value: str) -> None:
 
 def _validate_span(event: SpanAdvice) -> None:
     _zero_weight(event.evidential_weight)
-    if type(event.advisor_id) is not str or event.advisor_id != "intake_faculty":
-        raise ValueError("span advice comes only from the intake faculty")
+    if type(event.advisor_id) is not str or event.advisor_id not in _SPAN_RELATIONS:
+        raise ValueError("unknown span advisor")
     for value in (event.event_id, event.speaker_id, event.surface, event.chat_id):
         _text(value)
     _text(event.raw_turn_id)
@@ -295,7 +301,7 @@ def _validate_span(event: SpanAdvice) -> None:
         raise ValueError("expected a nonempty half-open span with 0 <= start < end")
     if type(event.span_sha256) is not str or not re.fullmatch("[0-9a-f]{64}", event.span_sha256):
         raise ValueError("expected a lowercase hex SHA-256 of the span")
-    if type(event.relation) is not str or event.relation not in ("reject", "qualify", "replace"):
+    if type(event.relation) is not str or event.relation not in _SPAN_RELATIONS[event.advisor_id]:
         raise ValueError("unknown span relation")
     if event.prior_exchange_id is not None:
         _text(event.prior_exchange_id)
@@ -822,16 +828,26 @@ class MeaningLedger:
             return seq
 
     def span_advices(
-        self, *, speaker_id: str, surface: str, chat_id: str, limit: int = 8
+        self, *, speaker_id: str, surface: str, chat_id: str, limit: int = 8,
+        answering: Collection[str] | None = None,
     ) -> tuple[SpanAdvice, ...]:
-        """This speaker's bookmarks in one surface and chat, newest first."""
+        """This speaker's bookmarks in one surface and chat, newest first.
+
+        ``answering`` keeps only whole-turn corrections of those exchanges. It
+        applies before ``limit``, so unrelated rows cannot hide the right one.
+        """
         self._check_live()
         key = _text(surface), _text(chat_id)
         if type(limit) is not int or limit < 0:
             raise ValueError("invalid limit")
         if _text(speaker_id) != self.speaker_id or limit == 0:
             return ()
-        return tuple(reversed(self._spans.get(key, ())[-limit:]))
+        spans = self._spans.get(key, ())
+        if answering is not None:
+            spans = [
+                e for e in spans if e.relation == "unspecified" and e.prior_exchange_id in answering
+            ]
+        return tuple(reversed(spans[-limit:]))
 
     @property
     def corrupt_span_advice_count(self) -> int:

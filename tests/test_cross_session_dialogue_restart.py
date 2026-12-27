@@ -94,7 +94,8 @@ def test_14_restart_separates_stored_preview_selection_delivery_and_correction(t
     assert later["previews"] == ([seed["note_hash"]] if saved else [])
     selected = saved and arm not in {"irrelevant", "unrelated"}
     assert later["selected"] == ([seed["saved"]] if selected else [])
-    assert later["correction_verified"] == (arm == "corrected")
+    # The corrected exchange is outside this frame, so its bookmark stays silent.
+    assert later["correction_verified"] is False
     if arm != "none":
         assert seed["confirmed"] == (arm != "unconfirmed")
         assert seed["platform_delivered"]

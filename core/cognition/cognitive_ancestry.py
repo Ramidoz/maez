@@ -90,6 +90,7 @@ KNOWN_BYPASSES = (
     "core.cognition.grounding_judge -> urllib to JUDGE_BASE_URL /v1/chat/completions",
     "core.cognition.support_verifier.HttpSupportVerifier -> http://127.0.0.1:8083",
     "core.routing.fast_backend_local -> requests.post(OLLAMA_URL)",
+    "core.cognition.correction_hearing -> gateway-governed, deliberately unrecorded (owner-private)",
 )
 
 

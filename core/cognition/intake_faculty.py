@@ -5,15 +5,14 @@ never grants permission and never executes an action.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import socket
 import time
-from typing import Any, Literal
+from typing import Any
 import urllib.error
 import urllib.request
 
-from core.infra.env_flags import strict_env_flag
 from core.model_config import JUDGE_BASE_URL
 
 # 2026-06-11 hearing fix: the dedicated judge (llama-b9124) ignores
@@ -56,23 +55,6 @@ def _bucket(confidence: Any) -> str:
     return "unknown"
 
 
-def correction_enabled() -> bool:
-    return strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")
-
-
-@dataclass(frozen=True)
-class CorrectionProposal:
-    """Half-open character offsets in the unchanged ingress message."""
-
-    raw_turn_id: str
-    surface: str
-    chat_id: str
-    span_start: int
-    span_end: int
-    prior_exchange_id: str | None = None
-    relation: Literal["reject", "qualify", "replace"] = "qualify"
-
-
 @dataclass(frozen=True)
 class IntakeRead:
     turn_kind: str
@@ -83,7 +65,6 @@ class IntakeRead:
     confidence: float | None
     rationale: str = ""
     status: str = "ok"
-    correction: CorrectionProposal | None = None
 
     @property
     def confidence_bucket(self) -> str:
@@ -149,7 +130,7 @@ class IntakeRead:
             "confidence_bucket": self.confidence_bucket,
             "status": self.status,
         }
-        if debug and not correction_enabled() and self.correction is None and self.rationale:
+        if debug and self.rationale:
             rec["rationale"] = self.rationale
         return rec
 
@@ -206,60 +187,7 @@ def _json_candidates(text: str):
         yield tail + suffix
 
 
-def _unique_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate JSON member")
-    return obj
-
-
-def _reject_constant(_value):
-    raise ValueError("non-JSON numeric constant")
-
-
-def _proposal(data, message: str, context: dict) -> CorrectionProposal | None:
-    if not isinstance(data, dict):
-        return None
-    kind = data.get("kind")
-    quote = data.get("quote")
-    if kind not in ("reject", "qualify", "replace"):
-        return None
-    if not isinstance(quote, str) or not quote.strip():
-        return None
-    event = context.get("event_identity")
-    surface = context.get("surface")
-    chat = context.get("chat_id")
-    if not all(isinstance(s, str) and s.strip() for s in (event, surface, chat)):
-        return None
-    pos = message.find(quote)
-    if pos == -1 or message.rfind(quote) != pos:
-        return None
-    end = pos + len(quote)
-    idx = data.get("prior_exchange_index")
-    exchanges = context.get("exchanges", ())
-    prior = None
-    if idx is not None:
-        if type(idx) is not int or not 0 <= idx < len(exchanges):
-            return None
-        prior = exchanges[idx].exchange_id
-    return CorrectionProposal(event, surface, chat, pos, end, prior, kind)
-
-
-def parse_json_read(text: str, *, message: str = "", context: dict | None = None) -> IntakeRead:
-    # Only a whole, unambiguous JSON document can supply a correction. The
-    # legacy repair path below can still recover an ordinary classification.
-    if correction_enabled() and context is not None:
-        try:
-            data = json.loads(
-                text, object_pairs_hook=_unique_object, parse_constant=_reject_constant
-            )
-        except ValueError:
-            pass
-        else:
-            read = IntakeRead.from_model(data)
-            if read.status == "ok":
-                return replace(read, correction=_proposal(data.get("correction"), message, context))
-            return read
+def parse_json_read(text: str) -> IntakeRead:
     for candidate in _json_candidates(text):
         try:
             data = json.loads(candidate)
@@ -276,7 +204,7 @@ def _render(safe: dict) -> str:
 
 
 def budget_context(context: dict) -> tuple[dict, tuple]:
-    """Keep a chronological suffix of complete turns. Indices are local to that suffix."""
+    """Keep a chronological suffix of complete turns, and the exchanges they came from."""
     turns = context.get("turns") or []
     safe = {
         "turns": [],
@@ -285,14 +213,8 @@ def budget_context(context: dict) -> tuple[dict, tuple]:
     }
     if len(_render(safe)) > 6000:
         safe["pending_offer"] = None
-    indexed = correction_enabled()
     for start in range(len(turns) - 1, -1, -1):
         candidate = turns[start:]
-        if indexed:
-            candidate = [
-                {"index": i, "content": t} if isinstance(t, str) else dict(t, index=i)
-                for i, t in enumerate(candidate)
-            ]
         if len(_render(dict(safe, turns=candidate))) > 6000:
             if safe["turns"]:
                 break
@@ -318,15 +240,6 @@ def build_prompt(message: str, context: dict) -> str:
 
 
 def _format_prompt(message: str, context_json: str) -> str:
-    correction = (
-        ' Optional key correction is an object with kind "null" (no correction), '
-        '"uncertain" (abstain), "reject", "qualify", or "replace". For a correction '
-        "include quote, a unique verbatim substring of OWNER_MESSAGE. Optionally include "
-        "prior_exchange_index, the integer index of the corrected turn in CONTEXT_JSON.turns "
-        "(0 to k-1 for k turns). Never supply an ID."
-        if correction_enabled()
-        else ""
-    )
     return (
         "You are Maez's intake-understanding faculty. You do not answer the owner. "
         "You never execute actions. You emit a proposal/read of what the owner turn means. "
@@ -341,7 +254,7 @@ def _format_prompt(message: str, context_json: str) -> str:
         "capacity to refuse is a separate sacred axis. Allowed stance: yes, no, ambiguous, n_a. "
         "Allowed boundary_signal: none, soft, hard. Allowed needs: search, recall, none. "
         "Allowed referent_kind: pending_offer, earlier_topic, none. "
-        f"Keep rationale under 15 words.{correction}\n\n"
+        "Keep rationale under 15 words.\n\n"
         f"OWNER_MESSAGE:\n{message or ''}\n\n"
         f"CONTEXT_JSON:\n{context_json}\n"
     )
@@ -394,11 +307,8 @@ class HttpIntakeBackend:
     def read(self, message: str, context: dict, timeout_s: float) -> tuple[IntakeRead, float]:
         started = time.monotonic()
         try:
-            safe, visible = budget_context(context or {})
-            raw = _call_judge(_format_prompt(message, _render(safe)), timeout_s=timeout_s)
-            read = parse_json_read(
-                raw, message=message, context=dict(context or {}, exchanges=visible)
-            )
+            raw = _call_judge(build_prompt(message, context), timeout_s=timeout_s)
+            read = parse_json_read(raw)
         except (TimeoutError, socket.timeout):
             read = IntakeRead.ambiguous(status="timeout")
         except urllib.error.URLError as exc:

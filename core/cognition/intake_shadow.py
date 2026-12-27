@@ -6,7 +6,6 @@ The background worker handles all archive reads and model work.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hmac
@@ -25,7 +24,6 @@ from core.cognition.intake_faculty import (
     HttpIntakeBackend,
     IntakeRead,
     budget_context,
-    correction_enabled,
 )
 from core.search.search_commitment import is_clear_yes, is_search_offer_worthy
 
@@ -38,6 +36,11 @@ _OFFER_KEY = os.urandom(32)
 class IntakeExchange:
     exchange_id: str
     content: str = field(repr=False)
+
+
+def _corrections_heard() -> bool:
+    """While owner corrections are private elsewhere, no turn text lands on disk here either."""
+    return strict_env_flag("MAEZ_CORRECTION_SPAN_SHADOW")
 
 
 def _hash(query: str) -> str:
@@ -88,7 +91,7 @@ def offer_snapshot(offer) -> dict[str, Any] | None:
     snapshot = _offer_for_model(offer)
     if snapshot is None:
         return None
-    if correction_enabled():
+    if _corrections_heard():
         return {"present": True}
     query = snapshot.pop("offered_query", None)
     if query is not None:
@@ -208,9 +211,7 @@ def build_telemetry(
     surface: str = "",
     context_complete: bool = False,
 ) -> dict[str, Any]:
-    correction = faculty_read.correction
-    observing = correction_enabled() or correction is not None
-    debug = debug and not observing
+    debug = debug and not _corrections_heard()
     rec = {
         "ts": int(time.time()),
         "event_identity": event_identity,
@@ -226,12 +227,6 @@ def build_telemetry(
         "faculty_latency_ms": _bucket_latency(latency_s),
         "status": status,
     }
-    if observing:
-        rec.update(
-            correction_present=correction is not None,
-            correction_relation=correction.relation if correction else None,
-            antecedent_resolved=bool(correction and correction.prior_exchange_id),
-        )
     if debug:
         context_blob = "\n".join(context_turns or [])
         rec["turn_excerpt"] = (message or "")[:160]
@@ -335,7 +330,6 @@ class IntakeShadow:
                 "surface": job.get("surface"),
             }
         )
-        # The only legal antecedents are the turns actually visible to the judge.
         start = len(turns) - len(context["turns"])
         context.update(
             exchanges=visible,
@@ -358,7 +352,7 @@ class IntakeShadow:
             gate_verdicts=job.get("gate_verdicts") or {},
             status=read.status,
             latency_s=latency_s,
-            debug=self._debug and not job.get("correction_mode"),
+            debug=self._debug and not job.get("withhold_text"),
             event_identity=context["event_identity"],
             exchange_ids=tuple(ex.exchange_id for ex in visible),
             surface=context["surface"],
@@ -370,13 +364,6 @@ class IntakeShadow:
             ),
         )
         self._emit(rec)
-        callback = job.get("on_read")
-        if callback is not None:
-            try:
-                callback(read)
-            except Exception:
-                # Exception messages and tracebacks can contain bonded content.
-                logger.warning("intake shadow read callback failed")
 
     def _rotate_if_needed(self):
         try:
@@ -530,7 +517,6 @@ def observe_owner_turn(
     channel: str = "telegram_text",
     event_identity: str = "",
     exchanges: tuple[IntakeExchange, ...] | None = None,
-    on_read: Callable[[IntakeRead], None] | None = None,
 ) -> str:
     """Record the pre-turn cutoff without reading the archive on the caller thread.
 
@@ -555,8 +541,7 @@ def observe_owner_turn(
             "exchanges": exchanges,
             "cutoff_ts": cutoff_ts,
             "memory": memory if exchanges is None else None,
-            "on_read": on_read,
-            "correction_mode": correction_enabled(),
+            "withhold_text": _corrections_heard(),
             "pending_offer": _offer_for_model(offer),
             "gate_verdicts": gate_verdicts(
                 message or "",

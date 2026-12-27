@@ -882,31 +882,17 @@ async def run_inbound_turn(
     # Keep the full record covered, but never send a governed claim back into intake.
     _span_ctx = _span_ingress if _s4_record_text is None else None
     _intake_shadow = strict_env_flag("MAEZ_INTAKE_FACULTY_SHADOW")
-    if _intake_shadow or _span_ctx is not None:
+    if _intake_shadow:
         try:
             from core.cognition.intake_shadow import observe_owner_turn
 
-            _span_kwargs = {}
-            if _span_ctx is not None and _accepts_keywords(
-                observe_owner_turn, "event_identity", "on_read"
-            ):
-                from core.plastic.meaning_grounding import register_pending_span_proposal
-
-                def _on_read(read):
-                    correction = getattr(read, "correction", None)
-                    if correction is not None:
-                        register_pending_span_proposal(_span_ctx, correction)
-
-                _span_kwargs = dict(event_identity=_span_ctx.event_identity, on_read=_on_read)
-            if _intake_shadow or _span_kwargs:
-                observe_owner_turn(
-                    _span_ctx.raw_text if _span_kwargs else text,
-                    surface=owner_surface_label,
-                    chat_id=chat_id,
-                    controller=search_commitment_controller(),
-                    memory=getattr(daemon, "memory", None),
-                    **_span_kwargs,
-                )
+            observe_owner_turn(
+                text,
+                surface=owner_surface_label,
+                chat_id=chat_id,
+                controller=search_commitment_controller(),
+                memory=getattr(daemon, "memory", None),
+            )
         except Exception:
             logger.debug("intake faculty shadow enqueue failed", exc_info=_span_ingress is None)
 
@@ -1641,9 +1627,22 @@ async def run_inbound_turn(
         except Exception as e:
             logger.warning("daemon dispatch failed on %s: %s", owner_surface_label, e)
             turn.update(output=_observed_reply(f"(internal error: {e})"))
+            if _span_dispatch:
+                from core.cognition.correction_hearing import release
+
+                release(_span_ctx.event_identity)
             if _experience_direct and owner_surface_label == "telegram_surface":
                 _effect_frontier(attention_frontier, "report_reply", "raised")
             return f"(internal error: {e})"
+
+        if _span_dispatch:
+            # Only now: the turn is stored and answered, and nothing waits for this.
+            try:
+                from core.cognition.correction_hearing import schedule
+
+                schedule(_span_ctx, getattr(daemon, "memory", None))
+            except Exception as error:
+                logger.debug("correction hearing not scheduled: %s", type(error).__name__)
 
         if reply is QUIET_EXPERIENCE_REPLY:
             turn.update(output=_s4_boundary_prefix or "(quiet)")

@@ -931,8 +931,7 @@ class _Proposal:
     turn: OwnerTurnSpanContext
     start: int
     end: int
-    prior: str | None
-    relation: str
+    prior: str
     cover: _SpanCover
 
 
@@ -955,6 +954,12 @@ def _refuse_span(identity) -> None:
         _span_refused += 1
 
 
+def discharge_span(identity) -> None:
+    """The turn was not heard as a correction. Forget its waiting half. That is no refusal."""
+    with _span_lock:
+        _span_waiting.pop(identity, None)
+
+
 def _valid_span(start, end, text) -> bool:
     return type(start) is int and type(end) is int and 0 <= start < end <= len(text)
 
@@ -965,7 +970,7 @@ def register_pending_span_proposal(
     if not _span_shadow() or turn_ctx.owner_authenticated is not True or proposal is None:
         return _refuse_span(turn_ctx.event_identity)
     start, end = getattr(proposal, "span_start", None), getattr(proposal, "span_end", None)
-    relation = getattr(proposal, "relation", None)
+    prior = getattr(proposal, "prior_exchange_id", None)
     if (
         not isinstance(turn_ctx.event_identity, str)
         or not turn_ctx.event_identity.strip()
@@ -973,15 +978,47 @@ def register_pending_span_proposal(
         or getattr(proposal, "surface", None) != turn_ctx.surface
         or getattr(proposal, "chat_id", None) != turn_ctx.chat_id
         or not _valid_span(start, end, turn_ctx.raw_text)
-        or relation not in ("reject", "qualify", "replace")
+        # The whole message without its outer whitespace, never a piece of it.
+        or turn_ctx.raw_text[:start].strip()
+        or turn_ctx.raw_text[start:end] != turn_ctx.raw_text.strip()
+        or not isinstance(prior, str)
+        or not prior.strip()
+        or getattr(proposal, "relation", None) != "unspecified"
+        or getattr(proposal, "advisor_id", None) != "correction_hearing"
     ):
         return _refuse_span(turn_ctx.event_identity)
     cover = _SpanCover(turn_ctx.raw_text[start:end])
     _hold(cover)
-    pending = _Proposal(
-        turn_ctx, start, end, getattr(proposal, "prior_exchange_id", None), relation, cover
-    )
+    pending = _Proposal(turn_ctx, start, end, prior, cover)
     return _join_span(turn_ctx.event_identity, pending, ledger)
+
+
+def _owner_words(document: str) -> int | None:
+    """Where the owner's words begin in a stored exchange, after its one-line header."""
+    prefix = "the owner ("
+    header = document.find("): ", len(prefix))
+    if (
+        not document.startswith(prefix)
+        or header <= len(prefix)
+        or "\n" in document[:header]
+        or "\r" in document[:header]
+    ):
+        return None
+    return header + len("): ")
+
+
+def _whole_utterance(document: str, start: int, end: int) -> bool:
+    """Is this everything the owner wrote there, without the outer whitespace Layer 0 may keep?"""
+    pos = _owner_words(document)
+    if pos is None or start < pos:
+        return False
+    written, *replies = document[pos:].split("\nMaez:")
+    # With two of those marks the owner may have typed the first one himself.
+    return (
+        len(replies) < 2
+        and not document[pos:start].strip()
+        and document[start:end] == written.strip()
+    )
 
 
 def _owner_position(document: str, text: str, offset: int | None) -> int | None:
@@ -991,12 +1028,10 @@ def _owner_position(document: str, text: str, offset: int | None) -> int | None:
         return None
     # core.memory.turn_storage.decide_turn_storage emits a split owner record
     # or a combined exchange. The same words may occur in the header or reply.
-    prefix = "the owner ("
-    if document.startswith(prefix):
-        header = document.find("): ", len(prefix))
-        if header <= len(prefix) or "\n" in document[:header] or "\r" in document[:header]:
+    if document.startswith("the owner ("):
+        pos = _owner_words(document)
+        if pos is None:
             return None
-        pos = header + len("): ")
         end = pos + len(text)
         if document.startswith(text, pos) and (
             end == len(document) or document.startswith("\nMaez:", end)
@@ -1057,6 +1092,7 @@ def _join_span(identity, half, ledger):
         len(text) != settled.length
         or _digest(text) != settled.digest
         or not _valid_span(start, end, text)
+        or pending.prior == settled.raw_id  # A turn cannot correct itself.
     ):
         return _refuse_span(identity)
     try:
@@ -1068,7 +1104,7 @@ def _join_span(identity, half, ledger):
             return _refuse_span(identity)
         advice = getattr(meaning_ledger, "SpanAdvice", SimpleNamespace)(
             event_id=f"span:{identity}",
-            advisor_id="intake_faculty",
+            advisor_id="correction_hearing",
             speaker_id=ctx.speaker_id,
             surface=ctx.surface,
             chat_id=ctx.chat_id,
@@ -1078,7 +1114,7 @@ def _join_span(identity, half, ledger):
             span_sha256=_digest(text[start:end]),
             recorded_at=ctx.observed_at,
             prior_exchange_id=pending.prior,
-            relation=pending.relation,
+            relation="unspecified",
             evidential_weight=0.0,
         )
         seq = ledger.record_span_advice(advice)
@@ -1090,27 +1126,56 @@ def _join_span(identity, half, ledger):
         return _refuse_span(identity)  # Errors can quote private text.
 
 
-def _verified_literal(memory, advice, scope):
+def _stored_exchange(memory, row_id, scope):
+    """The Layer 0 document with exactly this id, if it is an exchange in this conversation."""
+    result = memory.raw.get(ids=[row_id], include=["documents", "metadatas"])
+    if list(result["ids"]) != [row_id]:
+        return None
+    (doc,), (meta,) = result["documents"], result["metadatas"]
+    if (
+        isinstance(doc, str)
+        and doc
+        and meta.get("type") == "telegram_exchange"
+        and meta.get("origin_surface") == scope[1]
+        and meta.get("chat_id") is not None
+        and str(meta["chat_id"]) == scope[2]
+    ):
+        return doc
+    return None
+
+
+def _verified_correction(memory, advice, scope, delivered):
+    """(label, the owner's complete utterance), only if both ends are proven. Else None."""
     try:
         if (
             (advice.speaker_id, advice.surface, advice.chat_id) != scope
-            or advice.advisor_id != "intake_faculty"
+            or (advice.advisor_id, advice.relation) != ("correction_hearing", "unspecified")
             or advice.evidential_weight != 0.0
             or not isinstance(advice.recorded_at, str)
+            or advice.prior_exchange_id not in delivered
         ):
             return None
-        result = memory.raw.get(ids=[advice.raw_turn_id], include=["documents"])
-        if "ids" in result and list(result["ids"]) != [advice.raw_turn_id]:
-            return None
-        (doc,) = result["documents"]
+        doc = _stored_exchange(memory, advice.raw_turn_id, scope)
         start, end = advice.span_start, advice.span_end
-        if isinstance(doc, str) and _valid_span(start, end, doc):
-            literal = doc[start:end]
-            if _digest(literal) == advice.span_sha256:
-                return literal
+        if doc is None or not _valid_span(start, end, doc):
+            return None
+        literal = doc[start:end]
+        # The complete utterance, never a piece of it: a piece can say the opposite.
+        if _digest(literal) != advice.span_sha256 or not _whole_utterance(doc, start, end):
+            return None
+        prior = _stored_exchange(memory, advice.prior_exchange_id, scope)
+        label, shown = delivered[advice.prior_exchange_id]
+        if prior is None:
+            return None
+        if shown is not None:
+            from core.routing.llm_client import sanitize_prompt_text
+
+            # A recalled item can carry an id over other words. It must be this exchange.
+            if not shown.strip() or shown.strip() != sanitize_prompt_text(prior).strip():
+                return None
+        return label, literal
     except Exception:
-        pass
-    return None
+        return None
 
 
 def resolve_span_annotations(
@@ -1122,8 +1187,14 @@ def resolve_span_annotations(
     spare_chars: int,
     ledger=None,
     limit: int = 2,
+    delivered=(),
 ) -> tuple[str, dict]:
-    """All verified lines fit together or none are offered. Shadow can measure fit alone."""
+    """All verified lines fit together or none are offered. Shadow can measure fit alone.
+
+    ``delivered`` lists the exchanges this prompt already shows, as
+    ``(id, label, text)``. Text is None for a dialogue anchor, whose id is
+    canonical. A correction is offered only beside the exchange it answers.
+    """
     stats = dict(
         candidate_count=0,
         verified_count=0,
@@ -1135,12 +1206,21 @@ def resolve_span_annotations(
     )
     if not _span_shadow() or memory is None or spare_chars <= 0 or limit <= 0:
         return "", stats
+    present = [row_id for row_id, _, _ in delivered]
+    unique = {
+        row_id: (label, text)
+        for row_id, label, text in delivered
+        if row_id and label and present.count(row_id) == 1
+    }
+    if not unique:
+        return "", stats
     try:
         if ledger is None:
             ledger = get_span_advice_ledger()
         entries = tuple(
             ledger.span_advices(
-                speaker_id=speaker_id, surface=surface, chat_id=chat_id, limit=limit
+                speaker_id=speaker_id, surface=surface, chat_id=chat_id, limit=limit,
+                answering=frozenset(unique),
             )
         )
     except Exception:
@@ -1148,16 +1228,20 @@ def resolve_span_annotations(
 
     lines, literals = [], []
     for advice in entries:
+        if advice.raw_turn_id in present:
+            continue  # The prompt already shows these words.
         stats["candidate_count"] += 1
-        literal = _verified_literal(memory, advice, (speaker_id, surface, chat_id))
-        if literal is None:
+        verified = _verified_correction(memory, advice, (speaker_id, surface, chat_id), unique)
+        if verified is None:
             stats["mismatch_count"] += 1
             continue
+        label, literal = verified
         literals.append(literal)
         stats["verified_count"] += 1
         quoted = json.dumps(re.sub(r"[\r\n\x85\u2028\u2029]+", " ", literal), ensure_ascii=False)
         lines.append(
-            f"intake read (model, zero weight) · owner wrote at {advice.recorded_at}: {quoted}"
+            f"correction read (model, zero weight) · about [{label}] · "
+            f"owner wrote at {advice.recorded_at}: {quoted}"
         )
     if literals:
         _cover_spans(literals)

@@ -22,6 +22,7 @@ from pathlib import Path
 
 GATEWAY_MODULES = [
     "core/brain/brain_loop.py", "core/brain/conversation_controller.py",
+    "core/cognition/correction_hearing.py",
     "core/evolution/dream_state.py", "core/routing/focused_cognition.py",
     "daemon/inbound_core.py", "daemon/maez_daemon.py", "daemon/wondering_cycle.py",
     "skills/card_reply_classifier.py", "skills/self_mod_dialog.py",

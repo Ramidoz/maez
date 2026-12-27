@@ -20,6 +20,10 @@ from core.routing.cancellable_brain_call import (
 logger = logging.getLogger("brain_gateway")
 
 
+class BrainBusy(Exception):
+    """An idle-only request found the brain in use. Nothing ran and nothing waited."""
+
+
 class BrainPurpose(str, Enum):
     OWNER_REPLY = "owner_reply"
     OWNER_RECALL = "owner_recall"
@@ -173,6 +177,9 @@ class BrainGateway:
         self._in_flight: _InFlight | None = None
         self._admission_stamp = object()
         self._ordinary_waiters = 0
+        # The owner reply whose optional follow-ups may still come. Between two
+        # of them the slot is free and nobody waits, but the brain is not idle.
+        self._investigation = None
         self.events = deque(maxlen=max(1, int(max_events)))
     @staticmethod
     def _note_turn(kind: str, witness, facts: dict) -> None:
@@ -189,11 +196,33 @@ class BrainGateway:
         with self._condition:
             self.events.clear()
             self._in_flight = None
+            self._investigation = None
             self._admission_stamp = object()
             self._condition.notify_all()
 
+    def end_investigation(self, investigation) -> None:
+        """The reply that owned these follow-ups is finished. Another one's is left alone."""
+        with self._condition:
+            if self._investigation is investigation:
+                self._investigation = None
+
+    def _claim_idle(self, *, purpose: BrainPurpose, priority: int, witness) -> _InFlight:
+        """Take the slot only if nobody has, awaits, or may resume it. A refusal changes nothing."""
+        if purpose is not BrainPurpose.NEUTRAL:
+            raise ValueError("idle-only admission is for neutral work")
+        with self._condition:
+            active = self._investigation
+            deadline = getattr(active, "deadline", None)
+            # An expired investigation can make no further call.
+            if active is not None and deadline is not None and time.monotonic() >= deadline:
+                active = None
+            if self._in_flight is not None or self._ordinary_waiters or active is not None:
+                raise BrainBusy()
+            self._in_flight = _InFlight(purpose=purpose, priority=priority, witness=witness)
+            return self._in_flight
+
     def submit(self, *, purpose, run_streaming_fn: Callable[[], Iterable], investigation=None,
-               deadline: float | None = None) -> str:
+               deadline: float | None = None, idle_only: bool = False) -> str:
         from core.learning.technical_trial import current as _trial_current
         trial = _trial_current()
         if trial is not None:
@@ -210,9 +239,11 @@ class BrainGateway:
         record: _InFlight | None = None
 
         followup = investigation is not None and investigation.step is not None
+        if idle_only:
+            record = self._claim_idle(purpose=purpose, priority=priority, witness=witness)
         with self._condition:
             stamp = object()
-            if not followup:
+            if not followup and not idle_only:
                 # Even a waiter invalidates an optional follow-up. Regular
                 # callers keep their existing priority and queue behavior.
                 self._admission_stamp = stamp
@@ -237,7 +268,7 @@ class BrainGateway:
                             raise BrainPreempted()
 
                 investigation.check_admission = check_admission
-            else:
+            elif not idle_only:
                 try:
                     record, slot_busy_before, preempted_count, preempt_timeout = self._reserve_slot(
                         purpose=purpose,
@@ -253,6 +284,8 @@ class BrainGateway:
                         self._ordinary_waiters -= 1
                 if investigation is not None:
                     investigation.start(stamp)
+                    with self._condition:
+                        self._investigation = investigation
             wait_ms = (time.monotonic() - wait_started) * 1000.0
             if trial is not None:
                 trial.check()

@@ -1,12 +1,13 @@
-"""Step 3A hearing tests. The local judge is replaced at the transport boundary."""
+"""The 4B intake read, independent of correction hearing. Its judge is replaced at the transport."""
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, asdict
+from dataclasses import fields
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-from threading import Event, get_ident
+from threading import get_ident
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.error import URLError
@@ -42,10 +43,10 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(shadow, "_SHADOW_SINGLETON", None)
 
 
-def answer(kind="replace", quote=QUOTE, index=0, **extra):
-    return json.dumps(
-        dict(BASE, correction=dict(kind=kind, quote=quote, prior_exchange_index=index, **extra))
-    )
+def answer():
+    """An old judge that still volunteers a correction. Nothing may come of it."""
+    correction = dict(kind="replace", quote=QUOTE, prior_exchange_index=0)
+    return json.dumps(dict(BASE, correction=correction))
 
 
 @pytest.fixture
@@ -55,8 +56,6 @@ def hearing(monkeypatch, tmp_path):
     path = tmp_path / "shadow.jsonl"
     worker = shadow.IntakeShadow(faculty.HttpIntakeBackend(), path, debug=True)
     shadow.set_shadow_singleton(worker)
-    reads = []
-
     def observe(message=MESSAGE, **kwargs):
         options = dict(
             surface="tg",
@@ -64,7 +63,6 @@ def hearing(monkeypatch, tmp_path):
             event_identity="update:71",
             memory=None,
             controller=None,
-            on_read=reads.append,
         )
         assert shadow.observe_owner_turn(message, **(options | kwargs)) == "enqueued"
 
@@ -72,13 +70,21 @@ def hearing(monkeypatch, tmp_path):
         worker._process(worker._q.get_nowait())
         return json.loads(path.read_text().splitlines()[-1])
 
+    def written(count):
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            if path.exists() and len(path.read_text().splitlines()) >= count:
+                return True
+            time.sleep(0.01)
+        return False
+
     def prompt():
         return json.loads(judge.call_args.args[0].split("CONTEXT_JSON:\n")[1])
 
     return SimpleNamespace(
         observe=observe,
         process=process,
-        reads=reads,
+        written=written,
         judge=judge,
         prompt=prompt,
         worker=worker,
@@ -108,14 +114,12 @@ def test_coalesced_reader_excludes_unstamped_and_cross_chat_and_preserves_tail(h
     ]
     fetch = Mock(return_value=rows)
     hearing.observe(memory=SimpleNamespace(get_telegram_exchanges_coalesced=fetch))
-    hearing.process()
+    assert hearing.process()["exchange_ids"] == ["good"]
     fetch.assert_called_once_with(limit=None, origin_surface="tg", chat_id="c")
     (turn,) = hearing.prompt()["turns"]
-    assert turn["index"] == 0
-    assert turn["content"].startswith("Owner: start")
-    assert len(turn["content"]) <= 1200
-    assert turn["content"].endswith(long[-700:])
-    assert hearing.reads[0].correction.prior_exchange_id == "good"
+    assert turn.startswith("Owner: start")
+    assert len(turn) <= 1200
+    assert turn.endswith(long[-700:])
 
 
 def test_fallback_reader_still_requires_scope(hearing):
@@ -128,145 +132,28 @@ def test_fallback_reader_still_requires_scope(hearing):
         ),
     ]
     hearing.observe(memory=SimpleNamespace(get_telegram_exchanges=Mock(return_value=rows)))
-    hearing.process()
-    assert "unscoped" not in str(hearing.prompt())
-    assert hearing.reads[0].correction.prior_exchange_id == "yes"
-
-
-def test_only_visible_indices_resolve_after_budgeting(hearing):
-    exchanges = tuple(shadow.IntakeExchange(f"id{i}", str(i) + "x" * 1199) for i in range(6))
-    hearing.observe(exchanges=exchanges)
-    row = hearing.process()
-    turns = hearing.prompt()["turns"]
-    assert 0 < len(turns) < 6
-    assert [turn["index"] for turn in turns] == list(range(len(turns)))
-    assert turns[-1]["content"] == exchanges[-1].content
-    assert hearing.reads[0].correction.prior_exchange_id == exchanges[-len(turns)].exchange_id
-    assert row["context_complete"] is False
-    hearing.judge.return_value = answer(index=len(turns))
-    hearing.observe(exchanges=exchanges)
-    hearing.process()
-    assert hearing.reads[1].correction is None
-
-
-@pytest.mark.parametrize("kind", ["reject", "qualify", "replace"])
-def test_unicode_span_and_low_confidence_with_trusted_ingress(hearing, kind):
-    hearing.judge.return_value = answer(kind)
-    exchange = shadow.IntakeExchange("host-id", "private context")
-    assert "private context" not in repr(exchange)
-    memory = Mock()
-    hearing.observe(memory=memory, exchanges=(exchange,))
-    row = hearing.process()
-    assert not memory.mock_calls
-    prompt = hearing.judge.call_args.args[0]
-    assert MESSAGE in prompt and "host-id" not in prompt
-    assert all(k in prompt for k in ("correction", "prior_exchange_index", "quote", "uncertain"))
-    proposal = hearing.reads[0].correction
-    assert asdict(proposal) == dict(
-        raw_turn_id="update:71",
-        surface="tg",
-        chat_id="c",
-        span_start=5,
-        span_end=5 + len(QUOTE),
-        prior_exchange_id="host-id",
-        relation=kind,
-    )
-    with pytest.raises(FrozenInstanceError):
-        proposal.span_start = 1
-    assert (
-        row["correction_present"] is row["antecedent_resolved"] is row["context_complete"] is True
-    )
-    assert row["correction_relation"] == kind
-    assert row["event_identity"] == "update:71" and row["surface"] == "tg"
-    assert row["faculty_latency_ms"] >= 0 and row["status"] == "ok"
-    assert row["exchange_ids"] == ["host-id"]
-    assert not {"turn_hash", "context_hash", "latency_ms"}.intersection(row)
-    assert row.get("pending_offer") is None
-
-
-@pytest.mark.parametrize("index", [True, False, -1, 1, 0.0, 1.0, "0", "made-up"])
-def test_index_is_closed_and_typed(hearing, index):
-    hearing.judge.return_value = answer(index=index, prior_exchange_id="forged")
-    hearing.observe(exchanges=(shadow.IntakeExchange("real", "earlier"),))
-    row = hearing.process()
-    assert hearing.reads[0].correction is None
-    assert row["correction_present"] is row["antecedent_resolved"] is False
-
-
-@pytest.mark.parametrize("fields", [{}, {"prior_exchange_index": None}])
-def test_optional_index_allows_unlinked_correction_but_never_minted_id(hearing, fields):
-    correction = dict(kind="replace", quote=QUOTE, prior_exchange_id="forged", **fields)
-    hearing.judge.return_value = json.dumps(dict(BASE, correction=correction))
-    hearing.observe()
-    row = hearing.process()
-    assert hearing.reads[0].correction.prior_exchange_id is None
-    assert row["correction_present"] is True and row["antecedent_resolved"] is False
-
-
-@pytest.mark.parametrize("quote", [" ", "   ", "\t\n"])
-def test_unique_whitespace_is_not_a_correction(hearing, quote):
-    hearing.judge.return_value = answer(quote=quote, index=None)
-    hearing.observe(message=f"no{quote}Tuesday")
-    hearing.process()
-    assert hearing.reads[0].correction is None
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        answer("null"),
-        answer("uncertain"),
-        answer("new_kind"),
-        answer(quote="a"),
-        answer(quote="coffee instead"),
-        answer(quote=""),
-        answer(quote=None),
-        answer()[:-1],
-        "prefix " + answer(),
-        answer() + " extra",
-        answer().replace('"confidence": 0', '"confidence": NaN'),
-        answer().replace('"kind":', '"kind": "null", "kind":'),
-        json.dumps(BASE),
-        "broken",
-    ],
-)
-def test_abstention_unverified_or_repaired_output_never_proposes(hearing, raw):
-    hearing.judge.return_value = raw
-    hearing.observe(exchanges=(shadow.IntakeExchange("prior", "test"),))
-    row = hearing.process()
-    assert hearing.reads[0].correction is None
-    assert row["correction_present"] is False and row["correction_relation"] is None
-
-
-def test_no_fabricated_ingress_id(hearing):
-    hearing.observe(event_identity="", exchanges=(shadow.IntakeExchange("prior", "test"),))
-    hearing.process()
-    assert hearing.reads[0].correction is None
+    assert hearing.process()["exchange_ids"] == ["yes"]
+    assert hearing.prompt()["turns"] == ["local"]
 
 
 @pytest.mark.parametrize("error", [TimeoutError(MESSAGE), URLError(TimeoutError(MESSAGE))])
-def test_raised_timeout_emits_once_and_reaches_callback(hearing, error):
+def test_raised_timeout_emits_once(hearing, error):
     hearing.worker._backend = faculty.FakeIntakeBackend(raises=error)
     hearing.observe()
     row = hearing.process()
-    assert row["status"] == hearing.reads[0].status == "timeout"
+    assert row["status"] == "timeout"
     assert row["event_identity"] == "update:71"
     assert row["context_complete"] is False
     assert len(hearing.path.read_text().splitlines()) == 1
 
 
-def test_callback_failure_and_debug_cannot_leak_to_jsonl_or_logs(hearing, caplog):
+def test_debug_cannot_put_private_text_on_disk_while_corrections_are_heard(hearing, caplog):
     context = "private context"
     controller = Mock()
     controller.get_search_offer.return_value = {"offered_query": QUOTE}
-    callback = Mock(side_effect=RuntimeError(MESSAGE))
-    hearing.observe(
-        exchanges=(shadow.IntakeExchange("ex-1", context),), controller=controller, on_read=callback
-    )
+    hearing.observe(exchanges=(shadow.IntakeExchange("ex-1", context),), controller=controller)
     row = hearing.process()
-    callback.assert_called_once()
-    assert row["correction_present"] and row["pending_offer"] == {"present": True}
-    assert "rationale" not in callback.call_args.args[0].to_telemetry(debug=True)
+    assert row["pending_offer"] == {"present": True}
     blob = json.dumps(row, ensure_ascii=False) + caplog.text
     for secret in (MESSAGE, QUOTE, context, BASE["rationale"]):
         assert secret not in blob
@@ -275,8 +162,24 @@ def test_callback_failure_and_debug_cannot_leak_to_jsonl_or_logs(hearing, caplog
         assert key not in blob
 
 
-def test_off_legacy_prompt_bytes_no_correction_or_raw_text_hash(hearing, monkeypatch):
-    monkeypatch.setenv(FLAG, "0")
+def test_flag_flip_between_enqueue_and_write_cannot_expose_a_covered_turn(hearing, monkeypatch):
+    hearing.observe()
+    monkeypatch.delenv(FLAG)
+    row = hearing.process()
+    assert not {"turn_excerpt", "context_summary"}.intersection(row)
+    assert "rationale" not in row["faculty_read"]
+
+
+def test_debug_still_works_when_corrections_are_not_heard(hearing, monkeypatch):
+    monkeypatch.delenv(FLAG)
+    hearing.observe()
+    row = hearing.process()
+    assert row["turn_excerpt"] == MESSAGE and row["faculty_read"]["rationale"] == BASE["rationale"]
+
+
+@pytest.mark.parametrize("flag", ["0", "1"])
+def test_4b_prompt_and_read_do_not_know_about_corrections(hearing, monkeypatch, flag):
+    monkeypatch.setenv(FLAG, flag)
     context = {"turns": ["a", "b"], "surface": "tg"}
     prompt = faculty.build_prompt("  hi! ", context)
     # Digest of the pre-3A fixture prompt, including whitespace and JSON layout.
@@ -287,9 +190,21 @@ def test_off_legacy_prompt_bytes_no_correction_or_raw_text_hash(hearing, monkeyp
     hearing.observe(exchanges=tuple(shadow.IntakeExchange(x, x) for x in ("a", "b")))
     row = hearing.process()
     assert hearing.prompt() == dict(context, pending_offer=None)
-    assert hearing.reads[0].correction is None
+    assert "correct" not in hearing.judge.call_args.args[0]
+    assert not any("correction" in key or "antecedent" in key for key in row)
+    read = faculty.parse_json_read(answer())
+    assert read.status == "ok" and "correction" not in {f.name for f in fields(read)}
     for secret in (MESSAGE, "a\nb"):
         assert hashlib.sha256(secret.encode()).hexdigest()[:16] not in json.dumps(row)
+
+
+def test_4b_has_no_way_to_hand_a_read_to_anyone():
+    from inspect import signature
+
+    assert "on_read" not in signature(shadow.observe_owner_turn).parameters
+    for module in (faculty, shadow):
+        source = open(module.__file__).read()
+        assert "span_proposal" not in source and "CorrectionProposal" not in source
 
 
 def test_review_counts_only_and_read_only(tmp_path, capsys):
@@ -334,42 +249,21 @@ def test_large_offer_cannot_evict_latest_turn(hearing):
     controller.get_search_offer.return_value = {"offered_query": "q" * 5500}
     hearing.observe(exchanges=(shadow.IntakeExchange("recent", "x" * 1200),), controller=controller)
     row = hearing.process()
-    assert hearing.prompt()["turns"] == [{"index": 0, "content": "x" * 1200}]
+    assert hearing.prompt()["turns"] == ["x" * 1200]
     assert row["context_complete"] is False
-    assert hearing.reads[0].correction.prior_exchange_id == "recent"
 
 
-@pytest.mark.parametrize("n", [0, 6])
-def test_direct_backend_never_resolves_invisible_ids(hearing, n):
-    exchanges = tuple(shadow.IntakeExchange(f"id{i}", str(i) + "x" * 1199) for i in range(6))
-    context = dict(
-        surface="tg",
-        chat_id="c",
-        event_identity="update:82",
-        exchanges=exchanges,
-        turns=[ex.content for ex in exchanges[:n]],
-    )
-    read, _ = faculty.HttpIntakeBackend().read(MESSAGE, context, 1)
-    visible = hearing.prompt()["turns"]
-    if visible:
-        assert read.correction.prior_exchange_id == f"id{visible[0]['content'][0]}"
-    else:
-        assert read.correction is None
-
-
-def test_actual_worker_reports_http_timeout_and_survives_callback(hearing):
-    done = Event()
-    hearing.judge.side_effect = [TimeoutError("slow"), answer(index=None)]
-    hearing.observe(on_read=Mock(side_effect=RuntimeError("callback failed")))
-    hearing.observe(on_read=lambda read: done.set())
+def test_actual_worker_reports_http_timeout_and_survives(hearing):
+    hearing.judge.side_effect = [TimeoutError("slow"), answer()]
+    hearing.observe()
+    hearing.observe()
     hearing.worker.start()
     try:
-        assert done.wait(3)
+        assert hearing.written(2)
     finally:
         hearing.worker.stop()
     rows = [json.loads(line) for line in hearing.path.read_text().splitlines()]
     assert [row["status"] for row in rows] == ["timeout", "ok"]
-    assert rows[1]["correction_present"] is True
 
 
 def test_bad_archive_row_does_not_erase_other_scoped_turns(hearing):
@@ -385,8 +279,7 @@ def test_bad_archive_row_does_not_erase_other_scoped_turns(hearing):
         memory=SimpleNamespace(get_telegram_exchanges_coalesced=Mock(return_value=rows))
     )
     row = hearing.process()
-    assert row["context_complete"] is False
-    assert hearing.reads[0].correction.prior_exchange_id == "valid"
+    assert row["context_complete"] is False and row["exchange_ids"] == ["valid"]
 
 
 def test_shadow_does_not_serialize_arbitrary_offer_metadata(hearing):
@@ -402,21 +295,10 @@ def test_no_silent_timeout_when_writer_fails(hearing, caplog):
     hearing.path.mkdir()
     hearing.observe()
     hearing.worker._process(hearing.worker._q.get_nowait())
-    assert hearing.reads[0].status == "timeout"
     assert "timeout" in caplog.text and MESSAGE not in caplog.text
 
 
-def test_confidence_cannot_veto_a_verified_span(hearing):
-    hearing.judge.return_value = json.dumps(
-        dict(json.loads(answer(index=None)), confidence=10**400)
-    )
-    hearing.observe()
-    hearing.process()
-    assert hearing.reads[0].correction.relation == "replace"
-
-
 def test_worker_alone_fetches_and_excludes_post_enqueue_exchange(hearing):
-    done = Event()
     threads = []
     stamp = dict(origin_surface="tg", chat_id="c", timestamp=EARLIER)
     rows = [dict(id="before", content="old", metadata=stamp)]
@@ -425,20 +307,17 @@ def test_worker_alone_fetches_and_excludes_post_enqueue_exchange(hearing):
         threads.append(get_ident())
         return rows
 
-    hearing.observe(
-        memory=SimpleNamespace(get_telegram_exchanges_coalesced=fetch),
-        on_read=lambda read: done.set(),
-    )
+    hearing.observe(memory=SimpleNamespace(get_telegram_exchanges_coalesced=fetch))
     assert not threads
     late = datetime.now(timezone.utc).isoformat()
     rows.append(dict(id="after", content="future", metadata=dict(stamp, timestamp=late)))
     hearing.worker.start()
     try:
-        assert done.wait(3)
+        assert hearing.written(1)
     finally:
         hearing.worker.stop()
     assert len(threads) == 1 and threads[0] != get_ident()
-    assert hearing.prompt()["turns"] == [{"content": "old", "index": 0}]
+    assert hearing.prompt()["turns"] == ["old"]
     row = json.loads(hearing.path.read_text())
     assert row["exchange_ids"] == ["before"] and row["context_complete"] is False
 
@@ -463,11 +342,8 @@ def test_later_burst_cannot_displace_the_six_newest_pre_turn_exchanges(hearing, 
     row = hearing.process()
 
     assert row["exchange_ids"] == [f"ex-{i}" for i in range(2, 8)]
-    assert hearing.prompt()["turns"] == [
-        {"index": i - 2, "content": f"turn-{i}"} for i in range(2, 8)
-    ]
+    assert hearing.prompt()["turns"] == [f"turn-{i}" for i in range(2, 8)]
     assert row["context_complete"] is True
-    assert hearing.reads[0].correction.prior_exchange_id == "ex-2"
 
 
 def test_cutoff_compares_instants_and_excludes_uncertain_dates(hearing):
@@ -486,8 +362,8 @@ def test_cutoff_compares_instants_and_excludes_uncertain_dates(hearing):
             meta["timestamp"] = timestamp
         rows.append(dict(id=f"id{i}", content=f"row{i}", metadata=meta))
     hearing.worker._process(job)
-    assert hearing.prompt()["turns"] == [{"content": "row0", "index": 0}]
-    assert hearing.reads[0].correction.prior_exchange_id == "id0"
+    assert hearing.prompt()["turns"] == ["row0"]
+    assert json.loads(hearing.path.read_text())["exchange_ids"] == ["id0"]
 
 
 def test_review_restores_closed_tables_in_text_and_json(tmp_path, capsys):

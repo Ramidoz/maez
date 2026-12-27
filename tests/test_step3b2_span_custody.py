@@ -21,6 +21,9 @@ STAMP = "2026-12-25T12:01:02+00:00"
 LITERAL = "saffron 🪶 café"
 TEXT = "\u2003 \t🙂 It's " + LITERAL + " today.\n "
 DOC = "📨 Owner: " + TEXT.strip() + "\nMaez: noted"
+OWNED = "the owner (telegram_surface): " + LITERAL + "\nMaez: noted"
+PRIOR = "the owner (telegram_surface): earlier\nMaez: hm"
+DELIVERED = (("ex-1", "E1", None),)
 
 
 @pytest.fixture(autouse=True)
@@ -51,14 +54,15 @@ def host(tmp_path):
     ctx = mg.OwnerTurnSpanContext(
         identity, **SCOPE, raw_text=TEXT, observed_at=STAMP, owner_authenticated=True
     )
-    start = TEXT.index(LITERAL)
+    start = TEXT.index(TEXT.strip())
     proposal = NS(
         raw_turn_id=identity,
         surface=ctx.surface,
         chat_id=ctx.chat_id,
         span_start=start,
-        span_end=start + len(LITERAL),
-        relation="replace",
+        span_end=start + len(TEXT.strip()),
+        relation="unspecified",
+        advisor_id="correction_hearing",
         prior_exchange_id="ex-1",
     )
     ledger = Mock()
@@ -89,11 +93,11 @@ def test_both_orders_exact_unicode_and_no_authority(host, first, strip):
     h.ledger.record_span_advice.assert_called_once()
     event = h.ledger.record_span_advice.call_args.args[0]
     assert event.raw_turn_id == "raw-8"
-    assert h.raw["raw_document"][event.span_start : event.span_end] == LITERAL
-    assert event.span_sha256 == hashlib.sha256(LITERAL.encode()).hexdigest()
-    assert (event.advisor_id, event.evidential_weight) == ("intake_faculty", 0.0)
+    assert h.raw["raw_document"][event.span_start : event.span_end] == TEXT.strip()
+    assert event.span_sha256 == hashlib.sha256(TEXT.strip().encode()).hexdigest()
+    assert (event.advisor_id, event.evidential_weight) == ("correction_hearing", 0.0)
     assert (event.relation, event.prior_exchange_id, event.recorded_at) == (
-        "replace",
+        "unspecified",
         "ex-1",
         STAMP,
     )
@@ -113,6 +117,11 @@ def test_both_orders_exact_unicode_and_no_authority(host, first, strip):
         {"span_end": len(TEXT) + 1},
         {"span_start": True},
         {"span_start": 0},
+        {"span_start": TEXT.index(LITERAL)},
+        {"span_end": TEXT.index(LITERAL) + len(LITERAL)},
+        {"relation": "replace"},
+        {"advisor_id": "intake_faculty"},
+        {"prior_exchange_id": None},
     ],
 )
 def test_invalid_or_stripped_away_span_never_commits(host, bad):
@@ -161,27 +170,41 @@ def test_independent_private_ledger_path(tmp_path, monkeypatch):
     assert db.stat().st_mode & 0o777 == 0o600
 
 
+def layer0(**docs):
+    """Exact ids only, as Chroma returns them, stamped for this conversation."""
+    meta = dict(type="telegram_exchange", origin_surface=SCOPE["surface"], chat_id="72")
+
+    def get(*, ids, include):
+        found = [i for i in ids if i in docs]
+        return dict(ids=found, documents=[docs[i] for i in found], metadatas=[meta] * len(found))
+
+    memory = Mock()
+    memory.raw.get.side_effect = get
+    return memory
+
+
 @pytest.fixture
 def ready(host, monkeypatch):
     h = host
     monkeypatch.setenv(SURFACE, "on")
+    _whole_span(h, LITERAL)
+    h.raw["raw_document"] = OWNED
     h.mg.register_pending_span_proposal(h.ctx, h.proposal)
     assert h.mg.settle_turn_raw_memory(h.ctx.event_identity, **h.raw, ledger=h.ledger) == 7
     h.ledger.span_advices.return_value = (h.ledger.record_span_advice.call_args.args[0],)
-    h.memory = Mock()
-    h.memory.raw.get.return_value = {"documents": [DOC], "ids": ["raw-8"]}
+    h.memory = layer0(**{"raw-8": OWNED, "ex-1": PRIOR})
     return h
 
 
 def resolve(h, budget=500):
     return h.mg.resolve_span_annotations(
-        **SCOPE, memory=h.memory, ledger=h.ledger, spare_chars=budget
+        **SCOPE, memory=h.memory, ledger=h.ledger, spare_chars=budget, delivered=DELIVERED
     )
 
 
 def test_verified_exact_fit_content_free_stats_and_private_logs(ready, caplog):
     h = ready
-    expected = f'intake read (model, zero weight) · owner wrote at {STAMP}: "{LITERAL}"'
+    expected = f'correction read (model, zero weight) · about [E1] · owner wrote at {STAMP}: "{LITERAL}"'
     rendered, stats = resolve(h, len(expected))
     assert rendered == expected
     assert stats == dict(
@@ -193,8 +216,8 @@ def test_verified_exact_fit_content_free_stats_and_private_logs(ready, caplog):
         rendered_chars=len(expected),
         spare_chars=len(expected),
     )
-    h.ledger.span_advices.assert_called_once_with(**SCOPE, limit=2)
-    h.memory.raw.get.assert_called_once_with(ids=["raw-8"], include=["documents"])
+    h.ledger.span_advices.assert_called_once_with(**SCOPE, limit=2, answering=frozenset({"ex-1"}))
+    assert {tuple(c.kwargs["ids"]) for c in h.memory.raw.get.call_args_list} == {("raw-8",), ("ex-1",)}
     h.mg.let_go()  # Step 5B disabled between turns
     logging.warning("read %s", rendered)
     logging.warning("literal %r", LITERAL)
@@ -204,12 +227,12 @@ def test_verified_exact_fit_content_free_stats_and_private_logs(ready, caplog):
     assert not out and not stats["fit"] and stats["rendered_chars"] == 0
 
 
-@pytest.mark.parametrize("doc", [None, DOC.replace("café", "cafe"), "", "missing"])
+@pytest.mark.parametrize("doc", [None, OWNED.replace("café", "cafe"), "", "missing"])
 def test_mismatch_silent(ready, doc, caplog):
     if doc == "missing":
         ready.memory.raw.get.side_effect = LookupError(LITERAL)
     else:
-        ready.memory.raw.get.return_value = {"documents": [doc]}
+        ready.memory = layer0(**{"raw-8": doc, "ex-1": PRIOR})
     out, stats = resolve(ready)
     assert out == "" and stats["mismatch_count"] == 1 and not stats["verified_count"]
     assert LITERAL not in repr(stats) + caplog.text
@@ -266,6 +289,10 @@ def ingress(monkeypatch):
     monkeypatch.setattr(observability, "observe_turn", lambda *a, **k: nullcontext(Mock()))
     observer = Mock(side_effect=lambda msg, **kw: logging.warning("intake %s", msg))
     monkeypatch.setattr(intake_shadow, "observe_owner_turn", observer)
+    from core.cognition import correction_hearing
+
+    schedule = Mock(return_value="scheduled")
+    monkeypatch.setattr(correction_hearing, "schedule", schedule)
     handle = Mock(return_value="reply")
     raw = NS(text=TEXT)
     params = dict(
@@ -299,7 +326,10 @@ def ingress(monkeypatch):
     def run(**changes):
         return asyncio.run(inbound_core.run_inbound_turn(**(params | changes)))
 
-    return NS(run=run, observer=observer, handle=handle, raw=raw, owner=owner, intake=intake_shadow)
+    return NS(
+        run=run, observer=observer, handle=handle, raw=raw, owner=owner, intake=intake_shadow,
+        schedule=schedule, daemon=params["daemon"],
+    )
 
 
 @pytest.mark.parametrize("setting", [None, "off", "invalid"])
@@ -315,34 +345,76 @@ def test_shadow_off_keeps_existing_calls(ingress, monkeypatch, setting):
     )
     assert ingress.handle.call_args.args == (TEXT.strip(), SCOPE["surface"])
     assert "event_identity" not in ingress.handle.call_args.kwargs
+    ingress.schedule.assert_not_called()
 
 
 @pytest.mark.parametrize("identity", ["update:13", ""])
-def test_one_enqueue_shared_identity_and_late_read(ingress, monkeypatch, caplog, identity):
-    from core.plastic import meaning_grounding as mg
-
-    register = Mock()
-    monkeypatch.setattr(mg, "register_pending_span_proposal", register, raising=False)
+@pytest.mark.parametrize("intake", [True, False])
+def test_heard_once_after_dispatch_with_the_ingress_identity(
+    ingress, monkeypatch, caplog, identity, intake
+):
+    if not intake:
+        monkeypatch.delenv("MAEZ_INTAKE_FACULTY_SHADOW")
+    order = []
+    ingress.handle.side_effect = lambda *a, **k: order.append("dispatch") or "reply"
+    ingress.schedule.side_effect = lambda *a: order.append("schedule")
     assert ingress.run(event_identity=identity) == "reply"
-    ingress.observer.assert_called_once()
-    args, kw = ingress.observer.call_args
-    assert args == (TEXT,)
-    assert (
-        kw["event_identity"]
-        and kw["event_identity"] == ingress.handle.call_args.kwargs["event_identity"]
-    )
+    assert order == ["dispatch", "schedule"]
+    ingress.schedule.assert_called_once()
+    ctx, memory = ingress.schedule.call_args.args
+    assert memory is ingress.daemon.memory
+    assert ctx.event_identity and ctx.event_identity == ingress.handle.call_args.kwargs["event_identity"]
     if identity:
-        assert kw["event_identity"] == identity
-    assert "intake " in caplog.text and LITERAL not in caplog.text
-    kw["on_read"](NS())
-    register.assert_not_called()
-    correction = object()
-    kw["on_read"](NS(correction=correction))
-    register.assert_called_once()
-    ctx, proposed = register.call_args.args
-    assert proposed is correction and ctx.owner_authenticated is True
-    assert ctx.raw_text == TEXT and ctx.event_identity == kw["event_identity"]
+        assert ctx.event_identity == identity
+    assert ctx.owner_authenticated is True and ctx.raw_text == TEXT
     assert all(getattr(ctx, key) == value for key, value in SCOPE.items())
+    # The 4B faculty is called exactly as it is without this organ, or not at all.
+    assert ingress.observer.call_count == int(intake)
+    if intake:
+        ingress.observer.assert_called_once_with(
+            TEXT.strip(), surface=SCOPE["surface"], chat_id="72", controller=None, memory=None
+        )
+        assert "intake " in caplog.text and LITERAL not in caplog.text
+
+
+def test_cutoff_is_ingress_not_completion(ingress):
+    from datetime import UTC, datetime
+
+    seen = []
+    ingress.handle.side_effect = lambda *a, **k: seen.append(datetime.now(UTC)) or "reply"
+    before = datetime.now(UTC)
+    ingress.run()
+    (ctx, _), _ = ingress.schedule.call_args
+    assert before <= datetime.fromisoformat(ctx.observed_at) <= seen[0]
+
+
+@pytest.mark.parametrize("reply", ["", None])
+def test_an_empty_reply_is_still_a_completed_dispatch(ingress, reply):
+    ingress.handle.return_value = reply
+    ingress.run()
+    ingress.schedule.assert_called_once()
+
+
+def test_failed_dispatch_is_not_heard_and_leaves_no_half(ingress, host):
+    def handle(*args, **kwargs):
+        host.mg.settle_turn_raw_memory(kwargs["event_identity"], **host.raw)
+        assert host.mg.span_custody_counts()["waiting"] == 1
+        raise RuntimeError("after storage")
+
+    refused = host.mg.span_custody_counts()["refused"]
+    ingress.handle.side_effect = handle
+    assert "internal error" in ingress.run(event_identity="update:5")
+    ingress.schedule.assert_not_called()
+    assert host.mg.span_custody_counts() == dict(waiting=0, refused=refused)
+
+
+def test_hearing_failure_cannot_change_the_reply_or_leak(ingress, caplog):
+    caplog.set_level(logging.DEBUG, logger="daemon.inbound_core")
+    ingress.schedule.side_effect = RuntimeError(LITERAL)
+    assert ingress.run() == "reply"
+    logged = "".join(repr(vars(r)) + (r.exc_text or "") for r in caplog.records
+                     if r.name == "daemon.inbound_core")
+    assert LITERAL not in logged
 
 
 @pytest.mark.parametrize("kind", ["forward", "photo", "stranger", "assembled", "empty"])
@@ -358,6 +430,7 @@ def test_no_custody_for_ineligible_turns(ingress, kind):
     for mock in (ingress.observer, ingress.handle):
         for call in mock.call_args_list:
             assert "event_identity" not in call.kwargs and "on_read" not in call.kwargs
+    ingress.schedule.assert_not_called()
 
 
 def test_legacy_intake_signature_enqueues_once(ingress, monkeypatch):
@@ -372,6 +445,7 @@ def test_legacy_intake_signature_enqueues_once(ingress, monkeypatch):
 
 
 def test_short_proposal_is_private_before_settlement(host, caplog):
+    _whole_span(host, LITERAL)
     host.mg.register_pending_span_proposal(host.ctx, host.proposal, ledger=host.ledger)
     logging.warning("proposal %s", LITERAL)
     assert "proposal " in caplog.text and LITERAL not in caplog.text
@@ -384,6 +458,9 @@ def test_short_proposal_is_private_before_settlement(host, caplog):
         ("speaker_id", "stranger"),
         ("surface", "elsewhere"),
         ("advisor_id", "other"),
+        ("advisor_id", "intake_faculty"),
+        ("relation", "replace"),
+        ("prior_exchange_id", "ex-2"),
         ("evidential_weight", 1.0),
     ],
 )
@@ -403,6 +480,8 @@ def test_wrong_scope_or_authority_never_fetches_document(ready, field, value):
                 "span_end",
                 "span_sha256",
                 "recorded_at",
+                "relation",
+                "prior_exchange_id",
             )
         }
     )
@@ -462,13 +541,18 @@ def test_span_only_host_join_and_cold_read(ingress, host, monkeypatch, caplog):
     monkeypatch.delenv("MAEZ_INTAKE_FACULTY_SHADOW")
     monkeypatch.setattr(h.mg, "get_span_advice_ledger", lambda: h.ledger)
     assert ingress.run(event_identity=h.ctx.event_identity) == "reply"
-    identity = ingress.handle.call_args.kwargs["event_identity"]
-    assert h.mg.settle_turn_raw_memory(identity, **h.raw) is None
-    ingress.observer.call_args.kwargs["on_read"](NS(correction=h.proposal))
+    (ctx, _), _ = ingress.schedule.call_args
+    _whole_span(h, TEXT.strip())
+    document = OWNED.replace(LITERAL, TEXT.strip())
+    h.raw["raw_document"] = document
+    assert h.mg.settle_turn_raw_memory(ctx.event_identity, **h.raw) is None
+    start = TEXT.index(TEXT.strip())
+    vars(h.proposal).update(span_start=start, span_end=start + len(TEXT.strip()))
+    assert h.mg.register_pending_span_proposal(ctx, h.proposal) == 7
     h.ledger.record_span_advice.assert_called_once()
     event = h.ledger.record_span_advice.call_args.args[0]
     h.ledger.span_advices.return_value = (event,)
-    h.memory = NS(raw=NS(get=lambda **kwargs: {"documents": [DOC]}))
+    h.memory = layer0(**{"raw-8": document, "ex-1": PRIOR})
     monkeypatch.delenv(SHADOW)
     h.mg.let_go()
     monkeypatch.setenv(SHADOW, "on")
@@ -507,6 +591,7 @@ def test_mixed_boundary_only_enqueues_residual_and_keeps_record_private(
 
     ingress.handle.side_effect = handle
     ingress.run()
+    ingress.schedule.assert_not_called()  # A governed claim never reaches the 27B here.
     ingress.observer.assert_called_once_with(
         "today.", surface=SCOPE["surface"], chat_id="72", controller=None, memory=None
     )
@@ -520,6 +605,7 @@ def test_legacy_dispatch_does_not_receive_event_identity(ingress):
     assert ingress.run() == "reply"
     ingress.handle.assert_called_once()
     assert "event_identity" not in ingress.handle.call_args.kwargs
+    ingress.schedule.assert_not_called()  # Nothing would ever settle its bookmark.
 
 
 def test_combined_lines_never_displace_baseline(ready):
@@ -632,6 +718,8 @@ def test_refusal_releases_pending_span_cover(host):
 
 
 def test_success_keeps_short_proposal_private_after_join(host, caplog):
+    _whole_span(host, LITERAL)
+    host.raw["raw_document"] = OWNED
     host.mg.register_pending_span_proposal(host.ctx, host.proposal, ledger=host.ledger)
     assert host.mg.settle_turn_raw_memory(host.ctx.event_identity, **host.raw) == 7
     logging.warning("proposal %s", LITERAL)
@@ -666,7 +754,7 @@ def test_verified_annotation_is_one_escaped_line(host, literal, quoted, monkeypa
     h.mg.register_pending_span_proposal(h.ctx, h.proposal, ledger=h.ledger)
     assert h.mg.settle_turn_raw_memory(h.ctx.event_identity, **h.raw) == 7
     h.ledger.span_advices.return_value = (h.ledger.record_span_advice.call_args.args[0],)
-    h.memory = NS(raw=NS(get=lambda **kwargs: {"documents": [doc]}))
-    expected = f"intake read (model, zero weight) · owner wrote at {STAMP}: {quoted}"
+    h.memory = layer0(**{"raw-8": doc, "ex-1": PRIOR})
+    expected = f"correction read (model, zero weight) · about [E1] · owner wrote at {STAMP}: {quoted}"
     assert resolve(h, len(expected))[0] == expected
     assert resolve(h, len(expected) - 1)[0] == ""

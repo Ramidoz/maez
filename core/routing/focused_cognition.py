@@ -2384,8 +2384,31 @@ def correction_span_surface_enabled() -> bool:
     )
 
 
+def _correction_references(working_set, *, lean: bool) -> tuple:
+    """The labeled exchanges this prompt shows, as (id, label, text to prove or None).
+
+    An anchor's canonical id names its stored exchange. A recalled item's id can
+    belong to another tier or be a content hash, so the resolver must also find
+    the item's exact words under that id. The lean prompt shows no labels.
+    """
+    if lean:
+        return ()
+    shown = []
+    for item in getattr(working_set, "items", None) or ():
+        if not (item.text or "").strip() or f"[{item.local_label}]" not in working_set.ordered_evidence_text:
+            continue
+        if item.source_type == "dialogue_anchor":
+            if item.canonical_id:
+                shown.append((item.canonical_id, item.local_label, None))
+        elif (item.source_type in ("memory_context", "memory_evidence")
+                and item.canonical_id in (None, item.durable_id)):
+            shown.append((item.durable_id, item.local_label, item.text))
+    return tuple(shown)
+
+
 def _resolve_correction_span(
     *, speaker_id, surface, chat_id, memory, spare_chars, ledger, resolver,
+    working_set=None, lean=False,
 ) -> tuple[str, dict]:
     """One resolution, no logging: (text it would surface now, content-free stats)."""
     surface_on = correction_span_surface_enabled()
@@ -2400,6 +2423,7 @@ def _resolve_correction_span(
             text, counts = resolver(
                 speaker_id=speaker_id, surface=surface, chat_id=chat_id,
                 memory=memory, spare_chars=spare, ledger=ledger,
+                delivered=_correction_references(working_set, lean=lean),
             )
     except Exception as exc:
         # Type only: an exception message may quote the owner.
@@ -2449,8 +2473,14 @@ def correction_annotations(
     spare_chars: int,
     ledger=None,
     resolver=None,
+    working_set=None,
+    lean: bool = False,
 ) -> tuple[str, dict]:
     """Re-sliced, SHA-verified owner correction spans that fit ``spare_chars``.
+
+    ``working_set`` is the evidence this prompt shows. A correction is offered
+    only beside the exact exchange it answers, so without one there is no text.
+    Pass ``lean=True`` for the renderer that shows no evidence labels.
 
     Returns ``(text, stats)``. ``text`` is "" unless SURFACE is on and the
     whole rendered annotation fits; ``stats`` are content-free counts only.
@@ -2465,6 +2495,7 @@ def correction_annotations(
     text, stats = _resolve_correction_span(
         speaker_id=speaker_id, surface=surface, chat_id=chat_id, memory=memory,
         spare_chars=spare_chars, ledger=ledger, resolver=resolver,
+        working_set=working_set, lean=lean,
     )
     _log_correction_span(surface, stats)
     return text, stats
@@ -2482,7 +2513,7 @@ def _correction_span_spare_chars(working_set, char_budget=None) -> int:
 
 
 def _admit_correction_span(working_set, context, *, system, user_content, surface,
-                           measure):
+                           measure, lean=False):
     """THE admission decision for the optional annotation, made once.
 
     Returns ``(text, verdict)``: the annotation and the verdict measured on
@@ -2504,6 +2535,7 @@ def _admit_correction_span(working_set, context, *, system, user_content, surfac
             ),
             ledger=context.get("ledger"),
             resolver=context.get("resolver"),
+            working_set=working_set, lean=lean,
         )
     except Exception as exc:
         logger.warning("correction_span_seam_failed error=%s", type(exc).__name__)
@@ -2758,6 +2790,7 @@ def focused_synthesize(
             working_set, correction_span_context,
             system=system, user_content=_user_content, surface=surface,
             measure=_measure_prompt,
+            lean=renderer_used is not None,
         )
         if _correction_text:
             system = f"{system}{_CORRECTION_SPAN_SEPARATOR}{_correction_text}"
@@ -2896,36 +2929,44 @@ def focused_synthesize(
             chat_fn, call, index=1, role="user", prefix=prefix, block=expected_felt_block,
         )
 
-    response, retained = synthesize()
-    reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
-    finish_reason = getattr(response, "finish_reason", None)
-    investigation = getattr(experience, "investigation", None)
-    explicit_quiet = False
-    investigation_interrupted = False
-    while investigation is not None and getattr(response, "experience_step", None) is not None:
-        from core.routing.cancellable_brain_call import BrainPreempted
-        from core.routing.llm_client import BackendError
+    try:
+        response, retained = synthesize()
+        reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+        finish_reason = getattr(response, "finish_reason", None)
+        investigation = getattr(experience, "investigation", None)
+        explicit_quiet = False
+        investigation_interrupted = False
+        while investigation is not None and getattr(response, "experience_step", None) is not None:
+            from core.routing.cancellable_brain_call import BrainPreempted
+            from core.routing.llm_client import BackendError
 
-        investigation.step = response.experience_step
-        try:
-            investigation.check()
-            response, revised_retained = synthesize()
-        except (BackendError, BrainPreempted, OSError, ValueError, RuntimeError):
-            investigation_interrupted = True
-            break  # Optional work never discards a usable ordinary reply.
-        finally:
-            investigation.step = None
-        if getattr(response, "experience_quiet", False):
-            reply = ""
-            retained = revised_retained
-            finish_reason = getattr(response, "finish_reason", None)
-            explicit_quiet = True
-            break
-        revised_reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
-        if revised_reply:
-            reply = revised_reply
-            retained = revised_retained
-            finish_reason = getattr(response, "finish_reason", None)
+            investigation.step = response.experience_step
+            try:
+                investigation.check()
+                response, revised_retained = synthesize()
+            except (BackendError, BrainPreempted, OSError, ValueError, RuntimeError):
+                investigation_interrupted = True
+                break  # Optional work never discards a usable ordinary reply.
+            finally:
+                investigation.step = None
+            if getattr(response, "experience_quiet", False):
+                reply = ""
+                retained = revised_retained
+                finish_reason = getattr(response, "finish_reason", None)
+                explicit_quiet = True
+                break
+            revised_reply = (getattr(getattr(response, "message", None), "content", None) or "").strip()
+            if revised_reply:
+                reply = revised_reply
+                retained = revised_retained
+                finish_reason = getattr(response, "finish_reason", None)
+    finally:
+        # Its follow-ups are over, however it ended. Until now the brain was not idle.
+        finished = getattr(experience, "investigation", None)
+        if finished is not None:
+            from core.routing.brain_gateway import GATEWAY
+
+            GATEWAY.end_investigation(finished)
     _t2 = _time.monotonic()
     cited_ids = cited_labels(reply)
     return FocusedResult(

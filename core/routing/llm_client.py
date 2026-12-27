@@ -1470,6 +1470,33 @@ def _ordinary_terminal(stream):
             and not parser.cancelled and not parser.content_after_finish and not parser.unbound_choice)
 
 
+def _whole_output(stream, reply) -> bool:
+    """`reply` is everything the server generated: nothing stripped, hidden or cut short."""
+    return (type(stream) is _LlamaCppSocketStream and _ordinary_terminal(stream)
+            and not stream._parser.reasoning._hidden and stream.raw_output == reply)
+
+
+def _idle_route_refusal(*, stream, history_ticket, experience) -> str:
+    """Why an idle-only request cannot be sent, or "". It has no other route to fall back to."""
+    from core.learning.attended_workbench_trial import current as _workbench_current
+    from core.learning.technical_trial import current as _trial_current
+
+    if stream or history_ticket is not None or experience is not None:
+        return "idle-only requests are plain and buffered"
+    if _workbench_current() is not None or _trial_current() is not None:
+        return "idle-only requests are not for trials"
+    url = urlparse(_llamacpp_base_url())
+    if active_backend() != BACKEND_LLAMACPP or (url.scheme, url.hostname) != ("http", "127.0.0.1"):
+        return "idle-only requests need the local brain"
+    return ""
+
+
+# One producer whose every input and output is the owner's private words, asked
+# about in passing. Its answers never become occurrences or ancestry, not even
+# as a hash: a digest of "3" is "3".
+_UNRECORDED_PRODUCER = "correction_hearing.antecedent"
+
+
 _BODY_DELIVERY = ContextVar("body_delivery", default=None)
 
 
@@ -1606,6 +1633,8 @@ def start_cancellable_chat(
             if merged:
                 extra_body['chat_template_kwargs'] = merged
         extra_body.update(_optional_sampling_extra(options))
+        if isinstance((options or {}).get("grammar"), str) and options["grammar"]:
+            extra_body["grammar"] = options["grammar"]
         stream = _start_llamacpp_stream(
             model=LLAMACPP_MODEL,
             messages=messages,
@@ -1814,6 +1843,7 @@ def chat(
     wake_frame=None,
     stream_progress=None,
     timeout_s: float | None = None,
+    idle_only: bool = False,
 ) -> Any:
     """Unified chat entry point. Dispatches to the backend chosen by the
     MAEZ_LLM_BACKEND env var at call time.
@@ -1825,7 +1855,14 @@ def chat(
     Raises BackendError on backend-level failures. Consumers that currently
     wrap ollama.chat(...) in a try/except can wrap llm_client.chat(...) the
     same way and the exception surface is equivalent.
+
+    `idle_only` asks the local brain only if nobody else is using it. It raises
+    BrainBusy at once instead of waiting, and never takes another route.
     """
+    if idle_only:
+        refusal = _idle_route_refusal(stream=stream, history_ticket=history_ticket, experience=experience)
+        if refusal:
+            raise BackendError(refusal)
     deadline = None
     if timeout_s is not None:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
@@ -1916,6 +1953,10 @@ def chat(
     if allowed:
         reply = brain_gateway.GATEWAY.submit(purpose=_purpose, run_streaming_fn=factory,
                                               investigation=investigation)
+    elif idle_only:
+        if getattr(brain_gateway.GATEWAY, "technical_recorder", None) is not None:
+            raise brain_gateway.BrainBusy()
+        reply = brain_gateway.GATEWAY.submit(purpose=_purpose, run_streaming_fn=factory, idle_only=True)
     else:
         reply = _buffered_gateway_submit(
             brain_gateway.GATEWAY, _purpose, factory, deadline=deadline,
@@ -1986,7 +2027,10 @@ def chat(
     _rec = None
     quiet_archived = False
     flow_book = information_flow.current_book()
-    if _workbench is None and (flow_book is None or flow_book.inspection_wire is None):
+    unrecorded = (_producer_id == _UNRECORDED_PRODUCER
+                  and _purpose is brain_gateway.BrainPurpose.NEUTRAL)
+    if (_workbench is None and (flow_book is None or flow_book.inspection_wire is None)
+            and not unrecorded):
         try:
             from core.cognition import cognitive_ancestry as _anc
     
@@ -2085,6 +2129,8 @@ def chat(
     )
     if wake_frame is not None and type(raw_stream) is _LlamaCppSocketStream:
         response._terminal_confirmed = confirmed
+    if idle_only:
+        response._whole_output = _whole_output(raw_stream, reply)
     if (type(raw_stream) is _LlamaCppSocketStream
             and getattr(raw_stream, "_body_delivery", None) is not None
             and type(raw_stream._parser) is _LlamaCppStreamParser

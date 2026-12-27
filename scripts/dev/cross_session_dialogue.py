@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
@@ -208,7 +209,7 @@ def run(phase, arm):
     if __name__ != "__main__":
         raise RuntimeError("requires the private pytest worker")
     from core.learning import ordinary_experience as oe
-    from core.cognition import intake_faculty, intake_shadow
+    from core.cognition import correction_hearing, intake_faculty, intake_shadow
     from core.memory import perception
     from core.plastic import meaning_grounding as mg
     from core.routing import focused_cognition as fc, llm_client, prompt_budget
@@ -263,8 +264,6 @@ def run(phase, arm):
             confidence=0.5,
             rationale="fixture",
         )
-        if correcting:
-            judge["correction"] = dict(kind="reject", quote=REJECT, prior_exchange_index=0)
         transcript = "" if phase == "morning" else "[memory context] The garden gate is green."
         planner = NS(transcript=transcript, tool_calls=[])
         frames, measurements, streams = [], [], []
@@ -307,6 +306,7 @@ def run(phase, arm):
             stub("core.plastic.chat_felt_body.chat_felt_body", return_value=("", ""))
             stub("core.learning.ordinary_experience.runtime_scope", side_effect=synthetic_scope)
             stub("core.routing.llm_client._connect_llamacpp_socket", side_effect=wire.connect)
+            schedule = stub("core.cognition.correction_hearing.schedule", return_value="scheduled")
             stack.enter_context(patch("core.llm_client.chat", chat))
             settled = stub(
                 "core.plastic.meaning_grounding.settle_turn_raw_memory", wraps=mg.settle_turn_raw_memory
@@ -393,13 +393,27 @@ def run(phase, arm):
                 receipt.update(renderer="legacy", quiet=not reply.strip())
             if not shadow._q.empty():
                 shadow._process(shadow._q.get_nowait())
+            assert schedule.call_count == int(owner)
             if correcting:
+                # Hear it now instead of on the background thread. Only the answer is invented.
+                def answer(url, body, **kwargs):
+                    from tests.test_step3_correction_hearing import Socket, sse
+
+                    asked = json.loads(body)["messages"][-1]["content"]
+                    assert REJECT in asked and ANSWER in asked
+                    return Socket(sse(str(asked.count('"index"') - 1)))
+
+                with patch("core.routing.llm_client._connect_llamacpp_socket", side_effect=answer):
+                    ctx, memory = schedule.call_args.args
+                    # The fixture's rows are stamped by its own clock, so ingress is too.
+                    ctx = replace(ctx, observed_at=Clock.at.isoformat())
+                    correction_hearing._hear(ctx, memory)
                 advice = mg.get_span_advice_ledger().span_advices(
                     speaker_id="owner", surface=SURFACE, chat_id=CHAT, limit=2
                 )
                 assert len(advice) == 1 and advice[0].raw_turn_id == raw.raw.rows()[-1][0]
                 assert advice[0].prior_exchange_id == raw.raw.rows()[-2][0]
-                assert advice[0].relation == "reject" and advice[0].evidential_weight == 0
+                assert advice[0].relation == "unspecified" and advice[0].evidential_weight == 0
                 assert advice[0].span_sha256 == sha256(REJECT.encode()).hexdigest()
             receipt.update(
                 owner=handle.call_args.kwargs["experience_owner"], span_settlements=settled.call_count
