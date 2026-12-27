@@ -55,6 +55,7 @@ dependencies = [
     "uvicorn>=0.25",
     "requests>=2.30",
     "httpx>=0.27",
+    "trafilatura>=2.4,<3",
     "python-dotenv>=1.0",
     # Config + serialization
     "pyyaml>=6.0",

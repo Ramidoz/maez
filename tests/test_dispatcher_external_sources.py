@@ -698,6 +698,7 @@ class FetchUrlAdapterTests(unittest.TestCase):
         return ExternalFetchResult(
             ok=ok,
             text=text,
+            status_code=200 if ok else None,
             fetch_type="fetch_url",
             decision="allow",
             request_id="diag-page-1",

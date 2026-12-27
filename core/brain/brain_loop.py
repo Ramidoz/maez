@@ -1936,6 +1936,7 @@ def _extract_balanced_json(s: str) -> str | None:
 
 # Contracts replace imperative per-tool narratives and duplicate name menus.
 from core.cognition import capability_discovery as discovery
+from core.routing import web_containment
 _TOOL_MANIFEST = discovery.GUIDE
 
 
@@ -1967,6 +1968,7 @@ def _public_return_label(action, result, root, fingerprint):
             if status is not None:
                 reported, hit, age = status
                 if reported in ("results", "partial_results", "unavailable", "refused", "text_returned", "no_text",
+                                "authority_refused", "route_unavailable", "content_failure",
                                 "zero_results", "zero_results_incomplete", "zero_results_unconfirmed"):
                     outcome = reported
                 # A missing hit flag or a legacy answer never establishes freshness.
@@ -3725,7 +3727,9 @@ def run_brain_loop(
                 PLANNER_EVIDENCE_BUDGET as _EVIDENCE_BUDGET,
             )
             from core.infra.bounded_text import bounded as _bounded_text
-            _raw_output = (result.output or "").strip()
+            _raw_output = result.output or ""
+            if action != "fetch_url":
+                _raw_output = _raw_output.strip()
             out = _bounded_text(_raw_output, _EVIDENCE_BUDGET) or "(no output)"
             # The percept the planner is about to read. Recording the raw
             # size here is the only place it is still known — everything
@@ -3742,7 +3746,8 @@ def run_brain_loop(
             information_flow.action_result(item)
             transcript.append(item)
             label = information_flow.evidence_label(transcript[-1]) or "RESULT: "
-            if (action in ("web_search", "fetch_url") and experience_owner is True and surface == "telegram_surface"
+            out = web_containment.render_tool_text(action, out, path="brain_loop")
+            if (action in web_containment.WEB_TOOLS and experience_owner is True and surface == "telegram_surface"
                     and _trial is None and recovery_seed is None):
                 label = _public_return_label(action, result, _call_root, _fingerprint)
                 planner_public_views[len(transcript)-1] = label + out
@@ -3862,7 +3867,9 @@ def run_brain_loop(
         from core.infra.bounded_text import bounded as _bounded_render
         # 2026-08-30 aperture repair: a slice must say it is a slice. The
         # cap stays 800; the marker carries the counts.
-        lines.append(f"  → {_bounded_render(out, 800)}")
+        view = (web_containment.render_tool_text(action, out, path="brain_loop_transcript", cap=800)
+                if ok is True else _bounded_render(out, 800))
+        lines.append(f"  → {view}")
     if pending_boundary:
         lines.append(pending_boundary)
     transcript_str = "\n".join(lines)

@@ -159,6 +159,10 @@ def candidates_from_text(
                 f"{source_type!r} material may not claim trust_tier {trust_tier!r}; "
                 f"expected one of {sorted(_EXTERNAL_TRUST)}"
             )
+    # A replay is already framed as one untrusted observation. Splitting
+    # by line would let the selector drop its provenance or closing marker.
+    chunks = ([text] if source_type == "web_context" and durable_prefix == "cycle_capability_result"
+              else _chunk_text(text, max_chars=max_chars))
     return [
         CycleEvidenceCandidate(
             source_type=source_type,
@@ -169,7 +173,7 @@ def candidates_from_text(
             provenance_source=provenance_source,
             trust_tier=trust_tier,
         )
-        for index, chunk in enumerate(_chunk_text(text, max_chars=max_chars))
+        for index, chunk in enumerate(chunks)
     ]
 
 

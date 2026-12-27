@@ -712,6 +712,9 @@ class ExecutionOutput(str):
     public_status: "tuple | None" = None
     search_receipt: "dict | None" = None
     web_grounded: bool = False
+    failure_class: str = ""
+    failure_reason: str = ""
+    status_code: int | None = None
 
     def __new__(cls, text: str, *, channel: "dict | None" = None,
                 state_transition: "dict | None" = None, status: str | None = None):
@@ -952,6 +955,7 @@ class ActionResult:
             "result_status": self.result_status,
             "failure_phase": self.failure_phase,
             "failure_reason": self.failure_reason,
+            **getattr(self, "page_status", {}),
         }
 
     def __repr__(self):
@@ -1643,6 +1647,12 @@ class ActionEngine:
                 result.search_receipt = getattr(output, "search_receipt", None)
             if action == "fetch_url":
                 result.web_grounded = bool(getattr(output, "web_grounded", False))
+                # A completed handler may still have obtained no page.
+                result.page_status = dict(getattr(output, "coverage", {}))
+                result.page_status["status_code"] = getattr(output, "status_code", None)
+                if getattr(output, "failure_class", ""):
+                    result.page_status.update(failure_class=output.failure_class,
+                                              failure_reason=output.failure_reason)
             return result
         except ShellCommandError as e:
             # Non-zero exit from a run_shell command. Surface the full
@@ -3182,50 +3192,85 @@ class ActionEngine:
             output.public_status = ("refused", None, None)
         return output
 
-    def fetch_url(self, url: str, reasoning: str, max_chars: int = 3000) -> ActionResult:
-        """Tier 0: Fetch a URL and return its text content (HTML stripped).
-        Use after web_search when a snippet isn't enough — e.g. to read a
-        full install guide, GitHub README, or man page mirror."""
-        return self._execute_action(
-            "fetch_url",
-            {"url": url, "max_chars": max_chars},
-            reasoning, tier=0,
-        )
+    def fetch_url(self, url: str, reasoning: str, max_chars: int = 3000,
+                  offset: int = 0, *, subject_kind: str = "public_topic") -> ActionResult:
+        """Read a window of a public page, in extracted document characters."""
+        params = {"url": url, "max_chars": max_chars, "offset": offset}
+        if subject_kind != "public_topic":
+            params["subject_kind"] = subject_kind
+        return self._execute_action("fetch_url", params, reasoning, tier=0)
 
     @discovery.expose(owner='direct',ambient=True,family='public-web',prerequisites=('existing authority/scope/handler checks apply; not authorization',))
-    def _do_fetch_url(self, url: str = "", max_chars: int = 3000, **_ignored) -> str:
-        if not url or not str(url).strip():
-            return "empty url"
-        url = str(url).strip()
-        if not url.startswith(("http://", "https://")):
-            return f"invalid url (must start with http:// or https://): {url[:80]}"
-        try:
-            from core.egress import external_fetch
-            import re as _re2
+    def _do_fetch_url(self, url: str = "", max_chars: int = 3000,
+                      offset: int = 0, subject_kind: str = "public_topic", **_ignored) -> ExecutionOutput:
+        from core.egress import external_fetch
+        from core.infra.bounded_text import page_window
+        from core.search.page_extract import PageFailure, has_sensitive_query, read_page, transport_failure
+        from core.search.query import is_public_topic
 
-            fetched = external_fetch.fetch_text(
-                fetch_type="fetch_url",
-                url=url,
-                caller="core.actions.action_engine.fetch_url",
-                timeout_s=15,
-            )
-            if not fetched.ok:
-                return ExecutionOutput(f"fetch_url error: {', '.join(fetched.reason_codes)}", status="unavailable")
-            raw = fetched.text
-            # Strip script/style blocks, then all tags, then collapse whitespace.
-            raw = _re2.sub(r'(?s)<(script|style)[^>]*>.*?</\1>', ' ', raw)
-            raw = _re2.sub(r'<[^>]+>', ' ', raw)
-            raw = _re2.sub(r'[ \t]+', ' ', raw)
-            raw = _re2.sub(r'\n{3,}', '\n\n', raw).strip()
-            visible = raw[:int(max_chars)]
-            if len(raw) > int(max_chars):
-                raw = visible + f"\n[truncated at {max_chars} chars]"
-            output = ExecutionOutput(raw or "(no text content)")
-            output.public_status = ("text_returned" if visible else "no_text", None, None)
-            output.web_grounded = bool(visible)
+        def page_output(view, code, coverage=None, *, kind="", reason=""):
+            output = ExecutionOutput(view)
+            output.status_code = code
+            output.failure_class = kind
+            output.failure_reason = reason
+            output.web_grounded = not kind and bool(coverage and coverage["returned_chars"])
+            output.public_status = (kind, reason, code) if kind else ("text_returned", None, None)
+            if coverage:
+                output.coverage = coverage
+                output.total_chars = coverage["total_chars"]
+                output.returned_chars = coverage["returned_chars"]
+                output.offset = coverage["offset"]
+                output.next_offset = coverage["next_offset"]
+                output.truncated = coverage["truncated"]
             return output
-        except Exception as e:
-            return ExecutionOutput(f"fetch_url error: {e}", status="unavailable")
+
+        def failed(kind, reason, code=None, *, window=None):
+            status = f" status_code={code}" if code is not None else ""
+            message = f"fetch_url error: failure_class={kind} failure_reason={reason}{status}"
+            coverage = None
+            if window is not None:
+                message, coverage = page_window(**window, metadata=" " + message)
+            return page_output(message, code, coverage, kind=kind, reason=reason)
+
+        if not isinstance(url, str) or not url.strip():
+            return failed("authority_refused", "empty_url")
+        if not url.strip().lower().startswith(("http://", "https://")):
+            return failed("authority_refused", "invalid_scheme")
+        if not is_public_topic(subject_kind):
+            return failed("authority_refused", "subject_boundary")
+        if has_sensitive_query(url):
+            return failed("authority_refused", "sensitive_query")
+        try:
+            start = _window_arg(offset, name="offset", default=0)
+            limit = _window_arg(max_chars, name="max_chars", default=3000)
+            if start < 0 or start > sys.maxsize or limit <= 0:
+                raise ValueError
+        except ValueError:
+            return failed("authority_refused", "invalid_offset_or_max_chars")
+
+        try:
+            fetched = external_fetch.fetch_text(
+                fetch_type="fetch_url", url=url.strip(),
+                caller="core.actions.action_engine.fetch_url", timeout_s=15,
+            )
+        except Exception as exc:
+            failure = transport_failure(exc)
+            return failed(failure.failure_class, failure.failure_reason, getattr(exc, "code", None))
+
+        code = getattr(fetched, "status_code", None)
+        try:
+            page = read_page(fetched)
+        except PageFailure as exc:
+            return failed(exc.failure_class, exc.failure_reason, code)
+
+        window = dict(text=page.text[start:start + limit], offset=start, total=len(page.text))
+        metadata = (f" date={page.date}" if page.date else "") + (f" title={page.title}" if page.title else "")
+        view, coverage = page_window(**window, metadata=metadata)
+        if not view.partition("\n")[2].strip():
+            reason = "empty_window" if coverage["returned_chars"] else "offset_past_end"
+            window["text"] = window["text"][:coverage["returned_chars"]]
+            return failed("content_failure", reason, code, window=window)
+        return page_output(view, code, coverage)
 
     def convert_currency(
         self,

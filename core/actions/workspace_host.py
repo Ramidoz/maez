@@ -7,13 +7,10 @@ local disable is OS-account reduction only. Neither is a model tool.
 """
 from contextlib import contextmanager
 import os
-from core.actions.inspection_scope import InspectionScope
-from core.actions.workspace_lease import Store,Refused,POLICY_HASH,request_scope
+from core.actions.workspace_lease import Store,Refused,POLICY_HASH,default_inspection,request_scope
 
 ENABLED = True
 OWNER_LOCAL_UID = 1000
-SOURCE_ROOTS = ('/home/rohit/maez/core','/home/rohit/maez/daemon',
-                '/home/rohit/maez/scripts','/home/rohit/maez/skills')
 WORKSPACE_ROOT = '/home/rohit/maez-workspace'
 WORKSPACE_IDENTITY = (66307, 17444164)
 OWNER_TELEGRAM_USER_ID = 6727062247
@@ -21,7 +18,7 @@ OWNER_TELEGRAM_CHAT_ID = 6727062247
 
 def web_scope():
     if not ENABLED:return None
-    inspection=InspectionScope(SOURCE_ROOTS)
+    inspection=default_inspection()
     status='UNSELECTED'
     store=None
     if WORKSPACE_ROOT is not None:

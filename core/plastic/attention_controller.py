@@ -472,7 +472,8 @@ def compute_attention_reward(
 ) -> float | None:
     """Consequence-only developmental reward. Physical wake cost is evaluated at decision time.
 
-    - When counterfactual `learning_progress` is supplied (withheld vs. experienced
+    - A failed tool or error costs -0.30 even if a progress estimate is present.
+    - Otherwise, when `learning_progress` is supplied (withheld vs. experienced
       loss delta on subsequent independent external observations), credit is purely
       `clip(learning_progress - resource_cost, -1.0, 1.5)` — NO free guaranteed
       tool-count bonus (closes the 84x `body_probe` farming loophole!).
@@ -491,6 +492,8 @@ def compute_attention_reward(
         "heartbeat_ok", "tool_failed", "error",
     }:
         return None
+    if kind in {"tool_failed", "error"}:
+        return -0.30
     if kind == "learning_progress":
         if learning_progress is None or not math.isfinite(float(learning_progress)):
             return None
@@ -505,9 +508,7 @@ def compute_attention_reward(
         return -0.25
     if kind == "grounded_reflection":
         return 0.0
-    if kind == "heartbeat_ok":
-        return -0.25
-    return -0.30  # tool_failed or error
+    return -0.25  # heartbeat_ok
 
 
 class _AttentionMLP(nn.Module):

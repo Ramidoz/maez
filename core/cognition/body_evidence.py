@@ -282,10 +282,12 @@ def _event_from_typed_state(
         started = None
     if type(completed) is not bool or result_status == "dispatch_error":
         completed = None
-    failure_reason = _truncate(
-        str(typed.get("failure_reason") or detail or ""), _MAX_REASON_CHARS
-    )
     status = _TYPED_STATUS.get(result_status, STATUS_UNCONFIRMED)
+    # A successful output is not a failure diagnostic. Copying it here
+    # would also repeat untrusted page text outside its evidence envelope.
+    failure_reason = _truncate(
+        str(typed.get("failure_reason") or (detail if status != STATUS_EXECUTED else "")), _MAX_REASON_CHARS
+    )
     if status == STATUS_EXECUTED and not (started and completed and decision == "permitted"):
         status = STATUS_UNCONFIRMED
     if status == STATUS_UNCONFIRMED:
@@ -297,7 +299,13 @@ def _event_from_typed_state(
         permitted = False
     else:
         permitted = None
-    observation = _truncate(output_summary, _MAX_OBSERVATION_CHARS) if status == STATUS_EXECUTED and output_summary else ""
+    observation = ""
+    if status == STATUS_EXECUTED and output_summary:
+        from core.infra.bounded_text import bounded
+
+        # Trailing whitespace counts toward the next document offset.
+        text = output_summary if name == "fetch_url" else output_summary.strip()
+        observation = bounded(text, _MAX_OBSERVATION_CHARS)
     if name == "runtime_observe" and observation:
         from core.learning import information_flow
         observation = information_flow.reply_evidence_label(name, typed, observation) + observation
@@ -350,7 +358,10 @@ def _render_event(index: int, event: BodyEvent) -> list[str]:
     returned = event.observation_returned
     lines.append(f"   observation_returned: {returned}")
     if returned == "yes":
-        lines.append(f"   observation: {event.observation}")
+        from core.routing.web_containment import render_tool_text
+
+        view = render_tool_text(event.capability, event.observation, path="body_evidence")
+        lines.append(f"   observation: {view}")
     elif returned == "limited":
         lines.append(
             "   evidence: the attempt itself is the evidence — see "

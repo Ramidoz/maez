@@ -521,6 +521,7 @@ def test_halt_between_nightly_steps_stops_handoffs(monkeypatch, stage):
         "unavailable",
         "exception",
         "no_text",
+        "http404", "http500", "paywall", "private", "binary", "redirect", "timeout",
         "refused",
         "no_search",
         "continuation",
@@ -539,10 +540,15 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
     d, chat, *_, bus = wake
     action = "web_search" if case in ("refused", "no_search", "search") else "fetch_url"
     params = {"query": "fixture", "subject_kind": "public_topic"} if action == "web_search" else {"url": "https://example.test/a"}
+    failures = {"private": "preflight_refused_private_range",
+                "redirect": "preflight_refused_redirect_target", "timeout": "timeout"}
     fetched = SimpleNamespace(
-        ok=case in ("text", "no_text"),
-        reason_codes=("unavailable",),
-        text="<p>data</p>" if case in ("text", "search") else "<script>blank</script>",
+        ok=case in ("text", "no_text", "http404", "http500", "paywall", "binary"),
+        status_code={"http404": 404, "http500": 500}.get(case, 200 if case not in failures else None),
+        reason_codes=(failures.get(case, "unavailable"),),
+        content_type="application/pdf" if case == "binary" else "text/html",
+        text={"no_text": "<script>blank</script>", "paywall": "<p>Subscribe to continue reading</p>"}
+        .get(case, "<article><p>Data from the survey.</p></article>"),
     )
     fetch = Mock(return_value=fetched, side_effect=OSError() if case == "exception" else None)
     monkeypatch.setattr(external_fetch, "fetch_text", fetch)
@@ -557,7 +563,7 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
     )
     assert receipt.executed == (case != "refused")  # diagnostics can still mean handler completion
     d._route_capability_nomination.return_value = receipt
-    if case == "unavailable":
+    if case in ("unavailable", "http404", "http500", "paywall", "private", "binary", "redirect", "timeout"):
         _saturate_progress(bus, monkeypatch)
     replies = [_reply7(_call7(action, **params))]
     if case == "continuation":

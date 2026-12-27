@@ -525,7 +525,7 @@ def test_planner_fetch_url_marks_turn_web_grounded_without_spoofing_web_search(
     )
 
     fetched_ok = SimpleNamespace(
-        ok=True,
+        ok=True, status_code=200,
         text="<html><body>External Linux docs content</body></html>",
         reason_codes=("public_lookup_allowed",),
     )

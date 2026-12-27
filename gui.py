@@ -213,7 +213,10 @@ def _execute(actions, action: str, params: dict):
         "web_search":     lambda: actions.web_search(
             query=params.get("query", ""), reasoning=reason,
             subject_kind=params.get("subject_kind", "public_topic")),
-        "fetch_url":      lambda: actions.fetch_url(url=params.get("url", ""), reasoning=reason),
+        "fetch_url":      lambda: actions.fetch_url(
+            url=params.get("url", ""), reasoning=reason,
+            offset=params.get("offset", 0), max_chars=params.get("max_chars", 3000),
+            subject_kind=params.get("subject_kind", "public_topic")),
     }
     fn = dispatch.get(action)
     if fn is None:
@@ -284,7 +287,7 @@ TOOLS (running on the owner's machine at {MAEZ_ROOT}):
 4. read_file      {{"path":"/abs/path"}}
 5. search_code    {{"pattern":"regex","directory":"/abs/path","file_type":"py"}}
 6. web_search     {{"query":"<minimal public topic>"}}  Omit private text and third-party identities.
-7. fetch_url      {{"url":"https://...","max_chars":3000}}
+7. fetch_url      {{"url":"https://...","offset":0,"max_chars":3000}}  Continue at next_offset (characters).
 
 SYSTEM PATH WRITES — always use run_shell with sudo tee:
   /etc/udev/rules.d/foo.rules  → echo '...' | sudo tee /etc/udev/rules.d/foo.rules
@@ -374,6 +377,8 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
         # Detect repeat loops — same command 3+ times means the model is stuck
         command = params.get("cmd", params.get("path", params.get("query", "")))
         cmd_key = command[:80] if isinstance(command, str) else ""
+        if action == "fetch_url":
+            cmd_key = (action, str(params.get("url", "")), str(params.get("offset", 0)))
         seen_commands[cmd_key] = seen_commands.get(cmd_key, 0) + 1
         if seen_commands[cmd_key] >= 3:
             loop_history.append(
@@ -386,6 +391,8 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
         lane = _get_lane(action, params)
 
         if lane == 0:
+            from core.routing.web_containment import render_tool_text
+
             try:
                 result = _execute(actions, action, params)
                 if action == "web_search" and result.success and search_receipts is not None:
@@ -399,14 +406,16 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
                         build_fetch_tool_result(ok=True, has_text=True, source="gui_fetch_url")
                     )
                 ok  = result.success
-                out = (result.output or "").strip()[:2000] or "(no output)"
+                out = result.output if action == "fetch_url" else (result.output or "").strip()[:2000]
+                out = out or "(no output)"
                 if not ok:
                     out = result.error or "error"
             except Exception as e:
                 ok, out = False, f"error: {e}"
             transcript.append((action, params, out, ok))
+            view = render_tool_text(action, out, path="gui_planner")
             loop_history.append(
-                f"TOOL_CALL: {json.dumps({'action': action, 'params': params})}\nRESULT: {out}"
+                f"TOOL_CALL: {json.dumps({'action': action, 'params': params})}\nRESULT: {view}"
             )
             empty_count = 0
             continue
@@ -457,7 +466,9 @@ def _final_reply(user_text: str, transcript: list, history: list,
                 lines.append(f"  ✗ {label} — user said no")
             else:
                 lines.append(f"  {mark} {label}")
-                lines.append(f"     → {out[:400]}")
+                from core.routing.web_containment import WEB_TOOLS, render_tool_text
+                view = render_tool_text(action, out, path="gui_reply", cap=400) if action in WEB_TOOLS else out[:400]
+                lines.append(f"     → {view}")
         lines.append("]")
         lines.append("")
         lines.append("Report results directly. If ✓ ran, say what you found. "

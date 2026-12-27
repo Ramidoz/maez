@@ -287,8 +287,12 @@ def workspace_status(store):
 
 def default_inspection():
     from core.actions.inspection_scope import InspectionScope
-    return InspectionScope(['/home/rohit/maez/core','/home/rohit/maez/daemon',
-                            '/home/rohit/maez/scripts','/home/rohit/maez/skills'])
+    from core.infra import paths
+    roots = [paths.core_dir(), paths.daemon_dir(), paths.home() / 'scripts', paths.skills_dir()]
+    manual = paths.docs_dir() / 'maez_manual'
+    if manual.is_dir():
+        roots.append(manual)  # Decision 19. InspectionScope still checks every ancestor.
+    return InspectionScope(roots)
 
 def readable_scope():
     return (current_scope() or {}).get('inspection') or default_inspection()

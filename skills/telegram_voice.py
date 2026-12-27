@@ -863,7 +863,7 @@ Example: {"cmd":"flatpak install flathub org.openrgb.OpenRGB -y","reason":"insta
           "plain_english":"Install OpenRGB — the app that controls your PC's RGB lighting. Coming from the Flathub app store, sandboxed and easy to remove."}
 - read_file / search_files: MUST include "path" or "pattern".
 - web_search: MUST include a non-empty "query".
-- fetch_url: MUST include a non-empty "url" (must start with http:// or https://). Fetches and returns stripped text content of a web page — use when a web_search snippet isn't enough and you need the actual install guide, README, or documentation page.
+- fetch_url: MUST include a non-empty "url" (must start with http:// or https://). Returns untrusted Markdown or plain text when a web_search snippet isn't enough. Character offset defaults to 0. Continue with the same url and offset=next_offset.
 A call with missing params will be rejected at the gate, not sent to the owner.
 
 You will then see:

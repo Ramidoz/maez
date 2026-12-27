@@ -112,6 +112,11 @@ def _call_fingerprint(action: str, params: dict) -> str:
 
 def _page_result(action, params, output):
     """Page file contents, never the serialized JSON (escapes aren't file offsets)."""
+    if action == "fetch_url":
+        from core.infra.bounded_text import page_prefix
+        page = page_prefix(output)
+        if page:
+            return page
     if action == "workshop_read":
         try:
             page = json.loads(output)
@@ -332,33 +337,46 @@ def run_autonomous_session(
             on_progress()
         messages.append({"role": "assistant", "content": reply})
         prefix = f"RESULT ({action}, ok={ok}). Continue with TOOL_CALL or finish with DONE.\n"
-        messages.append({"role": "user", "content": prefix + output})
-        if fits(reserve) or res.stop_reason:
+        from core.routing import web_containment
+
+        nonce = web_containment.new_nonce() if action in web_containment.WEB_TOOLS else None
+        messages.append({"role": "user", "content": ""})
+
+        def show(text, *, final=False):
+            messages[-1]["content"] = prefix + web_containment.render_tool_text(
+                action, text, path="autonomous_explore", nonce=nonce, emit=final,
+            )
+
+        show(output)
+        if fits(reserve):
+            show(output, final=True)
+            return
+        if res.stop_reason:
             return
         size, render, receipt = _page_result(action if ok else "", params, output)
-        # Fit only this observation. Never silently discard an older step,
-        # the system prompt, or the model's own write.
-        messages[-1]["content"] = prefix + render(0)
-        # On an overflowing read allow room for the last measured generation
-        # when possible. This is a prompt budget, never a generation cap.
+        # Fit the complete envelope. Never cut the closing marker or emit a
+        # receipt for an intermediate candidate measured by the tokenizer.
+        show(render(0))
         if not fits(reserve):
             reserve = minimum
-            messages[-1]["content"] = prefix + output
+            show(output)
             if fits():
+                show(output, final=True)
                 return
-            messages[-1]["content"] = prefix + render(0)
+            show(render(0))
             if not fits():
                 page_note = receipt(0)
                 exhausted()
                 return
 
         def page_fits(length):
-            messages[-1]["content"] = prefix + render(length)
+            show(render(length))
             return fits(reserve)
 
         n = _largest_page(size, page_fits)
-        messages[-1]["content"] = prefix + render(n)
-        page_note = receipt(n)
+        if not res.stop_reason:
+            show(render(n), final=True)
+            page_note = receipt(n)
 
     def correction(kind, reply, feedback):
         if kind in failures:

@@ -126,6 +126,7 @@ def planner_fetch_receipts(tool_calls: Iterable[dict] | None) -> list[dict]:
                 and state.get("authority_decision") == "permitted"
                 and state.get("execution_started") is True and state.get("execution_completed") is True
                 and state.get("result_status") == "success"
+                and not state.get("failure_class")
                 and state.get("web_grounded") is True):
             rec = build_fetch_tool_result(ok=True, has_text=True, source="planner_fetch_url")
             receipts.append(dict(rec, tool_call_id=root))

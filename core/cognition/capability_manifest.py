@@ -70,8 +70,8 @@ V0_DECLARED = (
         returns="the text of one page you name",
         evidence_semantics="external_web / untrusted — the page's own claim "
                            "about itself and the world",
-        constraints="http/https only; text truncated; the fetch can fail or "
-                    "return something other than what the link promised",
+        constraints="Public http/https url. Character offset defaults to 0. To continue, "
+                    "repeat the url with offset=next_offset. max_chars is an upper bound.",
     ),
 )
 

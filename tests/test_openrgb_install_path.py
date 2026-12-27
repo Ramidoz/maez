@@ -166,20 +166,17 @@ def test_do_fetch_url_no_url_arg():
     assert "empty" in result.lower()
 
 
-def test_do_fetch_url_strips_html(monkeypatch=None):
+def test_do_fetch_url_strips_html():
     """_do_fetch_url strips HTML tags from response content."""
     from core.action_engine import ActionEngine
     import unittest.mock as mock
 
-    html = b"<html><head><style>body{color:red}</style></head><body><h1>OpenRGB</h1><p>Install with: sudo apt install openrgb</p></body></html>"
+    from core.egress.external_fetch import ExternalFetchResult
 
-    mock_resp = mock.MagicMock()
-    mock_resp.read.return_value = html
-    mock_resp.__enter__ = lambda s: s
-    mock_resp.__exit__ = mock.MagicMock(return_value=False)
-
+    html = "<html><head><style>body{color:red}</style></head><body><h1>OpenRGB</h1><p>Install with: sudo apt install openrgb</p></body></html>"
+    page = ExternalFetchResult(ok=True, text=html, status_code=200, content_type="text/html")
     ae = ActionEngine.__new__(ActionEngine)
-    with mock.patch("urllib.request.urlopen", return_value=mock_resp):
+    with mock.patch("core.egress.external_fetch.fetch_text", return_value=page):
         result = ae._do_fetch_url(url="https://openrgb.org", max_chars=500)
 
     assert "<html>" not in result
@@ -188,21 +185,18 @@ def test_do_fetch_url_strips_html(monkeypatch=None):
     assert "sudo apt install openrgb" in result
 
 
-def test_do_fetch_url_truncates_at_max_chars(monkeypatch=None):
+def test_do_fetch_url_truncates_at_max_chars():
     from core.action_engine import ActionEngine
     import unittest.mock as mock
 
-    long_text = ("A" * 5000).encode()
-    mock_resp = mock.MagicMock()
-    mock_resp.read.return_value = long_text
-    mock_resp.__enter__ = lambda s: s
-    mock_resp.__exit__ = mock.MagicMock(return_value=False)
+    from core.egress.external_fetch import ExternalFetchResult
 
+    page = ExternalFetchResult(ok=True, text="A" * 5000, status_code=200, content_type="text/plain")
     ae = ActionEngine.__new__(ActionEngine)
-    with mock.patch("urllib.request.urlopen", return_value=mock_resp):
+    with mock.patch("core.egress.external_fetch.fetch_text", return_value=page):
         result = ae._do_fetch_url(url="https://example.com", max_chars=200)
 
-    assert len(result) <= 250  # 200 + truncation note
+    assert result.partition("\n")[2] == "A" * 200
     assert "truncated" in result
 
 
@@ -211,7 +205,7 @@ def test_do_fetch_url_handles_network_error():
     import unittest.mock as mock
 
     ae = ActionEngine.__new__(ActionEngine)
-    with mock.patch("urllib.request.urlopen", side_effect=OSError("Connection refused")):
+    with mock.patch("core.egress.external_fetch.fetch_text", side_effect=OSError("Connection refused")):
         result = ae._do_fetch_url(url="https://unreachable.example.com")
 
     assert "error" in result.lower()

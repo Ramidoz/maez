@@ -85,3 +85,48 @@ def bounded(text: str, cap: int) -> str:
 
 def is_truncated_view(text: str) -> bool:
     return TRUNCATION_MARKER_PREFIX in (text or "") or "…[+" in (text or "")
+
+
+def page_window(text: str, *, offset: int, total: int, metadata: str = "",
+                cap: int = PLANNER_EVIDENCE_BUDGET) -> tuple[str, dict]:
+    """Fit a contiguous extracted prefix and its coverage inside one percept."""
+    take = min(len(text), cap)
+    while True:
+        end = offset + take
+        more = end < total
+        header = (f"[PAGE COVERAGE] total_chars={total} returned_chars={take} offset={offset} "
+                  f"next_offset={end if more else 'none'} truncated={str(more).lower()}{metadata}\n")
+        if len(header) + take <= cap:
+            return header + text[:take], dict(
+                total_chars=total, returned_chars=take, offset=offset,
+                next_offset=end if more else None, truncated=more,
+            )
+        if len(header) > cap:
+            raise ValueError("Page coverage exceeds the evidence budget")
+        take = cap - len(header)
+
+
+def page_prefix(view: str):
+    """Re-page a serialized fetch result when a later context is smaller.
+
+    Count document characters only. No number in the untrusted body or title
+    can override the leading coverage fields supplied by the handler.
+    """
+    import re
+
+    header, sep, text = view.partition("\n")
+    match = re.fullmatch(
+        r"\[PAGE COVERAGE\] total_chars=(\d+) returned_chars=(\d+) offset=(\d+) "
+        r"next_offset=(?:\d+|none) truncated=(?:true|false)(.*)", header,
+    )
+    if not sep or not match or int(match[2]) != len(text):
+        return None
+    total, offset = int(match[1]), int(match[3])
+
+    def render(n, cap=PLANNER_EVIDENCE_BUDGET):
+        return page_window(text[:n], offset=offset, total=total, metadata=match[4], cap=cap)[0]
+
+    def receipt(n):
+        return f"fetch_url omitted {len(text) - n} characters at context boundary. Resume at offset={offset+n}."
+
+    return len(text), render, receipt

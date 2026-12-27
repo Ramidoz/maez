@@ -28,6 +28,7 @@ from core.dispatcher.spec import (
     FreshnessClass,
 )
 from core.egress import external_fetch
+from core.search.page_extract import MAX_EXTRACT_CHARS, PageFailure, has_sensitive_query, read_page
 
 
 DEFAULT_BRANCH_TIMEOUT_S = 5.0
@@ -39,17 +40,6 @@ DEFAULT_MAX_PARALLEL_BRANCHES = 5
 MAX_FRESH_CHARS_PER_SOURCE = 2000
 URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
 SUBREDDIT_RE = re.compile(r"\br/([A-Za-z0-9_][A-Za-z0-9_]{1,20})\b")
-SENSITIVE_QUERY_KEYS = {
-    "access_token",
-    "api_key",
-    "api_token",
-    "auth",
-    "authorization",
-    "key",
-    "password",
-    "secret",
-    "token",
-}
 SOURCE_PRIORITY = (
     ExternalSource.WEB_SEARCH,
     ExternalSource.LIVE_REDDIT,
@@ -379,7 +369,7 @@ class ExternalFanout:
                     empty_reason=ExternalEmptyReason.NO_RESULTS,
                     elapsed_ms=0.0,
                 )
-            if any(_has_sensitive_query(url) for url in urls):
+            if any(has_sensitive_query(url) for url in urls):
                 return _failure_result(
                     generation_id=generation_id,
                     branch_id=branch_id,
@@ -565,8 +555,6 @@ def _fetch_url_adapter(
     _source: ExternalSource,
     request: ExternalAdapterRequest,
 ) -> ExternalAdapterPayload:
-    from core.search.page_extract import extract_readable
-
     url = _extract_urls(request.utterance)[0]
     fetched = external_fetch.fetch_text(
         fetch_type="fetch_url",
@@ -574,31 +562,25 @@ def _fetch_url_adapter(
         caller="core.dispatcher.external_sources.fetch_url",
         timeout_s=5.0,
     )
-    if getattr(fetched, "ok", False):
-        base_type = (getattr(fetched, "content_type", "") or "").split(";", 1)[0].strip().lower()
-        if base_type not in {"text/html", "text/plain", ""}:
+    try:
+        page = read_page(fetched)
+    except PageFailure as exc:
+        if exc.failure_class == "authority_refused":
+            raise _MappedExternalFailure(
+                status=ExternalBranchStatus.PREFLIGHT_BLOCKED,
+                error_class=ExternalErrorClass.PREFLIGHT_REFUSED,
+                limitation=AvailabilityLimitation.FRESH_ATTEMPT_FAILED,
+            ) from exc
+        if exc.failure_class == "content_failure":
             raise _MappedExternalFailure(
                 status=ExternalBranchStatus.EMPTY,
                 empty_reason=ExternalEmptyReason.NO_RESULTS,
                 limitation=AvailabilityLimitation.FRESH_ATTEMPT_FAILED,
-            )
-        title, text = extract_readable(
-            str(getattr(fetched, "text", "")),
-            content_type=base_type or "text/html",
-        )
-        if not text.strip():
-            raise _MappedExternalFailure(
-                status=ExternalBranchStatus.EMPTY,
-                empty_reason=ExternalEmptyReason.NO_RESULTS,
-                limitation=AvailabilityLimitation.FRESH_ATTEMPT_FAILED,
-            )
-        return ExternalAdapterPayload(
-            text=(title + "\n" + text) if title else text,
-            egress_diagnostic_id=str(getattr(fetched, "request_id", "")),
-            retrieval_timestamp=request.retrieval_timestamp,
-        )
-    return _payload_from_fetch_result(
-        fetched,
+            ) from exc
+        _raise_fetch_error(fetched)
+    return ExternalAdapterPayload(
+        text="\n".join(filter(None, (page.title, page.date, page.text[:MAX_EXTRACT_CHARS]))),
+        egress_diagnostic_id=str(getattr(fetched, "request_id", "")),
         retrieval_timestamp=request.retrieval_timestamp,
     )
 
@@ -646,6 +628,10 @@ def _payload_from_fetch_result(
             retrieval_timestamp=retrieval_timestamp,
         )
 
+    _raise_fetch_error(result)
+
+
+def _raise_fetch_error(result: Any) -> None:
     status_code = getattr(result, "status_code", None)
     reason_codes = tuple(getattr(result, "reason_codes", ()) or ())
     if status_code in {401, 403}:
@@ -661,7 +647,7 @@ def _payload_from_fetch_result(
             limitation=AvailabilityLimitation.SOURCE_TIMEOUT,
             deadline_kind=DeadlineKind.BRANCH,
         )
-    elif status_code and int(status_code) >= 400:
+    elif status_code is not None and not 200 <= int(status_code) < 300:
         error_class = ExternalErrorClass.HTTP_NON_2XX
     else:
         error_class = ExternalErrorClass.NETWORK_ERROR
@@ -770,14 +756,6 @@ def _branch_id(generation_id: str, source: ExternalSource) -> str:
 
 def _extract_urls(text: str) -> list[str]:
     return [match.group(0).rstrip(".,;!?") for match in URL_RE.finditer(text)]
-
-
-def _has_sensitive_query(url: str) -> bool:
-    if "?" not in url:
-        return False
-    query = url.split("?", 1)[1].split("#", 1)[0]
-    keys = {part.split("=", 1)[0].lower() for part in query.split("&") if part}
-    return bool(keys & SENSITIVE_QUERY_KEYS)
 
 
 def _utc_now_iso() -> str:

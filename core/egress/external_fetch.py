@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
+from email.message import Message
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -408,6 +409,26 @@ def _read_response_body(response: object, max_bytes: int) -> bytes:
         return reader()
 
 
+def _page_body(response, status: int | None, content_type: str, limit: int) -> tuple[str, str]:
+    """Return text or a reason. A partial body cannot support document offsets."""
+    if not isinstance(status, int) or not 200 <= status < 300:
+        return "", "http_error"
+    if status == 206 or _response_header(response, "Content-Range"):
+        return "", "incomplete_response"
+    data = _read_response_body(response, limit + 1)
+    if len(data) > limit:
+        return "", "too_large"
+    length = _response_header(response, "Content-Length")
+    if length and length.strip() != str(len(data)):
+        return "", "incomplete_response"
+    message = Message()
+    message["Content-Type"] = content_type
+    try:
+        return data.decode(message.get_content_charset() or "utf-8"), ""
+    except (LookupError, UnicodeError):
+        return "", "encoding_error"
+
+
 def _response_status(response: object) -> int | None:
     return response.getcode() if hasattr(response, "getcode") else getattr(response, "status", None)
 
@@ -552,9 +573,22 @@ def fetch_text(
                 current_url = next_url
                 preflight = redirected
                 continue
-            body = _read_response_body(response, int(max_bytes))
-            break
-    text = body.decode("utf-8", errors="replace")
+            content_type = str(_response_header(response, "Content-Type") or "")
+            if fetch_type != "fetch_url":
+                text = _read_response_body(response, int(max_bytes)).decode("utf-8", errors="replace")
+                break
+
+            text, reason = _page_body(response, status_code, content_type, int(max_bytes))
+            if not reason:
+                break
+            result = _result(
+                entry=entry, ok=False, decision="shadow_would_block",
+                reason_codes=(reason,), request_id=request_id, status_code=status_code,
+                content_type=content_type,
+            )
+            _write_diagnostic(result=result, caller=caller, url=current_url,
+                              query=preflight.query, host=preflight.host)
+            return result
     if entry.threat_model_class == UNKNOWN_URL_FETCH:
         decision = "shadow_would_block"
         reasons = ("shadow_would_block_unknown_url_fetch",)
@@ -570,7 +604,7 @@ def fetch_text(
         status_code=status_code,
         request_id=request_id,
         preflight_status="allowed",
-        content_type=str(_response_header(response, "Content-Type") or ""),
+        content_type=content_type,
         server_timing=str(_response_header(response, "Server-Timing") or ""),
     )
     _write_diagnostic(result=result, caller=caller, url=current_url, query=preflight.query, host=preflight.host)

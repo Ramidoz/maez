@@ -61,3 +61,37 @@ def emit_receipt(receipt: dict) -> None:
 
 def containment_enabled() -> bool:
     return fetch_containment_enabled()
+
+
+WEB_TOOLS = frozenset({"web_search", "fetch_url"})
+
+
+def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = None,
+                     emit: bool = True, cap: int | None = None) -> str:
+    """Contain the final percept, leaving the original tool receipt untouched.
+
+    Context fitting may measure several candidates with the same nonce. Only
+    the selected candidate emits a receipt. Never truncate the returned frame.
+    """
+    if cap is not None and len(text) > cap:
+        from core.infra.bounded_text import bounded, page_prefix
+
+        page = page_prefix(text) if action == "fetch_url" else None
+        if page:
+            size, render, _ = page
+            text = render(size, cap=cap)
+        else:
+            text = bounded(text, cap)
+    if action not in WEB_TOOLS:
+        return text
+    from hashlib import sha256
+
+    nonce = nonce or new_nonce()
+    digest = "sha256:" + sha256(text.encode("utf-8")).hexdigest()
+    block = wrap_web_text(text, nonce=nonce, source=action.upper(), digest=digest)
+    view = standing_instruction() + "\n" + block
+    if emit:
+        emit_receipt(containment_receipt(
+            view, nonce=nonce, path=path, expected_segments=1, digest=digest,
+        ))
+    return view

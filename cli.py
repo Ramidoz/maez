@@ -243,7 +243,9 @@ def _execute(actions, action: str, params: dict):
             query=params.get("query", ""), reasoning=reason,
             subject_kind=params.get("subject_kind", "public_topic")),
         "fetch_url":      lambda: actions.fetch_url(
-            url=params.get("url", ""), reasoning=reason),
+            url=params.get("url", ""), reasoning=reason,
+            offset=params.get("offset", 0), max_chars=params.get("max_chars", 3000),
+            subject_kind=params.get("subject_kind", "public_topic")),
     }
     fn = dispatch.get(action)
     if fn is None:
@@ -343,8 +345,8 @@ TOOLS (running on the owner's machine at {MAEZ_ROOT}):
 
 6. web_search     {{"query":"<minimal public topic>"}}  Omit private text and third-party identities.
 
-7. fetch_url      {{"url":"https://...","max_chars":3000}}
-   Fetch and strip a webpage.
+7. fetch_url      {{"url":"https://...","offset":0,"max_chars":3000}}  Continue at next_offset (characters).
+   Read untrusted Markdown or plain text from a public page.
 
 RULES:
 - Hardware/system questions: probe with run_shell FIRST. Never answer without data.
@@ -421,17 +423,21 @@ def _run_jarvis_loop(user_text: str, actions, llm_client, soul: str,
 
         # Lane 0 — execute without asking
         if lane == 0:
+            from core.routing.web_containment import render_tool_text
+
             try:
                 result = _execute(actions, action, params)
                 ok  = result.success
-                out = (result.output or "").strip()[:2000] or "(no output)"
+                out = result.output if action == "fetch_url" else (result.output or "").strip()[:2000]
+                out = out or "(no output)"
                 if not ok:
                     out = result.error or "error"
             except Exception as e:
                 ok, out = False, f"error: {e}"
             transcript.append((action, params, out, ok))
+            view = render_tool_text(action, out, path="cli_planner")
             loop_history.append(
-                f"TOOL_CALL: {json.dumps({'action': action, 'params': params})}\nRESULT: {out}"
+                f"TOOL_CALL: {json.dumps({'action': action, 'params': params})}\nRESULT: {view}"
             )
             empty_count = 0
             continue
@@ -493,7 +499,9 @@ def _final_reply(user_text: str, transcript: list, history: list,
                 lines.append(f"  ✗ {label} — user said no")
             else:
                 lines.append(f"  {mark} {label}")
-                lines.append(f"     → {out[:400]}")
+                from core.routing.web_containment import WEB_TOOLS, render_tool_text
+                view = render_tool_text(action, out, path="cli_reply", cap=400) if action in WEB_TOOLS else out[:400]
+                lines.append(f"     → {view}")
         lines.append("]")
         lines.append("")
         lines.append("Report results directly. If a ✓ ran, say what you found. "
