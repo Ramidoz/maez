@@ -60,6 +60,11 @@ _IMPLICIT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 def execution_params(action: str, params: dict | None) -> dict:
     """The parameters that determine what would actually happen."""
+    if action in ("read_file", "search_files", "self_inspect") and (
+        {"content_query", "start_line", "end_line"} & (params or {}).keys()
+    ):
+        # Strict typed options: a corrected request must survive a failed one.
+        return {k: v for k, v in params.items() if k not in EXPLANATORY_PARAMS}
     out: dict[str, Any] = {}
     for key, value in (params or {}).items():
         if key in EXPLANATORY_PARAMS:

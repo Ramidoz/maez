@@ -12,6 +12,11 @@ from pathlib import Path
 import re
 import stat
 
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+
+UNSET = object()
+
+
 class ScopeRefused(PermissionError):
     pass
 
@@ -21,7 +26,8 @@ _PRIVATE = frozenset({'.ssh','.aws','.gnupg','.config','.local','.mozilla',
 
 def _private(name):
     n=name.casefold()
-    return n in _PRIVATE or n=='.env' or n.startswith('.env.') or n.endswith(('.pem','.key','.p12','.pfx'))
+    return (n in _PRIVATE or n == '.env' or n.startswith(('.env.', 'credentials.', 'secrets.', 'identity.'))
+            or n.endswith(('.env', '.pem', '.key', '.p12', '.pfx')))
 
 def _absolute(path):
     p=Path(path)
@@ -40,6 +46,14 @@ def _directory_fd(path):
     for ancestor in (p,*p.parents):
         if ancestor.is_symlink():raise ScopeRefused('symlink ancestor')
     return os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+
+def validate_content(query, offset=0, limit=20):
+    if (type(query) is not str or not 1 <= len(query) <= 128
+            or not query.strip() or not query.isprintable()):
+        raise ValueError("content_query must be a nonblank literal of at most 128 characters")
+    if type(offset) is not int or not 0 <= offset <= 2**31 or type(limit) is not int or limit < 1:
+        raise ValueError("invalid content search offset or limit")
+
 
 class InspectionScope:
     def __init__(self,roots,*,excluded=(),max_bytes=1048576):
@@ -96,10 +110,12 @@ class InspectionScope:
             if len(data)>self.max_bytes:raise ScopeRefused('file grew beyond aperture')
             return data.decode('utf-8')
         except UnicodeError as e:raise ScopeRefused('not UTF8 text') from e
-    def search(self,pattern,directory,offset=0,limit=20):
+
+    def files(self, pattern, directory):
+        """Reuse the descriptor walk for filename, literal and test-reference scans."""
         if not isinstance(pattern,str) or len(pattern)>128 or '/' in pattern or '\\' in pattern:
             raise ScopeRefused('basename pattern only')
-        start=max(0,int(offset));page=max(1,min(int(limit),50));matches=[];seen=0;limited=False
+        matches=[];seen=0;limited=False
         first=self._open(directory,directory=True)
         def walk(fd,path,depth):
             nonlocal seen,limited
@@ -122,14 +138,83 @@ class InspectionScope:
                     except (OSError,ScopeRefused):continue
         try:walk(first,_absolute(directory),0)
         finally:os.close(first)
-        matches.sort();window=matches[start:start+page];kept=[];used=0
+        return sorted(matches), limited
+
+    def relative(self, path):
+        p, root, _ = self._locate(path)
+        parent = root.parent.parent if root.parts[-2:] == ('docs', 'maez_manual') else root.parent
+        return str(p.relative_to(parent))
+
+    def search(self, pattern, directory, offset=0, limit=20, *, content_query=UNSET):
+        if content_query is not UNSET:
+            return self._content(pattern, directory, offset, limit, content_query)
+        start=max(0,int(offset));page=max(1,min(int(limit),50))
+        matches,limited = self.files(pattern,directory)
+        window=matches[start:start+page];kept=[];used=0
         for name in window:
-            if used+len(name)>2800:limited=True;break
+            if used + len(name) + 1 > PLANNER_EVIDENCE_BUDGET - 240:break
             kept.append(name);used+=len(name)+1
         end=start+len(kept)
         return (f'[SEARCH COVERAGE] scope_only=true observed_matches={len(matches)} returned={len(kept)} offset={start} '
                 f'truncated={str(limited or start>0 or end<len(matches)).lower()} enumeration_complete={str(not limited).lower()} '
                 'excluded_content_not_assessed=true\n'+'\n'.join(kept))
+
+    def _content(self, pattern, directory, offset, limit, query):
+        validate_content(query, offset, limit)
+        limit = min(limit, 50)
+        paths, limited = [], False
+        for root in self.roots if directory == "" else (directory,):
+            entries, partial = self.files(pattern, root)
+            paths.extend(entries)
+            limited |= partial
+        matches = used = 0
+        kept = []
+        remaining = 16 * 1024 * 1024
+        for path in sorted(set(paths)):
+            rel = self.relative(path)
+            if not rel.isprintable() or len(rel) > 512:
+                limited = True
+                continue
+            # Keep hits provisional until the entire file passes UTF-8 and size checks.
+            prior = matches, used, len(kept)
+            try:
+                with os.fdopen(self._open(path), encoding="utf-8", newline="") as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                    remaining -= size
+                    if remaining < 0:
+                        limited = True
+                        break
+                    number = 0
+                    while line := stream.readline(size + 1):
+                        number += 1
+                        size -= len(line.encode())
+                        if size < 0:
+                            raise ScopeRefused("source grew during search")
+                        pos = line.find(query)
+                        if pos < 0:
+                            continue
+                        matches += 1
+                        # Only a contiguous prefix can be resumed with offset + returned.
+                        if matches != offset + len(kept) + 1 or len(kept) >= limit:
+                            continue
+                        left = max(0, pos - 48)
+                        snippet = line[left:left + 220].strip()
+                        hit = f"{rel}:{number}: {snippet}"
+                        if used + len(hit) + 1 <= PLANNER_EVIDENCE_BUDGET - 240:
+                            kept.append(hit)
+                            used += len(hit) + 1
+                    if size:
+                        raise ScopeRefused("source shrank during search")
+            except (OSError, UnicodeError):
+                matches, used, count = prior
+                del kept[count:]
+                limited = True
+        partial = limited or offset > 0 or len(kept) < matches
+        return (f"[SEARCH COVERAGE] scope_only=true observed_matches={matches} returned={len(kept)} "
+                f"offset={offset} limit={limit} truncated={str(partial).lower()} "
+                f"enumeration_complete={str(not limited).lower()} excluded_content_not_assessed=true\n"
+                + "\n".join(kept))
+
     def observe(self,operation,target,*,facts=None):
         # No live collector; host must supply already-authorized technical metadata.
         if operation!='service_status' or facts is None:raise ScopeRefused('metadata only; no sensor invoked')

@@ -3374,7 +3374,8 @@ def run_brain_loop(
         # Keep the exact arguments for dispatch and dedup only. No refused
         # request may echo private terms into the next prompt or transcript.
         dispatch_params = params
-        if isinstance(action, str) and action in web_containment.WEB_TOOLS:
+        if isinstance(action, str) and (action in web_containment.WEB_TOOLS
+                                       or action in ("self_diagnostic", "self_dev.propose_tests")):
             params = {}
             call = dict(action=action, params=params)
         if _trial is not None:
@@ -3386,6 +3387,9 @@ def run_brain_loop(
 
         if not isinstance(action, str) or not action or action not in allowed or action in FORBIDDEN_ACTION_TYPES:
             # Declining a call shape precedes dispatch, authority and identity minting.
+            if isinstance(action, str) and _trial is None:
+                from core.self_dev.diagnostic_report import note_selection
+                note_selection(action_engine, action)
             name = action if isinstance(action, str) and action else "?"
             reason = discovery.route(action_engine, name, mode="owner",
                                      technical_scope=_technical_context is not None)["reason"]
@@ -3768,7 +3772,7 @@ def run_brain_loop(
             )
             from core.infra.bounded_text import bounded as _bounded_text
             _raw_output = result.output or ""
-            if action != "fetch_url":
+            if action not in ("fetch_url", "read_file", "self_inspect"):
                 _raw_output = _raw_output.strip()
             out = _bounded_text(_raw_output, _EVIDENCE_BUDGET) or "(no output)"
             # The percept the planner is about to read. Recording the raw

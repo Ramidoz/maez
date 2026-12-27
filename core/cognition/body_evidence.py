@@ -304,7 +304,7 @@ def _event_from_typed_state(
         from core.infra.bounded_text import bounded
 
         # Trailing whitespace counts toward the next document offset.
-        text = output_summary if name == "fetch_url" else output_summary.strip()
+        text = output_summary if name in ("fetch_url", "read_file", "self_inspect") else output_summary.strip()
         observation = bounded(text, _MAX_OBSERVATION_CHARS)
     if name == "runtime_observe" and observation:
         from core.learning import information_flow

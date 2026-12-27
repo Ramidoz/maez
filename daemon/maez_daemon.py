@@ -4422,6 +4422,7 @@ class MaezDaemon:
         from core.health.metacognitive_watchdog import MetacognitiveWatchdog
 
         self._metacognitive_watchdog = MetacognitiveWatchdog()
+        self._utility_receipts = {}  # content-free projections, scoped to this boot
         self.watchdog_state = "observing"
         self._watchdog_halted_at = None
         self._watchdog_halt_summary = {}
@@ -12173,6 +12174,8 @@ class MaezDaemon:
             _log_recall_outcome(
                 rec=_recall_outcome_rec
             )
+            if _rk_turn_kind != "ordinary" and hasattr(self, "_utility_receipts"):
+                self._utility_receipts["memory"] = (time.monotonic(), {"outcome_class": _rk_outcome.value})
         except Exception as _recall_outcome_exc:
             logger.warning(
                 "recall_outcome_emit_failed error_class=%s",
@@ -15561,7 +15564,7 @@ class MaezDaemon:
                             and _cf_res.episode_id == getattr(self, "_pending_tool_wake", None)):
                         self._pending_tool_wake = self._attention_bus = None
                         waking_thought.settle_effort(self, _cf_res)
-                        _attention_ctrl.record_outcome(
+                        _settlement = _attention_ctrl.record_outcome(
                             episode_id=_cf_res.episode_id,
                             outcome_kind="learning_progress",
                             # Only a completed tool wake opens this comparison.
@@ -15569,6 +15572,11 @@ class MaezDaemon:
                             learning_progress=_cf_res.learning_progress,
                             resource_cost=_cf_res.resource_cost,
                         )
+                        if isinstance(_settlement, dict) and hasattr(self, "_utility_receipts"):
+                            self._utility_receipts["attention_controller"] = (time.monotonic(), dict(
+                                settled=True, recorded=_settlement.get("recorded"), timestamp=time.time(),
+                                external_event_count=_cf_res.external_event_count, reward=_settlement.get("reward"),
+                            ))
 
                 _ot_snap = _collect_open_threads(
                     recent_failures=_recent_fail_notes,

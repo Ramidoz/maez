@@ -121,7 +121,9 @@ def build_manifest(*, producer_id: str, probe, include_effects=True) -> tuple:
         if not probe(name):continue
         live.append(CapabilityEntry(name,True,'existing native authority/aperture checks remain; not a grant',
             EFFECT_READ,'native returned observation or explicit refusal/unavailable',
-            'actual action result; source claims are not automatically truth',
+            ('scope_only=true, excluded and unread sources unassessed'
+             if row.get('family') == 'scoped-source-read'
+             else 'actual action result; source claims are not automatically truth'),
             '; '.join(row.get('prerequisites',()))))
     return tuple(live)
 

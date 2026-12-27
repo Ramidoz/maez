@@ -39,6 +39,7 @@ from memory.quality_tracker import QualityTracker
 # audit_assistant_text", ...)).
 from core.safety.audited_output import audit_assistant_text
 from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+from core.actions.inspection_scope import UNSET, validate_content
 from core.infra.secrets import sanitize_env
 from core.egress.provenance import ProvenancedText
 from core.egress.telegram_egress import owner_multispan_envelope
@@ -149,7 +150,7 @@ _covenant_logger.addHandler(_covenant_handler)
 def _covenant_log(action: str, params: dict, reasoning: str, error: str):
     """Write a one-line entry to the covenant refusal log."""
     try:
-        if action in ("fetch_url", "web_search"):
+        if action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests"):
             params, reasoning, error = {}, "", "public request refused"
         params_str = json.dumps(params, default=str)[:400]
         _covenant_logger.info(
@@ -395,16 +396,11 @@ ACTION_TIERS = {
     'workshop_process': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
-    'self_inspect': 0, 'workspace_file': 0,
+    'self_inspect': 0, 'workspace_file': 0, 'self_diagnostic': 0,
     'workspace_lease_create': 2, 'workspace_lease_revoke': 2,
     'occurrence_interval_report': 0,
     'lookup_proposal': 0,
-    # Self-development evidence gathering (D1 seam 2). Lane 0 because the
-    # action MUTATES NOTHING — it reads repository material and may open an
-    # owner authorization card. Deliberately NOT Lane 2: a later frontier
-    # consultation can cost quota, but cost lives at the SOURCE boundary,
-    # never in an action lane. Deliberately NOT in _READ_ONLY_ACTIONS: that
-    # S7 invocation-gate list means something narrower than "non-mutating".
+    # Local scoped evidence only. A metered source remains independently authorized.
     'self_dev.propose_tests': 0,
     'frontier_investigate': 0,  # no quota without the independent atomic source grant
     # Soul + memory tools — Lane 0; soul_editor has its own per-section guard.
@@ -437,7 +433,7 @@ SPECIAL_ACTION_HANDLERS = {
     'self_dev.propose_tests':'_do_self_dev_propose_tests',
 }
 SCOPED_ACTIONS = {
-    'self_inspect':{'scope':'inspection_scope','params':('operation','path','pattern','offset','limit')},
+    'self_inspect':{'scope':'inspection_scope','params':('operation','path','pattern','offset','limit','start_line','end_line','content_query')},
     'workspace_file':{'scope':'workspace_lease','params':('operation','name','content','lease_id','revision','expected_sha')},
     'workspace_lease_create':{'scope':'host_operator_enrollment','params':('host_selected_card_material',)},
     'workspace_lease_revoke':{'scope':'host_operator_revocation','params':('host_selected_card_material',)},
@@ -594,13 +590,55 @@ def _window_arg(value, *, name: str, default: int) -> int:
         ) from None
 
 
-def file_window_view(content: str, *, offset=0, limit=READ_FILE_WINDOW) -> str:
+def _line_request(start_line=UNSET, end_line=UNSET, offset=0, limit=READ_FILE_WINDOW):
+    if start_line is UNSET and end_line is UNSET:
+        return False
+    if (type(start_line) is not int or not 1 <= start_line <= sys.maxsize
+            or (end_line is not UNSET and (type(end_line) is not int or end_line < start_line))):
+        raise ValueError("read_file needs integer start_line >= 1 and optional end_line >= start_line")
+    if type(offset) is not int or type(limit) is not int or offset != 0 or limit != READ_FILE_WINDOW:
+        raise ValueError("line ranges cannot be combined with character offset/limit")
+    return True
+
+
+def _line_view(content, start, end):
+    # Count physical source lines. Form feeds in Python are not newlines.
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if not lines[-1]:
+        lines.pop()
+    total = len(lines)
+    stop = total if end is UNSET else min(end, total)
+
+    def header(count):
+        last = start + count - 1
+        more = last < stop
+        return (f"{FILE_COVERAGE_PREFIX} unit=lines total_lines={total} start_line={start} "
+                f"end_line={last if count else 'none'} returned_lines={count} "
+                f"truncated={str(more).lower()} next_start_line={last + 1 if more else 'none'}")
+
+    body = ""
+    count = 0
+    for number in range(start, stop + 1):
+        row = f"\nL{number}: {lines[number - 1]}"
+        if len(header(count + 1)) + len(body) + len(row) > PLANNER_EVIDENCE_BUDGET:
+            if not count:
+                raise ValueError(f"line {number} exceeds planner budget; use character offset/limit")
+            break
+        body += row
+        count += 1
+    return header(count) + body
+
+
+def file_window_view(content: str, *, offset=0, limit=READ_FILE_WINDOW,
+                     start_line=UNSET, end_line=UNSET) -> str:
     """Render one window of `content` behind an explicit coverage line.
 
     The coverage line is always first and always present — a complete
     read states its completeness rather than leaving the reader to infer
     it from the absence of a marker.
     """
+    if _line_request(start_line, end_line, offset, limit):
+        return _line_view(content, start_line, end_line)
     start = _window_arg(offset, name="offset", default=0)
     requested = _window_arg(limit, name="limit", default=READ_FILE_WINDOW)
     total = len(content)
@@ -992,6 +1030,7 @@ class ActionEngine:
         # through to current behavior in any handler that consults
         # the daemon.
         self.daemon = daemon
+        self._utility_receipts = {}  # latest closed observations only, never action parameters
         self.technical_experience = technical_experience  # host injection; default OFF
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         # T2.D (2026-05-04): re-entrant lock guarding `_pending` against
@@ -1058,7 +1097,7 @@ class ActionEngine:
     # them to touch covenant paths — Maez's right to self-knowledge.
     # Writes and destructive actions still go through the full gate.
     _READ_ONLY_ACTIONS = frozenset({
-        "capability_discover",
+        "capability_discover", "self_dev.propose_tests", "self_diagnostic",
         "read_file", "search_files", "web_search", "quote_stock",
         "runtime_observe",
         "workshop_read", "workshop_list",
@@ -1247,7 +1286,7 @@ class ActionEngine:
     def _log_action(self, tier: int, action: str, reasoning: str,
                     params: dict, outcome: str, duration: float = 0):
         # The request, reason and result preview can all echo private terms.
-        if action in ("fetch_url", "web_search"):
+        if action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests"):
             params, reasoning, outcome = {}, "", outcome.partition(":")[0]
         params_str = json.dumps(params, default=str)[:500]
         entry = f"T{tier} | {action} | {reasoning[:200]} | {params_str} | {outcome} | {duration:.2f}s"
@@ -1384,9 +1423,9 @@ class ActionEngine:
         if not action_id:
             action_id = _new_root_id()
             # This proposal is durable before any public-topic checks run.
-            web = action in ("fetch_url", "web_search")
-            _quality_tracker.record_proposed(action_id, tier, action, "" if web else reasoning,
-                                             {} if web else params)
+            private = action in ("fetch_url", "web_search", "self_diagnostic", "self_dev.propose_tests")
+            _quality_tracker.record_proposed(action_id, tier, action, "" if private else reasoning,
+                                             {} if private else params)
         observer = getattr(self, "technical_experience", None)
         if observer is not None and not getattr(observer, 'prepare_after_gates', False):
             try:
@@ -1585,7 +1624,14 @@ class ActionEngine:
             # failure, decided before the flag: the primitive never ran.
             try:
                 inspect.signature(method).bind(**params)
+                if action == "search_files" and "content_query" in params:
+                    validate_content(params["content_query"], params.get("offset", 0), params.get("limit", 20))
+                if action == "read_file":
+                    _line_request(**{k: params[k] for k in ("start_line", "end_line", "offset", "limit")
+                                     if k in params})
             except TypeError as bind_error:
+                if action in ("self_diagnostic", "self_dev.propose_tests"):
+                    raise ValueError("invalid inspection arguments") from None
                 raise ValueError(
                     f"dispatch: {action} arguments do not match its primitive: {bind_error}"
                 ) from bind_error
@@ -1638,7 +1684,7 @@ class ActionEngine:
             recorded = settle(
                 channel=raw_channel, state_transition=raw_state_transition, file_issues=issued,
                 authority_decision=AUTHORITY_PERMITTED, execution_started=True,
-                execution_completed=True, result_status=RESULT_SUCCESS, output=str(output))
+                execution_completed=True, result_status=RESULT_SUCCESS, output=str(output), utility_output=output)
             result = ActionResult(
                 action, tier, True, output=output if action == "capability.acquire" else str(output), duration=duration,
                 typed_history=output if action == "technical_history" else None,
@@ -1780,7 +1826,7 @@ class ActionEngine:
         return discovery.describe(self,operation=operation,name=name,offset=offset)
 
     def _receipt(self, action_id, action, params, tier, start, *,
-                 channel: "dict | None" = None, state_transition: "dict | None" = None,
+                 utility_output=None, channel: "dict | None" = None, state_transition: "dict | None" = None,
                  process_timed_out: bool = False, file_issues=None, predicted_by=None, shadow_frame=None,
                  **fields) -> "tuple | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
@@ -1811,6 +1857,15 @@ class ActionEngine:
                 _workbench.record_native_receipt(row)
                 return  # this scoped receipt must not enter unrelated ordinary sinks
             _persisted = _record_execution_receipt(row)
+            if hasattr(self, "_utility_receipts"):
+                try:
+                    from core.self_dev.diagnostic_report import ACTIONS, note_result
+                    if action in ACTIONS:
+                        note_result(self, action, utility_output, row["authority_decision"],
+                                    row["execution_completed"])
+                except Exception:
+                    self._utility_receipts.pop(action, None)
+                    logger.warning("Utility receipt unavailable for %s", action)
             from core.learning.attended_workbench_trial import note_native_outcome
             note_native_outcome(row, _persisted)
             with DispatchFrame.for_receipt(shadow_frame):
@@ -2534,47 +2589,43 @@ class ActionEngine:
 
         return run_planned()
 
-    @discovery.expose(owner='approval_pipeline',ambient=False,family='owner-authority-required',prerequisites=('S7 non-mutating does not mean non-guarded; actual downstream card/grant remains required',))
-    def _do_self_dev_propose_tests(self, module: str = "", reason: str = "",
-                                   **_ignored) -> str:
-        """Inspect real repository material for thin test coverage.
+    @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
+                      prerequisites=("module: optional source .py path; test references inside scope only",))
+    def _do_self_dev_propose_tests(self, module: str = "", reason: str = "") -> str:
+        """Inspect public functions and in-scope test calls. Never runs tests or contacts a provider."""
+        from core.self_dev import gather_test_evidence
+        try:
+            return gather_test_evidence(module).render()
+        except PermissionError as exc:
+            raise ForbiddenActionError(str(exc)) from exc
 
-        Coverage inspection opens no external consultation card.
-        """
-        from core.self_dev.propose_tests import gather
-
-        ev = gather(module or None)
-        lines = [
-            f"INSPECTED {ev.module}",
-            f"  public functions : {', '.join(ev.public_functions)}",
-            f"  no test calls    : {', '.join(ev.uncovered_functions)}",
-            f"  tests naming it  : {len(ev.existing_test_files)} file(s)",
-            f"  evidence refs    : {len(ev.refs)} (path+lines+sha256)",
-            "  other candidates : "
-            + ", ".join(c["module"] for c in ev.candidates_considered[1:4]),
-        ]
-        return "\n".join(lines)
+    @discovery.expose(owner="direct", ambient=True, family="service-metadata",
+                      prerequisites=("component: optional detail name from the utility overview",))
+    def _do_self_diagnostic(self, component: str = "") -> str:
+        """Read recent utility receipts. No provider probe, owner data or promotion authority."""
+        from core.self_dev.diagnostic_report import diagnostic_view
+        return diagnostic_view(self, component)
 
     def read_file(self, path: str, reasoning: str, offset: int = 0,
-                  limit: int = READ_FILE_WINDOW) -> ActionResult:
-        """Tier 0: Read a window of any file under /home/rohit."""
-        return self._execute_action(
-            "read_file",
-            {"path": path, "offset": offset, "limit": limit},
-            reasoning, tier=0,
-        )
+                  limit: int = READ_FILE_WINDOW, *, start_line=UNSET, end_line=UNSET) -> ActionResult:
+        """Read one character window or inclusive one-based source lines."""
+        params = dict(path=path, offset=offset, limit=limit)
+        if start_line is not UNSET:
+            params["start_line"] = start_line
+        if end_line is not UNSET:
+            params["end_line"] = end_line
+        return self._execute_action("read_file", params, reasoning, tier=0)
 
-    @discovery.expose(owner='direct',ambient=True,family='scoped-source-read',prerequisites=('existing descriptor aperture; fixed nonprivate source roots without an owner scope',))
-    def _do_read_file(self, path: str, offset: int = 0,
-                      limit: int = READ_FILE_WINDOW, **_ignored) -> str:
-        """Bounded nonprivate source or explicitly host-authorized ordinary data.
-
-        No home-wide fallback. Scope failures are authority refusals, before
-        private content open. Window/coverage semantics stay native.
-        """
+    @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
+                      prerequisites=("absolute scoped path; offset/limit in chars or start_line and optional "
+                                     "inclusive end_line (1-based); continue via next_start_line",))
+    def _do_read_file(self, path: str, offset: int = 0, limit: int = READ_FILE_WINDOW,
+                      start_line=UNSET, end_line=UNSET, **_ignored) -> str:
+        """Bounded nonprivate source or explicitly host-authorized ordinary data."""
         from core.actions.workspace_lease import readable_scope
         try:
-            return file_window_view(readable_scope().read_text(path), offset=offset, limit=limit)
+            return file_window_view(readable_scope().read_text(path), offset=offset, limit=limit,
+                                    start_line=start_line, end_line=end_line)
         except PermissionError as exc:
             raise ForbiddenActionError(str(exc)) from exc
 
@@ -3092,24 +3143,27 @@ class ActionEngine:
 
         return _report(since=since, until=until)
 
-    def search_files(self, pattern: str, directory: str, reasoning: str,
-                     offset: int = 0, limit: int = 20) -> ActionResult:
-        """Tier 0: Find files matching pattern under /home/rohit."""
-        return self._execute_action(
-            "search_files",
-            {"pattern": pattern, "directory": directory,
-             "offset": offset, "limit": limit},
-            reasoning, tier=0,
-        )
+    def search_files(self, pattern: str = "*", directory: str = "", reasoning: str = "",
+                     offset: int = 0, limit: int = 20, *, content_query=UNSET) -> ActionResult:
+        """Find basenames or literal source matches in the approved roots."""
+        params = dict(pattern=pattern, directory=directory, offset=offset, limit=limit)
+        if content_query is not UNSET:
+            params["content_query"] = content_query
+        return self._execute_action("search_files", params, reasoning, tier=0)
 
-    @discovery.expose(owner='direct',ambient=True,family='scoped-source-read',prerequisites=('existing descriptor aperture; fixed nonprivate source roots without an owner scope',))
-    def _do_search_files(self, pattern: str, directory: str = "",
-                         offset: int = 0, limit: int = 20, **_ignored) -> str:
+    @discovery.expose(owner="direct", ambient=True, family="scoped-source-read",
+                      prerequisites=("absolute scoped directory, basename pattern defaults *, optional literal "
+                                     "content_query for path:line: snippets; offset/limit page matches",))
+    def _do_search_files(self, pattern: str = "*", directory: str = "",
+                         offset: int = 0, limit: int = 20, content_query=UNSET, **_ignored) -> str:
         """Scoped descriptor traversal; no subprocess or global absence claim."""
         from core.actions.workspace_lease import readable_scope
         try:
             scope = readable_scope()
-            return scope.search(pattern, directory or str(scope.roots[0]), offset=offset, limit=limit)
+            if content_query is UNSET:
+                directory = directory or str(scope.roots[0])
+            return scope.search(pattern, directory, offset=offset,
+                                limit=limit, content_query=content_query)
         except PermissionError as exc:
             raise ForbiddenActionError(str(exc)) from exc
 
@@ -3204,6 +3258,9 @@ class ActionEngine:
             cache = organ.get("cache")
             cache = cache if type(cache) is dict else {}
             output.public_status = (organ.get("outcome"), cache.get("hit"), cache.get("age_s"))
+            if output.search_receipt is not None:
+                from core.self_dev.diagnostic_report import search_facts
+                output.search_facts = search_facts(result, output.search_receipt)
         elif result.get("refused") == "subject_boundary":
             output.public_status = ("refused", None, None)
         return output

@@ -97,6 +97,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                'core, daemon, scripts, skills and docs/maez_manual under the installation root. '
                'No home-wide access. Private names, runtime memory, excluded '
                'subtrees, symlinks and non-single-link files remain refused.',
+               'For lines use start_line and optional end_line, inclusive positive integers. '
+               'Continue a bounded L<number> page at next_start_line. Otherwise '
                'offset defaults 0, measured in characters; limit defaults native READ_FILE_WINDOW and is '
                'bounded to the shared planner evidence budget. Use the returned coverage header next_offset '
                'to continue. Excluded/unread content or a truncated page does not establish absence; do not '
@@ -142,20 +144,20 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                      'linux_information_flow accepts target current_turn|previous_sampled_turn and optional '
                      'reason only. Both additionally require the actual scoped owner planner and current '
                      'flow book; ambient cannot create either.'],
- 'search_files': ['pattern: required basename pattern, e.g. *.py; no slash or backslash in pattern. '
-                  'directory defaults empty, selecting the first current scope root. offset defaults 0; '
+ 'search_files': ['content_query: optional literal substring, up to 128 characters. Returns scoped '
+                  'relative path:line: snippets. Omit for filenames. pattern: basename glob (default *), e.g. *.py; no slash or backslash in pattern. '
+                  'directory defaults to all roots for content or first root for filenames. offset defaults 0; '
                   'limit defaults 20, clamped to 1..50. Absolute directory must be within the existing '
                   'aperture.',
                   'Enumeration is scoped, at most depth5/256 entries; private/excluded content is not '
                   'assessed. Coverage reports observed_matches/returned/offset/enumeration_complete; page '
                   'retained matches by offset plus returned, never infer global absence.'],
- 'self_dev.propose_tests': ['module defaults empty: native coverage scan chooses a bounded candidate; a '
-                            'supplied module selects inspection within the organ search roots. reason '
-                            'defaults empty. Returns code/test evidence refs and uncovered functions; does '
-                            'not apply code or open external consultation. S7 non-mutating classification '
-                            'does not itself confer invocation authority.'],
+ 'self_dev.propose_tests': ['Optional module: source path within the read roots. Bounded local Python '
+                            'test call scan only. No external consultation or execution. Unscanned tests unknown.'],
+ 'self_diagnostic': ['Read the utility summary. Pass component from that summary for evidence, '
+                     'authority and proposals. No active probes or promotion.'],
  'self_inspect': ['operation status|read|search is interpreted by the existing scoped dispatcher, with host '
-                  'roots/exclusions. Optional path/pattern/offset/limit follow that dispatcher, not '
+                  'roots/exclusions. Optional path/pattern/offset/limit, start_line/end_line and content_query follow that dispatcher, not '
                   'arbitrary file access. Requires current authenticated owner technical-turn scope; status '
                   'does not create a workspace lease.'],
  'web_search': ['query: choose minimal public search terms. Omit private conversation, personal details '
@@ -362,11 +364,19 @@ def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,
         from core.search.query import ambient_web_refusal
         refusal = ambient_web_refusal(action, params)
         if refusal:
+            from core.self_dev.diagnostic_report import note_selection
+            note_selection(engine, action, refused=True)
             raise SelectionRefused(f"authority_refused {refusal}: {action} requires an explicit public topic")
     decision=route(engine,action,mode=mode,technical_scope=technical_scope,frontier_offered=frontier_offered)
-    if not decision['selectable']:raise SelectionRefused(decision['reason'])
+    if not decision['selectable']:
+        from core.self_dev.diagnostic_report import note_selection
+        note_selection(engine, action)
+        raise SelectionRefused(decision['reason'])
     if decision['route']=='approval_pipeline':
-        if pipeline is None:raise SelectionRefused('approval_pipeline_unavailable; nothing executed')
+        if pipeline is None:
+            from core.self_dev.diagnostic_report import note_selection
+            note_selection(engine, action)
+            raise SelectionRefused('approval_pipeline_unavailable; nothing executed')
         return pipeline.handle_action(action=action,params=dict(params),reason=reasoning,
                                       **dict(request_context or {}))
     if decision['route']!='direct':raise SelectionRefused('existing_specialized_source_route_required')

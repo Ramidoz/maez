@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 
 def verify_limits(leaf: Path, cpu_pct: int, ram_bytes: int, tasks: int) -> None:
@@ -67,6 +68,51 @@ def _limit_pool(pool: Path, cpu_pct: int, tasks: int) -> None:
             raise ValueError("Workshop pool CPU weight not applied")
     finally:
         os.close(fd)
+
+
+def track_disposable_pool(add_cleanup, root: Path) -> str:
+    # Freeze the identity before any guest runs or the tempdir disappears.
+    digest = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()[:16]
+    name = f"maezworkshop{digest}.slice"
+    runtime = Path(f"/run/user/{os.getuid()}")
+    overrides = runtime / "systemd/user.control" / f"{name}.d"
+
+    def ctl(*args):
+        return subprocess.run(
+            ["/usr/bin/systemctl", "--user", *args, name],
+            env={"XDG_RUNTIME_DIR": str(runtime)},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        ).stdout.strip()
+
+    def loaded():
+        return bool(ctl("list-units", "--all", "--plain", "--no-legend"))
+
+    if loaded() or overrides.exists():
+        raise ValueError(f"refusing pre-existing pool {name}")
+
+    def cleanup():
+        if loaded():
+            group = ctl("show", "-p", "ControlGroup", "--value")
+            if group:
+                if Path(group).name != name:
+                    raise RuntimeError("unexpected disposable pool identity")
+                events = Path("/sys/fs/cgroup") / group.lstrip("/") / "cgroup.events"
+                deadline = time.monotonic() + 5
+                while events.exists() and "populated 1" in events.read_text():
+                    if time.monotonic() > deadline:
+                        raise ValueError(f"still populated: {name}")
+                    time.sleep(0.02)
+            ctl("stop")
+        if overrides.exists():
+            ctl("--no-reload", "revert")
+        if loaded() or overrides.exists():
+            raise RuntimeError(f"disposable pool remains: {name}")
+
+    add_cleanup(cleanup)
+    return name
 
 
 def scope_command(key: str, argv: list[str], *, root: Path, body) -> list[str]:

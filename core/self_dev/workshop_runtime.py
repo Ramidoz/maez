@@ -824,6 +824,7 @@ def _build_bwrap_argv(
     timeout_s: int | None,
     body,
     bwrap_bin: str = "/usr/bin/bwrap",
+    workspace_read_only: bool = False,
 ) -> list[str]:
     bwrap_path = shutil.which(bwrap_bin) if "/" not in bwrap_bin else bwrap_bin
     if not bwrap_path or not os.access(bwrap_path, os.X_OK):
@@ -863,7 +864,7 @@ def _build_bwrap_argv(
 
     cmd.extend(
         [
-            "--bind",
+            "--ro-bind" if workspace_read_only else "--bind",
             str(root),
             "/workspace",
             "--size",
@@ -945,6 +946,7 @@ def workshop_exec(
     quota_bytes: int | None = None,
     quota_files: int | None = None,
     web_tainted: bool = False,
+    workspace_read_only: bool = False,
 ) -> ExecResult:
     """Execute a program or script strictly inside Maez's offline allowlisted bwrap sandbox."""
     root_p = _ensure_root(root)
@@ -969,6 +971,7 @@ def workshop_exec(
         timeout_s=t_clamped,
         bwrap_bin=bwrap_bin,
         body=body,
+        workspace_read_only=workspace_read_only,
     )
     full_cmd = workshop_scope.scope_command(
         "proc-" + uuid.uuid4().hex[:16], full_cmd, root=root_p, body=body

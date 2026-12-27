@@ -47,6 +47,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from core import claude_tier
+# Load the local evidence module before defining the legacy consultation function
+# of the same name. Lazy submodule import must not replace that public callable.
+from core.self_dev.propose_tests import gather as gather_test_evidence  # noqa: F401
 
 logger = logging.getLogger("maez.self_dev")
 

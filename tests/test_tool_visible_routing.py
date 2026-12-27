@@ -74,7 +74,7 @@ class OrdinaryTurnsReachUnchangedSynthesis(unittest.TestCase):
             class message:  # noqa: N801
                 content = planner_reply
 
-        engine = mock.MagicMock()
+        engine = mock.MagicMock(technical_experience=None)
         with mock.patch.object(bl._llm_client, "chat", return_value=_Resp()) as chat:
             res = bl.run_brain_loop(
                 self.REACHES_PLANNER,
@@ -123,9 +123,12 @@ class AuthorityIsUnchangedDownstream(unittest.TestCase):
 
     def test_self_dev_remains_reachable_through_the_real_planner(self):
         """The D1 affordance must still be advertised and allowlisted."""
-        self.assertIn("self_dev.propose_tests", bl._TOOL_MANIFEST)
-        src = inspect.getsource(bl.run_brain_loop)
-        self.assertIn("self_dev.propose_tests", src + bl._TOOL_MANIFEST)
+        from core.actions.action_engine import ActionEngine
+        from core.cognition import capability_discovery as discovery
+
+        engine = object.__new__(ActionEngine)
+        self.assertIn("self_dev.propose_tests=selectable", discovery.bootstrap(engine))
+        self.assertIn("self_dev.propose_tests", discovery.selectable_names(engine))
 
     def test_seeing_a_capability_is_not_authority(self):
         """Nothing in routing may grant execution."""

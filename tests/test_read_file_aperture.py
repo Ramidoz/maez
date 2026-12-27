@@ -37,7 +37,7 @@ from core.actions.action_engine import (
 )
 from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, bounded
 
-REPO = Path("/home/rohit/maez")
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _largest_source_file() -> Path:
@@ -252,6 +252,11 @@ class _LiveStoreIsolatedTestCase(unittest.TestCase):
     """Base for tests that drive the real dispatch path."""
 
     def setUp(self):
+        from core.actions.inspection_scope import InspectionScope
+        from core.actions.workspace_lease import request_scope
+
+        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(request_scope(inspection=InspectionScope([REPO / "core", self.scratch])))
         self._quality_ctx = _isolated_quality_tracker()
         self._quality_ctx.__enter__()
         self.addCleanup(lambda: self._quality_ctx.__exit__(None, None, None))
@@ -262,7 +267,7 @@ class ThroughTheRealEngineTests(_LiveStoreIsolatedTestCase):
 
     def test_execute_action_pages_a_real_file(self):
         engine = _engine()
-        with tempfile.TemporaryDirectory(dir="/home/rohit") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
             target = Path(tmp) / "module.py"
             target.write_text("".join(f"# line {i}\n" for i in range(1500)))
             body = target.read_text()
@@ -289,7 +294,7 @@ class ThroughTheRealEngineTests(_LiveStoreIsolatedTestCase):
 
     def test_bad_offset_fails_the_action_after_execution_began(self):
         engine = _engine()
-        with tempfile.TemporaryDirectory(dir="/home/rohit") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
             target = Path(tmp) / "module.py"
             target.write_text("SENTINEL" * 900)
             result = engine._execute_action(
@@ -305,7 +310,7 @@ class ThroughTheRealEngineTests(_LiveStoreIsolatedTestCase):
 
     def test_wrapper_keeps_its_two_argument_form(self):
         engine = _engine()
-        with tempfile.TemporaryDirectory(dir="/home/rohit") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
             target = Path(tmp) / "f.txt"
             target.write_text("hello")
             self.assertTrue(engine.read_file(str(target), "legacy call").success)
@@ -423,12 +428,15 @@ class ContinuationHonestyTests(unittest.TestCase):
         import inspect
         import re
 
-        from core.brain import brain_loop
-
-        source = inspect.getsource(brain_loop)
-        entry = re.search(r'3\. read_file\s+\{[^}]*"limit":\s*(\d+)', source)
-        self.assertIsNotNone(entry, "read_file manifest entry not found")
-        self.assertLessEqual(int(entry.group(1)), READ_FILE_WINDOW)
+        from core.cognition.capability_discovery import PARAMETER_FACTS
+        contract = " ".join(PARAMETER_FACTS["read_file"])
+        self.assertEqual(inspect.signature(ActionEngine._do_read_file).parameters["limit"].default,
+                         READ_FILE_WINDOW)
+        for limit in re.findall(r'limit\D{0,12}(\d+)', contract):
+            self.assertLessEqual(int(limit), READ_FILE_WINDOW)
+        self.assertIn("READ_FILE_WINDOW", contract)
+        self.assertIn("next_offset", contract)
+        self.assertIn("start_line", contract)
 
 
 class PositionIsNotHistoryTests(unittest.TestCase):

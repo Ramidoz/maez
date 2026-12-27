@@ -249,14 +249,21 @@ def dispatch(engine,action,params,reasoning,tier,action_id='',proof=None,authori
         if action=='self_inspect':
             scope=context['inspection']
             if scope is None:raise Refused('safe inspection absent')
-            if set(params)-{'operation','path','pattern','offset','limit'}:raise Refused('closed inspection request')
+            from core.actions.action_engine import SCOPED_ACTIONS
+            if set(params) - set(SCOPED_ACTIONS[action]["params"]):
+                raise Refused("closed inspection request")
             op=params.get('operation')
             if op=='status':
                 output=json.dumps({'source_roots':[str(x) for x in scope.roots], 'health':'NOT_OBSERVED', 'workspace':workspace_status(store), 'binding_status':context.get('workspace_status','UNKNOWN'), 'interpretation':None},sort_keys=True)
             elif op=='read':
                 from core.actions.action_engine import file_window_view
-                output=file_window_view(scope.read_text(params['path']),offset=params.get('offset',0),limit=params.get('limit',1000))
-            elif op=='search':output=scope.search(params.get('pattern','*'),params['path'],params.get('offset',0),params.get('limit',20))
+                window = {k: v for k, v in params.items() if k not in ("operation", "path")}
+                if "start_line" not in window:
+                    window.setdefault("limit", 1000)
+                output = file_window_view(scope.read_text(params["path"]), **window)
+            elif op == "search":
+                options = {k: v for k, v in params.items() if k not in ("operation", "path", "pattern")}
+                output = scope.search(params.get("pattern", "*"), params["path"], **options)
             else:raise Refused('no argv/journal/env or live sensor')
             started=True
         else:
@@ -292,7 +299,8 @@ def default_inspection():
     manual = paths.docs_dir() / 'maez_manual'
     if manual.is_dir():
         roots.append(manual)  # Decision 19. InspectionScope still checks every ancestor.
-    return InspectionScope(roots)
+    # This deployment binding contains the owner's managed-channel identifiers.
+    return InspectionScope(roots, excluded=(paths.core_dir() / "actions/workspace_host.py",))
 
 def readable_scope():
     return (current_scope() or {}).get('inspection') or default_inspection()

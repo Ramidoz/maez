@@ -144,6 +144,7 @@ GUARDED_WORK_CLASSES = frozenset({
 })
 
 _NON_GUARDED_DIRECT_ACTIONS = frozenset({
+    "self_diagnostic",  # closed utility projection only
     "capability_discover",  # closed list/detail metadata only; never invokes a named target
     "convert_currency",
     "quote_stock",
@@ -1085,6 +1086,14 @@ def derive_work_class(
     if action == "technical_history":
         from core.cognition import permissioned_history as history
         return "routine_custody" if params == {"operation":history.OPERATION} and history.available() else "undeterminable_work_class"
+    if action == "self_dev.propose_tests":
+        # This exact local request cannot carry a paid source, grant or command.
+        # The separate source.consume_metered envelope retains its full checks.
+        local = {} if params is None else params
+        if (type(local) is dict and local.keys() <= {"module", "reason"}
+                and all(type(v) is str for v in local.values())):
+            return "routine_custody"
+        return "undeterminable_work_class"
     if action == "self_inspect":
         return "routine_custody"  # host-bound read aperture; no roots from model
     if action == "ledger.birth_ceremony":

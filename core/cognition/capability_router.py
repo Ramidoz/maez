@@ -108,6 +108,8 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
     # Scoped reads raise on failure. Empty files and empty searches are observations.
     if action in ("read_file", "search_files"):
         return True
+    if action == "self_dev.propose_tests":
+        return isinstance(output, str) and output.startswith("INSPECTED ") and "scope_only=true" in output
     try:
         status = json.loads(output)
     except (ValueError, TypeError):
@@ -118,6 +120,12 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
         return status.get("ok") is True
     if action == "workshop_process":
         return isinstance(status.get("processes"), list) or bool(status.get("process_id"))
+    if action == "self_diagnostic":
+        rows = status.get("components")
+        observed = ("ok", "degraded", "failed")
+        return (isinstance(rows, dict) and any(isinstance(row, list) and row and row[0] in observed
+                                                for row in rows.values())) or (
+            bool(status.get("component")) and status.get("status") in observed)
     if action == "body_inquire":
         return status.get("status") == "ok"
     if action == "body_probe":
@@ -178,6 +186,8 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         output=str(getattr(result,'output','') or '') if completed else ''
         metadata=capability=='capability_discover'
         family=discovery.registry(engine)[capability]['family']
+        if capability in ("self_diagnostic", "self_dev.propose_tests"):
+            params = {}  # Do not journal caller-supplied text, including rejected values.
         return ExecutionReceipt(nominating_pass_id=str(getattr(nomination,'producer_pass_id','')),
             capability=capability,params=params,query_text='',query_sha256=_sha(''),
             result_text=output,result_sha256=_sha(output) if completed else '',
@@ -226,6 +236,8 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
 
     refusal = ambient_web_refusal(capability, params)
     if refusal:
+        from core.self_dev.diagnostic_report import note_selection
+        note_selection(engine, capability, refused=True)
         status = (("authority_refused", refusal, None) if capability == "fetch_url"
                   else ("refused", None, None))
         return ExecutionReceipt(
