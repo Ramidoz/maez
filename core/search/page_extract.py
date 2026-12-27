@@ -122,26 +122,67 @@ _JS = re.compile(
     r"(?:human|security) verification|bot check|captcha)\b", re.I,
 )
 _WAIT = re.compile(r"^(?:please wait|loading(?: page)?|just a moment)[. …!]*$", re.I)
+_ACCESS_CUE = re.compile(f"{_PAYWALL.pattern}|{_JS.pattern}", re.I)
+_MIN_BODY_CHARS = 200
+_MAX_NOTICE_CONTEXT = 80  # At most one line of supporting prose per mixed paragraph.
+
+
+def _prose_chars(text: str) -> int:
+    return sum(map(str.isalnum, text))
+
+
+def _has_article_body(text: str) -> bool:
+    """Look for prose independent of the access notice, ignoring headings."""
+    body_chars = 0
+    for paragraph in dict.fromkeys(text.splitlines()):
+        if paragraph.lstrip().startswith("#") or _WAIT.fullmatch(paragraph.strip()):
+            continue
+        if not _ACCESS_CUE.search(paragraph):
+            body_chars += _prose_chars(paragraph)
+        else:
+            # Don't pool adjacent instructions from separate notice paragraphs.
+            # A single paragraph may still contain a full article after a notice.
+            independent = 0
+            context = 0
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+                parts = _ACCESS_CUE.split(sentence)
+                if len(parts) == 1 and len(sentence) >= 40:
+                    independent += _prose_chars(sentence)
+                elif len(parts) == 2:
+                    # A descriptive sentence can start with the article's topic.
+                    context = max(context, sum(map(_prose_chars, parts)))
+            if independent >= _MIN_BODY_CHARS:
+                return True
+            body_chars += min(context, _MAX_NOTICE_CONTEXT)
+        if body_chars >= _MIN_BODY_CHARS:
+            return True
+    return False
 
 
 def _check_access(text: str, title: str, noscript: str, scripted: bool) -> None:
     """Access notices describe stubs. Substantial prose can discuss the same terms."""
-    if len(text) >= 1000:
-        return
-    prose = [line.strip() for line in text.splitlines()
-             if len(line.strip()) >= 60 and not line.lstrip().startswith("#")]
-    if len(prose) >= 2 and sum(map(len, prose)) >= 200:
-        return
+    lead = text.lstrip("\ufeff# \t\r\n").partition("\n")[0].rstrip()
+    if _ERROR.match(title) or _ERROR.match(lead):
+        raise PageFailure("content_failure", "error_page")
+
     notice = f"{title}\n{text}"
     if _PAYWALL.search(notice):
-        raise PageFailure("content_failure", "paywall")
-    lead = text.strip("# \t\r\n").partition("\n")[0]
-    if ((len(text) < 500 and _JS.search(notice)) or (not prose and _JS.search(noscript))
-            or ((scripted or noscript) and _WAIT.fullmatch(lead))):
-        raise PageFailure("content_failure", "js_required")
+        reason = "paywall"
+    elif (
+        _JS.search(notice)
+        or ((scripted or noscript) and _WAIT.fullmatch(lead))
+        or (_JS.search(noscript) and not any(len(line.strip()) >= 60 for line in text.splitlines()))
+    ):
+        reason = "js_required"
+    else:
+        return
+
+    if not _has_article_body(text):
+        raise PageFailure("content_failure", reason)
 
 
 def _extract(raw: str, content_type: str) -> Article:
+    raw = raw.lstrip("\ufeff")
     mime = _mime(content_type)
     if mime not in _HTML | _TEXT or "\x00" in raw or raw.startswith("%PDF-"):
         raise PageFailure("content_failure", "non_html_or_binary")
@@ -165,7 +206,8 @@ def _extract(raw: str, content_type: str) -> Article:
             # Parse metadata before extraction prunes the tree. Do not guess a
             # publication date from arbitrary dates in the body of a document.
             metadata = trafilatura.extract_metadata(tree, extensive=False)
-            title = " ".join((tree.findtext(".//title") or metadata.title or "").split())[:200]
+            title = tree.findtext(".//title") or metadata.title or ""
+            title = " ".join(title.split()).lstrip("\ufeff ")[:200]
             date = metadata.date or ""
             fallback_notice = " ".join(tree.xpath("//noscript//text()"))
             scripted = tree.find(".//script") is not None
@@ -182,9 +224,6 @@ def _extract(raw: str, content_type: str) -> Article:
         except Exception as exc:
             raise PageFailure("content_failure", "no_text_extracted") from exc
 
-    lead = text.lstrip("# \t\r\n").partition("\n")[0]
-    if _ERROR.match(title) or _ERROR.match(lead):
-        raise PageFailure("content_failure", "error_page")
     _check_access(text, title, fallback_notice, scripted)
     if not any(c.isalnum() for c in text):
         raise PageFailure("content_failure", "no_text_extracted")

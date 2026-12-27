@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from core.cognition.capability_discovery import registry as real_registry
+from tests.test_article_reading import URL, access_pages
 from tests.test_cognition_liveness_contract import _daemon_stub
 from tests.test_deliberate_web_search import engine as engine, provider as provider
 from tests.test_slice7_unblock_cognition import _call7, _reply7
@@ -610,6 +611,27 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
     _assert_wake_credit(wake, observed=case in ("text", "search"))
 
 
+@access_pages
+def test_http_200_access_page_wake_credit(wake, engine, monkeypatch, response, reason):
+    from core.cognition import capability_manifest, capability_router
+    from core.egress import external_fetch
+
+    daemon, chat, *_, bus = wake
+    _saturate_progress(bus, monkeypatch)
+    monkeypatch.setattr(external_fetch, "fetch_text", lambda **kw: response)
+    params = dict(url=URL, subject_kind="public_topic")
+    nomination = SimpleNamespace(capability="fetch_url", params=params, producer_pass_id="fixture-pass")
+    monkeypatch.setattr(capability_manifest, "build_manifest", lambda **kw: [nomination])
+    receipt = capability_router.route_nomination(
+        nomination=nomination, engine=engine, manifest_capabilities=["fetch_url"],
+    )
+    daemon._route_capability_nomination.return_value = receipt
+    chat.side_effect = [_reply7(_call7("fetch_url", **params)), _reply7("<final>Finished.\nHEARTBEAT_OK</final>")]
+    with pytest.raises(_Boundary):
+        daemon._loop()
+    _assert_wake_credit(wake, observed=not reason, expected_reward=-0.30 if reason else 1.50)
+
+
 def _saturate_progress(bus, monkeypatch):
     # Keep the real episode and measurement path but force the maximum reward
     # if a diagnostic is ever admitted to counterfactual evaluation.
@@ -624,7 +646,7 @@ def _saturate_progress(bus, monkeypatch):
     monkeypatch.setattr(bus, "poll_counterfactual_credit", high_progress)
 
 
-def _assert_wake_credit(wake, *, observed):
+def _assert_wake_credit(wake, *, observed, expected_reward=None):
     from core.plastic.sensory_world import CausalOrigin, SensoryEvent
 
     d, _, policy, ctrl, _, decision, bus = wake
@@ -643,6 +665,8 @@ def _assert_wake_credit(wake, *, observed):
             "WHERE episode_id=?",
             (decision.episode_id,),
         ).fetchone()
+    if expected_reward is not None:
+        assert reward == expected_reward
     if observed:
         assert (kind, success) == ("learning_progress", 1)
         assert policy.observe.call_args.kwargs["learning_progress"] is not None

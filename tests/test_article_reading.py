@@ -43,6 +43,107 @@ def dispatch():
     )
 
 
+access_pages = pytest.mark.parametrize("response,reason", [
+    pytest.param(fetched(
+        "<p>Subscription required. This in-depth report is available exclusively to readers "
+        "who have a current subscription to our digital edition.</p>"
+        "<p>Already a subscriber? Sign in to continue reading the full story and access "
+        "all of our subscriber-only features on this device.</p>"
+    ), "paywall", id="subscription-wall"),
+    pytest.param(fetched(
+        "<p>Please verify you are human before continuing. Our security service needs to "
+        "check your connection before granting access to this website.</p>"
+        "<p>Enable JavaScript and cookies in your browser to complete the security verification. "
+        "You will be redirected automatically when this check finishes.</p>"
+    ), "js_required", id="human-check"),
+    pytest.param(fetched(
+        "<p>Subscription required. Your current plan does not include this publication and "
+        "you can upgrade your account using the options displayed below.</p>"
+        "<p>Already a subscriber? Enter the email address associated with your account and "
+        "we will send a link to your inbox so you can read the rest of this story on this device.</p>"
+    ), "paywall", id="account-instructions"),
+    pytest.param(fetched(
+        "<p>For your security we must verify you are human before opening the page you requested "
+        "because the connection from your browser is being checked for automated requests.</p>"
+        "<p>To complete this check please enable JavaScript and cookies in your browser and wait "
+        "for the automatic redirect to the address you originally requested.</p>"
+    ), "js_required", id="verification-instructions"),
+    pytest.param(fetched("\ufeff403 Forbidden\nYou cannot access this resource.", "text/plain"),
+                 "error_page", id="bom-error"),
+    pytest.param(fetched(
+        "<article><h1>How to enable JavaScript</h1>"
+        "<p>Browsers keep a permissions list for each site. The address bar shows which "
+        "resources the current document was allowed to load during navigation.</p>"
+        "<p>Open the site settings and inspect the scripting permission. A reload creates "
+        "a new document with the updated permissions and runs its startup code.</p></article>"
+    ), "", id="scripting-guide"),
+    pytest.param(fetched(
+        "<article><h1>A history of members-only clubs</h1>"
+        "<p>Members-only clubs in the port district rented reading rooms above warehouses where "
+        "they exchanged shipping news and pooled the cost of foreign newspapers.</p>"
+        "<p>By the following decade, the rooms had acquired libraries and elected committees. "
+        "Surviving minutes record the first votes on extending admission.</p></article>"
+    ), "", id="club-history"),
+])
+
+
+@access_pages
+def test_http_200_access_pages(engine, monkeypatch, response, reason):
+    monkeypatch.setattr(rail, "fetch_text", lambda **kw: response)
+    out = engine._do_fetch_url(URL)
+    if reason:
+        assert out.public_status == ("content_failure", reason, 200)
+        assert not out.web_grounded
+        with pytest.raises(sources._MappedExternalFailure):
+            dispatch()
+    else:
+        assert out.web_grounded and out.public_status[0] == "text_returned"
+        assert out.partition("\n")[2] in dispatch().text
+
+
+@pytest.mark.parametrize("body,mime", [
+    ("\ufeff<article><h1>Access denied</h1><p>Forbidden</p></article>", "text/html"),
+    ("<html><body><p>\ufeff403 Forbidden</p></body></html>", "text/html"),
+    ("<title>\ufeff403 Forbidden</title><p>Request blocked.</p>", "text/html"),
+    ("\ufeff# 404 Not Found", "text/markdown"),
+])
+def test_bom_cannot_hide_an_error_lead(engine, monkeypatch, body, mime):
+    monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(body, mime))
+    out = engine._do_fetch_url(URL)
+    assert out.public_status == ("content_failure", "error_page", 200) and not out.web_grounded
+
+
+def test_only_leading_bom_is_removed_before_counting_offsets(engine, monkeypatch):
+    text = "  Survey\nData\ufeff appendix"
+    monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched("\ufeff" + text, "text/plain"))
+    out = engine._do_fetch_url(URL)
+    assert out.total_chars == len(text) and out.partition("\n")[2] == text
+
+
+@pytest.mark.parametrize("notice,reason", [
+    ("Subscription required to read the rest of this story.", "paywall"),
+    ("Verify you are human to continue to the requested page.", "js_required"),
+])
+def test_repeated_barrier_text_never_becomes_article_prose(engine, monkeypatch, notice, reason):
+    body = "\n\n".join([" ".join([notice] * 12)] * 2)
+    assert len(body) > 1000
+    monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(body, "text/plain"))
+    out = engine._do_fetch_url(URL)
+    assert out.public_status == ("content_failure", reason, 200) and not out.web_grounded
+
+
+@pytest.mark.parametrize("topic", ["how to enable JavaScript", "members-only clubs"])
+def test_substantial_prose_with_an_embedded_topic_in_every_paragraph(engine, monkeypatch, topic):
+    paragraphs = "".join(
+        f"<p>Chapter {i} explores the history of {topic} through interviews with local "
+        "residents and archival records spanning three decades of changing practices.</p>"
+        for i in range(6)
+    )
+    monkeypatch.setattr(rail, "fetch_text", lambda **kw: fetched(f"<article>{paragraphs}</article>"))
+    out = engine._do_fetch_url(URL)
+    assert out.web_grounded and "Chapter 5" in out
+
+
 def test_both_readers_use_local_structured_extraction(engine, monkeypatch):
     import trafilatura
 
