@@ -164,7 +164,8 @@ CREATE TABLE IF NOT EXISTS pending_cards (
     executed_at             REAL,
     execution_success       INTEGER,
     execution_output        TEXT,
-    execution_error         TEXT
+    execution_error         TEXT,
+    acquisition_queue_id    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_status       ON pending_cards(status);
@@ -244,6 +245,7 @@ class CardRecord:
     execution_success: Optional[bool] = None
     execution_output: Optional[str] = None
     execution_error: Optional[str] = None
+    acquisition_queue_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -311,6 +313,7 @@ def _row_to_record(row: sqlite3.Row) -> CardRecord:
         execution_success=(bool(row["execution_success"]) if row["execution_success"] is not None else None),
         execution_output=row["execution_output"],
         execution_error=row["execution_error"],
+        acquisition_queue_id=row["acquisition_queue_id"],
     )
 
 
@@ -379,6 +382,8 @@ class PendingCardStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.executescript(_SCHEMA)
+            if "acquisition_queue_id" not in {r[1] for r in conn.execute("PRAGMA table_info(pending_cards)")}:
+                conn.execute("ALTER TABLE pending_cards ADD COLUMN acquisition_queue_id TEXT")
             try:
                 conn.execute("ALTER TABLE pending_cards ADD COLUMN plain_english TEXT")
             except Exception:
@@ -437,7 +442,7 @@ class PendingCardStore:
         if action in {"capability.acquire", "integration.review_plan"}:
             from core.infra.capability_scope import card_scope
             try:
-                _, state_fields = card_scope(action, params)
+                _, state_fields = card_scope(action, params, cards_path=self.db_path)
             except ValueError as exc:
                 raise CardStoreError(str(exc)) from exc
         request_id = secrets.token_hex(12)
@@ -1094,6 +1099,7 @@ class PendingCardStore:
             extras={
                 "execution_success": 1,
                 "execution_output": output,
+                "acquisition_queue_id": getattr(output, "acquisition_queue_id", None),
                 "completed_action_summary": completed_action_summary,
             },
         )

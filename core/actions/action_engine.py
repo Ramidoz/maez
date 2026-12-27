@@ -1627,7 +1627,7 @@ class ActionEngine:
                 authority_decision=AUTHORITY_PERMITTED, execution_started=True,
                 execution_completed=True, result_status=RESULT_SUCCESS, output=str(output))
             result = ActionResult(
-                action, tier, True, output=str(output), duration=duration,
+                action, tier, True, output=output if action == "capability.acquire" else str(output), duration=duration,
                 typed_history=output if action == "technical_history" else None,
                 execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,

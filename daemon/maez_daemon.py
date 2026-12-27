@@ -14099,7 +14099,6 @@ class MaezDaemon:
         _BACKOFF_CAP_S = 3600.0
         _NORMAL_INTERVAL_S = 3600.0
         backoff_s = _BACKOFF_SEED_S
-        first_poll = True
 
         while self._autonomy_active():
             tick_failed = False
@@ -14114,23 +14113,14 @@ class MaezDaemon:
 
                 q = AcquisitionQueue()
                 plans = IntegrationPlanStore()
-                if first_poll:
-                    # An operator restart may find a draft committed just
-                    # before halt, without its review card.
-                    for row in plans.list_pending_review():
-                        if not self._autonomy_active():
-                            return
-                        self._surface_integration_plan_card(plans, row["plan_id"])
-                    first_poll = False
-                new_plan_ids = poll_and_plan(queue=q, plans=plans, is_running=self._autonomy_active)
-
-                # For each freshly-persisted plan, surface a
-                # consent card so the owner can approve / reject
-                # the plan before any implementation work begins.
-                for plan_id in new_plan_ids:
+                poll_and_plan(queue=q, plans=plans, is_running=self._autonomy_active)
+                # The queue can commit before the acquisition card records
+                # success. Retry unsurfaced drafts after that gap or a halt.
+                # The per-plan card check also covers prior owner decisions.
+                for row in plans.list_pending_review():
                     if not self._autonomy_active():
                         break
-                    self._surface_integration_plan_card(plans, plan_id)
+                    self._surface_integration_plan_card(row)
             except Exception as e:
                 tick_failed = True
                 logger.warning(
@@ -14159,20 +14149,10 @@ class MaezDaemon:
 
         logger.info("Capability planning thread stopped.")
 
-    def _surface_integration_plan_card(self, plans, plan_id):
-        """Create a PendingCard for a draft integration plan so the
-        owner can review and approve it. Idempotent across hourly
-        cycles because PendingCardStore.create_card supersedes prior
-        open cards in the same chat_id, and because plans whose
-        status has moved past 'draft' are excluded by the poller's
-        skip-existing logic upstream."""
+    def _surface_integration_plan_card(self, row):
+        """Offer each draft once. Card creation revalidates the current stores."""
+        plan_id = row["plan_id"]
         try:
-            row = next(
-                (p for p in plans.list_all() if p["plan_id"] == plan_id),
-                None,
-            )
-            if row is None:
-                return
             plan_json = row.get("plan_json") or {}
             cap_id = row.get("capability_id", "unknown")
             summary = plan_json.get("summary", "")

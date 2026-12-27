@@ -1,4 +1,5 @@
 """D19/D20 and S7. Real stores, simulated founder, no device or service."""
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ def acquisition(cid=CAP, method="external-service"):
 
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.decision.pending_cards.DEFAULT_DB_PATH", tmp_path / "cards.db")
     monkeypatch.setattr(queue, "_DEFAULT_QUEUE_PATH", tmp_path / "queue.db")
     monkeypatch.setenv("MAEZ_CAPABILITY_PLANS_DB", str(tmp_path / "plans.db"))
     return PendingCardStore(tmp_path / "cards.db"), queue.AcquisitionQueue(), plans.IntegrationPlanStore()
@@ -63,7 +65,7 @@ def test_resource_groups_are_stable_and_derived_not_proposal_ids(stores):
         assert "file:memory/capability_acquisition_queue.db" in env.affected_refs
         groups.append(env.derived_aggregation_group)
     assert groups[0] == groups[1]
-    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
+    queued_acquisition(cards)
     plan_id, = plans.poll_and_plan(queue=intents, plans=drafts)
     review = dict(plan_id=plan_id, queue_id=intents.list_all()[0]["id"], capability_id=CAP)
     card = cards.create_card(action=REVIEW, params=review)
@@ -116,6 +118,8 @@ def test_founder_ceremony_to_real_queue_then_plan_once(stores, engine, monkeypat
     from tests.s7_store_fixture import bootstrap_with_authorization
 
     cards, intents, drafts = stores
+    # The pipeline's actual store must win even with a different process default.
+    monkeypatch.setattr("core.decision.pending_cards.DEFAULT_DB_PATH", tmp_path / "other.db")
     pipe = DecisionPipeline(action_engine=engine, card_store=cards, audit_log=AuditLog(tmp_path/"audit.db"))
     monkeypatch.setattr(pipe, "_will_i_check", lambda *a, **kw: None)
     pipe._s7_voice_raw_response_for_card = lambda *a: "I have no objection."
@@ -164,12 +168,16 @@ def test_founder_ceremony_to_real_queue_then_plan_once(stores, engine, monkeypat
     card = cards.get(proposal.cards_created[0])
     assert card.params["capability_id"] == CAP
     authorize(card)
+    origin = cards.get(card.request_id)
+    assert origin.status == "done" and origin.execution_success is True and origin.executed_at
     row, = intents.list_all()
     assert row["card_request_id"] == card.request_id and row["proposal_id"] == card.params["proposal_id"]
+    assert getattr(origin, "acquisition_queue_id", None) == row["id"]
     plan_id, = plans.poll_and_plan(queue=intents, plans=drafts)
     review = cards.create_card(action=REVIEW, params=dict(plan_id=plan_id,
                                queue_id=row["id"], capability_id=CAP))
     authorize(review)
+    assert cards.get(review.request_id).status == "done"
     assert drafts.list_all()[0]["plan_status"] == "plan_approved"
     audits = pipe.audit_log.recent()
     assert len(audits) == 2
@@ -181,7 +189,7 @@ def test_founder_ceremony_to_real_queue_then_plan_once(stores, engine, monkeypat
 
 def test_last_instant_draft_substitution_is_refused(stores, engine):
     cards, intents, drafts = stores
-    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
+    queued_acquisition(cards)
     pid, = plans.poll_and_plan(queue=intents, plans=drafts)
     row, = drafts.list_all()
     card = cards.create_card(action=REVIEW, params=dict(plan_id=pid, queue_id=row["queue_id"], capability_id=CAP))
@@ -210,9 +218,9 @@ def test_identical_reader_evidence_never_overwrites_different_content(tmp_path):
 
 
 def test_acquisition_from_other_working_directory(stores, tmp_path, monkeypatch):
-    _, intents, drafts = stores
+    cards, intents, drafts = stores
     monkeypatch.chdir(tmp_path)
-    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
+    queued_acquisition(cards)
     assert len(plans.poll_and_plan(queue=intents, plans=drafts)) == 1
 
 
@@ -260,7 +268,7 @@ def test_manual_definition_is_validated_before_issuance(stores, tmp_path, monkey
 @pytest.mark.parametrize("bad", [{"proposed_files": ["/outside"]}, {"required_consents": []}])
 def test_plan_target_must_match_manual_before_card(stores, bad):
     cards, intents, drafts = stores
-    queue.handle_capability_acquire(dict(acquisition(), card_request_id="test-origin"))
+    queued_acquisition(cards)
     pid, = plans.poll_and_plan(queue=intents, plans=drafts)
     row, = drafts.list_all()
     drafts.upsert(queue_id=row["queue_id"], capability_id=CAP, plan_status="draft",
@@ -269,17 +277,31 @@ def test_plan_target_must_match_manual_before_card(stores, bad):
         cards.create_card(action=REVIEW, params=dict(plan_id=pid, queue_id=row["queue_id"], capability_id=CAP))
 
 
-def _review_fixture(stores):
-    cards, intents, drafts = stores
+def queued_acquisition(cards, *, complete=True, overrides=None):
+    """Unit fixture for durable acquisition state. The ceremony test exercises real transitions."""
     origin = cards.create_card(action=ACQUIRE, params=acquisition())
-    queue.handle_capability_acquire(DecisionPipeline._execution_params_for_card(origin))
+    with cards._conn() as db:
+        db.execute("""UPDATE pending_cards SET status='running', executed_at=created_at,
+                      resolved_at=created_at, resolved_via='founder_webauthn_capability_card',
+                      resolved_by_user_id='owner' WHERE request_id=?""", (origin.request_id,))
+    payload = DecisionPipeline._execution_params_for_card(origin)
+    payload.update(overrides or {})
+    output = queue.handle_capability_acquire(payload)
+    if not complete:
+        return origin.request_id, output
+    cards.mark_done(origin.request_id, output)
+    return origin.request_id
+
+
+def _review_fixture(stores, **kwargs):
+    cards, intents, drafts = stores
+    queued_acquisition(cards, **kwargs)
     pid, = plans.poll_and_plan(queue=intents, plans=drafts)
     row, = intents.list_all()
     return dict(plan_id=pid, queue_id=row["id"], capability_id=CAP)
 
 
 def _alter_intent(intents, change):
-    import json
     row, = intents.list_all()
     if change == "cancel":
         intents.transition(row["id"], "cancelled")
@@ -369,6 +391,9 @@ def test_final_approval_holds_queue_write_lock_during_validation(stores, engine,
         with sqlite3.connect(intents.db_path, timeout=0) as competitor:
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 competitor.execute("UPDATE acquisition_queue SET status='cancelled'")
+        with sqlite3.connect(cards.db_path, timeout=0) as competitor:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                competitor.execute("UPDATE pending_cards SET execution_success=0")
         checked.append(True)
         return verify(*args, **kwargs)
 
@@ -387,3 +412,79 @@ def test_final_transition_rechecks_rejected_draft(stores, engine):
     with pytest.raises(ValueError):
         engine._do_integration_review_plan(**signed)
     assert drafts.list_all()[0]["plan_status"] == "plan_rejected"
+
+
+@pytest.mark.parametrize("overrides", [{"card_request_id": "f" * 24}, {"proposal_id": "prop-forged"}])
+def test_agreeing_records_cannot_invent_origin(stores, overrides):
+    cards, intents, drafts = stores
+    params = _review_fixture(stores, overrides=overrides)
+    row, = intents.list_all()
+    evidence = drafts.list_all()[0]["plan_json"]["evidence"]
+    for key, value in overrides.items():
+        assert row[key] == json.loads(row["payload_json"])[key] == evidence[key] == value
+    with pytest.raises(CardStoreError):
+        cards.create_card(action=REVIEW, params=params)
+    assert not cards.list_open_by_action(REVIEW)
+
+
+@pytest.mark.parametrize("phase", ["issuance", "execution"])
+@pytest.mark.parametrize("fault", [
+    "missing", "running", "failed", "action", "capability_id", "proposal_id", "unresolved", "unexecuted",
+])
+def test_review_rechecks_independent_origin(stores, engine, phase, fault):
+    cards, intents, drafts = stores
+    params = _review_fixture(stores)
+    origin = cards.get(intents.list_all()[0]["card_request_id"])
+    if phase == "execution":
+        review = cards.create_card(action=REVIEW, params=params)
+        signed = DecisionPipeline._execution_params_for_card(review)
+    with cards._conn() as db:
+        if fault == "missing":
+            db.execute("DELETE FROM pending_cards WHERE request_id=?", (origin.request_id,))
+        elif fault in ("capability_id", "proposal_id"):
+            db.execute("UPDATE pending_cards SET params_json=? WHERE request_id=?",
+                       (json.dumps({**origin.params, fault: "different"}), origin.request_id))
+        else:
+            column, value = {"running": ("status", "running"), "failed": ("execution_success", 0),
+                             "unresolved": ("resolved_at", None), "unexecuted": ("executed_at", None),
+                             "action": ("action", "write_file")}[fault]
+            db.execute(f"UPDATE pending_cards SET {column}=? WHERE request_id=?", (value, origin.request_id))
+    if phase == "issuance":
+        with pytest.raises(CardStoreError):
+            cards.create_card(action=REVIEW, params=params)
+    else:
+        with pytest.raises(ValueError):
+            engine._do_integration_review_plan(**signed)
+    assert drafts.list_all()[0]["plan_status"] == "draft"
+
+
+def test_cancelled_acquisition_cannot_be_replayed_under_a_new_queue_id(stores):
+    cards, intents, drafts = stores
+    origin = queued_acquisition(cards)
+    previous, = intents.list_all()
+    intents.transition(previous["id"], "cancelled")
+    queue.handle_capability_acquire(DecisionPipeline._execution_params_for_card(cards.get(origin)))
+    current, = intents.list_open()
+    assert current["id"] != previous["id"]
+    assert current["payload_json"] == previous["payload_json"]
+    plan_id, = plans.poll_and_plan(queue=intents, plans=drafts)
+    with pytest.raises(CardStoreError):
+        cards.create_card(action=REVIEW, params=dict(
+            plan_id=plan_id, queue_id=current["id"], capability_id=CAP,
+        ))
+
+
+def test_pre_receipt_store_keeps_history_without_manufacturing_a_queue_link(stores):
+    cards, intents, _ = stores
+    params = _review_fixture(stores)
+    request_id = intents.list_all()[0]["card_request_id"]
+    original = cards.get(request_id)
+    with cards._conn() as db:
+        if "acquisition_queue_id" in {r[1] for r in db.execute("PRAGMA table_info(pending_cards)")}:
+            db.execute("ALTER TABLE pending_cards DROP COLUMN acquisition_queue_id")
+    reopened = PendingCardStore(cards.db_path)
+    preserved = reopened.get(request_id)
+    assert preserved.status == "done" and preserved.execution_output == original.execution_output
+    with pytest.raises(CardStoreError):
+        reopened.create_card(action=REVIEW, params=params)
+    assert preserved.acquisition_queue_id is None

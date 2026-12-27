@@ -25,9 +25,6 @@ _TRAILING_SUBJECT_KIND_RE = re.compile(
     r"s[\W_]*u[\W_]*b[\W_]*j[\W_]*e[\W_]*c[\W_]*t[\s_\-\u200b-\u200f\ufeff]*k[\W_]*i[\W_]*n[\W_]*d[\"'`\s]*[:=]",
     re.IGNORECASE,
 )
-_CONTACT_FIELD = re.compile(
-    r"\b(?:address|contact|e ?mail|(?:cell|tele)?phone|mobile)(?: (?:number|details|information))?\b"
-)
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
@@ -65,7 +62,7 @@ def _contains_known_person(normalized: str) -> bool:
 
 def public_search_allowed(query: str, subject_kind: object) -> bool:
     """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
-    from core.memory.entity_index import extract_deterministic_entities, normalize_entity_name
+    from core.memory.entity_index import normalize_entity_name
     from core.safety.cloud_redactor import redact_for_cloud
 
     if type(query) is not str or not query.strip():
@@ -84,26 +81,10 @@ def public_search_allowed(query: str, subject_kind: object) -> bool:
             return False
         normalized = normalize_entity_name(text)
         terms = normalize_entity_name(text.replace("_", " "))
-        if _contains_known_person(normalized) or (terms != normalized and _contains_known_person(terms)):
-            return False
-        # The extractor yields untyped entities, including places and projects.
-        # Treat a bare name pair as ambiguous. In a wider topic look for a
-        # requested contact field, even when the query has lost its casing.
-        entities = extract_deterministic_entities(text)
-        for entity in entities:
-            parts = entity.surface.split()
-            if (len(parts) == 2 and all(part.istitle() for part in parts)
-                    and normalize_entity_name(entity.surface) == normalized):
-                return False
-        for field in _CONTACT_FIELD.finditer(terms):
-            before, after = terms[:field.start()].split(), terms[field.end():].split()
-            if entities or not after or after[0] in ("for", "of"):
-                return False
-            # A name can precede the field or follow it. A qualified
-            # field can also introduce a longer, uncapitalized name.
-            if len(before) >= 2 or len(after) == 2 or (before and len(after) > 2):
-                return False
-        return True
+        # Decision 37 protects people in the owner's relational field.
+        # Capitalization and ordinary vocabulary do not establish that link.
+        return not (_contains_known_person(normalized)
+                    or (terms != normalized and _contains_known_person(terms)))
     except (SubjectBoundaryRefused, ValueError, OSError, sqlite3.Error):
         return False
 

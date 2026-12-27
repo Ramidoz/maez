@@ -352,21 +352,17 @@ class ActionHandler(_Base):
         from core.decision.pending_cards import PendingCardStore
         from core.infra import capability_acquisition_queue as queue
         from core.infra.capability_integration_plans import poll_and_plan
-        from core.infra.capability_manual import load_manual
+        from tests.test_capability_search_scope import queued_acquisition
 
         cid = "public-web-search"
-        entry = load_manual().find_by_id(cid)
-        with mock.patch.object(queue, "_DEFAULT_QUEUE_PATH", self.queue_db):
-            queue.handle_capability_acquire(dict(
-                capability_id=cid, source="manual", acquisition=entry.acquisition,
-                manual_source_path=str(entry.source_path), proposal_id="prop-test",
-                card_request_id="origin-card", requires_external_http=True,
-                fetch_mapping=entry.raw_front_matter["fetch_mapping"],
-            ))
+        cards = PendingCardStore(self.queue_db.parent / "cards.db")
+        with mock.patch.object(queue, "_DEFAULT_QUEUE_PATH", self.queue_db), \
+                mock.patch("core.decision.pending_cards.DEFAULT_DB_PATH", cards.db_path):
+            queued_acquisition(cards)
             intents = queue.AcquisitionQueue()
             plan_id, = poll_and_plan(queue=intents, plans=store)
             queue_id = intents.list_all()[0]["id"]
-            card = PendingCardStore(self.queue_db.parent / "cards.db").create_card(
+            card = cards.create_card(
                 action="integration.review_plan",
                 params=dict(capability_id=cid, queue_id=queue_id, plan_id=plan_id),
             )

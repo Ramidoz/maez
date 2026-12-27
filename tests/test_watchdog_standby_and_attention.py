@@ -1193,13 +1193,8 @@ def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatc
     cards = pending_cards.PendingCardStore(tmp_path / "cards.db")
     monkeypatch.setattr(plans, "IntegrationPlanStore", lambda: store)
     monkeypatch.setattr(queue, "_DEFAULT_QUEUE_PATH", tmp_path / "queue.db")
-    from core.infra.capability_manual import load_manual
-    queue.handle_capability_acquire({
-        "requires_external_http": True, "card_request_id": "origin-card",
-        "fetch_mapping": load_manual().find_by_id("public-web-search").raw_front_matter["fetch_mapping"],
-        "capability_id": "public-web-search", "source": "manual", "proposal_id": "prop-fixture",
-        "manual_source_path": "docs/maez_manual/public-web-search.md", "acquisition": "external-service",
-    })
+    from tests.test_capability_search_scope import queued_acquisition
+    queued_acquisition(cards)
     plan_id, = plans.poll_and_plan(queue=queue.AcquisitionQueue(), plans=store)
     monkeypatch.setattr(pending_cards, "PendingCardStore", lambda: cards)
     monkeypatch.setattr(plans, "poll_and_plan", lambda **kw: [])
@@ -1220,3 +1215,32 @@ def test_next_operator_start_recovers_only_unsurfaced_draft(tmp_path, monkeypatc
     cards.deny(card.request_id, user_id=card.user_id, via="test")
     boot()
     assert not cards.list_open_by_action("integration.review_plan")
+
+
+def test_planning_retries_when_acquisition_finishes_after_draft(tmp_path, monkeypatch):
+    from daemon import maez_daemon as md
+    from core.decision import pending_cards
+    from core.infra import capability_acquisition_queue as queue, capability_integration_plans as plans
+    from tests.test_capability_search_scope import queued_acquisition
+
+    cards = pending_cards.PendingCardStore(tmp_path / "cards.db")
+    monkeypatch.setattr(queue, "_DEFAULT_QUEUE_PATH", tmp_path / "queue.db")
+    monkeypatch.setenv("MAEZ_CAPABILITY_PLANS_DB", str(tmp_path / "plans.db"))
+    monkeypatch.setattr(pending_cards, "PendingCardStore", lambda: cards)
+    origin, output = queued_acquisition(cards, complete=False)
+    daemon = _daemon_stub()
+    observed = []
+    poll = plans.poll_and_plan
+
+    def tick(**kwargs):
+        observed.append(len(cards.list_open_by_action("integration.review_plan")))
+        if len(observed) == 2:
+            cards.mark_done(origin, output)
+        if len(observed) == 3:
+            daemon.running = False
+        return poll(**kwargs)
+
+    monkeypatch.setattr(plans, "poll_and_plan", tick)
+    monkeypatch.setattr(md.time, "sleep", lambda _: None)
+    daemon._capability_planning_loop()
+    assert observed == [0, 0, 1]

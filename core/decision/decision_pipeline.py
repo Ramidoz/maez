@@ -73,7 +73,7 @@ from core.pending_cards import (
     compute_state_hash,
 )
 from core.infra.env_flags import strict_env_flag
-from core.infra.capability_scope import CARD_ACTIONS
+from core.infra.capability_scope import CARD_ACTIONS, review_card_source
 
 
 # ------------------------------------------------------------------ #
@@ -316,7 +316,7 @@ def _missing_required_params(action: str, params: dict) -> list[str]:
 #  State fingerprint helpers                                           #
 # ------------------------------------------------------------------ #
 
-def _fingerprint_for_action(action: str, params: dict) -> dict:
+def _fingerprint_for_action(action: str, params: dict, *, card_store=None) -> dict:
     """Produce a state-fingerprint dict for the precondition hash.
     Tolerant: missing files are fine, unreachable tools are fine.
 
@@ -328,7 +328,7 @@ def _fingerprint_for_action(action: str, params: dict) -> dict:
         from core.infra.capability_scope import card_scope
 
         try:
-            return card_scope(action, params)[1]
+            return card_scope(action, params, cards_path=getattr(card_store, "db_path", None))[1]
         except ValueError:
             # Freshness must fail if a reviewed draft disappeared or changed.
             # The envelope builder itself refuses invalid material.
@@ -702,7 +702,7 @@ class DecisionPipeline:
 
         # Lane 2 or Lane 3: create a card — but only if the owner
         # saying "yes" could actually lead anywhere.
-        state_fields = _fingerprint_for_action(action, params)
+        state_fields = _fingerprint_for_action(action, params, card_store=self.card_store)
 
         # Scoped to ESCALATE, which is the only path that builds an S7
         # envelope at card-creation time and therefore the only place a
@@ -1267,38 +1267,39 @@ class DecisionPipeline:
             if derived in s7.VOICE_SEAT_WORK_CLASSES
             else None
         )
-        return s7.build_work_request_envelope(
-            request_id=card.request_id,
-            action=card.action,
-            params=card.params,
-            claimed_work_class=derived,
-            requesting_subsystem="decision_pipeline",
-            closed_symptom_code=(
-                "self_mod_requested"
-                if derived in s7.GUARDED_WORK_CLASSES
-                else "verification_needed"
-            ),
-            proposed_change_class=proposed_change_class,
-            why_self_fix_failed_class="needs_human_authority",
-            affected_refs=(),  # the builder derives trusted refs from the card
-            content_exposure_risk=content_exposure_risk,
-            precondition_hash=s7.canonical_hash({
-                "card_state_hash": card.state_hash,
-                "state_fields": card.state_fields,
-            }),
-            created_at=created_at,
-            expires_at=expires_at,
-            predicted_effect_class=predicted_effect_class,
-            rollback_path_class=(
-                "manual_review"
-                if proposed_change_class in {"protection_change", "capability_install_intent"}
-                else "revert_patch"
-                if derived in s7.GUARDED_WORK_CLASSES
-                else "no_rollback_needed"
-            ),
-            maez_voice_consultation_id=voice_consultation_id,
-            free_text_ref_hash=free_text_ref_hash,
-        )
+        with review_card_source(getattr(self, "card_store", None)):
+            return s7.build_work_request_envelope(
+                request_id=card.request_id,
+                action=card.action,
+                params=card.params,
+                claimed_work_class=derived,
+                requesting_subsystem="decision_pipeline",
+                closed_symptom_code=(
+                    "self_mod_requested"
+                    if derived in s7.GUARDED_WORK_CLASSES
+                    else "verification_needed"
+                ),
+                proposed_change_class=proposed_change_class,
+                why_self_fix_failed_class="needs_human_authority",
+                affected_refs=(),  # the builder derives trusted refs from the card
+                content_exposure_risk=content_exposure_risk,
+                precondition_hash=s7.canonical_hash({
+                    "card_state_hash": card.state_hash,
+                    "state_fields": card.state_fields,
+                }),
+                created_at=created_at,
+                expires_at=expires_at,
+                predicted_effect_class=predicted_effect_class,
+                rollback_path_class=(
+                    "manual_review"
+                    if proposed_change_class in {"protection_change", "capability_install_intent"}
+                    else "revert_patch"
+                    if derived in s7.GUARDED_WORK_CLASSES
+                    else "no_rollback_needed"
+                ),
+                maez_voice_consultation_id=voice_consultation_id,
+                free_text_ref_hash=free_text_ref_hash,
+            )
 
     def _s7_voice_consultation_for_card(self, card: CardRecord, envelope: Any) -> Any:
         """Produce the reviewed, content-free Maez voice-seat fact for a card.
@@ -1891,7 +1892,9 @@ class DecisionPipeline:
                 )
             except Exception:
                 return False
-        current = _drop_volatile(_fingerprint_for_action(card.action, params))
+        current = _drop_volatile(_fingerprint_for_action(
+            card.action, params, card_store=getattr(self, "card_store", None),
+        ))
         return compute_state_hash(current) == card.state_hash
 
     def _mark_s7_bridge_proposal_applied(self, card: CardRecord) -> None:
@@ -2139,7 +2142,7 @@ class DecisionPipeline:
                 reason="missing S7 authorization artifact for guarded card",
             )
         # Re-check state hash against current world
-        current = _drop_volatile(_fingerprint_for_action(card.action, card.params))
+        current = _drop_volatile(_fingerprint_for_action(card.action, card.params, card_store=self.card_store))
         if s7_required:
             if card.state_hash != "empty":
                 now_hash = compute_state_hash(current)
@@ -2202,7 +2205,7 @@ class DecisionPipeline:
                 return self._block_s7_card(card, reason=preflight_err)
 
             def _mark_running_after_s7_verification(grant: Any) -> CardRecord:
-                latest = _drop_volatile(_fingerprint_for_action(card.action, card.params))
+                latest = _drop_volatile(_fingerprint_for_action(card.action, card.params, card_store=self.card_store))
                 return self.card_store.approve_and_mark_running(
                     card.request_id,
                     user_id=user_id,
@@ -2314,7 +2317,7 @@ class DecisionPipeline:
             )
         try:
             from core.actions.workspace_host import owner_execution_scope
-            with owner_execution_scope(card.action, execute_params):
+            with owner_execution_scope(card.action, execute_params), review_card_source(self.card_store):
                 result = self.action_engine._execute_action(
                     card.action, engine_execute_params,
                     f"card:{card.request_id}", tier=0,
@@ -2348,7 +2351,10 @@ class DecisionPipeline:
         # path terminated first.
         if ok:
             try:
-                card = self.card_store.mark_done(card.request_id, output=out)
+                # Keep the typed acquisition receipt through the terminal
+                # transition. Human-facing text is never parsed for authority.
+                receipt = result.output if card.action == "capability.acquire" else out
+                card = self.card_store.mark_done(card.request_id, output=receipt)
             except CardStoreError as e:
                 logger.warning(
                     "card %s already terminal at mark_done (%s); "

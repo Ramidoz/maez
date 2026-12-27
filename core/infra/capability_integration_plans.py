@@ -211,15 +211,17 @@ class IntegrationPlanStore:
             con.commit()
         return plan_id
 
-    def approve_draft(self, plan_id, *, queue_id, capability_id, plan_digest, review_digest):
-        """Hold both writer locks from the last provenance check through approval."""
+    def approve_draft(self, plan_id, *, queue_id, capability_id, plan_digest, review_digest, cards_path=None):
+        """Hold all three writer locks from the last provenance check through approval."""
         from core.governance.operator_user_boundary import canonical_hash
         from core.infra.capability_acquisition_queue import _default_queue_path
-        from core.infra.capability_scope import review_scope
+        from core.infra.capability_scope import origin_store_path, read_origin, review_scope
 
+        cards_path = origin_store_path(cards_path)
         queue_path = _default_queue_path().resolve(strict=True)
         with self._connect() as con:
             con.execute("ATTACH DATABASE ? AS intents", (queue_path.as_uri() + "?mode=rw",))
+            con.execute("ATTACH DATABASE ? AS origins", (cards_path.as_uri() + "?mode=rw",))
             con.execute("BEGIN IMMEDIATE")
             intent = con.execute(
                 "SELECT * FROM intents.acquisition_queue WHERE id=?", (queue_id,),
@@ -230,7 +232,8 @@ class IntegrationPlanStore:
             _, state = review_scope(
                 dict(plan_id=plan_id, queue_id=queue_id, capability_id=capability_id),
                 dict(intent) if intent else None, _row_to_dict(row) if row else None,
-                queue_path=queue_path, plans_path=self.db_path,
+                queue_path=queue_path, plans_path=self.db_path, cards_path=cards_path,
+                origin=read_origin(con, intent["card_request_id"], attached=True) if intent else None,
             )
             if state["plan_digest"] != plan_digest or canonical_hash(state) != review_digest:
                 raise ValueError("integration scope changed before approval")

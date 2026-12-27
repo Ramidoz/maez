@@ -28,6 +28,7 @@ ROW = {"title": "Ocean", "content": "Deep water", "url": "https://example.org/oc
 
 @pytest.fixture
 def http(monkeypatch, tmp_path):
+    monkeypatch.setenv("MAEZ_CONFIG", str(tmp_path))
     monkeypatch.setenv("MAEZ_DATA", str(tmp_path))
     monkeypatch.setenv("MAEZ_SEARCH_BACKEND", "tavily")
     monkeypatch.setenv("MAEZ_EXTERNAL_FETCH_LOG", str(tmp_path / "diagnostics"))
@@ -424,9 +425,10 @@ def test_invalid_topic_fails_before_cache_or_budget(http, topic):
 
 
 @pytest.mark.parametrize("surface", ["nomination", "continuation"])
-def test_ambient_search_requires_explicit_public_kind(http, engine, surface):
+@pytest.mark.parametrize("subject", [{}, {"subject_kind": "named_third_party"}])
+def test_ambient_search_requires_explicit_public_kind(http, engine, surface, subject):
     from core.cognition import capability_discovery as discovery, capability_router as router
-    params = {"query": "ocean currents"}
+    params = {"query": "ocean currents", **subject}
     if surface == "nomination":
         receipt = router.route_nomination(
             nomination=SimpleNamespace(capability="web_search", params=params, producer_pass_id="fixture"),
@@ -441,15 +443,19 @@ def test_ambient_search_requires_explicit_public_kind(http, engine, surface):
 
 
 @pytest.mark.parametrize("query", [
-    "home address jane doe", "private email alex chen", "home address jane mary doe",
-    "email jane doe", "jane_doe_home_address", "home address", "alex chen phone number", "JANE DOE email", "address for alex chen",
-    "Jane Doe home address", "personal contact information for Alex Chen",
-    "jane doe home address", "João Silva personal phone number",
-    "Alex Chen", "look up someone@example.org", "call +1 (202) 555-0123",
-    "someone%40example.org", "Jo\u200bhn Smith private email",
+    "where does Jane Doe live", "JANE_DOE home address", "about Alex Chen",
+    "where does Jo\u200bhn Smith live", "where does shore finch live",
+    "look up someone@example.org", "call +1 (202) 555-0123", "someone%40example.org",
+    "memory_id_42", "notes in /home/owner/private", "key " + "a" * 36,
 ])
-def test_false_public_label_refused_at_cache_and_paid_rail(http, query):
+def test_false_public_label_refused_at_cache_and_paid_rail(http, tmp_path, query):
+    from core.memory.entity_index import EntityIndex
     from core.search.tavily_allowance import TavilyAllowance
+
+    (tmp_path / "entity_aliases.local.yaml").write_text(
+        "entities:\n  - canonical_name: Jane Doe\n    kind: person\n    aliases: [Alex Chen]\n")
+    with EntityIndex(tmp_path / "memory" / "entity_index.db") as ix:
+        ix.upsert_entity("John Smith", kind="person", aliases=["shore finch"])
     ws._cache[("tavily", query.lower(), 5, "general")] = {
         "result": {"success": True}, "timestamp": ws.time.time(),
     }
@@ -476,10 +482,12 @@ def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
     assert ws.search("Linux CPU accounting", subject_kind="public_topic")["success"]
 
 
-@pytest.mark.parametrize("query", ["ocean circulation research", "Python asyncio docs",
-                                     "New York weather", "Python Software Foundation",
-                                     "IPv6 address format", "email security best practices",
-                                     "NASA Mars mission news", "Linux CPU accounting"])
+@pytest.mark.parametrize("query", [
+    "Quantum Mechanics", "Climate Change", "Python Documentation", "World News", "Black Holes",
+    "Solar Eclipse", "IPv6 address", "memory address in C", "how to address climate change",
+    "ocean circulation research", "Python asyncio docs", "New York weather", "Python Software Foundation",
+    "IPv6 address format", "email security best practices", "NASA Mars mission news", "Linux CPU accounting",
+])
 def test_public_topic_control_reaches_provider(http, query):
     assert ws.search(query, subject_kind="public_topic")["success"]
     http.open.assert_called_once()

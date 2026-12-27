@@ -5,6 +5,8 @@ bind the approval to the reviewed definition and draft, even across upserts.
 """
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -21,6 +23,26 @@ _ACQUISITION_KEYS = frozenset({
     "fetch_mapping", "requires_external_http",
 })
 _ROOT = Path(__file__).resolve().parents[2]
+
+
+# The S7 envelope builder and action handler receive signed action data.
+# Carry the pipeline's trusted store separately, never as a tool argument.
+_review_cards = ContextVar("review_cards", default=None)
+
+
+@contextmanager
+def review_card_source(store):
+    token = _review_cards.set(getattr(store, "db_path", None))
+    try:
+        yield
+    finally:
+        _review_cards.reset(token)
+
+
+def origin_store_path(cards_path=None):
+    from core.decision.pending_cards import DEFAULT_DB_PATH
+
+    return Path(cards_path or _review_cards.get() or DEFAULT_DB_PATH).resolve(strict=True)
 
 
 def _required(params, *names):
@@ -69,9 +91,22 @@ def _manual(params):
     return relative, hashlib.sha256(path.read_bytes()).hexdigest(), entry
 
 
-def review_scope(params, intent, row, *, queue_path, plans_path):
+def read_origin(db, request_id, *, attached=False):
+    # Read the same evidence on the caller's connection at both checkpoints.
+    schema = "origins" if attached else "main"
+    return db.execute(f"""
+        SELECT request_id, acquisition_queue_id, params_json, reason, state_hash, resolved_at, executed_at, resolved_via
+        FROM {schema}.pending_cards
+        WHERE request_id=? AND action='capability.acquire' AND status='done'
+          AND execution_success=1 AND resolved_at IS NOT NULL AND executed_at IS NOT NULL
+          AND resolved_via IN ('founder_webauthn_capability_card', 'self_mod_dialog')
+    """, (request_id,)).fetchone()
+
+
+def review_scope(params, intent, row, *, queue_path, plans_path, cards_path, origin):
     """Check the same queue, origin and draft facts at signing and under the write lock."""
     from core.governance.operator_user_boundary import canonical_hash
+    from core.decision.pending_cards import compute_state_hash
     from core.infra.capability_integration_planner import matches_manual_draft
 
     qid, cid = params["queue_id"], params["capability_id"]
@@ -86,6 +121,13 @@ def review_scope(params, intent, row, *, queue_path, plans_path):
                 "capability_id", "card_request_id", "proposal_id", "acquisition", "source", "reason"))):
         raise ValueError("acquisition payload disagrees with queued intent")
     relative, digest, entry = _manual(payload)
+    queue_hash = canonical_hash(str(queue_path.resolve()))
+    acquisition = {k: v for k, v in payload.items() if k in _ACQUISITION_KEYS}
+    if (not origin or origin["request_id"] != intent["card_request_id"]
+            or origin["acquisition_queue_id"] != qid or origin["reason"] != intent["reason"]
+            or canonical_hash(json.loads(origin["params_json"])) != canonical_hash(acquisition)
+            or origin["state_hash"] != compute_state_hash({"queue": queue_hash, "manual_digest": digest})):
+        raise ValueError("review requires a matching executed acquisition card")
     # Queue columns store an absolute path even for a relative signed input.
     if intent["manual_source_path"] != str(_ROOT / relative):
         raise ValueError("queued manual changed")
@@ -99,12 +141,13 @@ def review_scope(params, intent, row, *, queue_path, plans_path):
         raise ValueError("integration draft diverges from intent")
     return relative, {
         "manual_digest": digest, "plan_digest": canonical_hash(plan),
-        "intent_digest": canonical_hash(intent), "queue": canonical_hash(str(queue_path.resolve())),
+        "intent_digest": canonical_hash(intent), "queue": queue_hash,
+        "cards": canonical_hash(str(cards_path)), "origin_digest": canonical_hash(dict(origin)),
         "plans": canonical_hash(str(plans_path.resolve())),
     }
 
 
-def card_scope(action, params):
+def card_scope(action, params, *, cards_path=None):
     """Return stable affected refs and current preconditions or refuse."""
     from core.governance.operator_user_boundary import canonical_hash
 
@@ -126,9 +169,17 @@ def card_scope(action, params):
                 raise ValueError("malformed integration target")
             intents = queue.AcquisitionQueue()
             store = plans.IntegrationPlanStore()
+            intent = intents.get(qid)
+            if not intent:
+                raise ValueError("missing acquisition intent")
+            cards_path = origin_store_path(cards_path)
+            with closing(sqlite3.connect(cards_path.as_uri() + "?mode=ro", uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                origin = read_origin(db, intent["card_request_id"])
             relative, state = review_scope(
-                params, intents.get(qid), store.get_by_queue_id(qid),
+                params, intent, store.get_by_queue_id(qid),
                 queue_path=intents.db_path, plans_path=store.db_path,
+                cards_path=cards_path, origin=origin,
             )
             target = "memory/capability_integration_plans.db"
         else:

@@ -273,11 +273,20 @@ def _load_manual_entry(manual_source_path: str):
         return None
 
 
+class AcquisitionReceipt(str):
+    """Owner-facing output carrying the exact queue target for the card store."""
+
+    def __new__(cls, text: str, queue_id: str):
+        receipt = super().__new__(cls, text)
+        receipt.acquisition_queue_id = queue_id
+        return receipt
+
+
 def handle_capability_acquire(
     params: dict,
     *,
     queue_path: Path | str | None = None,
-) -> str:
+) -> AcquisitionReceipt:
     """Action handler for ``capability.acquire``.
 
     Validates params, writes one queued row, returns the
@@ -352,12 +361,13 @@ def handle_capability_acquire(
             sort_keys=True,
         ),
     )
-    return (
+    return AcquisitionReceipt(
         f"Acquisition intent queued for {capability_id} "
         f"(row id {row_id}). No code was fetched or installed; "
         "this is a recorded intent only. Step 5 (later) will "
         "consume the queue for actual integration, gated by "
-        "additional consent at that time."
+        "additional consent at that time.",
+        row_id,
     )
 
 
