@@ -75,6 +75,7 @@ class ExecutionReceipt:
     execution_root_id: str = ""
     # Handler completion and returning an observation are separate facts.
     web_observed: bool = False
+    public_status: tuple | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -90,23 +91,54 @@ def web_observed(action, result) -> bool:
             and search.get("outcome") in (None, "results", "partial_results"))
 
 
-def observation_ok(action, output, *, web_observed=False) -> bool:
-    """Check the return of a completed tool, never the wording of its output."""
+def observation_ok(action, output, *, web_observed=False, public_status=None) -> bool:
+    """Require evidence from this call. Unknown contracts confer no wake credit."""
     if action in _PRIMARY_PARAM:
         return web_observed is True
+    if public_status is not None:
+        return isinstance(public_status, tuple) and public_status[:1] == ("results",)
+    # Scoped reads raise on failure. Empty files and empty searches are observations.
+    if action in ("read_file", "search_files"):
+        return True
+    try:
+        status = json.loads(output)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(status, dict):
+        return False
     if action in ("workshop_read", "workshop_write", "workshop_list", "workshop_exec"):
-        try:
-            status = json.loads(output)
-        except (ValueError, TypeError):
-            return False
-        return isinstance(status, dict) and status.get("ok") is True
-    return True
+        return status.get("ok") is True
+    if action == "workshop_process":
+        return isinstance(status.get("processes"), list) or bool(status.get("process_id"))
+    if action == "body_inquire":
+        return status.get("status") == "ok"
+    if action == "body_probe":
+        return "duration_ms" in status
+    if action == "body_consolidate":
+        return type(status.get("samples_replayed")) is int and status["samples_replayed"] > 0
+    if action == "organ_trial":
+        # A measured negative verdict is informative. A failed sensor read isn't.
+        return "candidate_rmse" in status
+    if action == "runtime_observe":
+        scopes = status.get("scopes")
+        return isinstance(scopes, dict) and any(
+            isinstance(row, dict) and row.get("active_state") and not row.get("status")
+            for row in scopes.values()
+        )
+    if action == "capability_discover":
+        entry = status.get("entry")
+        return not status.get("not_delivered") and (
+            "entries" in status or "parts" in status
+            or (isinstance(entry, dict) and entry.get("route_reason") != "unknown_capability")
+        )
+    return False
 
 
 def nomination_ok(receipt) -> bool:
     return (bool(receipt.executed) and not getattr(receipt, "failure_reason", "")
             and observation_ok(receipt.capability, receipt.result_text,
-                               web_observed=getattr(receipt, "web_observed", False)))
+                               web_observed=getattr(receipt, "web_observed", False),
+                               public_status=getattr(receipt, "public_status", None)))
 
 
 def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
@@ -143,6 +175,7 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
             result_text=output,result_sha256=_sha(output) if completed else '',
             fetched_at=time.strftime('%Y-%m-%dT%H:%M:%S%z',time.localtime(now if now is not None else time.time())),
             authority_decision=str(getattr(result,'authority_decision','') or ''),executed=completed,
+            public_status=getattr(result, "public_status", None),
             provenance_source='local_capability_contract' if metadata else ('external_provider' if family=='public-provider' else 'native_action_result'),
             trust_tier='construction_metadata_not_identity_or_authority' if metadata else 'returned_observation_not_verified_truth',
             ancestry={'result_of_pass_id':str(getattr(nomination,'producer_pass_id',''))},

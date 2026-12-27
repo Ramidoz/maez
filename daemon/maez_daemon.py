@@ -4543,15 +4543,8 @@ class MaezDaemon:
             self._identity_ledger = None
             self.continuity_id = None
 
-        # A-core #6: temperament skeleton. Eleven named parameters
-        # (Decision 14) stored as an append-only event log. Track A
-        # discipline: instantiate, expose the handle, but NOTHING in
-        # the reasoning loop reads from it yet. No automatic drift,
-        # no admin surface. The skeleton exists so #9 (private
-        # thoughts) and #17 (acceptance test) have something to read
-        # from when they come online, and so the future drift module
-        # has a landing spot without migration. See core/temperament.py
-        # for the no-fixed-floors rationale (NULL == "observing").
+        # Decision 14. Start the live detector at the end of the append-only
+        # log so an operator restart never replays a prior flatline.
         try:
             from core.temperament import Temperament
 
@@ -8820,7 +8813,8 @@ class MaezDaemon:
                         or ""
                     )
                     if ok_a and not getattr(res_a, "failure_reason", "") and _cr.observation_ok(
-                        act_name, out_a, web_observed=_cr.web_observed(act_name, res_a)
+                        act_name, out_a, web_observed=_cr.web_observed(act_name, res_a),
+                        public_status=getattr(res_a, "public_status", None),
                     ):
                         _nm_tool_ok += 1
                     if _thought is not None:
@@ -13373,7 +13367,7 @@ class MaezDaemon:
 
     def _ws_broadcast(self, msg: dict):
         """Broadcast a JSON message to all connected WebSocket clients."""
-        if not self._ws_clients or not self._ws_loop:
+        if not self.running or not self._ws_clients or not self._ws_loop:
             return
         data = json.dumps(msg)
         dead = set()
@@ -13400,19 +13394,29 @@ class MaezDaemon:
         self._ws_thread = threading.current_thread()
 
         async def serve():
-            async with websockets.serve(self._ws_handler, "127.0.0.1", WS_PORT, close_timeout=2):
+            # Bound the whole drain, including the server context's wait_closed().
+            async with asyncio.timeout(None) as drain, websockets.serve(
+                self._ws_handler, "127.0.0.1", WS_PORT, close_timeout=2
+            ) as server:
                 logger.info("WebSocket server started on port %d", WS_PORT)
-                await asyncio.Future()
+                await self._ws_shutdown.wait()
+                drain.reschedule(asyncio.get_running_loop().time() + 3)
+                server.close()
+                await asyncio.gather(
+                    *(client.close(code=1001) for client in tuple(self._ws_clients)),
+                    return_exceptions=True,
+                )
 
-        # loop.stop() interrupts run_until_complete without unwinding serve().
-        # Runner cancels and awaits it, including the server's async close,
-        # before closing the owning loop.
+        # Let handlers finish the closing handshake before Runner cancels tasks.
         with asyncio.Runner() as runner:
+            self._ws_shutdown = asyncio.Event()
             self._ws_loop = runner.get_loop()
             if not self.running:
                 return
             try:
                 self._ws_loop.run_until_complete(serve())
+            except TimeoutError:
+                logger.warning("WebSocket clients did not drain before shutdown")
             except RuntimeError:
                 if self.running:
                     logger.exception("WebSocket server: unexpected runtime error")
@@ -14995,7 +14999,13 @@ class MaezDaemon:
                 except Exception:
                     pass
                 try:
-                    self._metacognitive_watchdog.observe_scalars(self.temperament.current())
+                    # IDs increase across all parameters. Consume each row once,
+                    # including multiple writes of the same value between cycles.
+                    if self.temperament is not None:
+                        cursor = getattr(self, "_watchdog_temperament_id", self.temperament.initial_event_id)
+                        for event_id, parameter, value in self.temperament.scalar_events_after(cursor):
+                            self._metacognitive_watchdog.observe_scalars({parameter: value})
+                            self._watchdog_temperament_id = event_id
                 except WatchdogHalt:
                     raise
                 except Exception as exc:
@@ -16839,12 +16849,13 @@ class MaezDaemon:
             logger.debug("Shared executor shutdown failed: %s", e)
         try:
             if self._ws_loop is not None and not self._ws_loop.is_closed():
-                self._ws_loop.call_soon_threadsafe(self._ws_loop.stop)
+                self._ws_loop.call_soon_threadsafe(self._ws_shutdown.set)
                 worker = getattr(self, "_ws_thread", None)
                 if worker is not None and worker is not threading.current_thread():
                     worker.join(timeout=5)
                     if worker.is_alive():
                         logger.warning("WebSocket shutdown timed out")
+                        self._ws_loop.call_soon_threadsafe(self._ws_loop.stop)
         except Exception as e:
             logger.debug("WebSocket loop stop failed: %s", e)
         try:

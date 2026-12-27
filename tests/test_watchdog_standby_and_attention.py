@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from core.cognition.capability_discovery import registry as real_registry
 from tests.test_cognition_liveness_contract import _daemon_stub
 from tests.test_deliberate_web_search import engine as engine, provider as provider
 from tests.test_slice7_unblock_cognition import _call7, _reply7
@@ -534,9 +535,8 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
         capability_discovery,
     )
     from core.egress import external_fetch
-    from core.plastic.sensory_world import CausalOrigin, SensoryEvent
 
-    d, chat, policy, ctrl, _, decision, bus = wake
+    d, chat, *_, bus = wake
     action = "web_search" if case in ("refused", "no_search", "search") else "fetch_url"
     params = {"query": "fixture"} if action == "web_search" else {"url": "https://example.test/a"}
     fetched = SimpleNamespace(
@@ -558,17 +558,7 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
     assert receipt.executed == (case != "refused")  # diagnostics can still mean handler completion
     d._route_capability_nomination.return_value = receipt
     if case == "unavailable":
-        # Adversarial control: even a saturated measurement must not be
-        # admissible after an unsuccessful fetch. Keep the real episode ID.
-        from dataclasses import replace
-
-        poll = bus.poll_counterfactual_credit
-
-        def high_progress(**kwargs):
-            credit = poll(**kwargs)
-            return replace(credit, learning_progress=2.0) if credit and credit.settled else credit
-
-        monkeypatch.setattr(bus, "poll_counterfactual_credit", high_progress)
+        _saturate_progress(bus, monkeypatch)
     replies = [_reply7(_call7(action, **params))]
     if case == "continuation":
         d._route_capability_nomination.return_value = SimpleNamespace(
@@ -590,6 +580,27 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
         dispatch.assert_called_once()
     if case in ("unavailable", "continuation"):
         assert "RESULT (fetch_url, ok=True)" in str(chat.call_args.kwargs["messages"])
+    _assert_wake_credit(wake, observed=case in ("text", "search"))
+
+
+def _saturate_progress(bus, monkeypatch):
+    # Keep the real episode and measurement path but force the maximum reward
+    # if a diagnostic is ever admitted to counterfactual evaluation.
+    from dataclasses import replace
+
+    poll = bus.poll_counterfactual_credit
+
+    def high_progress(**kwargs):
+        credit = poll(**kwargs)
+        return replace(credit, learning_progress=2.0) if credit and credit.settled else credit
+
+    monkeypatch.setattr(bus, "poll_counterfactual_credit", high_progress)
+
+
+def _assert_wake_credit(wake, *, observed):
+    from core.plastic.sensory_world import CausalOrigin, SensoryEvent
+
+    d, _, policy, ctrl, _, decision, bus = wake
     summary = d._last_cycle_tool_summary
     for i in range(4):
         bus.publish(
@@ -605,7 +616,7 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
             "WHERE episode_id=?",
             (decision.episode_id,),
         ).fetchone()
-    if case in ("text", "search"):
+    if observed:
         assert (kind, success) == ("learning_progress", 1)
         assert policy.observe.call_args.kwargs["learning_progress"] is not None
     else:
@@ -613,7 +624,155 @@ def test_web_credit_requires_a_returned_observation(wake, engine, provider, monk
         assert not any(
             c.kwargs.get("learning_progress") is not None for c in policy.observe.call_args_list
         )
-    assert summary["tool_succeeded"] == int(case in ("text", "search"))
+    assert summary["tool_succeeded"] == int(observed)
+
+
+@pytest.mark.parametrize(
+    "action,params,data",
+    [
+        ("quote_stock", {"symbol": "XYZ"}, "Symbol,Close\nXYZ.US,45.2\n"),
+        (
+            "convert_currency",
+            {"from_currency": "USD", "to_currency": "EUR"},
+            '[{"base":"USD","quote":"EUR","rate":0.95}]',
+        ),
+    ],
+)
+@pytest.mark.parametrize("case", ["unavailable", "continuation", "success", "success_continuation"])
+def test_provider_wake_credit(wake, engine, monkeypatch, action, params, data, case):
+    from core.cognition import capability_discovery as disc, capability_manifest as cm
+    from core.cognition import capability_router as cr
+    from core.egress import external_fetch
+
+    d, chat, *_, bus = wake
+    observed = case.startswith("success")
+    fetched = SimpleNamespace(ok=observed, reason_codes=("unavailable",), text=data)
+    fetch = Mock(return_value=fetched)
+    monkeypatch.setattr(external_fetch, "fetch_text", fetch)
+    monkeypatch.setattr(cm, "build_manifest", lambda **kw: [SimpleNamespace(capability=action)])
+    monkeypatch.setattr(disc, "registry", lambda *_: real_registry(engine))
+    if not observed:
+        _saturate_progress(bus, monkeypatch)
+    replies = []
+    if case.endswith("continuation"):
+        d._route_capability_nomination.return_value = SimpleNamespace(
+            capability=action, executed=False, failure_reason="failed", result_text="", params={}
+        )
+        dispatch = disc.dispatch_selected
+        monkeypatch.setattr(
+            disc, "dispatch_selected", lambda _, *a, **kw: dispatch(engine, *a, **kw)
+        )
+        replies.append(_reply7(_call7(action)))
+    else:
+        receipt = cr.route_nomination(
+            nomination=SimpleNamespace(
+                capability=action, params=params, producer_pass_id="fixture"
+            ),
+            engine=engine,
+            manifest_capabilities=[action],
+        )
+        assert receipt.executed and receipt.provenance_source == "external_provider"
+        d._route_capability_nomination.return_value = receipt
+    replies.extend(
+        [_reply7(_call7(action, **params)), _reply7("<final>Finished.\nHEARTBEAT_OK</final>")]
+    )
+    chat.side_effect = replies
+    with pytest.raises(_Boundary):
+        d._loop()
+    fetch.assert_called_once()
+    assert f"RESULT ({action}, ok=True)" in str(chat.call_args.kwargs["messages"])
+    _assert_wake_credit(wake, observed=observed)
+
+
+@pytest.mark.parametrize(
+    "action,params,payload",
+    [
+        ("quote_stock", {"symbol": ""}, None),
+        ("quote_stock", {"symbol": "XYZ"}, "Symbol,Close\nXYZ.US,N/D"),
+        ("quote_stock", {"symbol": "XYZ"}, "Symbol,Close\nXYZ.US,nan"),
+        ("quote_stock", {"symbol": "XYZ"}, "Symbol,Close\n,20"),
+        ("quote_stock", {"symbol": "XYZ"}, "Symbol,Close\nOTHER.US,20"),
+        ("convert_currency", {"from_currency": "USD", "to_currency": "USD"}, None),
+        ("convert_currency", {"from_currency": "USD", "to_currency": "EUR"}, "{}"),
+        ("convert_currency", {"from_currency": "USD", "to_currency": "EUR"}, '[{"rate":0.9}]'),
+        (
+            "convert_currency",
+            {"from_currency": "USD", "to_currency": "EUR"},
+            '{"rates":{"EUR":0.9}}',
+        ),
+        (
+            "convert_currency",
+            {"from_currency": "USD", "to_currency": "EUR"},
+            '[{"base":"USD","quote":"EUR","rate":-1}]',
+        ),
+        (
+            "convert_currency",
+            {"from_currency": "USD", "to_currency": "EUR"},
+            '[{"base":"USD","quote":"GBP","rate":0.9}]',
+        ),
+    ],
+)
+def test_provider_without_requested_data(engine, monkeypatch, action, params, payload):
+    from core.cognition import capability_router as cr
+    from core.egress import external_fetch
+
+    fetch = Mock(return_value=SimpleNamespace(ok=True, text=payload))
+    monkeypatch.setattr(external_fetch, "fetch_text", fetch)
+    receipt = cr.route_nomination(
+        nomination=SimpleNamespace(capability=action, params=params),
+        engine=engine,
+        manifest_capabilities=[action],
+    )
+    assert receipt.executed and not cr.nomination_ok(receipt)
+    assert fetch.call_count == int(payload is not None)
+
+
+@pytest.mark.parametrize(
+    "action,packet,observed",
+    [
+        ("untyped_provider", {"ok": True}, False),
+        ("body_inquire", {"status": "unavailable"}, False),
+        ("body_inquire", {"status": "ok"}, True),
+        ("body_consolidate", {"samples_replayed": 0}, False),
+        ("body_consolidate", {"samples_replayed": 1}, True),
+        ("organ_trial", {"status": "rejected"}, False),
+        ("organ_trial", {"status": "rejected", "candidate_rmse": 0.5}, True),
+        (
+            "runtime_observe",
+            {"scopes": {"user": {"queried": True, "status": "UNAVAILABLE"}}},
+            False,
+        ),
+        (
+            "runtime_observe",
+            {"scopes": {"user": {"queried": True, "active_state": "inactive"}}},
+            True,
+        ),
+        ("capability_discover", {"status": "unknown_capability"}, False),
+        ("capability_discover", {"entry": {"route_reason": "unknown_capability"}}, False),
+        ("capability_discover", {"not_delivered": True}, False),
+        ("capability_discover", {"entries": []}, True),
+    ],
+)
+def test_direct_observation_contract(action, packet, observed):
+    from core.cognition.capability_router import observation_ok
+
+    assert observation_ok(action, json.dumps(packet)) is observed
+
+
+def test_schedule_refusal_is_not_an_observation(engine, tmp_path, monkeypatch):
+    from core.actions import action_engine as ae
+    from core.cognition import capability_router as cr
+    from core.self_dev import workshop_runtime as wr
+
+    monkeypatch.setattr(wr, "DEFAULT_WAKES_DB", tmp_path / "wakes.db")
+    monkeypatch.setattr(ae._REMEMBER_TURN_STATE, "saw_external_web", True, raising=False)
+    for action, observed in [("list", True), ("cancel", False)]:
+        receipt = cr.route_nomination(
+            nomination=SimpleNamespace(capability="schedule_wake", params={"action": action}),
+            engine=engine,
+            manifest_capabilities=["schedule_wake"],
+        )
+        assert receipt.executed and cr.nomination_ok(receipt) is observed
 
 
 def test_tool_wake_halt_cancels_shadow_and_effort(wake):
@@ -638,17 +797,39 @@ def test_expired_comparison_freezes_until_polled(tmp_path):
     assert world.poll_counterfactual_credit(now_mono=9).external_event_count == 4
 
 
-def test_scalar_halt_stops_before_inference(wake):
+@pytest.mark.parametrize("pattern", ["quiet", "restart", "interleaved", "flat", "burst"])
+def test_scalar_halt_stops_before_inference(wake, tmp_path, pattern):
+    from core.evolution.temperament import Temperament
+
     d, chat, *_ = wake
+    d.temperament = Temperament(tmp_path / "temperament.db")
+    d.watchdog_state = "observing"
     watchdog = d._metacognitive_watchdog
-    config = watchdog.config
-    sample = {min(config.scalar_allowlist): 0.5}
-    # The next real observation completes the last flat window.
-    for _ in range(config.scalar_window_size + config.scalar_consecutive_windows - 2):
-        watchdog.observe_scalars(sample)
-    d.temperament = SimpleNamespace(current=lambda: sample)
-    chat.return_value = _reply7("HEARTBEAT_OK")
-    d._loop()
+    first, second, *_ = sorted(watchdog.config.scalar_allowlist)
+    if pattern == "restart":
+        for _ in range(10):
+            d.temperament.record_event(parameter=first, value=0.5)
+        d.temperament = Temperament(d.temperament.db_path)
+    # End each pass just after the real watchdog sampling boundary.
+    d._mark_cycle_stage = Mock(side_effect=_Boundary)
+    for i in range(25):
+        if i == 0 or pattern == "flat":
+            d.temperament.record_event(parameter=first, value=0.5)
+        elif pattern == "interleaved":
+            d.temperament.record_event(parameter=second, value=i % 2)
+        elif pattern == "burst" and i == 1:
+            for _ in range(9):
+                d.temperament.record_event(parameter=first, value=0.5)
+        try:
+            d._loop()
+        except _Boundary:
+            continue
+        break
+    if pattern in ("quiet", "restart", "interleaved"):
+        assert d.watchdog_state == "observing" and d._mark_cycle_stage.call_count == 25
+        assert list(watchdog._scalars[first]) == [0.5]
+        return
+    assert d._mark_cycle_stage.call_count == (9 if pattern == "flat" else 1)
     chat.assert_not_called()
     assert d.running and d.watchdog_state == "safe_standby"
     assert d._watchdog_halt_summary["halt_detector"] == "drive_scalar_flatline"
@@ -775,8 +956,11 @@ def test_proposal_halt_blocks_claim_processing_and_completion(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("standby", [False, True])
-def test_websocket_releases_listener_and_loop_only_at_ordinary_stop(tmp_path, monkeypatch, standby):
-    import asyncio
+@pytest.mark.parametrize("connected", [False, True])
+def test_websocket_releases_listener_and_loop_only_at_ordinary_stop(
+    tmp_path, monkeypatch, standby, connected
+):
+    from websockets.sync.client import connect
     import socket
     from contextlib import asynccontextmanager
     from daemon import maez_daemon as md
@@ -816,27 +1000,31 @@ def test_websocket_releases_listener_and_loop_only_at_ordinary_stop(tmp_path, mo
     worker.start()
     assert ready.wait(5)
     loop = d._ws_loop
-    if standby:
-        _halt(d, "watchdog")
-    with socket.create_connection(addresses[0], timeout=2):
-        pass
-    d.stop()
-    worker.join(5)
-    assert not worker.is_alive()
+    host, port = addresses[0]
+    peer = connect(f"ws://{host}:{port}", close_timeout=1, open_timeout=2) if connected else None
     try:
+        if standby:
+            _halt(d, "watchdog")
+        if peer:
+            assert peer.ping().wait(2) and d._ws_clients
+        else:
+            with socket.create_connection(addresses[0], timeout=2):
+                pass
+        started = time.monotonic()
+        d.stop()
+        assert time.monotonic() - started < 4
+        assert not worker.is_alive() and loop.is_closed() and not d._ws_clients
+        if peer:
+            assert peer.close_code == 1001
         with (
             pytest.raises(ConnectionRefusedError),
             socket.create_connection(addresses[0], timeout=2),
         ):
             pass
-        assert loop.is_closed()
     finally:
-        if not loop.is_closed():
-            tasks = asyncio.all_tasks(loop)
-            for task in tasks:
-                task.cancel()
-            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
-            loop.close()
+        if peer:
+            peer.close()
+        worker.join(5)
 
 
 def test_failed_workshop_receipt_does_not_admit_a_comparison(wake):

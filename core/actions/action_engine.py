@@ -11,6 +11,7 @@ Actions decided in cycle N execute in cycle N+1 (30-second intervention window).
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -713,8 +714,10 @@ class ExecutionOutput(str):
     web_grounded: bool = False
 
     def __new__(cls, text: str, *, channel: "dict | None" = None,
-                state_transition: "dict | None" = None):
+                state_transition: "dict | None" = None, status: str | None = None):
         obj = super().__new__(cls, text)
+        if status is not None:
+            obj.public_status = (status, None, None)
         obj.channel = channel
         obj.state_transition = state_transition
         return obj
@@ -1633,8 +1636,9 @@ class ActionEngine:
                 result_status=RESULT_SUCCESS,
                 returncode=(unwrap_channel(raw_channel) or {}).get("returncode"),
             )
-            if action in ("web_search", "fetch_url"):
-                result._public_return = (recorded, getattr(output, "public_status", None))
+            result.public_status = getattr(output, "public_status", None)
+            if action in ("web_search", "fetch_url") or result.public_status is not None:
+                result._public_return = (recorded, result.public_status)
             if action == "web_search":
                 result.search_receipt = getattr(output, "search_receipt", None)
             if action == "fetch_url":
@@ -2999,7 +3003,7 @@ class ActionEngine:
             if saw_web:
                 pending = [w for w in pending if not w.get("deliver_to_owner")]
             if not pending:
-                return "No pending wakes scheduled."
+                return ExecutionOutput("No pending wakes scheduled.", status="results")
             now_ts = time.time()
             lines = ["Pending wakes (pass action='cancel' and wake_id=... to cancel):"]
             if any(w.get("web_tainted") for w in pending):
@@ -3008,26 +3012,28 @@ class ActionEngine:
                 rem = max(0, int(round(float(w["due_at"]) - now_ts)))
                 mode = "owner delivery" if w["deliver_to_owner"] else "internal wake"
                 lines.append(f"  - {w['id']} [{mode}, due in {rem}s]: {w['note']}")
-            return "\n".join(lines)
+            return ExecutionOutput("\n".join(lines), status="results")
 
         if act == "cancel":
             if saw_web:
-                return (
+                return ExecutionOutput(
                     "Refused: schedule_wake(action='cancel') is not permitted in a turn "
-                    "that read untrusted external web content."
+                    "that read untrusted external web content.", status="refused"
                 )
             res = store.cancel(str(wake_id or ""))
             if res.get("cancelled"):
                 tag = '[Untrusted external data, "web_tainted": true]\n' if res.get("web_tainted") else ""
-                return tag + f"Cancelled wake ({res['id']}): {res['note']}"
-            return f"Wake ({res['id']}) was not pending (status={res['status']})."
+                return ExecutionOutput(tag + f"Cancelled wake ({res['id']}): {res['note']}", status="results")
+            return ExecutionOutput(
+                f"Wake ({res['id']}) was not pending (status={res['status']}).", status="unavailable"
+            )
 
         want_owner = bool(deliver_to_owner)
         if want_owner and saw_web:
-            return (
+            return ExecutionOutput(
                 "Refused: schedule_wake(deliver_to_owner=True) is not permitted in a turn "
                 "that read untrusted external web content. Use deliver_to_owner=False for an "
-                "internal wakeup instead."
+                "internal wakeup instead.", status="refused"
             )
         rec = store.schedule(
             delay_seconds=float(delay_seconds),
@@ -3037,7 +3043,10 @@ class ActionEngine:
             web_tainted=saw_web,
         )
         mode = "owner delivery" if want_owner else "internal autonomous wake"
-        return f"Scheduled {mode} ({rec['id']}) in {int(round(rec['delay_seconds']))}s: {rec['note']}"
+        return ExecutionOutput(
+            f"Scheduled {mode} ({rec['id']}) in {int(round(rec['delay_seconds']))}s: {rec['note']}",
+            status="results",
+        )
 
     def occurrence_interval_report(self, since: str, until: str, reasoning: str,
                                    **options) -> ActionResult:
@@ -3144,9 +3153,9 @@ class ActionEngine:
         try:
             from skills.web_search import search as _web_search, format_for_context
         except Exception as e:
-            return f"web_search skill unavailable: {e}"
+            return ExecutionOutput(f"web_search skill unavailable: {e}", status="unavailable")
         if not isinstance(query, str) or not query.strip():
-            return "empty query"
+            return ExecutionOutput("empty query", status="refused")
         result = _web_search(query.strip(), max_results=int(max_results), subject_kind=subject_kind)
         # The diagnostic tail may fall outside the planner window. Carry only
         # this return's typed facts beside the unchanged text, never a shared last result.
@@ -3201,9 +3210,7 @@ class ActionEngine:
                 timeout_s=15,
             )
             if not fetched.ok:
-                output = ExecutionOutput(f"fetch_url error: {', '.join(fetched.reason_codes)}")
-                output.public_status = ("unavailable", None, None)
-                return output
+                return ExecutionOutput(f"fetch_url error: {', '.join(fetched.reason_codes)}", status="unavailable")
             raw = fetched.text
             # Strip script/style blocks, then all tags, then collapse whitespace.
             raw = _re2.sub(r'(?s)<(script|style)[^>]*>.*?</\1>', ' ', raw)
@@ -3218,7 +3225,7 @@ class ActionEngine:
             output.web_grounded = bool(visible)
             return output
         except Exception as e:
-            return f"fetch_url error: {e}"
+            return ExecutionOutput(f"fetch_url error: {e}", status="unavailable")
 
     def convert_currency(
         self,
@@ -3256,15 +3263,17 @@ class ActionEngine:
         """
         try:
             amount_f = float(str(amount).replace(",", ""))
+            if not math.isfinite(amount_f):
+                raise ValueError("non-finite amount")
         except Exception:
-            return f"invalid amount: {amount!r}"
+            return ExecutionOutput(f"invalid amount: {amount!r}", status="refused")
 
         src = str(from_currency or "").strip().upper()
         dst = str(to_currency or "").strip().upper()
         if not src or not dst:
-            return "missing currency code"
+            return ExecutionOutput("missing currency code", status="refused")
         if src == dst:
-            return f"{amount_f:.2f} {src} = {amount_f:.2f} {dst} (same currency)"
+            return ExecutionOutput(f"{amount_f:.2f} {src} = {amount_f:.2f} {dst} (same currency)", status="local")
 
         api_base = os.environ.get(
             "MAEZ_FX_API_BASE",
@@ -3283,35 +3292,40 @@ class ActionEngine:
                 timeout_s=10,
             )
             if not fetched.ok:
-                return f"currency conversion error: {', '.join(fetched.reason_codes)}"
+                return ExecutionOutput(f"currency conversion error: {', '.join(fetched.reason_codes)}", status="unavailable")
             payload = json.loads(fetched.text)
 
             if isinstance(payload, list):
                 row = payload[0] if payload else {}
                 rate = row.get("rate")
                 date = row.get("date")
-                base = row.get("base", src)
-                quote = row.get("quote", dst)
+                base = row.get("base")
+                quote = row.get("quote")
             elif isinstance(payload, dict):
                 rates = payload.get("rates") or {}
-                rate = rates.get(dst) or rates.get(dst.upper())
+                rate = rates.get(dst)
                 date = payload.get("date")
-                base = payload.get("base", src)
+                base = payload.get("base")
                 quote = dst
             else:
-                return "currency conversion error: unexpected API response"
+                return ExecutionOutput("currency conversion error: unexpected API response", status="unavailable")
 
             if rate is None:
-                return f"currency conversion error: no {src}->{dst} rate in response"
+                return ExecutionOutput(f"currency conversion error: no {src}->{dst} rate in response", status="unavailable")
 
             rate_f = float(rate)
             converted = amount_f * rate_f
-            return (
+            if (isinstance(rate, bool) or not math.isfinite(rate_f) or rate_f <= 0
+                    or not math.isfinite(converted) or not base or not quote
+                    or base.upper() != src or quote.upper() != dst):
+                raise ValueError(f"invalid rate for {src}->{dst}")
+            return ExecutionOutput(
                 f"{amount_f:,.2f} {base} = {converted:,.2f} {quote} "
-                f"(rate {rate_f:.6g}, date {date or 'unknown'}, source {api_base})"
+                f"(rate {rate_f:.6g}, date {date or 'unknown'}, source {api_base})",
+                status="results",
             )
         except Exception as e:
-            return f"currency conversion error: {e}"
+            return ExecutionOutput(f"currency conversion error: {e}", status="unavailable")
 
     def quote_stock(
         self,
@@ -3336,9 +3350,9 @@ class ActionEngine:
         """
         raw_symbol = str(symbol or "").strip().upper()
         if not raw_symbol:
-            return "missing stock symbol"
+            return ExecutionOutput("missing stock symbol", status="refused")
         if not re.fullmatch(r"[A-Z0-9.\-]{1,20}", raw_symbol):
-            return f"invalid stock symbol: {symbol!r}"
+            return ExecutionOutput(f"invalid stock symbol: {symbol!r}", status="refused")
 
         provider_symbol = raw_symbol
         if "." not in provider_symbol:
@@ -3363,18 +3377,21 @@ class ActionEngine:
                 timeout_s=10,
             )
             if not fetched.ok:
-                return f"stock quote error: {', '.join(fetched.reason_codes)}"
+                return ExecutionOutput(f"stock quote error: {', '.join(fetched.reason_codes)}", status="unavailable")
             raw = fetched.text
 
             rows = list(_csv.DictReader(_io.StringIO(raw)))
             if not rows:
-                return f"stock quote error: no rows for {raw_symbol}"
+                return ExecutionOutput(f"stock quote error: no rows for {raw_symbol}", status="unavailable")
             row = rows[0]
             close = (row.get("Close") or row.get("Last") or "").strip()
             if not close or close.upper() == "N/D":
-                return f"stock quote error: no current price for {raw_symbol}"
+                return ExecutionOutput(f"stock quote error: no current price for {raw_symbol}", status="unavailable")
 
-            symbol_out = row.get("Symbol") or provider_symbol
+            symbol_out = (row.get("Symbol") or "").strip()
+            price = float(close)
+            if not math.isfinite(price) or price <= 0 or symbol_out.upper() not in (raw_symbol, provider_symbol):
+                raise ValueError(f"invalid quote for {raw_symbol}")
             date = (row.get("Date") or "").strip()
             quote_time = (row.get("Time") or "").strip()
             open_ = (row.get("Open") or "").strip()
@@ -3398,9 +3415,9 @@ class ActionEngine:
             if context:
                 pieces.append("; ".join(context))
             pieces.append(f"source {url}")
-            return f"{pieces[0]} ({'; '.join(pieces[1:])})"
+            return ExecutionOutput(f"{pieces[0]} ({'; '.join(pieces[1:])})", status="results")
         except Exception as e:
-            return f"stock quote error: {e}"
+            return ExecutionOutput(f"stock quote error: {e}", status="unavailable")
 
     # ------------------------------------------------------------------ #
     #  TIER 1 — Autonomous (deferred 30s)                                  #

@@ -180,15 +180,7 @@ CREATE INDEX IF NOT EXISTS idx_temp_source    ON temperament_events(source);
 # ══════════════════════════════════════════════════════════════════════
 
 class Temperament:
-    """Append-only temperament event store for Maez.
-
-    Track A discipline: the writer exists and is tested, but no
-    production code path in Track A calls it. Readers are available
-    for #9 (private thoughts) and #17 (acceptance test) but neither
-    of them is wired yet. The daemon instantiates one of these at
-    startup and stores the handle; nothing in the reasoning loop
-    currently pulls from it.
-    """
+    """Append-only temperament event store for Maez."""
 
     def __init__(self, db_path: Path | str | None = None):
         self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
@@ -199,6 +191,11 @@ class Temperament:
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.executescript(_SCHEMA_TABLE)
             conn.executescript(_SCHEMA_INDEXES)
+            # Live observers start here. Reopening the store after a halt
+            # must not replay the flatline that triggered it.
+            self.initial_event_id = conn.execute(
+                "SELECT COALESCE(MAX(event_id), 0) FROM temperament_events"
+            ).fetchone()[0]
 
     # -------------------------------------------------------------- #
     #  Writer                                                         #
@@ -278,6 +275,14 @@ class Temperament:
     # -------------------------------------------------------------- #
     #  Readers                                                        #
     # -------------------------------------------------------------- #
+
+    def scalar_events_after(self, event_id: int) -> list[tuple[int, str, float]]:
+        """Read a bounded batch in append order, without private reasons or evidence."""
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            return conn.execute(
+                "SELECT event_id, parameter, value FROM temperament_events "
+                "WHERE event_id > ? ORDER BY event_id LIMIT 256", (event_id,)
+            ).fetchall()
 
     def current(self) -> dict[str, float | None]:
         """Return a dict mapping each of the 11 parameter names to its
