@@ -496,13 +496,18 @@ def fetch_text(
         _write_diagnostic(result=result, caller=caller, url=url)
         return result
 
+    def preflight_target(target):
+        if fetch_type == "fetch_url":
+            from core.search.query import page_refusal
+
+            refusal = page_refusal(target, "public_topic")
+            if refusal:
+                return _PreflightResult(False, target, status="refused", refusal_kind=refusal)
+        return _preflight_url(target, resolver=resolver, allow_loopback_ports=allow_loopback_ports,
+                              distinguish_policy=fetch_type == "fetch_url")
+
     current_url = str(url)
-    preflight = _preflight_url(
-        current_url,
-        resolver=resolver,
-        allow_loopback_ports=allow_loopback_ports,
-        distinguish_policy=fetch_type == "fetch_url",
-    )
+    preflight = preflight_target(current_url)
     if not preflight.ok:
         result = _result(
             entry=entry,
@@ -560,16 +565,10 @@ def fetch_text(
                     return result
                 location = _response_header(response, "Location")
                 next_url = urllib.parse.urljoin(current_url, location or "")
-                refusal = ""
-                if fetch_type == "fetch_url":
-                    from core.search.query import page_refusal
-                    refusal = page_refusal(next_url, "public_topic")
-                redirected = (_PreflightResult(False, next_url, refusal_kind=refusal) if refusal else
-                              _preflight_url(next_url, resolver=resolver, allow_loopback_ports=allow_loopback_ports,
-                                             distinguish_policy=fetch_type == "fetch_url"))
+                redirected = preflight_target(next_url)
                 if not redirected.ok:
                     reason = "preflight_refused_redirect_target"
-                    if fetch_type == "fetch_url" and refusal not in ("invalid_url", "invalid_scheme"):
+                    if fetch_type == "fetch_url" and redirected.refusal_kind not in ("invalid_url", "invalid_scheme"):
                         reason = redirected.refusal_kind or reason
                     result = _result(
                         entry=entry,

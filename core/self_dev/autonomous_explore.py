@@ -25,7 +25,7 @@ from core.self_dev.workshop_runtime import (
 logger = logging.getLogger("maez.autonomous_explore")
 
 _WEB_TAINT_ACTIONS = frozenset({"web_search", "fetch_url", "frontier_investigate"})
-_TOOL_CALL_RE = re.compile(r"TOOL_CALL:\s*(.*)", re.DOTALL)
+_TOOL_CALL_RE = re.compile(r"TOOL_CALL\s*[:=]\s*(.*)", re.DOTALL)
 
 
 @dataclass
@@ -38,6 +38,7 @@ class AutonomousSessionResult:
     truncations: int = 0
     feedback: str = ""
     parse_errors: int = 0
+    failed_request: bool = False
     saw_external_web: bool = False
     preempted: bool = False
     final_text: str = ""
@@ -65,6 +66,10 @@ def parse_tool_call(text: str) -> tuple[dict[str, object] | None, str | None]:
 def _parse_visible_call(cleaned):
     m = _TOOL_CALL_RE.search(cleaned)
     if not m:
+        from core.cognition.capability_nomination import has_tool_control
+
+        if has_tool_control(cleaned):
+            return None, "malformed_tool_control"
         return None, None
     tail = m.group(1).strip()
     try:
@@ -265,7 +270,7 @@ def run_autonomous_session(
 
     started = time.monotonic()
     res = AutonomousSessionResult(stop_reason="", saw_external_web=initial_web_tainted)
-    seen: set[str] = set()
+    seen: dict[str, int | None] = {}
     failures: set[str] = set()
     page_note = ""
     minimum = None
@@ -329,11 +334,12 @@ def run_autonomous_session(
         )
         if action == "workshop_write":
             seen.clear()
-        seen.add(_call_fingerprint(action, params))
+        seen[_call_fingerprint(action, params)] = params.get("wondering_id")
         failures.clear()
         if action in ("web_search", "fetch_url"):
             from core.search.query import web_receipt_params
 
+            res.failed_request |= not ok
             params = web_receipt_params(action, params, completed=ok, status=public_status)
             reply = "TOOL_CALL: " + json.dumps(dict(action=action, params=params), ensure_ascii=False)
         res.transcript.append(
@@ -386,7 +392,14 @@ def run_autonomous_session(
             show(render(n), final=True)
             page_note = receipt(n)
 
-    def correction(kind, reply, feedback, *, action=None):
+    def correction(kind, reply, feedback, *, action=None, failed=True):
+        # A rejected attempt is still a failed step, even if a later DONE
+        # ends the session or an earlier request returned useful evidence.
+        if failed:
+            res.tool_failed += 1
+            res.tool_total += 1
+            res.steps_taken += 1
+            res.failed_request = True
         if kind in failures:
             res.stop_reason = kind
             res.feedback = feedback
@@ -475,9 +488,6 @@ def run_autonomous_session(
                 return
             action, params = str(call["action"]), dict(call["params"])
             if action not in allowed_actions:
-                res.tool_failed += 1
-                res.tool_total += 1
-                res.steps_taken += 1
                 correction(
                     "unavailable_action",
                     reply,
@@ -488,12 +498,17 @@ def run_autonomous_session(
             repeatable = (
                 action == "workshop_process" and params.get("action") in ("tail", "list")
             ) or (action == "workshop_write" and params.get("mode") == "append")
-            if not repeatable and _call_fingerprint(action, params) in seen:
+            fingerprint = _call_fingerprint(action, params)
+            if not repeatable and fingerprint in seen:
+                # Suppression of an identical request is neutral. Changing
+                # its link cannot transfer credit or force another dispatch.
+                wid = params.get("wondering_id")
                 correction(
                     "repeated_call",
                     reply,
                     f"Repeated identical {action} suppressed. Try a different call or DONE.",
                     action=action,
+                    failed=("wondering_id" in params and (type(wid) is not int or wid != seen[fingerprint])),
                 )
                 continue
             if stopped():

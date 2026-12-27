@@ -1129,11 +1129,12 @@ class ActionEngine:
 
         # Refuse nonpublic search before recording a successful action.
         # The skill checks again before any cache lookup or transport.
-        if action == "web_search":
+        if action in ("web_search", "fetch_url"):
             from core.search.query import ambiguous_search_params, is_public_topic
 
-            if not isinstance(params, dict) or ambiguous_search_params("web_search", params):
-                raise ForbiddenActionError("web_search requires a flat public-topic params dict")
+            if ambiguous_search_params(action, params):
+                raise ForbiddenActionError(f"{action} requires a flat public-topic params dict")
+        if action == "web_search":
             if not is_public_topic(params.get("subject_kind", "public_topic")):
                 raise ForbiddenActionError("web_search requires a public topic")
             if not isinstance(params.get("query"), str) or not params["query"].strip():
@@ -3166,8 +3167,10 @@ class ActionEngine:
         # `query` as positional, which meant `method(**params)` in
         # _execute_action raised on any web_search call missing params,
         # and the chat layer then fabricated around the silent crash.
-        # **_ignored swallows any extra params the LoRA might emit
-        # (e.g. `reasoning`, `reason`) without rejecting the call.
+        from core.search.query import ambiguous_search_params
+
+        if ambiguous_search_params("web_search", dict(_ignored, topic=topic, max_results=max_results)):
+            return ExecutionOutput("Search refused before sending the query: public topics only.", status="refused")
         try:
             from skills.web_search import search as _web_search, format_for_context
         except Exception as e:
@@ -3219,7 +3222,7 @@ class ActionEngine:
         from core.egress import external_fetch
         from core.infra.bounded_text import page_window
         from core.search.page_extract import PageFailure, read_page, transport_failure
-        from core.search.query import page_refusal
+        from core.search.query import ambiguous_search_params, page_refusal
 
         def page_output(view, code, coverage=None, *, kind="", reason=""):
             output = ExecutionOutput(view)
@@ -3245,6 +3248,8 @@ class ActionEngine:
                 message, coverage = page_window(**window, metadata=" " + message)
             return page_output(message, code, coverage, kind=kind, reason=reason)
 
+        if ambiguous_search_params("fetch_url", dict(_ignored, offset=offset, max_chars=max_chars)):
+            return failed("authority_refused", "subject_boundary")
         refusal = page_refusal(url, subject_kind)
         if refusal:
             return failed("authority_refused", refusal)

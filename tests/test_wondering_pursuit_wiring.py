@@ -268,6 +268,14 @@ class PursuitOrderingBeforeAudit(unittest.TestCase):
     to enforce. This test locks the corrected ordering at the
     source-string level."""
 
+    def test_guard_detects_discarded_audit_result(self):
+        from unittest.mock import patch
+
+        mutant = _DAEMON_SRC.replace("reply = audit_assistant_text(", "audit_assistant_text(")
+        self.assertNotEqual(mutant, _DAEMON_SRC)
+        with patch.dict(globals(), {"_DAEMON_SRC": mutant}), self.assertRaises(AssertionError):
+            self.test_pursuit_callsite_precedes_audit_callsite()
+
     def test_pursuit_callsite_precedes_audit_callsite(self):
         # Within handle_message specifically — there are several
         # other audit callsites elsewhere in the file. Anchor the
@@ -277,14 +285,20 @@ class PursuitOrderingBeforeAudit(unittest.TestCase):
         calls = [node for node in ast.walk(method)
                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
         idx_pursuit = max(node.lineno for node in calls if node.func.id == "decide_pursuit")
-        idx_audit = min(node.lineno for node in calls if node.func.id == "audit_assistant_text")
+        audit = min((node for node in calls if node.func.id in {"audit_assistant_text", "_sc_audit"}),
+                    key=lambda node: node.lineno)
         self.assertLess(
             idx_pursuit,
-            idx_audit,
+            audit.lineno,
             "pursuit utterance must be appended BEFORE the handle_message "
             "audit so the audit pass screens the wondering question for "
             "fabrication / self-claim leaks (audit B1+B2 fix)",
         )
+        self.assertTrue(any(
+            isinstance(stmt, ast.Assign) and stmt.value is audit
+            and any(isinstance(target, ast.Name) and target.id == "reply" for target in stmt.targets)
+            for stmt in ast.walk(method)
+        ), "handle_message must assign the audit result back to reply")
 
 
 class TriStatePursuitDecision(unittest.TestCase):

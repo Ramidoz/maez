@@ -81,12 +81,20 @@ def _frame(payload: str) -> dict:
     }
 
 
+def _web_step(tool: dict) -> bool:
+    from core.routing.web_containment import WEB_TOOLS
+
+    return bool(tool.get("web_tainted") or tool["action"] in WEB_TOOLS
+                or tool["action"] == "frontier_investigate" or "curiosity" in tool)
+
+
 def _record(row: sqlite3.Row) -> str:
     tools = json.loads(row["tools"])
     for tool in tools:
-        if "curiosity" in tool:
+        if _web_step(tool) or (row["web_tainted"] and "web_tainted" not in tool):
             # Keep the durable receipt link. Only the contained capability
             # replay may deliver its external text into another prompt.
+            # Older rows may have a turn stamp without per-tool stamps.
             tool.pop("params", None)
             tool.pop("output", None)
     return _encode(
@@ -195,9 +203,10 @@ class ContinuousStream:
                     key: tool["curiosity"][key]
                     for key in ("wondering_id", "session_id", "execution_root_id", "trust_tier")
                 }
-            if "web_tainted" in tool:
-                outcome["web_tainted"] = bool(tool["web_tainted"])
-                web_tainted |= outcome["web_tainted"]
+            external = _web_step(tool)
+            if "web_tainted" in tool or external:
+                outcome["web_tainted"] = external
+                web_tainted |= external
             outcomes.append(outcome)
         self._append("turn", cycle, visible, outcomes, web_tainted, self_shift)
 

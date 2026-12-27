@@ -3414,8 +3414,10 @@ def _cycle_wake_outcome(result: str | None, tools: dict, *, preempted: bool) -> 
     """Classify credit only. Prose still goes through the audit and repetition detector."""
     if preempted:
         return "preempted"
-    if tools.get("curiosity_failed"):
+    if tools.get("curiosity_failed") or tools.get("failed_request"):
         return "tool_failed"
+    if tools.get("typed_history_pending"):
+        return "typed_history_pending"  # No observation to price until delivery.
     if result is None:
         return "error"
     if tools.get("tool_failed", 0) > 0 and not tools.get("tool_succeeded", 0):
@@ -8730,6 +8732,7 @@ class MaezDaemon:
         _blocked = None
         _interrupted = False
         investigation = None
+        _prior_history = getattr(self.actions, "_history_pending", None)
         if getattr(self, "_curiosity", None) is not None:
             from core.evolution.curiosity_exploration import Investigation
             from core.plastic.attention_controller import offered_wonderings
@@ -8789,10 +8792,19 @@ class MaezDaemon:
             logger.debug("capability nomination handling failed: %s", _cap_e)
 
         # An unrecorded or invalid control request is never authored prose.
-        _discard_control = (investigation is not None and investigation.failed
-                            and (receipt is None or _history_lease is not None or not cycle_offers))
+        from core.cognition.capability_nomination import has_tool_control
+
+        _discard_control = (
+            not _partial and receipt is None and has_tool_control(content)
+        ) or (investigation is not None and investigation.failed
+              and (_history_lease is not None or not cycle_offers))
+        # Permissioned history delivers through its own typed channel.
+        _pending = getattr(self.actions, "_history_pending", None)
+        _history_pending = _discard_control and _pending is not None and _pending is not _prior_history
+        _failed_request = _discard_control and not _history_pending
         if _discard_control:
             content = ""
+        if _failed_request:
             _nm_tool_total = _nm_tool_fail = 1
             _nm_nom_ok = False
             self._last_reason_web_tainted = True
@@ -8843,8 +8855,14 @@ class MaezDaemon:
 
                 # Preserve handler completion in the model transcript and
                 # wake history. Only returned observations count for credit.
+                def _credit(action, observed):
+                    nonlocal _nm_tool_ok, _failed_request
+                    if observed:
+                        _nm_tool_ok += 1
+                    elif action in ("web_search", "fetch_url"):
+                        _failed_request = True
+
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str, tuple | None]:
-                    nonlocal _nm_tool_ok
                     res_a = _ae_disc.dispatch_selected(
                         self.actions,
                         act_name,
@@ -8861,11 +8879,10 @@ class MaezDaemon:
                         or getattr(res_a, "failure_reason", "")
                         or ""
                     )
-                    if ok_a and not getattr(res_a, "failure_reason", "") and _cr.observation_ok(
+                    _credit(act_name, ok_a and not getattr(res_a, "failure_reason", "") and _cr.observation_ok(
                         act_name, out_a, web_observed=_cr.web_observed(act_name, res_a),
                         public_status=getattr(res_a, "public_status", None),
-                    ):
-                        _nm_tool_ok += 1
+                    ))
                     status = getattr(res_a, "public_status", None)
                     if _thought is not None:
                         if act_name in ("web_search", "fetch_url"):
@@ -8875,14 +8892,17 @@ class MaezDaemon:
                     return ok_a, out_a, status
 
                 def _observation(receipt):
-                    nonlocal _nm_tool_ok
                     if receipt is None:
                         return None
-                    _nm_tool_ok += int(_cr.nomination_ok(receipt))
+                    _credit(receipt.capability, _cr.nomination_ok(receipt))
                     failure = getattr(receipt, "failure_reason", "")
+                    params = dict(getattr(receipt, "params", None) or {})
+                    ancestry = getattr(receipt, "ancestry", None) or {}
+                    if "wondering_id" in ancestry:
+                        params["wondering_id"] = ancestry["wondering_id"]
                     return (
                         str(receipt.capability),
-                        dict(getattr(receipt, "params", None) or {}),
+                        params,
                         bool(receipt.executed and not failure),
                         str(receipt.result_text or failure or ""),
                     )
@@ -8945,6 +8965,7 @@ class MaezDaemon:
                 _nm_tool_total = _sess.tool_total
                 _nm_tool_fail = _nm_tool_total - _nm_tool_ok
                 _nm_parse_errs = _sess.parse_errors
+                _failed_request |= _sess.failed_request
                 _nm_preempted = _sess.preempted
                 self._last_reason_web_tainted = bool(
                     self._last_reason_web_tainted or _sess.saw_external_web
@@ -8990,6 +9011,10 @@ class MaezDaemon:
                 "tool_failed": int(_nm_tool_fail) if _nm_tool_total else (1 if (receipt is not None and getattr(receipt, "capability", None) and not _nm_nom_ok) else 0),
                 "preempted": False,
             }
+            if _failed_request:
+                self._last_cycle_tool_summary["failed_request"] = True
+            if _history_pending:
+                self._last_cycle_tool_summary["typed_history_pending"] = True
             if investigation is not None:
                 if investigation.observed:
                     self._last_cycle_tool_summary["curiosity_session_id"] = investigation.session_id

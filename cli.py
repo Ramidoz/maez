@@ -201,7 +201,7 @@ def _parse_tool_call(text: str) -> dict | None:
                 or not isinstance(raw_params, dict)
                 or ambiguous_search_params(obj["action"], raw_params)
                 or (
-                    str(obj["action"]) == "web_search"
+                    str(obj["action"]) in ("web_search", "fetch_url")
                     and (trailing_search_declaration(text[:m.start()]) or trailing_search_declaration(blob[end:]))
                 )
             ):

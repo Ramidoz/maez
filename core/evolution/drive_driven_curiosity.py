@@ -14,7 +14,7 @@ import hashlib
 from typing import Callable, Mapping
 
 from core.evolution.temperament import Temperament
-from core.evolution.wonderings import Wonderings, outcome_integrity_enabled
+from core.evolution.wonderings import Wonderings, local_curiosity_citations, outcome_integrity_enabled
 from core.memory import identity
 from core.policies.exceptions import CrossBondAccessError, SubjectKindRefused
 from core.policies.diagnostics import DriveCuriosityDiagnosticSink
@@ -728,7 +728,9 @@ def record_wondering_drive_metadata(
     now = time.time()
     with store._lock, store._conn() as c:
         parent = c.execute(
-            "SELECT bond_id, question FROM wonderings WHERE id = ?",
+            """SELECT w.bond_id, w.question, wc.row_citations_json, wc.taint_labels_json
+               FROM wonderings w LEFT JOIN wondering_citations wc ON wc.wondering_id=w.id
+               WHERE w.id = ?""",
             (int(wondering_id),),
         ).fetchone()
         if parent is None:
@@ -747,6 +749,7 @@ def record_wondering_drive_metadata(
                 "wondering_drive_metadata is append-only per wondering_id"
             )
         kind = _subject_kind(subject_kind)
+        _check_citations(parent)
         _check_public_question(parent["question"], kind, {})
         c.execute(
             """
@@ -774,12 +777,18 @@ def record_wondering_drive_metadata(
         )
 
 
+def _check_citations(row):
+    if not local_curiosity_citations(row["row_citations_json"], row["taint_labels_json"]):
+        raise SubjectKindRefused("drive curiosity requires local citation provenance")
+
+
 def _project_row(row: sqlite3.Row | dict) -> CuriosityObject:
     data = dict(row)
     if data.get("bond_id") == "_LEGACY":
         raise LegacyWonderingProjectionRefused(
             "wonderings.bond_id='_LEGACY' cannot be projected into curiosity"
         )
+    _check_citations(row)
     # A pursuit is a surface event. It cannot stand in for a probe or
     # hide the second and subsequent advances of the same question.
     advances = data.get("advance_count") or 0
@@ -807,10 +816,11 @@ def project_curiosity_object(store: Wonderings, wondering_id: int) -> CuriosityO
     with store._lock, store._conn() as c:
         row = c.execute(
             """
-            SELECT w.*, m.encounter_source, m.priority_class, m.salience,
+            SELECT w.*, wc.row_citations_json, wc.taint_labels_json, m.encounter_source, m.priority_class, m.salience,
                    m.subject_kind, m.resolution_marker_type, m.resolution_marker_utc,
                    m.produced_via_subjective_duration_depth
             FROM wonderings AS w
+            LEFT JOIN wondering_citations AS wc ON wc.wondering_id = w.id
             LEFT JOIN wondering_drive_metadata AS m
               ON m.wondering_id = w.id
             WHERE w.id = ?
@@ -833,10 +843,11 @@ def list_drive_curiosity_objects(store: Wonderings, *, bond_id: str) -> list[Cur
     with store._lock, store._conn() as c:
         rows = c.execute(
             """
-            SELECT w.*, m.encounter_source, m.priority_class, m.salience,
+            SELECT w.*, wc.row_citations_json, wc.taint_labels_json, m.encounter_source, m.priority_class, m.salience,
                    m.subject_kind, m.resolution_marker_type, m.resolution_marker_utc,
                    m.produced_via_subjective_duration_depth
             FROM wonderings AS w
+            LEFT JOIN wondering_citations AS wc ON wc.wondering_id = w.id
             JOIN wondering_drive_metadata AS m
               ON m.wondering_id = w.id
             WHERE m.bond_id = ?
@@ -847,7 +858,7 @@ def list_drive_curiosity_objects(store: Wonderings, *, bond_id: str) -> list[Cur
     for row in rows:
         try:
             out.append(_project_row(row))
-        except LegacyWonderingProjectionRefused:
+        except (LegacyWonderingProjectionRefused, SubjectKindRefused):
             continue
     return out
 
@@ -861,10 +872,11 @@ def list_open_drive_curiosity_objects(
     with store._lock, store._conn() as c:
         rows = c.execute(
             """
-            SELECT w.*, m.encounter_source, m.priority_class, m.salience,
+            SELECT w.*, wc.row_citations_json, wc.taint_labels_json, m.encounter_source, m.priority_class, m.salience,
                    m.subject_kind, m.resolution_marker_type, m.resolution_marker_utc,
                    m.produced_via_subjective_duration_depth
             FROM wonderings AS w
+            LEFT JOIN wondering_citations AS wc ON wc.wondering_id = w.id
             JOIN wondering_drive_metadata AS m
               ON m.wondering_id = w.id
             WHERE m.bond_id = ?
@@ -877,7 +889,7 @@ def list_open_drive_curiosity_objects(
     for row in rows:
         try:
             out.append(_project_row(row))
-        except LegacyWonderingProjectionRefused:
+        except (LegacyWonderingProjectionRefused, SubjectKindRefused):
             continue
     return out
 

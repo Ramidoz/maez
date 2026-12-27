@@ -64,6 +64,11 @@ class NominationRefused(ValueError):
     """Maez named something, and it does not stand. The reach still happened."""
 
 
+def has_tool_control(text: str) -> bool:
+    """Detect the control even when there is no complete JSON object."""
+    return bool(re.search(r"TOOL_CALL\s*[:={]", text) or _FORM_TAGGED.search(text))
+
+
 @dataclass(frozen=True)
 class Nomination:
     capability: str
@@ -186,10 +191,8 @@ def parse_nomination(text: str, *, manifest_capabilities,
         # Order matters. Identity first, so a refusal for an unnominatable
         # action is never masked by a missing pass id, and vice versa.
         if action not in offered:
-            raise NominationRefused(
-                f"{action!r} was named but is not in the manifest handed to "
-                "this producer; it is not a limb from here"
-            )
+            # The refusal reason is journaled. Unrecognized fields may be private.
+            raise NominationRefused("capability is not in the manifest handed to this producer")
         if action not in _READ_DECLARED and action not in frozenset(additional_read_capabilities):
             raise NominationRefused(
                 f"{action!r} was offered by the caller but is not a declared "

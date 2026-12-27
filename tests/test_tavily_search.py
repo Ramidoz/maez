@@ -513,10 +513,20 @@ def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
     "Solar Eclipse", "IPv6 address", "memory address in C", "how to address climate change",
     "ocean circulation research", "Python asyncio docs", "New York weather", "Python Software Foundation",
     "IPv6 address format", "email security best practices", "NASA Mars mission news", "Linux CPU accounting",
+    # Complete the original 38 public controls, preserving case variants.
+    "climate change", "quantum mechanics", "Great Lakes", "Python Docs", "New York", "United Nations",
+    "James Webb Space Telescope discoveries", "latest lunar eclipse news", "SQLite transaction isolation documentation",
+    "how does IP address allocation work", "what is a MAC address", "email address validation in Python",
+    "mobile phone recycling programs", "contact tracing research", "mobile network coverage maps",
+    "phone number formatting in JavaScript", "current news about global supply chains",
+    "electric vehicles market news", "neutron star collisions", "C++ smart pointer documentation",
+    "Python 3.14 release notes",
+    "OAuth token standard", "API key best practices", "NASA Mars mission",
 ])
 def test_public_topic_control_reaches_provider(http, query):
     assert ws.search(query, subject_kind="public_topic")["success"]
     http.open.assert_called_once()
+    assert json.loads(http.open.call_args.args[0].data)["query"] == query
 
 
 @pytest.mark.parametrize("bad", [

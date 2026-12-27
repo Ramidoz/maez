@@ -1763,7 +1763,7 @@ def _should_run_jarvis_loop(text: str) -> bool:
 def _parse_tool_call(text: str) -> dict | None:
     import re as _re
     from core.search.query import (
-        _contains_subject_kind_alias,
+        _unsafe_value,
         ambiguous_search_call,
         ambiguous_search_params,
         has_enclosing_json_wrapper,
@@ -1791,14 +1791,14 @@ def _parse_tool_call(text: str) -> dict | None:
                 if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                     return None
                 rest = m.group(1)[len(blob):]
-                if obj["action"] == "web_search" and (
+                if obj["action"] in ("web_search", "fetch_url") and (
                     trailing_search_declaration(s[:m.start()])
                     or trailing_search_declaration(rest)
                 ):
                     return None
                 return {"action": obj["action"], "params": params}
             if isinstance(obj, dict) and (
-                _contains_subject_kind_alias(obj) or "web_search" in blob
+                _unsafe_value(obj) or "web_search" in blob or "fetch_url" in blob
             ):
                 return None
 
@@ -1816,7 +1816,7 @@ def _parse_tool_call(text: str) -> dict | None:
         name = m.group(1)
         blob = _extract_balanced_json(m.group(2))
         rest = m.group(2)[len(blob):] if blob else m.group(2)
-        if name == "web_search" and (
+        if name in ("web_search", "fetch_url") and (
             not blob
             or trailing_search_declaration(s[:m.start()])
             or trailing_search_declaration(rest, inside_tag=True)
@@ -1842,7 +1842,7 @@ def _parse_tool_call(text: str) -> dict | None:
         blob = _extract_balanced_json(m.group(2))
         tail_after = m.group(2)[len(blob):].lstrip() if blob else ""
         if blob and tail_after.startswith(")"):
-            if name == "web_search" and (
+            if name in ("web_search", "fetch_url") and (
                 trailing_search_declaration(s[:m.start()])
                 or trailing_search_declaration(tail_after[1:])
             ):
@@ -1855,7 +1855,7 @@ def _parse_tool_call(text: str) -> dict | None:
                     return {"action": name, "params": params}
             except Exception:
                 return None
-        elif name == "web_search":
+        elif name in ("web_search", "fetch_url"):
             return None
 
     # Form 4: bare JSON object with "action" key (handles nested params)
@@ -1876,7 +1876,7 @@ def _parse_tool_call(text: str) -> dict | None:
                         if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                             return None
                         rest = s[brace + len(blob):]
-                        if obj["action"] == "web_search" and (
+                        if obj["action"] in ("web_search", "fetch_url") and (
                             has_enclosing_json_wrapper(s, brace)
                             or trailing_search_declaration(s[:brace])
                             or trailing_search_declaration(rest)

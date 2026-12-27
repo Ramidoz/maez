@@ -22,8 +22,18 @@ _CLOSING_TOOL_TAG_RE = re.compile(
     r"</tool_call>|<tool_call\|>|<\|/tool_call\|>|\[/tool_call\]|\[/TOOL_CALL\]",
     re.IGNORECASE,
 )
-_TRAILING_SUBJECT_KIND_RE = re.compile(
-    r"s[\W_]*u[\W_]*b[\W_]*j[\W_]*e[\W_]*c[\W_]*t[\s_\-\u200b-\u200f\ufeff]*k[\W_]*i[\W_]*n[\W_]*d[\"'`\s]*[:=]",
+_DECLARATIONS = {
+    "subjectkind": "subject_kind", "subjectref": "subject_ref",
+    "subjectreference": "subject_ref", "wonderingid": "wondering_id",
+}
+_TRAILING_DECLARATION_RE = re.compile(
+    r"(?:" + "|".join(r"[\W_]*".join(name) for name in _DECLARATIONS) + r")[\"'\x60\s]*[:=]",
+    re.IGNORECASE,
+)
+_CREDENTIAL_KEY = r"(?:api[_-]?key|password|passwd|secret|(?:(?:access|auth|api)[_-]?)?token)"
+_CREDENTIAL = re.compile(
+    rf"(?<![a-z0-9]){_CREDENTIAL_KEY}"
+    r"""["']?\s*[:=]\s*["']?[^\s"'&;]|\bbearer\s+\S+""",
     re.IGNORECASE,
 )
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
@@ -98,13 +108,19 @@ def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str 
             return False
         # Screen the complete original and normalized forms, never send a
         # redacted approximation or cache a private query.
-        decoded = unquote_plus(query)
-        if contains_sensitive_url(decoded):
-            return False
-        if redact_for_cloud(query).changed or redact_for_cloud(_fold_search_text(decoded)).changed:
-            return False
-        # Decision 37 protects people in the owner's relational field.
-        return not _contains_known_person(decoded)
+        candidate = query
+        for _ in range(5):  # original plus at most four nested URL encodings
+            folded = _fold_search_text(candidate)
+            if (contains_sensitive_url(folded) or _CREDENTIAL.search(folded)
+                    or redact_for_cloud(candidate).changed
+                    or (folded != candidate and redact_for_cloud(folded).changed)
+                    or _contains_known_person(folded)):
+                return False
+            decoded = unquote_plus(folded, errors="strict")
+            if decoded == folded:
+                return True
+            candidate = decoded
+        return False  # Never release a still-encoded remainder.
     except (SubjectBoundaryRefused, ValueError, OSError, sqlite3.Error):
         return False
 
@@ -140,7 +156,7 @@ def page_refusal(url: str, subject_kind: object) -> str:
     except ValueError:
         host = parts.hostname
     terms = " ".join((host, parts.path or "/", parts.query, parts.fragment))
-    return "" if public_search_allowed(unquote_plus(terms), subject_kind) else "subject_boundary"
+    return "" if public_search_allowed(terms, subject_kind) else "subject_boundary"
 
 
 def ambient_web_refusal(action: str, params: dict) -> str:
@@ -176,14 +192,9 @@ def web_receipt_params(action: str, params: dict, *, completed: bool, status=Non
     return keep
 
 
-def _is_subject_kind_alias(key: object) -> bool:
-    norm = unicodedata.normalize("NFKC", str(key or "")).lower()
-    return re.sub(r"[^a-z]", "", norm) == "subjectkind"
-
-
-def _is_reference(key: object) -> bool:
-    norm = unicodedata.normalize("NFKC", str(key or "")).lower()
-    return re.sub(r"[^a-z]", "", norm) == "wonderingid"
+def _declaration(key: object) -> str | None:
+    norm = _fold_search_text(str(key)).casefold()
+    return _DECLARATIONS.get(re.sub(r"[^a-z]", "", norm))
 
 
 def _scan_balanced_object_end(text: str, start: int) -> int:
@@ -215,7 +226,7 @@ def _scan_balanced_object_end(text: str, start: int) -> int:
 
 
 def trailing_search_declaration(rest: str, *, inside_tag: bool = False) -> bool:
-    """Detect dropped trailing subject_kind declarations or extra payload inside a tool-call tag."""
+    """Detect dropped trailing subject or attribution fields or extra payload inside a tool-call tag."""
     if not rest:
         return False
     if inside_tag:
@@ -233,7 +244,7 @@ def trailing_search_declaration(rest: str, *, inside_tag: bool = False) -> bool:
             "NFKC",
             _UNICODE_ESCAPE_RE.sub(lambda mm: chr(int(mm.group(1), 16)), norm),
         )
-    if _TRAILING_SUBJECT_KIND_RE.search(norm):
+    if _TRAILING_DECLARATION_RE.search(norm):
         return True
     pos = 0
     while True:
@@ -242,17 +253,17 @@ def trailing_search_declaration(rest: str, *, inside_tag: bool = False) -> bool:
             break
         end = _scan_balanced_object_end(rest, brace)
         if end < 0:
-            if _TRAILING_SUBJECT_KIND_RE.search(unicodedata.normalize("NFKC", rest[brace:])):
+            if _TRAILING_DECLARATION_RE.search(unicodedata.normalize("NFKC", rest[brace:])):
                 return True
             break
         snippet = rest[brace:end]
         try:
             parsed = json.loads(snippet)
         except Exception:
-            if _TRAILING_SUBJECT_KIND_RE.search(unicodedata.normalize("NFKC", snippet)):
+            if _TRAILING_DECLARATION_RE.search(unicodedata.normalize("NFKC", snippet)):
                 return True
         else:
-            if _contains_subject_kind_alias(parsed):
+            if _unsafe_value(parsed):
                 return True
         pos = end
     return False
@@ -279,17 +290,21 @@ def has_enclosing_json_wrapper(text: str, start_idx: int) -> bool:
     return False
 
 
-def _contains_subject_kind_alias(obj: object, *, _depth: int = 0) -> bool:
-    if _depth > 16:
+def _unsafe_extra(key: object, value: object, depth: int = 0) -> bool:
+    """Check fields a parser or handler could otherwise silently discard."""
+    if _declaration(key) or (value and re.fullmatch(_CREDENTIAL_KEY, _fold_search_text(str(key)), re.I)):
+        return True
+    return _unsafe_value(value, depth)
+
+
+def _unsafe_value(obj: object, depth: int = 0) -> bool:
+    if depth > 16:
         return True  # Fail closed on excessively deep nesting.
     if isinstance(obj, dict):
-        for k, v in obj.items():
-            if _is_reference(k) or _is_subject_kind_alias(k) or _contains_subject_kind_alias(v, _depth=_depth + 1):
-                return True
-        return False
+        return any(_unsafe_extra(k, v, depth + 1) for k, v in obj.items())
     if isinstance(obj, (list, tuple)):
-        return any(_contains_subject_kind_alias(item, _depth=_depth + 1) for item in obj)
-    return False
+        return any(_unsafe_value(item, depth + 1) for item in obj)
+    return isinstance(obj, str) and bool(obj.strip()) and not public_search_allowed(obj, "public_topic")
 
 
 def _strict_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -298,7 +313,7 @@ def _strict_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     for key, val in pairs:
         if key in out:
             raise ValueError(f"duplicate_json_key:{key}")
-        if _is_subject_kind_alias(key):
+        if _declaration(key) == "subject_kind":
             if saw_subject_kind:
                 raise ValueError(f"duplicate_subject_kind_key:{key}")
             saw_subject_kind = True
@@ -312,18 +327,28 @@ def loads_strict_json(raw: str) -> object:
 
 
 def ambiguous_search_params(action: object, params: object) -> bool:
-    """Reject non-dict params, non-canonical subjectKind aliases, or nested subject_kind declarations."""
+    """Reject ambiguous declarations and private auxiliary arguments."""
     if str(action or "").strip() not in ("web_search", "fetch_url"):
         return False
     if not isinstance(params, dict):
         return True
+    # Primary fields go through the typed query/page checks at admission,
+    # preserving refusal receipts and the fetch failure taxonomy.
+    primary = "query" if action == "web_search" else "url"
     for key, val in params.items():
-        if _is_subject_kind_alias(key) and key != "subject_kind":
-            return True
-        if _is_reference(key) and key != "wondering_id":
-            return True
-        if _contains_subject_kind_alias(val):
-            return True
+        declaration = _declaration(key)
+        if declaration:
+            if key != declaration:
+                return True
+            if key == "subject_ref" and (not isinstance(val, str) or not val.strip()):
+                return True
+            if key == "subject_kind" and is_public_topic(val):
+                continue
+            if _unsafe_value(val):
+                return True
+        elif key != primary or not isinstance(val, str):
+            if _unsafe_extra(key, val):
+                return True
     return False
 
 
@@ -331,27 +356,25 @@ def ambiguous_search_call(call: dict, *, allow_flat: bool = False) -> bool:
     """A parser must never drop a declaration when selecting an argument map."""
     if not isinstance(call, dict):
         return False
-    action = str(call.get("action") or call.get("capability") or call.get("name") or "").strip()
+    selectors = [k for k in ("action", "capability", "name") if k in call]
+    action = next((str(call[k]).strip() for k in selectors if call[k]), "")
     if action not in ("web_search", "fetch_url"):
         return False
-    if "params" in call and "arguments" in call:
+    if len(selectors) != 1 or ("params" in call and "arguments" in call):
         return True
     selected_key = "params" if "params" in call else ("arguments" if "arguments" in call else None)
     if selected_key is not None:
         for key, val in call.items():
-            if key == selected_key:
+            if key in (selected_key, selectors[0]):
                 continue
-            if _is_reference(key) or _is_subject_kind_alias(key) or _contains_subject_kind_alias(val):
+            if _unsafe_extra(key, val):
                 return True
         chosen = call[selected_key]
-        if chosen is not None and ambiguous_search_params("web_search", chosen):
-            return True
-        return False
+        return chosen is not None and ambiguous_search_params(action, chosen)
     if allow_flat:
         flat_params = {k: v for k, v in call.items() if k not in ("action", "capability", "name")}
-        return ambiguous_search_params("web_search", flat_params)
+        return ambiguous_search_params(action, flat_params)
     # Non-flat callers ignore top-level keys outside params/arguments.
     return any(
-        _is_reference(k) or _is_subject_kind_alias(k) or _contains_subject_kind_alias(v)
-        for k, v in call.items()
+        _unsafe_extra(k, v) for k, v in call.items() if k not in ("action", "capability", "name")
     )

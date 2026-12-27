@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -75,6 +76,12 @@ def record_wake(daemon, directory, receipt, replies):
         assert session.tool_total == 1
 
 
+def stored_tools(directory):
+    """The verbatim record remains inspectable outside the model prompt."""
+    with closing(sqlite3.connect(directory / "continuous_stream.db")) as db:
+        return [json.loads(tools)[0] for tools, in db.execute("SELECT tools FROM stream ORDER BY seq")]
+
+
 def later_input(directory, *, budget=None):
     """Cold writer reopen. Inspect actual input to a fresh, history-blind quiet step."""
     with closing(ContinuousStream(directory)) as stream:
@@ -93,11 +100,15 @@ def later_input(directory, *, budget=None):
     step.assert_called_once()
     sent, = step.call_args.args
     assert sent == frame.messages and later.saw_external_web == frame.web_tainted
-    return [json.loads(m["content"].split("\n", 1)[1]) for m in sent[1:-1]]
+    rows = [json.loads(m["content"].split("\n", 1)[1]) for m in sent[1:-1]]
+    for row in rows:
+        tool, = row["tools"]
+        assert tool["web_tainted"] and set(tool) == {"action", "ok", "step", "web_tainted"}
+    return rows
 
 
 @pytest.mark.parametrize("claim", ["amber optic 71", "violet optic 42", "spare cable 19"])
-def test_only_requested_history_reaches_the_later_step(inquiry, daemon, provider, tmp_path, claim):
+def test_web_receipt_retained_but_only_metadata_replayed(inquiry, daemon, provider, tmp_path, claim):
     store, wid = inquiry
     decision = decide_pursuit(store.list_open(), goals=GOALS)
     assert decision is not None and decision.wondering_id == wid
@@ -126,7 +137,9 @@ def test_only_requested_history_reaches_the_later_step(inquiry, daemon, provider
     history, = later_input(root)
     tool, = history["tools"]
     assert history["web_tainted"] and tool["web_tainted"]
-    assert tool["output"] == receipt.result_text and tool["params"] == receipt.params
+    stored, = stored_tools(root)
+    assert stored["output"] == receipt.result_text and stored["params"] == receipt.params
+    assert claim not in str(history) and QUERY not in str(history)
     assert tool["ok"] is True
     assert history["visible"] == "DONE"
     assert provider.searched == [QUERY]
@@ -158,12 +171,14 @@ def test_failure_retry_cache_and_changed_report_remain_distinct(daemon, provider
         record_wake(daemon, root, result, ["DONE"])
         provider._results[0]["content"] = "violet optic 42"
     assert provider.searched == [QUERY] * 3
-    failed, original, cached, revised = later_input(root)
-    assert failed["tools"][0]["output"] == first.result_text
-    assert "amber optic 71" in original["tools"][0]["output"]
-    assert "cache=hit age_s=10" in cached["tools"][0]["output"]
-    assert "violet optic 42" in revised["tools"][0]["output"]
-    assert all(row["web_tainted"] for row in (failed, original, cached, revised))
+    failed, original, cached, revised = stored_tools(root)
+    assert failed["output"] == first.result_text
+    assert "amber optic 71" in original["output"]
+    assert "cache=hit age_s=10" in cached["output"]
+    assert "violet optic 42" in revised["output"]
+    rows = later_input(root)
+    assert len(rows) == 4 and all(row["web_tainted"] for row in rows)
+    assert "optic" not in str(rows)
 
 
 @pytest.mark.parametrize("kind", ["owner_bond_relational", "named_third_party", "unknown"])
@@ -220,6 +235,8 @@ def test_failed_page_fetch_does_not_supply_a_page_or_a_probe(
     record_wake(daemon, tmp_path / "wake", receipt, ["DONE"])
     row, = later_input(tmp_path / "wake")
     assert row["tools"][0]["ok"] is True  # handler completed, no page evidence
-    assert row["tools"][0]["output"] == receipt.result_text and row["web_tainted"]
+    stored, = stored_tools(tmp_path / "wake")
+    assert stored["output"] == receipt.result_text and row["web_tainted"]
+    assert "fixture_failure" not in str(row)
     assert store.get(wid)["advance_count"] == 0 and not provider.searched
     fetch.assert_called_once()

@@ -196,6 +196,32 @@ def _validate_row_citations(row_citations) -> None:
         raise ValueError("each row citation must name a turn_id")
 
 
+def local_curiosity_citations(rows_json, labels_json) -> bool:
+    """Only local, understood S1 provenance can enter a drive curiosity projection."""
+    if rows_json is None and labels_json is None:
+        return True  # Ordinary wonderings have no citation sidecar.
+
+    def local(labels):
+        return (isinstance(labels, list) and bool(labels)
+                and set(_canonical_taint_labels(labels)) <= {"self_generated", "owner_utterance"})
+
+    try:
+        rows = json.loads(rows_json)
+        _validate_row_citations(rows)
+        if not local(json.loads(labels_json)):
+            return False
+        for row in rows:
+            if isinstance(row, dict):
+                if (row.keys() - {"turn_id", "chain_position", "web_tainted", "taint_labels"}
+                        or ("chain_position" in row and type(row["chain_position"]) is not int)
+                        or row.get("web_tainted", False) is not False
+                        or ("taint_labels" in row and not local(row["taint_labels"]))):
+                    return False
+        return True
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 def validate_learning(
     learning: str,
     stdout: str,
