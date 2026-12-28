@@ -110,18 +110,19 @@ class CoverageIsDeclaredNotAssumed(unittest.TestCase):
 
 class CapturingItChangesNothing(unittest.TestCase):
     def test_the_new_fields_do_not_alter_rendered_prompt_bytes(self):
-        """The renderer never consults type/provenance/trust."""
+        """The default renderer ignores type/provenance/trust."""
         bare = ObservationWindow(
             items=(Observation(row_id="r1", text="t", timestamp=NOW),),
             total_rows=1, pool_size=1, unparseable_count=0)
-        classified = ObservationWindow(
-            items=(Observation(row_id="r1", text="t", timestamp=NOW,
-                               source_type="telegram_exchange",
-                               provenance_source="user_utterance",
-                               trust_tier="lived"),),
-            total_rows=1, pool_size=1, unparseable_count=0)
-        self.assertEqual(render_observation_window(bare, now=NOW),
-                         render_observation_window(classified, now=NOW))
+        for source_type in ("telegram_exchange", "proactive_opinion"):
+            classified = ObservationWindow(
+                items=(Observation(row_id="r1", text="t", timestamp=NOW,
+                                   source_type=source_type,
+                                   provenance_source="user_utterance",
+                                   trust_tier="lived"),),
+                total_rows=1, pool_size=1, unparseable_count=0)
+            self.assertEqual(render_observation_window(bare, now=NOW),
+                             render_observation_window(classified, now=NOW))
 
     def test_the_aperture_is_deterministic_under_replay(self):
         w = _window()
@@ -160,7 +161,8 @@ class CapturingItChangesNothing(unittest.TestCase):
         # and it is built from the already-rendered block, not re-rendered
         i = src.index("_build_context_aperture(")
         self.assertIn("rendered_block=thoughts_text", src[i:i + 300])
-        self.assertLess(src.index("thoughts_text = _render_window(_window)"), i)
+        render = "thoughts_text = _render_window(_window, annotate_proactive_sent=True)"
+        self.assertLess(src.index(render), i)
 
 
 if __name__ == "__main__":

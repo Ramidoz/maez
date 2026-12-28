@@ -14,11 +14,16 @@ with no one having decided to say it.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import unittest
 from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from core.cognition import speech_transition
 from core.cognition.recent_observations import (
     REFUSED_NONMONOTONIC,
     recent_observation_window,
@@ -43,7 +48,7 @@ class FakeCollection:
     id order and prove selection does not depend on it."""
 
     def __init__(self, rows):
-        self._rows = list(rows)  # [(id, text, ts, integrity)]
+        self._rows = list(rows)  # [(id, text, ts, integrity[, type])]
 
     def count(self):
         return len(self._rows)
@@ -54,7 +59,8 @@ class FakeCollection:
             "ids": [r[0] for r in window],
             "documents": [r[1] for r in window],
             "metadatas": [
-                {"timestamp": r[2].isoformat(), "integrity": r[3]} for r in window
+                {"timestamp": r[2].isoformat(), "integrity": r[3],
+                 "type": r[4] if len(r) > 4 else ""} for r in window
             ],
         }
 
@@ -271,8 +277,15 @@ class PostAuditOutboundTests(unittest.TestCase):
             self.assertIn(stage, log)
 
 
-def _run_opinion(*, draft="a genuinely novel observation", audited=None,
-                 window_refused=False, audit_mode="noop", deliveries=(True,), interval=None, audit_details=None):
+def _run_opinion(**kwargs):
+    run = _drive_opinion(**kwargs)
+    return run.sent, run.log
+
+
+def _drive_opinion(*, draft="a genuinely novel observation", audited=None,
+                   window_refused=False, audit_mode="noop", deliveries=(True,),
+                   interval=None, audit_details=None, rows=None, enabled=True,
+                   transition_path=None, envelope=None):
     """Drive the real `_check_proactive_opinion` with stubbed dependencies.
 
     Stubs only the collaborators (memory, LLM, audit, telegram); the
@@ -295,21 +308,21 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
 
     outcomes = list(deliveries)
     daemon.telegram = types.SimpleNamespace(send_envelope=send)
-    daemon._record_speech_transition = Mock()
-    daemon._build_audit_evidence_envelope = lambda **kw: None
+    daemon._record_speech_transition = Mock(wraps=daemon._record_speech_transition)
+    daemon._build_audit_evidence_envelope = lambda **kw: envelope
     daemon.memory = types.SimpleNamespace(raw=None, store=Mock())
 
     if window_refused:
         rows = [("head-new", "newest", NOW, "")] + _filler(500, APRIL)
-    else:
+    elif rows is None:
         rows = _filler(500, NOW - timedelta(hours=3))
     daemon.memory.raw = FakeCollection(rows)
+    daemon.memory.raw.add = Mock()
 
-    class _Msg:
-        content = draft
-
-    class _Resp:
-        message = _Msg()
+    drafts = [draft] * len(deliveries) if isinstance(draft, str) else draft
+    responses = [
+        types.SimpleNamespace(message=types.SimpleNamespace(content=text)) for text in drafts
+    ]
 
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
@@ -333,25 +346,155 @@ def _run_opinion(*, draft="a genuinely novel observation", audited=None,
                          "flag_count": 0, **(audit_details or {})})
         return text if audited is None else audited
 
-    env = {maez_daemon.PROACTIVE_OPINION_FLAG: "1"}
+    env = {
+        maez_daemon.PROACTIVE_OPINION_FLAG: "1",
+        speech_transition.FLAG: "1" if transition_path else "0",
+    }
     if interval is not None:
         env["MAEZ_PROACTIVE_MIN_INTERVAL_S"] = str(interval)
     try:
         with (
             patch.dict(os.environ, env),
-            patch.object(llm_client, "chat", return_value=_Resp()),
-            patch.object(audited_output, "audit_assistant_text", _fake_audit),
+            patch.object(speech_transition, "_log_path", return_value=transition_path),
+            patch.object(llm_client, "chat", side_effect=responses) as chat,
+            patch.object(audited_output, "audit_assistant_text", side_effect=_fake_audit) as audit,
             patch("core.memory.root_ancestry.read_all", return_value=[]),
             patch("core.memory.root_ancestry.record"),
             patch("core.cognition.cognitive_ancestry.enabled", return_value=False),
         ):
+            if not enabled:
+                os.environ.pop(maez_daemon.PROACTIVE_OPINION_FLAG)
             for _ in deliveries:
                 daemon._check_proactive_opinion()
+        daemon.memory.raw.add.assert_not_called()
         assert daemon.memory.store.call_count == sum(value is True for value in deliveries[:len(sent)])
     finally:
         logger.removeHandler(handler)
         logger.setLevel(prior_level)
-    return sent, stream.getvalue()
+    return types.SimpleNamespace(daemon=daemon, chat=chat, audit=audit, sent=sent, log=stream.getvalue())
+
+
+# Synthetic reproduction of the 217-character message at position 19 of 20.
+PREVIOUS = (
+    "The river gauge near the old riverside railway bridge has held steady for three "
+    "hours despite the rain upstream. The lower footpath is still visible from the "
+    "north bank, and the water has stayed below the bottom step."
+)
+DISTINCT = "The overnight backup finished and the checksum matches."
+HISTORICAL = "The disk was at 65.6% capacity."
+
+
+def _echo_rows():
+    return _filler(17, NOW - timedelta(minutes=20)) + [
+        ("history", HISTORICAL, NOW - timedelta(minutes=2), "historical_artifact"),
+        ("sent", PREVIOUS, NOW - timedelta(minutes=1), "", "proactive_opinion"),
+        ("ordinary", DISTINCT, NOW, "", "telegram_exchange"),
+    ]
+
+
+def test_sent_label_is_opt_in_and_aperture_hashes_the_exact_prompt_block():
+    from core.cognition.envelope_builder import render_envelope_for_prompt
+
+    rows = _echo_rows()
+    window, _ = recent_observation_window(FakeCollection(rows))
+    assert "already_sent_to_owner" not in render_observation_window(window, now=NOW)
+    envelope = {"signals_present": ["memory window of last 20 raw entries"]}
+    run = _drive_opinion(rows=rows, draft=DISTINCT, envelope=envelope)
+    prompt = run.chat.call_args.kwargs["messages"][0]["content"]
+    assert run.audit.call_args.kwargs["evidence_envelope"] is envelope
+    body, rendered = prompt.rsplit("\n\n", 1)
+    assert rendered == render_envelope_for_prompt(envelope)
+    block, tail = body.split("as a current observation.\n\n")[1].rsplit("\n\n", 1)
+    assert tail == (
+        "You may send one message to the owner now, or send nothing.\n"
+        "If you send one, write only that message in 1-2 sentences.\n"
+        "If not, respond with exactly: NOTHING"
+    )
+    assert block.count("[already_sent_to_owner]") == 1
+    assert f") [already_sent_to_owner]\n{PREVIOUS}" in block
+    assert f") [historical_artifact]\n{HISTORICAL}" in block
+    assert block.endswith(f")\n{DISTINCT}")
+    receipt = run.daemon._record_speech_transition.call_args.kwargs
+    aperture = receipt["context_aperture"]
+    assert aperture["context_block_sha256"] == hashlib.sha256(block.encode()).hexdigest()
+    assert aperture["context_block_chars"] == len(block)
+    assert receipt["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("draft", "audited"), [
+    (PREVIOUS, None),
+    (PREVIOUS.upper().replace(", ", "   ").replace(".", "!"), None),
+    (PREVIOUS.replace("held steady", "remained stable"), None),
+    (PREVIOUS, DISTINCT),
+    (DISTINCT, PREVIOUS),
+], ids=["exact", "formatting", "wording", "draft-only", "audit-only"])
+def test_window_echo_in_draft_or_audited_text_is_suppressed(draft, audited, tmp_path):
+    assert len(PREVIOUS) == 217
+    path = tmp_path / "proactive_speech_transitions.jsonl"
+    run = _drive_opinion(rows=_echo_rows(), draft=draft, audited=audited, transition_path=path)
+    assert not run.sent
+    run.daemon.memory.store.assert_not_called()
+    assert not hasattr(run.daemon, "_last_proactive_delivery_mono")
+    run.daemon._record_speech_transition.assert_called_once()
+    receipt = json.loads(path.read_text())
+    assert receipt["decision"] == "speak"
+    assert receipt["delivery_state"] == "suppressed"
+    assert receipt["delivery_reason"] == "duplicate_recent_proactive"
+    assert receipt["final_text"] == ""
+    assert receipt["post_audit_text"] == (audited or " ".join(draft.split()))
+    assert (f"proactive_opinion id={receipt['candidate_id']} cycle=500 stage=suppress "
+            "reason=duplicate_recent_proactive sent=false") in run.log
+
+
+def test_last_confirmed_audited_delivery_brakes_echo_with_no_archive_row():
+    from daemon import maez_daemon
+
+    with patch.object(maez_daemon, "time") as clock:
+        clock.monotonic.side_effect = [100, 200, 201]
+        run = _drive_opinion(draft=(DISTINCT, PREVIOUS), audited=PREVIOUS,
+                             deliveries=(True, True), interval=0)
+    assert run.sent == [(PREVIOUS, "daemon:proactive_opinion")]
+    assert run.daemon.memory.store.call_count == 1
+    assert run.daemon._last_proactive_delivery_mono == 100
+    assert run.daemon._record_speech_transition.call_args.kwargs["delivery_reason"] == (
+        "duplicate_recent_proactive"
+    )
+
+
+@pytest.mark.parametrize("draft", [
+    DISTINCT, HISTORICAL,
+    PREVIOUS + " The footbridge upstream has now closed for repairs.",
+    PREVIOUS.rstrip(".") + ", but the bridge just closed.",
+    PREVIOUS.replace("three hours", "24 hours"),
+])
+def test_ordinary_history_and_material_updates_still_deliver(draft):
+    run = _drive_opinion(rows=_echo_rows(), draft=draft)
+    assert run.sent == [(draft, "daemon:proactive_opinion")]
+    assert run.daemon.memory.store.call_args.args == (draft,)
+    assert run.daemon.memory.store.call_args.kwargs["metadata"]["sent_to_owner"] is True
+    assert run.daemon._last_proactive_delivery_mono > 0
+
+
+def test_change_in_sign_is_a_new_reading():
+    rows = _echo_rows()
+    rows[-2] = ("sent", "The temperature is -5°C.", NOW - timedelta(minutes=1), "", "proactive_opinion")
+    run = _drive_opinion(rows=rows, draft="The temperature is 5°C.")
+    assert run.sent == [("The temperature is 5°C.", "daemon:proactive_opinion")]
+
+
+def test_proactive_inference_stays_closed_without_the_canonical_flag(monkeypatch):
+    monkeypatch.setenv("MAEZ_ENABLE_PROACTIVE_OPINION", "1")
+    run = _drive_opinion(rows=_echo_rows(), enabled=False)
+    run.chat.assert_not_called()
+    assert "stage=fail_closed" in run.log
+    assert not run.sent
+
+
+def test_duplicate_draft_does_not_bypass_degraded_audit():
+    run = _drive_opinion(rows=_echo_rows(), draft=PREVIOUS, audit_mode="judge_unavailable")
+    assert not run.sent
+    assert "reason=judge_unavailable" in run.log
+    assert "duplicate_recent_proactive" not in run.log
 
 
 class JudgeUnavailableProactiveContractTests(unittest.TestCase):
@@ -508,7 +651,7 @@ def test_only_confirmed_delivery_starts_spacing():
     sent, log = _run_opinion(deliveries=(False, True, True))
     assert len(sent) == 2 and log.count("sent=true") == 1
     assert "delivery_unconfirmed" in log and "min_interval" in log
-    sent, _ = _run_opinion(deliveries=(True, True), interval=0)
+    sent, _ = _run_opinion(draft=(PREVIOUS, DISTINCT), deliveries=(True, True), interval=0)
     assert len(sent) == 2
 
 
@@ -517,7 +660,7 @@ def test_spacing_expires_at_the_configured_interval():
 
     with patch.object(maez_daemon, "time") as clock:
         clock.monotonic.side_effect = [100, 129, 130, 131]
-        sent, log = _run_opinion(deliveries=(True, True, True), interval=30)
+        sent, log = _run_opinion(draft=(PREVIOUS, DISTINCT), deliveries=(True, True, True), interval=30)
     assert len(sent) == 2 and log.count("min_interval") == 1
 
 

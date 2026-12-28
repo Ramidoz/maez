@@ -24,6 +24,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -3721,6 +3722,33 @@ NIGHTLY_EVOLUTION_FLAG = "MAEZ_NIGHTLY_EVOLUTION_ENABLED"
 # are unaffected.
 PROACTIVE_OPINION_FLAG = "MAEZ_PROACTIVE_OPINION_ENABLED"
 
+
+def _is_proactive_echo(text: str, recent: list[str]) -> bool:
+    """Require ordered word overlap covering at least 85% of both messages."""
+    words = re.findall(r"\w+", text.casefold())
+    if not words:
+        return text in recent
+    number = r"[+−-]?\d+(?:\.\d+)?"
+    numbers = re.findall(number, text)
+    for sent in recent:
+        # A changed reading can be an update even in otherwise identical text.
+        if numbers != re.findall(number, sent):
+            continue
+        prior = re.findall(r"\w+", sent.casefold())
+        if words == prior:
+            return True
+        required = 0.85 * max(len(words), len(prior))
+        if min(len(words), len(prior)) < required:
+            continue
+        edits = SequenceMatcher(None, prior, words, autojunk=False).get_opcodes()
+        # A short new clause can be lost in a long repeated observation.
+        if any(tag == "insert" and end - start >= 3 for tag, _, _, start, end in edits):
+            continue
+        if sum(end - start for tag, _, _, start, end in edits if tag == "equal") >= required:
+            return True
+    return False
+
+
 _STATIC_CYCLE_INSTRUCTIONS_HEAD = (
     "You are Maez, living autonomously on your host machine.\n\n"
     "Baseline hardware note: Resident local model processes normally occupy a\n"
@@ -6160,7 +6188,7 @@ class MaezDaemon:
                     opinion_id, self.cycle_count,
                 )
                 return
-            thoughts_text = _render_window(_window)
+            thoughts_text = _render_window(_window, annotate_proactive_sent=True)
             # Stage-2 context aperture. Observational: built FROM the
             # window that was already selected and the block that was
             # already rendered, so selection and prompt bytes are
@@ -6444,7 +6472,19 @@ class MaezDaemon:
                     len(result or ""),
                 )
                 return
-            if not _survives:
+            # Keep the audit and its failure reasons intact. Either the
+            # chosen draft or its surviving rewrite can repeat a delivery.
+            recent_sent = [
+                item.text for item in _window.items if item.source_type == "proactive_opinion"
+            ]
+            last_text = getattr(self, "_last_proactive_delivery_text", None)
+            if last_text:
+                recent_sent.append(last_text)
+            duplicate = _survives and (
+                _is_proactive_echo(_pre_audit, recent_sent)
+                or (_rewritten and _is_proactive_echo(result, recent_sent))
+            )
+            if not _survives or duplicate:
                 self._record_speech_transition(
                     clock_fact=_clock_receipt, prompt_sha256=_prompt_sha256,
                     candidate_id=opinion_id, cycle=self.cycle_count,
@@ -6453,9 +6493,15 @@ class MaezDaemon:
                     audit_ran=True, audit_outcome=_audit_outcome,
                     post_audit_text=result,
                     delivery_state="suppressed",
-                    delivery_reason=str(_audit_outcome.get("mode") or "did_not_survive"),
+                    delivery_reason="duplicate_recent_proactive" if duplicate else audit_mode,
                 )
-            if not _survives:
+                if duplicate:
+                    logger.info(
+                        "proactive_opinion id=%s cycle=%s stage=suppress "
+                        "reason=duplicate_recent_proactive sent=false",
+                        opinion_id, self.cycle_count,
+                    )
+                    return
                 # Record the internal event; say nothing outward.
                 logger.info(
                     "proactive_opinion id=%s cycle=%s stage=send "
@@ -6473,6 +6519,7 @@ class MaezDaemon:
                 )
                 return
             self._last_proactive_delivery_mono = time.monotonic()
+            self._last_proactive_delivery_text = result
             logger.info(
                 "proactive_opinion id=%s cycle=%s stage=send outcome=sent "
                 "origin=%s final_chars=%d sent=true",

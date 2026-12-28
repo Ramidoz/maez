@@ -79,9 +79,8 @@ class Observation:
     integrity: str = ""
     # 2026-09-01, Stage-2 proactive characterization. Classification the
     # archive row already carried; read at window construction from the
-    # metadata that was ALREADY fetched. Purely observational — the
-    # renderer does not consult these, so prompt bytes are unchanged and
-    # selection is untouched.
+    # metadata that was ALREADY fetched. Selection and default rendering
+    # are independent of these fields.
     source_type: str = ""
     provenance_source: str = ""
     trust_tier: str = ""
@@ -255,6 +254,7 @@ def render_observation_window(
     window: ObservationWindow,
     *,
     now: datetime | None = None,
+    annotate_proactive_sent: bool = False,
 ) -> str:
     """Render the window for cognition, oldest first.
 
@@ -266,6 +266,8 @@ def render_observation_window(
     lines: list[str] = []
     for index, item in enumerate(window.items, start=1):
         marker = f" [{item.integrity}]" if item.integrity else ""
+        if annotate_proactive_sent and item.source_type == "proactive_opinion":
+            marker += " [already_sent_to_owner]"
         lines.append(
             f"{index}. ({item.timestamp.isoformat()} — "
             f"{item.age_phrase(moment)}){marker}\n{item.text}"
