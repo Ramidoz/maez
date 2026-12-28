@@ -105,9 +105,9 @@ _CONVERSATIONAL_TODAY_RE = re.compile(
 )
 _SELF_CAPABILITY_RE = _self_capability_question.SELF_CAPABILITY_RE
 # Generic Reddit talk selects the owned Reddit substrate.
-_REDDIT_ANCHOR_RE = re.compile(r"\b(reddit|local ?llama|r/[A-Za-z0-9_]+)\b", re.IGNORECASE)
+_REDDIT_ANCHOR_RE = re.compile(r"\b(reddit|local ?llama|(?<!\S)r/[A-Za-z0-9_]+)\b", re.IGNORECASE)
 # A syntactically valid subreddit anchor additionally selects LIVE_REDDIT.
-_SUBREDDIT_ANCHOR_RE = re.compile(r"\br/[A-Za-z0-9_][A-Za-z0-9_]{1,20}\b", re.IGNORECASE)
+_SUBREDDIT_ANCHOR_RE = re.compile(r"(?<!\S)r/[A-Za-z0-9_][A-Za-z0-9_]{1,20}\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

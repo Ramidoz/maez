@@ -133,7 +133,7 @@ def write_world_observation(
 
 
 def build_page_observation_content(url: str, title: str, excerpt: str) -> str:
-    """Build a bounded structural digest from the owner-supplied page read."""
+    """Build a bounded structural digest from the admitted page read."""
     lines = [
         f"Page observation — page evidence entered the synthesis context for: {(url or '')[:400]}",
     ]
@@ -152,6 +152,7 @@ def write_page_observation(
     title: str,
     excerpt: str,
     diagnostic_id: str,
+    owner_supplied_url: bool = True,
 ) -> str:
     """Write one page-read observation through the same intake doorway."""
     if not page_read_enabled():
@@ -170,7 +171,7 @@ def write_page_observation(
                 "lane": "world_observation",
                 "kind": "page_read",
                 "url_hash": uhash,
-                "owner_supplied_url": "true",
+                "owner_supplied_url": "true" if owner_supplied_url else "false",
                 "preflight_allowed": "true",
                 "text_content_type": "true",
             },

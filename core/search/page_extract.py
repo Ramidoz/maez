@@ -49,6 +49,11 @@ def extract_first_url(text: str) -> str | None:
     return match.group(0) if match else None
 
 
+def mentions_url(text: str, url: str) -> bool:
+    """Match a complete owner link, never a prefix of a planner-selected URL."""
+    return any(m[0].rstrip(".,;!?") == url for m in _URL_RE.finditer(text or ""))
+
+
 def without_url_tokens(text: str) -> str:
     """Ignore whole link tokens for routing, including paths with <placeholders>."""
     return _LINK_TOKEN_RE.sub(" ", text)

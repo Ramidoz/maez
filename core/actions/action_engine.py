@@ -3411,6 +3411,8 @@ class ActionEngine:
             reason = "no_text_extracted" if visible else "offset_past_end"
             window["text"] = window["text"][:coverage["returned_chars"]]
             return failed("content_failure", reason, code, window=window)
+        if diagnostic_id := getattr(fetched, "request_id", ""):
+            coverage["diagnostic_id"] = diagnostic_id
         return page_output(view, code, coverage)
 
     def convert_currency(

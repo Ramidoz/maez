@@ -3941,6 +3941,21 @@ def run_brain_loop(
             # append itself calls the SDK-backed trace. Register before that boundary.
             information_flow.action_result(item)
             transcript.append(item)
+            if (action == "fetch_url" and page_read_enabled() and return_structured
+                    and recovery_seed is None and _trial is None):
+                try:
+                    from core.routing.attribution_render import stash_planner_page
+                    from core.search.page_extract import mentions_url
+
+                    # Compare the exact request before discarding query/fragment.
+                    # Only the screened web_receipt_params URL can enter memory.
+                    stash_planner_page(
+                        chat_id, call=_transcript_to_tool_call_dict(item),
+                        url=params.get("url"),
+                        owner_supplied_url=mentions_url(user_text, dispatch_params.get("url")),
+                    )
+                except Exception:
+                    logger.debug("planner page evidence skipped", exc_info=True)
             label = information_flow.evidence_label(transcript[-1]) or "RESULT: "
             out = web_containment.render_tool_text(action, out, path="brain_loop")
             if _raw_output:

@@ -10058,13 +10058,13 @@ class MaezDaemon:
             # ≤30 chars: fits the envelope's per-signal cap (§2) untruncated.
             _chat_signals_present.append("owner-sent photo vision")
         from core.safety.action_receipts import (
-            planner_fetch_grounded,
+            planner_fetch_receipts,
             planner_search_receipts,
         )
 
         _daemon_tool_results = planner_search_receipts(tool_calls)
         _web_returns = {r["tool_call_id"]: r for r in _daemon_tool_results if r["status"] == "ok"}
-        _fetch_web_grounded = planner_fetch_grounded(tool_calls)
+        _fetch_roots = {r["tool_call_id"] for r in planner_fetch_receipts(tool_calls)}
         _daemon_claimable = []
         if _screen_perception_claimable is not None:
             _daemon_claimable.append(_screen_perception_claimable)
@@ -10259,7 +10259,7 @@ class MaezDaemon:
         if (
             combined_mode
             and _effective_dispatcher_transcript
-            and (_web_returns or _fetch_web_grounded)
+            and (_web_returns or _fetch_roots)
         ):
             _effective_dispatcher_transcript = "\n".join(
                 _ln
@@ -10587,7 +10587,7 @@ class MaezDaemon:
         # and successful fetch_url page reads.
         _web_grounded = bool(
             _web_returns
-            or _fetch_web_grounded
+            or _fetch_roots
             or WEB_GROUNDED_LABELS.intersection(_evidence_state.marker_labels)
         )
         if _thin_enabled and _evidence_state.evidence_quality:
@@ -12362,9 +12362,9 @@ class MaezDaemon:
             )
 
             if sense_enabled() or page_read_enabled():
-                _turn_ev = pop_turn_evidence(chat_id)
-                if _turn_ev.get("observation"):
-                    _observation = dict(_turn_ev["observation"])
+                _turn_ev = pop_turn_evidence(chat_id, fetch_roots=_fetch_roots)
+                for _entry in _turn_ev["observations"]:
+                    _observation = dict(_entry)
                     if _observation.pop("kind", None) == "page_read":
                         from core.intake_bus.world_observation_lane import (
                             write_page_observation,

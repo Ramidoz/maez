@@ -45,7 +45,7 @@ DEFAULT_MAX_PARALLEL_BRANCHES = 5
 # before rendering and the egress diagnostic remains the source-of-truth witness.
 MAX_FRESH_CHARS_PER_SOURCE = 2000
 URL_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
-SUBREDDIT_RE = re.compile(r"\br/([A-Za-z0-9_][A-Za-z0-9_]{1,20})\b")
+SUBREDDIT_RE = re.compile(r"(?<!\S)r/([A-Za-z0-9_][A-Za-z0-9_]{1,20})\b", re.IGNORECASE)
 SOURCE_PRIORITY = (
     ExternalSource.WEB_SEARCH,
     ExternalSource.LIVE_REDDIT,

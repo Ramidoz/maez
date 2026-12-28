@@ -419,8 +419,52 @@ def stash_turn_evidence(
         pass
 
 
-def pop_turn_evidence(chat_id) -> dict:
-    return _TURN_EVIDENCE.pop(str(chat_id or ""), dict(_EMPTY_TURN))
+def stash_planner_page(chat_id, *, call: dict, url: str | None, owner_supplied_url: bool) -> None:
+    """Keep the screened, untruncated request URL out of generic action receipts."""
+    from core.safety.action_receipts import planner_fetch_receipts
+    from core.search.page_extract import without_url_tokens
+    from core.search.query import page_refusal
+
+    if not url or not planner_fetch_receipts([call]) or page_refusal(url, "public_topic"):
+        return
+    state = call["exec_state"]
+    root = call["call_id"]
+    code = state.get("status_code")
+    # A completed action may have returned only an error or a coverage header.
+    body = call["output_summary"].partition("\n")[2]
+    if (not isinstance(code, int) or not 200 <= code < 300 or code == 206
+            or not body.strip() or state.get("returned_chars") != len(body)):
+        return
+    evidence = _TURN_EVIDENCE.setdefault(str(chat_id or ""), dict(_EMPTY_TURN))
+    evidence.setdefault("planner_pages", {})[root] = {
+        "kind": "page_read",
+        "url": url,
+        "title": "",
+        # Page text may itself contain secret-bearing links, including echoes
+        # of the request. Never derive a receipt source from untrusted prose.
+        "excerpt": without_url_tokens(body)[:600],
+        "diagnostic_id": state.get("diagnostic_id") or f"exec_root:{root}",
+        "owner_supplied_url": owner_supplied_url,
+    }
+    while len(_TURN_EVIDENCE) > 8:
+        _TURN_EVIDENCE.pop(next(iter(_TURN_EVIDENCE)))
+
+
+def pop_turn_evidence(chat_id, *, fetch_roots=None) -> dict:
+    evidence = _TURN_EVIDENCE.pop(str(chat_id or ""), dict(_EMPTY_TURN))
+    # Only the daemon knows which executions made it through to synthesis.
+    by_root = evidence.pop("planner_pages", {})
+    pages = [page for root, page in by_root.items() if fetch_roots is None or root in fetch_roots]
+    if pages:
+        evidence["web_present"] = True
+        urls = [page["url"] for page in pages] + evidence["sources"]
+        evidence["sources"] = list(dict.fromkeys(urls))[:5]
+    if evidence["observation"]:
+        pages.insert(0, evidence["observation"])
+    evidence["observations"] = pages
+    # Preserve the single primary observation used by /receipts and follow-ups.
+    evidence["observation"] = pages[0] if pages else None
+    return evidence
 
 
 def _receipt_observation(observation):
