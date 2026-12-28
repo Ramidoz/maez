@@ -150,7 +150,7 @@ _covenant_logger.addHandler(_covenant_handler)
 def _covenant_log(action: str, params: dict, reasoning: str, error: str):
     """Write a one-line entry to the covenant refusal log."""
     try:
-        if action in ("fetch_url", "web_search") or action in discovery.PRIVATE_INSPECTIONS:
+        if action in ("fetch_url", "web_search", "consult_frontier") or action in discovery.PRIVATE_INSPECTIONS:
             params, reasoning, error = {}, "", "public request refused"
         params_str = json.dumps(params, default=str)[:400]
         _covenant_logger.info(
@@ -402,6 +402,7 @@ ACTION_TIERS = {
     'lookup_proposal': 0,
     # Local scoped evidence only. A metered source remains independently authorized.
     'self_dev.propose_tests': 0,
+    'consult_frontier': 0,
     'frontier_investigate': 0,  # no quota without the independent atomic source grant
     # Soul + memory tools — Lane 0; soul_editor has its own per-section guard.
     'remember_fact': 0,
@@ -984,6 +985,7 @@ class ActionResult:
     def exec_state(self) -> dict:
         """Typed state as a plain dict, for transcript/packet carriage."""
         return {
+            **({"frontier_receipt": dict(self.frontier_receipt)} if getattr(self, "frontier_receipt", None) else {}),
             **({"search_receipt": dict(self.search_receipt)} if getattr(self, "search_receipt", None) else {}),
             **({"web_grounded": True} if getattr(self, "web_grounded", False) else {}),
             "execution_root_id": self.execution_root_id,
@@ -1098,7 +1100,7 @@ class ActionEngine:
     # Writes and destructive actions still go through the full gate.
     _READ_ONLY_ACTIONS = frozenset({
         "capability_discover", "self_dev.propose_tests", "self_diagnostic",
-        "read_file", "search_files", "web_search", "quote_stock",
+        "read_file", "search_files", "web_search", "quote_stock", "consult_frontier",
         "runtime_observe",
         "workshop_read", "workshop_list",
         "occurrence_interval_report",
@@ -1286,7 +1288,7 @@ class ActionEngine:
     def _log_action(self, tier: int, action: str, reasoning: str,
                     params: dict, outcome: str, duration: float = 0):
         # The request, reason and result preview can all echo private terms.
-        if action in ("fetch_url", "web_search") or action in discovery.PRIVATE_INSPECTIONS:
+        if action in ("fetch_url", "web_search", "consult_frontier") or action in discovery.PRIVATE_INSPECTIONS:
             params, reasoning, outcome = {}, "", outcome.partition(":")[0]
         params_str = json.dumps(params, default=str)[:500]
         entry = f"T{tier} | {action} | {reasoning[:200]} | {params_str} | {outcome} | {duration:.2f}s"
@@ -1430,7 +1432,7 @@ class ActionEngine:
         if not action_id:
             action_id = _new_root_id()
             # This proposal is durable before any public-topic checks run.
-            private = (input_error is not None or action in ("fetch_url", "web_search")
+            private = (input_error is not None or action in ("fetch_url", "web_search", "consult_frontier")
                        or action in discovery.PRIVATE_INSPECTIONS)
             _quality_tracker.record_proposed(action_id, tier, action, "" if private else reasoning,
                                              {} if private else params)
@@ -1541,12 +1543,13 @@ class ActionEngine:
         try:
             gate_action = action
             gate_params = s7_authorization_params if s7_authorization_params is not None else params
-            if action=="frontier_investigate" and params=={}:
-                # Independently derive the actual source class. The action
-                # receives no raw question, identifiers or authority material.
+            if action == "consult_frontier" or (action == "frontier_investigate" and params == {}):
+                # Classify the source without passing model text or authority
+                # material. D1 and standing allowances have separate spend gates.
                 from core.dispatcher.frontier_investigation import OPERATION, SOURCE
                 gate_action = "source.consume_metered"
-                gate_params = {"operation":OPERATION,"source":SOURCE.value}
+                gate_params = {"operation": action if action == "consult_frontier" else OPERATION,
+                               "source": SOURCE.value}
             self._s7_invocation_gate(
                 gate_action,gate_params,s7_execution_grant=s7_execution_grant,
             )
@@ -1676,6 +1679,21 @@ class ActionEngine:
                 with _body_active(), file_witness_scope() as issued:
                     output = method(**params)
             duration = time.time() - start
+            if action == "consult_frontier" and output.failure_class:
+                refused = output.failure_class == "authority_refused"
+                fields = dict(authority_decision=AUTHORITY_REFUSED if refused else AUTHORITY_PERMITTED,
+                              execution_started=not refused, execution_completed=False,
+                              result_status=RESULT_AUTHORITY_REFUSED if refused else RESULT_RUNTIME_ERROR,
+                              failure_phase=PHASE_AUTHORITY if refused else PHASE_RUNTIME,
+                              failure_reason=str(output))
+                self._log_action(tier, action, "", {}, output.failure_class, duration)
+                record_counters("refused" if refused else "failed")
+                settle(utility_output=output, **fields)
+                result = ActionResult(action, tier, False, error=str(output), duration=duration,
+                                      execution_root_id=action_id, **fields)
+                result.public_status = output.public_status
+                result.frontier_receipt = output.frontier_receipt
+                return result
             self._log_action(tier, action, reasoning, params, f"OK: {str(output)[:200]} ({action_id})", duration)
             record_counters('executed')
             if _plastic_before is not None:
@@ -1715,6 +1733,9 @@ class ActionEngine:
             result.public_status = getattr(output, "public_status", None)
             if action in ("web_search", "fetch_url") or result.public_status is not None:
                 result._public_return = (recorded, result.public_status)
+            if action == "consult_frontier":
+                result.frontier_receipt = output.frontier_receipt
+                result.web_grounded = output.web_grounded
             if action == "web_search":
                 result.search_receipt = getattr(output, "search_receipt", None)
             if action == "fetch_url":
@@ -1902,7 +1923,7 @@ class ActionEngine:
                 except Exception:
                     pass  # the native receipt was written; only optional observation failed
             # Acknowledged local append only. Do not export the row or infer network success.
-            if (action in ("web_search", "fetch_url") and row["action"] == action and _persisted is True
+            if (action in ("web_search", "fetch_url", "consult_frontier") and row["action"] == action and _persisted is True
                     and row["authority_decision"] == AUTHORITY_PERMITTED
                     and row["execution_started"] is True and row["execution_completed"] is True
                     and row["result_status"] == RESULT_SUCCESS):
@@ -2600,6 +2621,29 @@ class ActionEngine:
                 trust_tier="lived",
             )
         return f"Baseline stored as core memory: {core_id}"
+
+    @discovery.expose(ambient=True, family="public-provider",
+                      prerequisites=discovery.PARAMETER_FACTS["consult_frontier"])
+    def _do_consult_frontier(self, /, *, question=None, subject_kind=None, provider="codex", context="", **extra):
+        """Request one untrusted external opinion under a standing allowance."""
+        from core.self_dev.frontier_advisor import consult
+
+        receipt = consult(question=question, subject_kind=subject_kind, provider=provider, context=context, **extra)
+        reply = receipt.pop("reply")
+        status, reason, provider = receipt["status"], receipt["reason"], receipt["provider"]
+        if status == "results":
+            output = ExecutionOutput(reply)
+            output.web_grounded = True
+            output.public_status = (status, provider, receipt["receipt_id"])
+        else:
+            message = f"{provider} {status} {reason}"
+            if reason == "unknown_parameters":
+                message += ". Accepted parameters: question, subject_kind, provider, context"
+            output = ExecutionOutput(message)
+            output.failure_class, output.failure_reason = status, reason
+            output.public_status = (status, reason, provider)
+        output.frontier_receipt = receipt
+        return output
 
     def _do_frontier_investigate(self) -> str:
         from core.dispatcher.frontier_investigation import run_planned

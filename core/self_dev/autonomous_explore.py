@@ -25,7 +25,7 @@ from core.self_dev.workshop_runtime import (
 
 logger = logging.getLogger("maez.autonomous_explore")
 
-_WEB_TAINT_ACTIONS = frozenset({"web_search", "fetch_url", "frontier_investigate"})
+_WEB_TAINT_ACTIONS = frozenset({"web_search", "fetch_url", "frontier_investigate", "consult_frontier"})
 _TOOL_CALL_RE = re.compile(r"TOOL_CALL\s*[:=]\s*(.*)", re.DOTALL)
 
 
@@ -100,14 +100,14 @@ def _parse_visible_call(cleaned):
     if not discovery.NAME.fullmatch(action):
         return None, "invalid_action_name"
     params = obj.get("params")
-    if action in discovery.INSPECTIONS:
+    if action in discovery.INSPECTIONS or action == "consult_frontier":
         params = discovery.call_params(obj, selector=selector)
     elif params is None:
         params = {k: v for k, v in obj.items() if k not in ("action", "capability", "name")}
     if not isinstance(params, dict):
         return None, "params_not_object"
     if ambiguous_search_params(action, params) or (
-        action in ("web_search", "fetch_url")
+        action in ("web_search", "fetch_url", "consult_frontier")
         and (
             trailing_search_declaration(cleaned[:m.start()])
             or trailing_search_declaration(tail[end:])
@@ -118,6 +118,10 @@ def _parse_visible_call(cleaned):
 
 
 def _call_fingerprint(action: str, params: dict) -> str:
+    if action == "consult_frontier":
+        from core.actions.action_identity import execution_fingerprint
+
+        return execution_fingerprint(action, params)
     if action in ("web_search", "fetch_url") and "wondering_id" in params:
         params = {k: v for k, v in params.items() if k != "wondering_id"}
     payload = json.dumps({"a": action, "p": params}, sort_keys=True, default=str)
@@ -332,6 +336,11 @@ def run_autonomous_session(
     def observed(action, params, ok, output, reply, reserve, public_status=None, *, from_receipt=False):
         nonlocal page_note
         page_note = ""
+        if action == "consult_frontier":
+            ok = ok and bool(output.strip()) and (
+                public_status is None or public_status[:1] == ("results",)
+            )
+            res.failed_request |= not ok
         res.steps_taken += 1
         res.tool_total += 1
         res.tool_succeeded += int(ok)
@@ -347,7 +356,10 @@ def run_autonomous_session(
         if not (from_receipt and private and not ok and not params):
             seen[_call_fingerprint(action, params)] = params.get("wondering_id")
         failures.clear()
-        if private:
+        if action == "consult_frontier":
+            params = {}
+            reply = "[consult_frontier arguments omitted]"
+        elif private:
             params = {}
             reply = "[inspection arguments omitted]"
         elif action in ("web_search", "fetch_url"):
@@ -566,7 +578,10 @@ def run_autonomous_session(
             except BrainPreempted:
                 raise
             except Exception as exc:
-                ok, output = False, f"ERROR: {type(exc).__name__}: {exc}"
+                # Unhandled transport errors can include sensitive arguments.
+                ok = False
+                output = ("route_unavailable: consultation failed" if action == "consult_frontier"
+                          else f"ERROR: {type(exc).__name__}: {exc}")
             reserve = getattr(response, "completion_tokens", None)
             observed(
                 action,

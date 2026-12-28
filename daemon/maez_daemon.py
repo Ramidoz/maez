@@ -8869,7 +8869,7 @@ class MaezDaemon:
                 if _thought is not None:
                     _thought.receipt(receipt)
                 _nm_nom_ok = _cr.nomination_ok(receipt)
-                if (str(receipt.capability) in {"web_search", "fetch_url"}
+                if (str(receipt.capability) in {"web_search", "fetch_url", "consult_frontier"}
                         or getattr(receipt, "provenance_source", None) == "external_provider"):
                     self._last_reason_web_tainted = True
                 elif result_is_web_tainted(receipt.capability, receipt.result_text):
@@ -8911,6 +8911,7 @@ class MaezDaemon:
         ):
             if _body_credit is not None:
                 _body_look_sent = None  # a new completion must earn its own credit
+            first_proposal = content
             content = ""
             try:
                 from core.cognition import capability_discovery as _ae_disc
@@ -8951,7 +8952,7 @@ class MaezDaemon:
                     nonlocal _nm_tool_ok, _failed_request
                     if observed:
                         _nm_tool_ok += 1
-                    elif action in ("web_search", "fetch_url"):
+                    elif action in ("web_search", "fetch_url", "consult_frontier"):
                         _failed_request = True
 
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str, tuple | None]:
@@ -8983,12 +8984,18 @@ class MaezDaemon:
                         _thought.tool(act_name, act_params, ok_a, out_a, external=act_name in _public_actions)
                     return ok_a, out_a, status
 
-                def _observation(receipt):
+                def _observation(receipt, proposal):
                     if receipt is None:
                         return None
                     _credit(receipt.capability, _cr.nomination_ok(receipt))
                     failure = getattr(receipt, "failure_reason", "")
                     params = dict(getattr(receipt, "params", None) or {})
+                    if receipt.capability == "consult_frontier":
+                        # The durable receipt omits all arguments. Recover them
+                        # only in this session for duplicate-spend suppression.
+                        from core.cognition.capability_nomination import _candidates
+                        params = next((p for a, p, _ in _candidates(proposal)
+                                       if a == receipt.capability and isinstance(p, dict)), {})
                     ancestry = getattr(receipt, "ancestry", None) or {}
                     if "wondering_id" in ancestry:
                         params["wondering_id"] = ancestry["wondering_id"]
@@ -9004,15 +9011,15 @@ class MaezDaemon:
                     receipt = _nominate(reply, repaired)
                     if _thought is not None:
                         _thought.receipt(receipt)
-                    return _observation(receipt)
+                    return _observation(receipt, reply)
 
                 def _linked_nomination(reply, completion):
                     linked = _nominate(reply, completion)
                     if _thought is not None:
                         _thought.receipt(linked)
-                    return _observation(linked)
+                    return _observation(linked, reply)
 
-                initial = _observation(receipt)
+                initial = _observation(receipt, first_proposal)
                 if _partial:
                     self._reason_progress()
                 _sess = run_autonomous_session(

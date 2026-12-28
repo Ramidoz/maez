@@ -8,6 +8,7 @@ subtly-different containment.
 from __future__ import annotations
 
 import logging
+import re
 
 from core.cognition.fetch_screen_flags import fetch_containment_enabled
 from core.dispatcher import fresh_containment as _fc
@@ -63,7 +64,7 @@ def containment_enabled() -> bool:
     return fetch_containment_enabled()
 
 
-WEB_TOOLS = frozenset({"web_search", "fetch_url"})
+WEB_TOOLS = frozenset({"web_search", "fetch_url", "consult_frontier"})
 
 
 def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = None,
@@ -73,6 +74,13 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
     Context fitting may measure several candidates with the same nonce. Only
     the selected candidate emits a receipt. Never truncate the returned frame.
     """
+    # A direct consultation already carries a complete envelope. On replay
+    # budget the advice, then mint fresh markers even for a truncated frame.
+    if action == "consult_frontier" and text.startswith(standing_instruction() + "\n"):
+        body = text[len(standing_instruction()) + 1:]
+        header = re.match(r"<<EXT:([0-9a-f]{8})>> \[source=CONSULT_FRONTIER digest=sha256:[0-9a-f]{64}\] ", body)
+        if header:
+            text = body[header.end():].removesuffix(f" <</EXT:{header[1]}>>")
     if cap is not None and len(text) > cap:
         from core.infra.bounded_text import bounded, page_prefix
 

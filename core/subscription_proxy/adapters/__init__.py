@@ -26,6 +26,7 @@ Adding a new backend:
 """
 from core.subscription_proxy.adapters.base import Adapter, CallResult  # noqa: F401
 from core.subscription_proxy.adapters.claude_cli import ClaudeCliAdapter  # noqa: F401
+from core.subscription_proxy.adapters.codex_cli import CodexCliAdapter  # noqa: F401
 from core.subscription_proxy.adapters.gemini_cli import GeminiCliAdapter  # noqa: F401
 from core.subscription_proxy.adapters.http_forward import HttpForwardAdapter  # noqa: F401
 from core.subscription_proxy.adapters.ollama_cloud import OllamaCloudAdapter  # noqa: F401

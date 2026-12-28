@@ -18,8 +18,8 @@ from core.search.searxng_client import FAILED, OUTCOMES, PROVIDER_STATUSES, UNAV
 
 # Safety / service interruptions lead ties within the same severity.
 COMPONENTS = ("watchdog", "body", "attention_controller", "memory", "search", "page_reader",
-              "capability_acquisition", "self_maintenance")
-ACTIONS = {"web_search": "search", "fetch_url": "page_reader",
+              "capability_acquisition", "self_maintenance", "frontier_consult")
+ACTIONS = {"consult_frontier": "frontier_consult", "web_search": "search", "fetch_url": "page_reader",
            "capability.acquire": "capability_acquisition", "self_dev.propose_tests": "self_maintenance"}
 _COLUMNS = ("capability_exists_in_this_body", "authority_permitted_execution", "route_unavailable")
 _PAGE_REASONS = ("html_strip_only", "no_text_extracted", "truncated_window", "encoding_error",
@@ -80,6 +80,11 @@ def _assess(name, f):
         return _row("not_probed", "disabled" if f else "no_recent_receipt", enabled=False if f else None)
     if f.get("selection_unavailable") is True:
         return _row("not_probed", "route_unavailable")
+    if name == "frontier_consult" and f.get("receipt_id"):
+        evidence = dict(provider=f["provider"], receipt_id=f["receipt_id"], last_receipt=f["status"])
+        if f["status"] == "results":
+            return _row("ok", model=f["model"], **evidence)
+        return _row("unknown" if f.get("refused") else "failed", f["reason"], **evidence)
     if f.get("refused") is True:
         return _row("unknown", "authority_refused")
     if f.get("execution_failed") is True:
@@ -224,10 +229,13 @@ def note_selection(engine, action, *, refused=False):
 
 
 def note_result(engine, action, output, decision, completed):
-    """Retain only a projected receipt. No queries, paths, IDs, URLs or exception messages."""
+    """Retain only a projected receipt. No queries, paths, personal IDs, URLs or exception messages."""
     facts = {}
     permitted = {"permitted": True, "refused": False}.get(decision)
-    if completed:
+    if action == "consult_frontier" and getattr(output, "frontier_receipt", None):
+        facts = dict(output.frontier_receipt)
+        facts["transport_failure"] = facts["status"] == "route_unavailable"
+    elif completed:
         if action == "web_search":
             facts = getattr(output, "search_facts", {})
             if getattr(output, "public_status", None) == ("refused", None, None):
@@ -289,6 +297,18 @@ def diagnostic_view(engine, component):
         view = dict(component=component, **report["components"][component],
                     ledger={a: r for a, r in report["ledger"].items() if ACTIONS[a] == component},
                     proposals=[p for p in report["proposals"] if component in p["what"]])
+        if component == "frontier_consult":
+            from core.self_dev.frontier_allowance import DEFAULT_CAPS, FrontierAllowance
+            import os
+            import sqlite3
+
+            view["evidence"]["enabled"] = os.getenv("MAEZ_FRONTIER_CONSULT_ENABLED") == "1"
+            allowance = view["evidence"]["allowance"] = {}
+            for provider in DEFAULT_CAPS:
+                try:
+                    allowance[provider] = FrontierAllowance().status(provider)
+                except (OSError, sqlite3.Error):
+                    allowance[provider] = {"reason": "ledger_unavailable"}
     else:
         view = {k: report[k] for k in ("generated_at", "generated_by", "reviewer", "turn_context", "overall",
                                        "load_bearing", "warnings")}

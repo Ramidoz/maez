@@ -135,7 +135,7 @@ def _candidates(text: str):
                 # to parse_nomination where the cycle can record it.
                 cand_params = discovery.call_params(obj)
                 rest = m.group(1)[len(blob):]
-                trailing_ambiguous = str(obj["action"]) in ("web_search", "fetch_url") and (
+                trailing_ambiguous = str(obj["action"]) in ("web_search", "fetch_url", "consult_frontier") and (
                     trailing_search_declaration(text[:m.start()])
                     or trailing_search_declaration(rest)
                 )
@@ -165,7 +165,7 @@ def _candidates(text: str):
         except Exception:
             invalid = m.group(1) in discovery.INSPECTIONS
             params = {}
-        trailing_ambiguous = m.group(1) in ("web_search", "fetch_url") and (
+        trailing_ambiguous = m.group(1) in ("web_search", "fetch_url", "consult_frontier") and (
             not blob
             or trailing_search_declaration(text[:m.start()])
             or trailing_search_declaration(rest, inside_tag=True)
@@ -208,6 +208,8 @@ def parse_nomination(text: str, *, manifest_capabilities,
             )
         if action in ("web_search", "fetch_url") and not isinstance(params, dict):
             raise NominationRefused("ambiguous search subject or argument location")
+        if action == "consult_frontier" and not isinstance(params, dict):
+            raise NominationRefused("authority_refused ambiguous consult_frontier arguments")
         if action in discovery.INSPECTIONS and not isinstance(params, dict):
             raise NominationRefused("ambiguous inspection arguments")
         if action == "technical_history" and params != {"operation":"recorded_ram_window_v1"}:
@@ -216,6 +218,6 @@ def parse_nomination(text: str, *, manifest_capabilities,
             capability=action,
             params=dict(params or {}),
             producer_pass_id=str(producer_pass_id),
-            raw_span=span,
+            raw_span="" if action == "consult_frontier" else span,
         )
     return None

@@ -17,6 +17,7 @@ def report(**facts):
 
 def useful():
     return dict(
+        frontier_consult=dict(provider="codex", model="gpt-5.4", status="results", receipt_id="a" * 32),
         search=dict(backend="tavily", outcome="results", result_count=3, useful_results=3,
                     providers=["returned_results"]),
         page_reader=dict(tokens=200, web_grounded=True),
@@ -300,3 +301,11 @@ def test_explicitly_unverified_maintenance_is_not_idle():
     facts["self_maintenance"] = dict(witness_verified=False)
     result = report(**facts)
     assert result["overall"] == "degraded" and result["warnings"] == ["self_maintenance"]
+
+
+def test_idle_frontier_does_not_degrade_healthy_report():
+    facts = useful()
+    del facts["frontier_consult"]
+    result = report(**facts)
+    assert result["components"]["frontier_consult"]["status"] == "not_probed"
+    assert result["overall"] == "healthy" and not result["warnings"]

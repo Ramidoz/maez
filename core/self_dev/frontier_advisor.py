@@ -1,0 +1,213 @@
+"""One optional, metered external opinion. No model selection for Maez's own voice.
+
+Decision 34: this action uses its own owner-provisioned allowance. It never
+opens or resolves a D1 card, and never consults a second provider implicitly.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import os
+import re
+import sqlite3
+from urllib.parse import unquote_plus
+import uuid
+
+from core.egress import gate
+from core.infra.secrets import find_secret_pattern_hits
+from core.memory import identity
+from core.search.query import _fold_search_text, _normalize_search_text, public_search_allowed
+from core.self_dev.frontier_allowance import FrontierAllowance
+
+_MODELS = {"codex": "codex", "claude": "sonnet"}
+_PARAMS = ("question", "subject_kind", "provider", "context")
+_PRIVATE = re.compile(
+    r"identity\.ya?ml|\.local\.(?:env|md|ya?ml)|\.env\b|\.ssh/|\.codex/|\.claude/|"
+    r"\b(?:memory|logs)/|-----BEGIN [^-]*PRIVATE KEY|"
+    r"\b(?:password|passwd|secret|api[_ -]?key|token|authorization|cookie)\s*[:=]|"
+    r"\b(?:bearer\s+|sk-|gh[pousr]_|AKIA)[\w.+/-]+|"
+    r"\b\d{3}-\d{2}-\d{4}\b|\b(?:my name is|my (?:friend|mother|father) is)\s+\w+",
+    re.I,
+)
+# Names need not already be indexed. Conservatively decline plausible full names.
+_NAME = re.compile(r"\b[A-Z][a-z]+[ \t]+[A-Z][a-z]+\b")
+_ROUTE = "route_unavailable"
+_CONTENT = "content_failure"
+_REFUSED = "authority_refused"
+
+
+def _mentions_owner(text):
+    # Identity configuration and the typed person index are independent.
+    names = (identity.display_name(), identity.user_profile_id(), identity.git_handle(),
+             identity.telegram_user_id())
+    words = " " + _normalize_search_text(text).replace("_", " ") + " "
+    for name in names:
+        if not name:
+            continue
+        normalized = _normalize_search_text(name).replace("_", " ")
+        if normalized and f" {normalized} " in words:
+            return True
+    return False
+
+
+def public_excerpt_allowed(text: str) -> bool:
+    """Apply the public search boundary even for code and encoded excerpts."""
+    try:
+        if not public_search_allowed(text, "public_topic"):
+            return False
+        for _ in range(5):
+            folded = _fold_search_text(text).replace("\\", "/")
+            if (find_secret_pattern_hits(folded) or _PRIVATE.search(folded)
+                    or _NAME.search(folded) or _mentions_owner(folded)):
+                return False
+            decoded = unquote_plus(folded, errors="strict")
+            if decoded == folded:
+                return True
+            text = decoded
+    except Exception:
+        # Malformed registry, decoding errors and unavailable screeners are
+        # refusals. Never put parsing exceptions containing excerpts in logs.
+        return False
+    return False
+
+
+class _Failure(Exception):
+    def __init__(self, category, reason, *, pre_send=False):
+        self.category = category
+        self.reason = reason
+        self.pre_send = pre_send
+
+
+def _request(provider: str, prompt: str, request_id: str) -> tuple[str, str]:
+    """Fixed loopback, no environment proxy, redirect, reconnect or fallback."""
+    body = json.dumps(dict(model=_MODELS[provider], stream=False,
+                           messages=[dict(role="user", content=prompt)])).encode()
+    connection = http.client.HTTPConnection("127.0.0.1", 11438, timeout=310)
+    connection.auto_open = False
+    try:
+        try:
+            connection.connect()
+        except ConnectionRefusedError:
+            raise _Failure(_ROUTE, "connection_refused", pre_send=True) from None
+        connection.request("POST", "/v1/frontier/consult", body, headers={
+            "X-Maez-Consult-Id": request_id,
+            "Content-Type": "application/json", "X-Maez-Caller": "frontier_consult",
+        })
+        response = connection.getresponse()
+        raw = response.read(65537)
+        try:
+            data = json.loads(raw) if len(raw) <= 65536 else None
+        except (ValueError, RecursionError):
+            data = None
+        if response.status != 200:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            if response.status == 403:
+                raise _Failure(_REFUSED, "proxy_refused")
+            if response.status == 429:
+                raise _Failure(_ROUTE, "quota_exhausted" if detail == "quota_exhausted" else "rate_limited")
+            if response.status == 502 and detail == "content_failure":
+                raise _Failure(_CONTENT, "empty_or_malformed_reply")
+            if detail in ("timeout", "auth_error", "rate_limited", "quota_exhausted"):
+                raise _Failure(_ROUTE, detail)
+            raise _Failure(_ROUTE, "adapter_error" if response.status == 502 else "proxy_error")
+        try:
+            message = data["choices"][0]["message"]
+            if message["role"] != "assistant":
+                raise ValueError
+            return message["content"], data["model"]
+        except (TypeError, KeyError, IndexError, ValueError):
+            raise _Failure(_CONTENT, "malformed_reply") from None
+    finally:
+        connection.close()
+
+
+def _visible(text):
+    return any(c.isprintable() and not c.isspace() for c in text)
+
+
+def _check(params, provider):
+    if params.keys() - set(_PARAMS):
+        return "unknown_parameters"
+    if provider not in _MODELS:
+        return "invalid_provider"
+    if params.get("subject_kind") not in ("public_topic", "code_self_dev"):
+        return "invalid_subject_kind"
+    question, context = params.get("question"), params.get("context", "")
+    if type(question) is not str or len(question) > 2000 or not _visible(question):
+        return "invalid_question"
+    if type(context) is not str or len(context) > 6000:
+        return "invalid_context"
+    if os.getenv("MAEZ_FRONTIER_CONSULT_ENABLED") != "1":
+        return "disabled"
+    if not public_excerpt_allowed(question) or (context and not public_excerpt_allowed(context)):
+        return "privacy_blocked"
+    return None
+
+
+def consult(**params):
+    """Return only closed metadata and a bounded answer or content-free failure."""
+    request_id = uuid.uuid4().hex
+    provider = params.get("provider", "codex")
+    if provider not in ("codex", "claude"):
+        provider = "unknown"
+
+    def outcome(status, reason="", *, model="", reply=""):
+        return dict(receipt_id=request_id, provider=provider, model=model, status=status,
+                    reason=reason, reply=reply, provenance_source="frontier_consult", trust_tier="untrusted")
+
+    reason = _check(params, provider)
+    if reason:
+        return outcome(_REFUSED, reason)
+    prompt = params["question"].strip()
+    if params.get("context"):
+        prompt += "\n\nPublic excerpt:\n" + params["context"].strip()
+    try:
+        prompt.encode("utf-8")
+        decision = gate.decide_egress(gate.EgressRequest(
+            call_class="cloud_model_inference", destination=provider,
+            caller="frontier_consult", request_id=request_id,
+            segments=[gate.EgressSegment(prompt, "model_output", "consult_frontier", True)],
+        ))
+        if (decision.decision not in ("allow", "redact") or decision.sanitized_text() != prompt
+                or not public_excerpt_allowed(prompt)):
+            return outcome(_REFUSED, "privacy_blocked")
+    except Exception:
+        return outcome(_REFUSED, "privacy_blocked")
+
+    ledger = FrontierAllowance()
+    try:
+        budget = ledger.reserve(provider, request_id=request_id,
+                                payload_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        if budget["reason"]:
+            return outcome(_REFUSED, budget["reason"])
+        if not ledger.settle(request_id, send=True):
+            return outcome(_REFUSED, "revoked_or_expired")
+    except (OSError, sqlite3.Error):
+        return outcome(_REFUSED, "ledger_unavailable")
+    try:
+        reply, model = _request(provider, prompt, request_id)
+    except _Failure as failure:
+        if failure.pre_send:
+            try:
+                ledger.release_failed_connect(request_id)
+            except (OSError, sqlite3.Error):
+                return outcome(_ROUTE, "connection_refused_refund_failed")
+        return outcome(failure.category, failure.reason)
+    except TimeoutError:
+        return outcome(_ROUTE, "timeout")
+    except (OSError, http.client.HTTPException):
+        return outcome(_ROUTE, "proxy_unreachable")
+    if (type(reply) is not str or type(model) is not str
+            or not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", model)
+            or re.search(r"[\ud800-\udfff]", reply)):
+        return outcome(_CONTENT, "malformed_reply")
+    if not _visible(reply):
+        return outcome(_CONTENT, "empty_reply")
+    from core.infra.bounded_text import bounded
+    from core.routing.web_containment import render_tool_text
+
+    label = f"[frontier_consult untrusted provider={provider} model={model} receipt_id={request_id}]"
+    framed = render_tool_text("consult_frontier", label + "\n" + bounded(reply.strip(), 6000),
+                              path="frontier_advisor")
+    return outcome("results", model=model, reply=framed)

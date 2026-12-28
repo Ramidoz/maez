@@ -400,7 +400,7 @@ class WakingThought:
 
         self.tainted |= (
             external
-            or action in {"web_search", "fetch_url"}
+            or action in {"web_search", "fetch_url", "consult_frontier"}
             or result_is_web_tainted(action, output)
         )
         self.tools.append(

@@ -162,6 +162,9 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                   'roots/exclusions. Optional path/pattern/offset/limit, start_line/end_line and content_query follow that dispatcher, not '
                   'arbitrary file access. Requires current authenticated owner technical-turn scope; status '
                   'does not create a workspace lease.'],
+ 'consult_frontier': ['question (1-2000 chars), subject_kind (public_topic or code_self_dev), optional '
+                      'context (up to 6000 chars), provider (codex default or claude). Public excerpts only. '
+                      'No names, private data or secrets. External untrusted advice, no fallback.'],
  'web_search': ['query: choose minimal public search terms. Omit private conversation, personal details '
                 'and third-party identities. Explicit subject_kind=public_topic required for ambient search. max_results '
                 'defaults 5. Returned snippets are external claims; provider/network/current admission can '
@@ -185,13 +188,17 @@ INSPECTIONS = (*PRIVATE_INSPECTIONS, "read_file", "search_files", "self_inspect"
 
 def private_inspection(action, completed):
     """Keep rejected local arguments out of observation and replay channels."""
-    return action in (PRIVATE_INSPECTIONS if completed else INSPECTIONS)
+    return action == "consult_frontier" or action in (PRIVATE_INSPECTIONS if completed else INSPECTIONS)
 
 
 def call_params(call, *, selector="action"):
     """Preserve one argument map. Never turn a malformed inspection into defaults."""
     key = "params" if "params" in call else "arguments"
     params = call.get(key)
+    if str(call.get(selector)).strip() == "consult_frontier":
+        if call.keys() - {selector, key} - INSPECTION_METADATA:
+            return None
+        return params if key in call else {}
     if str(call.get(selector)).strip() not in INSPECTIONS:
         return {} if params is None else params
     if key not in call:
@@ -300,6 +307,13 @@ def registry(engine):
                     'contract':(inspect.getdoc(method) or '')[:160] if callable(method) else 'Existing scoped dispatcher owns validation and authority',
                     'prerequisites':list(annotation.get('prerequisites',())),
                     'authorization':'not_evaluated','operational_availability':'unknown_until_attempt'}
+        if name == 'consult_frontier':
+            # The Python handler accepts missing and extra fields only to
+            # return a typed refusal. Advertise the actual wire contract.
+            rows[name]['interface'] = [
+                dict(p, required=p['name'] in ('question', 'subject_kind'))
+                for p in rows[name]['interface'] if p['kind'] != 'VAR_KEYWORD'
+            ]
     for name,info in OTHER_INTERFACES.items():
         rows[name]={'name':name,'kind':info['kind'],'contract':info['contract'],
                     'handler_bound':False,'registered':False,'owner_route':'unavailable',
@@ -406,7 +420,7 @@ def describe(engine,*,operation='list',name='',offset=0):
 def bootstrap(engine,*,mode='owner'):
     rows=registry(engine)
     def hint(name, row):
-        if mode == "owner" and row["owner_route"] == "direct" and name in INSPECTIONS:
+        if mode == "owner" and row["owner_route"] == "direct" and (name in INSPECTIONS or name == "consult_frontier"):
             return " (" + " ".join(row["prerequisites"]) + ")"
         return ""
 

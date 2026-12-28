@@ -56,7 +56,7 @@ def recall_cycle_for_delivery(fetch: Callable[[], dict]) -> dict:
 
 def external_untrusted(meta: dict | None, *, source_kind: str | None = None) -> bool:
     """Any external marker wins, even on a row claiming to be an anchor."""
-    if source_kind == "external_web":
+    if source_kind in ("external_web", "frontier_consult"):
         return True
     if not meta:
         return False
@@ -64,7 +64,7 @@ def external_untrusted(meta: dict | None, *, source_kind: str | None = None) -> 
     if (
         meta.get("external_untrusted")
         or meta.get("web_tainted")
-        or meta.get("source_kind") == "external_web"
+        or meta.get("source_kind") in ("external_web", "frontier_consult")
         or str(meta.get("trust_tier") or "").strip().lower() == "untrusted"
         or origin == "untrusted_external_output"
         or origin in UNTRUSTED_EXTERNAL_OUTPUT
@@ -72,6 +72,8 @@ def external_untrusted(meta: dict | None, *, source_kind: str | None = None) -> 
         return True
 
     lineage = str(meta.get("provenance_source") or "").strip().lower()
+    if lineage == "frontier_consult":
+        return True
     if lineage:
         from memory.memory_manager import TrustTier, default_tier_for
 
@@ -87,7 +89,8 @@ def external_untrusted(meta: dict | None, *, source_kind: str | None = None) -> 
         source.startswith("reddit/r/")
         or str(meta.get("type") or "").strip().lower() == "reddit_post"
         or source
-        in {"external_web", "web_fetch", "web_search", "fetch_url", "frontier_investigate"}
+        in {"external_web", "web_fetch", "web_search", "fetch_url", "frontier_investigate",
+            "consult_frontier", "frontier_consult"}
     )
 
 

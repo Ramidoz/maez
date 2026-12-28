@@ -101,6 +101,7 @@ METERED_CONSUMPTION_ACTION = "source.consume_metered"
 NON_MUTATING_METERED_OPERATIONS = frozenset({
     "self_dev.propose_tests",
     "public_topic_search",
+    "consult_frontier",  # separate owner-provisioned allowance at the spend boundary
     "frontier_investigate",  # finer scope and exact owner approval at the spend boundary
 })
 

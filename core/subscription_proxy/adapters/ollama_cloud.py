@@ -36,7 +36,7 @@ class OllamaCloudAdapter(HttpForwardAdapter):
             return False
         # Ollama's naming convention. Avoid false positives on HH:MM-ish
         # strings by requiring a non-numeric char on each side.
-        if ":" not in model:
+        if ":" not in model or model.lower().strip().startswith("codex:"):
             return False
         left, right = model.split(":", 1)
         return bool(left) and bool(right) and not left.isdigit()

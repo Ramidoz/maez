@@ -23,6 +23,7 @@ on this machine can already invoke the same CLIs.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import logging
 import os
@@ -49,7 +50,9 @@ from core.egress.provenance import ProvenanceSpan
 from core.safety.cloud_redactor import redact_for_cloud
 from core.subscription_proxy.adapters.base import Adapter, CallResult
 from core.subscription_proxy.adapters.claude_cli import ClaudeCliAdapter
+from core.subscription_proxy.adapters.codex_cli import CodexCliAdapter
 from core.subscription_proxy.adapters.gemini_cli import GeminiCliAdapter
+from core.subscription_proxy.adapters.isolated_cli import CliError
 from core.subscription_proxy.adapters.ollama_cloud import OllamaCloudAdapter
 from core.subscription_proxy.adapters.openai_api import OpenAiApiAdapter
 from core.subscription_proxy.adapters.openrouter import OpenRouterAdapter
@@ -65,6 +68,7 @@ logger = logging.getLogger("maez.subscription_proxy")
 #
 # Routing disambiguation (mutually exclusive by construction):
 #   "<provider>/<model>"  → OpenRouter
+#   "codex", "codex:*", "codex-*", "o3", "o4" → Codex CLI
 #   "<name>:<size>"       → OllamaCloud    (colon, non-numeric left side)
 #   "grok-*"              → xAI direct
 #   "gemini-*"            → Gemini CLI (subscription)
@@ -73,6 +77,7 @@ logger = logging.getLogger("maez.subscription_proxy")
 #   anything else / empty → Claude CLI (fallback)
 ADAPTERS: list[Adapter] = [
     OpenRouterAdapter(),
+    CodexCliAdapter(),
     OllamaCloudAdapter(),
     XaiApiAdapter(),
     GeminiCliAdapter(),
@@ -120,6 +125,7 @@ DEFAULT_CAPS = {
     # judge run. Override per-deploy via MAEZ_CLAUDE_HOURLY_CAP /
     # MAEZ_CLAUDE_DAILY_CAP env vars if needed.
     "claude":       {"hourly": 120, "daily": 400},   # subscription (5× Max + topup)
+    "codex":        {"hourly": 30,  "daily": 120},   # subscription
     "gemini":       {"hourly": 10,  "daily": 30},    # subscription
     "openrouter":   {"hourly": 30,  "daily": 100},   # paid API
     "openai":       {"hourly": 30,  "daily": 100},   # paid API
@@ -460,7 +466,8 @@ def _build_egress_request(
                 segments=[
                     EgressSegment(
                         text=prompt,
-                        origin_class="owner_message_context",
+                        origin_class=("model_output" if caller == "frontier_consult"
+                                      else "owner_message_context"),
                         source_ref=f"subscription_proxy:{caller}:legacy_prompt",
                         redaction_allowed=True,
                     )
@@ -729,7 +736,14 @@ async def chat_completions(request: Request):
     return await _chat_completions(request)
 
 
-async def _chat_completions(request, *, exact=None):
+@app.post("/v1/frontier/consult")
+async def frontier_consult(request: Request):
+    # A distinct route makes a stale proxy fail closed. In particular an old
+    # proxy would silently forward the unknown "codex" model to Claude.
+    return await _chat_completions(request, consult=True)
+
+
+async def _chat_completions(request, *, exact=None, consult=False):
     # Identity Spine V0 closure: one root per proxied call, minted at entry.
     from core.actions.execution_identity import new_root_id as _new_root_id
 
@@ -752,6 +766,26 @@ async def _chat_completions(request, *, exact=None):
     if type(body) is not dict:
         raise HTTPException(400, "invalid body")
     caller = request.headers.get("x-maez-caller", "unknown")
+    if consult != (caller == "frontier_consult"):
+        raise HTTPException(403, "consult route mismatch")
+    if consult:
+        from core.self_dev.frontier_advisor import public_excerpt_allowed
+        from core.self_dev.frontier_allowance import FrontierAllowance
+
+        consult_id = request.headers.get("x-maez-consult-id")
+        if not consult_id or os.getenv("MAEZ_FRONTIER_CONSULT_ENABLED") != "1":
+            raise HTTPException(403, "consult refused")
+        messages = body.get("messages")
+        if (set(body) - {"model", "messages", "stream"}
+                or body.get("model") not in ("codex", "sonnet")
+                or not isinstance(messages, list) or len(messages) != 1
+                or not isinstance(messages[0], dict)
+                or set(messages[0]) != {"role", "content"}
+                or messages[0]["role"] != "user"
+                or not isinstance(messages[0]["content"], str)):
+            raise HTTPException(403, "invalid consultation shape")
+        if not public_excerpt_allowed(messages[0]["content"]):
+            raise HTTPException(403, "blocked_egress")
     exact_frontier = exact is not None
     proof = body.get("maez_frontier_approval")
     if not exact_frontier and (caller=="frontier_investigate" or "maez_frontier_approval" in body):
@@ -806,6 +840,10 @@ async def _chat_completions(request, *, exact=None):
 
     model_in = body.get("model") or ""
     adapter = exact[1] if exact_frontier else _route(model_in)
+    if consult:
+        expected = CodexCliAdapter if model_in == "codex" else ClaudeCliAdapter
+        if type(adapter) is not expected:
+            raise HTTPException(502, "adapter_error")
     if exact_frontier:
         from core.dispatcher import frontier_investigation as frontier
 
@@ -835,7 +873,10 @@ async def _chat_completions(request, *, exact=None):
     egress_decision = decide_egress(egress_request)
     if exact_frontier and egress_decision.decision=="block":
         _frontier_boundary_reply(proof,adapter.name,"blocked_egress")
-    if exact_frontier:
+    if consult and (egress_decision.decision == "block"
+                    or egress_decision.sanitized_text() != prompt):
+        raise HTTPException(403, "blocked_egress")
+    if exact_frontier or consult:
         egress_telemetry = {"content_digest":None}
         prompt_preview = ""
     else:
@@ -890,6 +931,7 @@ async def _chat_completions(request, *, exact=None):
         )
         raise HTTPException(403, f"egress blocked by policy: {_enforced_reason}")
 
+    source = "frontier_consult" if consult else "claude_tier_response"
     result: Optional[CallResult] = None
     async with _budget_lock(adapter.name):
         # T1.5: the budget gate, adapter call, and budget tick are one
@@ -963,6 +1005,18 @@ async def _chat_completions(request, *, exact=None):
             purpose = frontier.exact_request(frontier_card)
             policy = exact[0]
 
+        if consult:
+            # Claim under the adapter lock so a revocation while queued wins.
+            # No second send, even if the first invocation failed or timed out.
+            try:
+                claimed = FrontierAllowance().claim_dispatch(
+                    adapter.name, consult_id, hashlib.sha256(forward_prompt.encode()).hexdigest(),
+                )
+            except Exception:
+                claimed = False
+            if not claimed:
+                raise HTTPException(403, "consult refused")
+
         t0 = time.time()
         try:
             if exact_frontier:
@@ -972,12 +1026,20 @@ async def _chat_completions(request, *, exact=None):
                 )
                 frontier_receipt = frontier.proxy_receipt(
                     proof,adapter.name,"forwarded_equal",forwarded,metadata=result.meta)
+            elif consult and isinstance(adapter, ClaudeCliAdapter):
+                result = await adapter.call(
+                    prompt=forward_prompt, system_prompt=None, model=model_in, isolated=True,
+                )
             else:
                 result = await adapter.call(
                     prompt=forward_prompt, system_prompt=forward_system, model=model_in,
                 )
+            if consult and (not isinstance(result.reply, str) or not result.reply.strip()):
+                raise CliError("content_failure")
         except Exception as e:
             error_msg = "frontier adapter outcome uncertain" if exact_frontier else str(e)
+            if consult:
+                error_msg = str(e) if isinstance(e, CliError) else "adapter_error"
             logger.warning(
                 "%s call failed (caller=%s): %s", adapter.name, caller, error_msg,
             )
@@ -987,6 +1049,7 @@ async def _chat_completions(request, *, exact=None):
                 model_used=None, prompt=prompt, reply="",
                 input_toks=None, output_toks=None,
                 duration_s=time.time() - t0, status="error", error=error_msg,
+                provenance_source=source,
                 egress_decision=egress_decision.decision,
                 egress_reason_codes=",".join(egress_decision.reason_codes),
                 egress_content_digest=egress_telemetry["content_digest"],
@@ -998,16 +1061,19 @@ async def _chat_completions(request, *, exact=None):
                 prompt_preview_override=prompt_preview,
                 reply_preview_override=reply_preview,
             )
+            if consult:
+                status = 429 if error_msg in {"rate_limited", "quota_exhausted"} else 502
+                raise HTTPException(status, error_msg) from None
             raise HTTPException(502, f"{adapter.name} failed: {error_msg}")
 
         duration_s = time.time() - t0
-        reply_preview = "" if exact_frontier else _safe_reply_preview(result.reply)
+        reply_preview = "" if exact_frontier or consult else _safe_reply_preview(result.reply)
         _record(
             execution_root_id=_exec_root,
             adapter=adapter.name, caller=caller, model=model_in,
             model_used=result.model_used, prompt=prompt, reply=result.reply,
             input_toks=result.input_toks, output_toks=result.output_toks,
-            duration_s=duration_s, status="ok",
+            duration_s=duration_s, status="ok", provenance_source=source,
             egress_decision=egress_decision.decision,
             egress_reason_codes=",".join(egress_decision.reason_codes),
             egress_content_digest=egress_telemetry["content_digest"],

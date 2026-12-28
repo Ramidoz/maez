@@ -122,6 +122,8 @@ def request_authorization(
     Creates NO grant. The card is a question; only the owner's answer
     mints authority.
     """
+    if operation == "consult_frontier":
+        raise GrantRefused("standing consultations cannot use a D1 card")
     if operation not in NON_MUTATING_METERED_OPERATIONS:
         raise GrantRefused(
             f"{operation!r} is not a registered non-mutating metered "
@@ -172,6 +174,8 @@ def consume(
     Every check runs BEFORE the transition, and the transition itself is
     the atomic single-use step. Raising leaves nothing spent.
     """
+    if operation == "consult_frontier":
+        raise GrantRefused("standing consultations cannot use a D1 card")
     store = store or PendingCardStore()
     now = time.time() if now is None else now
 

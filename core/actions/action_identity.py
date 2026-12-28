@@ -60,6 +60,10 @@ _IMPLICIT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 def execution_params(action: str, params: dict | None) -> dict:
     """The parameters that determine what would actually happen."""
+    if action == "consult_frontier":
+        # All keys and types are significant here, including unknown ones.
+        # Only omitted optional arguments are equivalent to their defaults.
+        return {"provider": "codex", "context": "", **(params or {})}
     if action in ("read_file", "search_files", "self_inspect") and (
         {"content_query", "start_line", "end_line"} & (params or {}).keys()
     ):
@@ -100,6 +104,8 @@ def execution_fingerprint(action: str, params: dict | None) -> str:
 
 def fingerprint_summary(action: str, params: dict | None, cap: int = 120) -> str:
     """Short human/log-readable form of what made this request distinct."""
+    if action == "consult_frontier":
+        return "consult_frontier(arguments omitted)"[:cap]
     items = execution_params(action, params)
     rendered = ",".join(f"{k}={items[k]}" for k in sorted(items))
     if len(rendered) > cap:

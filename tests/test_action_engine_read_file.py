@@ -13,11 +13,12 @@ class ReadFileToolTolerance(unittest.TestCase):
         of failing the whole autonomy turn with TypeError.
         """
         from core.action_engine import ActionEngine
+        from core.infra.paths import skills_dir
 
         ae = ActionEngine.__new__(ActionEngine)  # bypass __init__
         result = ActionEngine._do_read_file(
             ae,
-            path="/home/rohit/maez/skills/web_interface.py",
+            path=str(skills_dir() / "web_interface.py"),
             reason="inspect the route definition",
         )
         self.assertIn("web_interface.py", result)

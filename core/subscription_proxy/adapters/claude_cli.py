@@ -22,9 +22,12 @@ import json
 import logging
 import os
 import shutil
+import tempfile
+from pathlib import Path
 from typing import Optional
 
 from core.subscription_proxy.adapters.base import Adapter, CallResult
+from core.subscription_proxy.adapters.isolated_cli import CliError, classify_failure, run_once
 
 logger = logging.getLogger("maez.subscription_proxy.claude")
 
@@ -86,7 +89,7 @@ class ClaudeCliAdapter(Adapter):
         }
 
     async def call(self, *, prompt: str, system_prompt: Optional[str],
-                    model: str) -> CallResult:
+                    model: str, isolated: bool = False) -> CallResult:
         """Run one `claude --print` subprocess.
 
         Flags:
@@ -107,6 +110,24 @@ class ClaudeCliAdapter(Adapter):
         ]
         if system_prompt:
             argv.extend(["--system-prompt", system_prompt])
+        if isolated:
+            # Autonomous consultations have no repo context, MCP, or plugins.
+            argv.extend(["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                         "--setting-sources", "", "--disable-slash-commands"])
+            with tempfile.TemporaryDirectory(prefix="maez-claude-") as directory:
+                stdout = await run_once(Path(directory), self.name, argv, prompt, CALL_TIMEOUT_S)
+            try:
+                data = json.loads(stdout)
+            except ValueError:
+                raise CliError("content_failure") from None
+            if not isinstance(data, dict):
+                raise CliError("content_failure")
+            if data.get("is_error"):
+                raise classify_failure(str(data.get("result")))
+            reply = data.get("result")
+            if not isinstance(reply, str) or not reply.strip():
+                raise CliError("content_failure")
+            return CallResult(reply=reply.strip(), model_used=resolved)
         argv.append(prompt)
 
         proc = await asyncio.create_subprocess_exec(

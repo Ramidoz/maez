@@ -2,7 +2,7 @@
 # Licensed under the GNU Affero General Public License v3.0 or later.
 """Adapter: OpenAI direct API (paid ChatGPT API access).
 
-NOT a ChatGPT *subscription* proxy — OpenAI doesn't offer a CLI that
+Separate from the Codex CLI subscription adapter that
 consumes ChatGPT Plus/Pro quota. This adapter uses api.openai.com with
 an API key (billed per token, separately from any ChatGPT subscription).
 

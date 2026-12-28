@@ -1,8 +1,8 @@
 # Maez Subscription Proxy
 
 Localhost OpenAI-compatible HTTP endpoint that routes `/v1/chat/completions`
-requests to pluggable backend adapters — subscription CLIs (Claude Max,
-Google One AI Premium) and API-key services (OpenRouter, OpenAI, xAI,
+requests to pluggable backend adapters — subscription CLIs (ChatGPT,
+Claude, Google One AI Premium) and API-key services (OpenRouter, OpenAI, xAI,
 Ollama Cloud).
 
 **Listens on `127.0.0.1:11438` only.** Any tool speaking OpenAI-compat
@@ -11,12 +11,9 @@ it and get routed to the right backend automatically.
 
 ## Why this exists
 
-Rohit holds one Claude Max 5× subscription and will add more
-subscriptions over time. The subscription is consumed through the
-`claude` CLI's auth; tools that want to reach it via an HTTP API can't
-go through `api.anthropic.com` (that's metered, not subscription). The
-proxy wraps the CLI in an OpenAI-compatible shell so every tool gets
-subscription-backed Claude without re-implementing auth.
+The proxy wraps authenticated Codex and Claude CLIs so local tools
+can request advice through existing subscriptions. Direct provider API
+calls are billed separately.
 
 The same proxy also wraps plain HTTP-API providers — OpenRouter is the
 big one (one key, 100+ models including Grok and the OpenAI catalog).
@@ -43,7 +40,7 @@ Two adapter families:
 
 | Family | Base class | Auth | Examples |
 |---|---|---|---|
-| CLI subprocess | `Adapter` | OAuth via CLI | `ClaudeCliAdapter`, `GeminiCliAdapter` |
+| CLI subprocess | `Adapter` | OAuth via CLI | `CodexCliAdapter`, `ClaudeCliAdapter`, `GeminiCliAdapter` |
 | HTTP forward | `HttpForwardAdapter` | Bearer API key | `OpenRouterAdapter`, `OpenAiApiAdapter`, `XaiApiAdapter`, `OllamaCloudAdapter` |
 
 ## Model routing
@@ -54,10 +51,11 @@ No overlap — each string claims exactly one adapter:
 | Pattern | Adapter | Example |
 |---|---|---|
 | `<provider>/<model>` | OpenRouter | `openai/gpt-4o` |
-| `<name>:<size>` | Ollama Cloud | `qwen3:32b` |
+| `codex`, `codex:<model>`, `codex-*`, `o3`, `o4` | Codex CLI (subscription) | `codex:gpt-5.4` |
+| other `<name>:<size>` | Ollama Cloud | `qwen3:32b` |
 | `grok-*` | xAI direct | `grok-4` |
 | `gemini-*` | Gemini CLI (subscription) | `gemini-2.5-pro` |
-| `gpt-*`, `o1-*`, `o3-*`, `chatgpt-*` | OpenAI direct | `gpt-4o-mini` |
+| `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `chatgpt-*` | OpenAI direct | `gpt-4o-mini` |
 | `sonnet`, `opus`, `haiku`, `claude-*` | Claude CLI (subscription) | `sonnet` |
 | empty / unknown | Claude CLI (fallback) | — |
 
@@ -72,6 +70,9 @@ systemd credentials; keep ordinary non-secret config in
 |---|---|---|
 | `MAEZ_SUBSCRIPTION_PROXY_PORT` | bind port | `11438` |
 | `MAEZ_SUBSCRIPTION_PROXY_DB` | budget + trajectory log | `memory/subscription_proxy.db` |
+| `MAEZ_CODEX_BIN` | path to `codex` | `/home/rohit/.local/bin/codex` |
+| `MAEZ_CODEX_DEFAULT_MODEL` | model used for `codex` | `gpt-5.4` |
+| `MAEZ_CODEX_TIMEOUT_S` | CLI timeout in seconds | `180` |
 | `MAEZ_CLAUDE_BIN` | path to `claude` | `/home/rohit/.local/bin/claude` |
 | `MAEZ_GEMINI_BIN` | path to `gemini` | `gemini` (from PATH) |
 | `OPENROUTER_API_KEY` | OpenRouter key | — (required to use) |
@@ -81,10 +82,9 @@ systemd credentials; keep ordinary non-secret config in
 | `MAEZ_<ADAPTER>_HOURLY_CAP` | per-adapter hourly cap | see `DEFAULT_CAPS` |
 | `MAEZ_<ADAPTER>_DAILY_CAP` | per-adapter daily cap | see `DEFAULT_CAPS` |
 
-Subscription adapters default to tight caps (10/hr, 30/day) because
-their quota is shared with Rohit's interactive use. API adapters
-default to looser caps (30/hr, 100/day) because the backpressure is
-spend, not calls.
+Codex defaults to 30 successful calls per hour and 120 per day. These
+proxy-wide limits are independent of Maez's daily and monthly standing
+allowance.
 
 ## Endpoints
 
@@ -94,6 +94,20 @@ or omit.
 
 Optional header `X-Maez-Caller: <name>` labels the trajectory log so
 you can see which tool spent which calls.
+
+### `POST /v1/frontier/consult`
+The [autonomous consultation action](../../docs/maez_manual/frontier-consultation.md)
+uses this dedicated route after local screening and allowance reservation.
+It only admits one user message and an explicit `codex` or `sonnet` selector.
+Both the client and proxy need `MAEZ_FRONTIER_CONSULT_ENABLED=1` and access
+to the same standing allowance ledger. The proxy checks the public excerpt
+again and omits text previews. Immediately before dispatch it claims the
+reservation named by `X-Maez-Consult-Id` for the exact provider and prompt.
+Replays and reservations revoked while queued are refused.
+Both CLIs run with a fresh empty working directory and a temporary home.
+The host must have a file-backed subscription login in the CLI's config
+directory. The proxy stages only the login file and discards temporary
+state, including any credential changes, when the process exits.
 
 ### `GET /health`
 Returns the adapter list with per-adapter configuration status.
@@ -132,5 +146,6 @@ bottom; run `tests/test_subscription_proxy.py` to verify no overlap.
   wrapped CLIs directly — adding auth would be security theater.
 - **Fail-loud budget gates.** When a cap is reached the proxy returns
   HTTP 429 with the exact cap and usage. No silent degradation.
-- **`--tools ""` for CLI adapters.** Prevents tool fan-out; one request
-  = one message against subscription quota.
+- **Consultation isolation.** Claude uses `--tools ""` and an empty MCP
+  configuration. Codex uses ephemeral read-only mode with shell, apps,
+  and web search disabled.

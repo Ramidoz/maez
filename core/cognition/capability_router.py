@@ -86,7 +86,7 @@ class ExecutionReceipt:
 
 def web_observed(action, result) -> bool:
     """Only this handler's typed return can establish that it obtained data."""
-    if action == "fetch_url":
+    if action in ("fetch_url", "consult_frontier"):
         return observation_ok(action, getattr(result, "output", ""), web_observed=getattr(result, "web_grounded", False),
                               public_status=getattr(result, "public_status", None))
     search = getattr(result, "search_receipt", None)
@@ -97,6 +97,9 @@ def web_observed(action, result) -> bool:
 
 def observation_ok(action, output, *, web_observed=False, public_status=None) -> bool:
     """Require evidence from this call. Unknown contracts confer no wake credit."""
+    if action == "consult_frontier":
+        return (web_observed is True and isinstance(public_status, tuple)
+                and public_status[:1] == ("results",) and isinstance(output, str) and bool(output.strip()))
     if action in _PRIMARY_PARAM:
         if public_status is not None:
             valid = (("text_returned",),) if action == "fetch_url" else (("results",), ("partial_results",))
@@ -186,6 +189,13 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         output=str(getattr(result,'output','') or '') if completed else ''
         metadata=capability=='capability_discover'
         family=discovery.registry(engine)[capability]['family']
+        frontier = capability == "consult_frontier"
+        source = 'external_provider' if family == 'public-provider' else 'native_action_result'
+        trust = 'returned_observation_not_verified_truth'
+        ancestry = {'result_of_pass_id': str(getattr(nomination, 'producer_pass_id', ''))}
+        if frontier:
+            source, trust = 'frontier_consult', TRUST_UNTRUSTED
+            ancestry.update(getattr(result, 'frontier_receipt', {}))
         if discovery.private_inspection(capability, completed):
             params = {}  # Do not journal caller-supplied text, including rejected values.
         return ExecutionReceipt(nominating_pass_id=str(getattr(nomination,'producer_pass_id','')),
@@ -194,9 +204,9 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
             fetched_at=time.strftime('%Y-%m-%dT%H:%M:%S%z',time.localtime(now if now is not None else time.time())),
             authority_decision=str(getattr(result,'authority_decision','') or ''),executed=completed,
             public_status=getattr(result, "public_status", None),
-            provenance_source='local_capability_contract' if metadata else ('external_provider' if family=='public-provider' else 'native_action_result'),
-            trust_tier='construction_metadata_not_identity_or_authority' if metadata else 'returned_observation_not_verified_truth',
-            ancestry={'result_of_pass_id':str(getattr(nomination,'producer_pass_id',''))},
+            provenance_source='local_capability_contract' if metadata else source,
+            trust_tier='construction_metadata_not_identity_or_authority' if metadata else trust,
+            ancestry=ancestry, web_observed=frontier and completed and web_observed(capability, result),
             failure_reason=str(getattr(result,'failure_reason','') or getattr(result,'error','') or ''),
             execution_root_id=str(getattr(result,'execution_root_id','') or ''))
 

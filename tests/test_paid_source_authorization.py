@@ -19,7 +19,7 @@ deliberately out of scope -- see TheBuilderPathStaysSeparate.
 from __future__ import annotations
 
 import socket
-import sqlite3
+from unittest.mock import patch
 import shutil
 import tempfile
 import unittest
@@ -42,14 +42,6 @@ _CALLER = "self_dev.propose_tests"
 _OP = "d1-witness"
 
 
-
-
-def _proxy_call_count() -> int:
-    con = sqlite3.connect("file:memory/subscription_proxy.db?mode=ro", uri=True)
-    try:
-        return con.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
-    finally:
-        con.close()
 
 
 class TheVocabularyAmendment(unittest.TestCase):
@@ -137,6 +129,7 @@ class TheStateMachine(unittest.TestCase):
         )
         self.addCleanup(setattr, pc, "PendingCardStore", real)
         self.card_id = "no-such-card"
+        self._reachable()  # Offline default. Outage tests override the socket.
 
     def _grant(self):
         card = fg.request_authorization(
@@ -440,25 +433,29 @@ class TheBuilderPathStaysSeparate(unittest.TestCase):
 
 class TheZeroQuotaInvariant(unittest.TestCase):
     def test_availability_probing_consumes_no_frontier_quota(self):
-        before = _proxy_call_count()
-        inv = InventoryRegistry()
-        for _ in range(5):
-            inv.summarize([ExternalSource.FRONTIER_CONSULT])
-            inv.summarize([ExternalSource.FRONTIER_CONSULT],
-                          paid_context="no-such-card")
-        self.assertEqual(
-            before, _proxy_call_count(),
-            "availability probing issued a model completion — discovering "
-            "affordability must be free",
-        )
+        from core.subscription_proxy import server
+        from core.routing import claude_tier
+
+        with tempfile.TemporaryDirectory() as root, (
+            patch.object(server, "DB_PATH", Path(root) / "calls.db")
+        ), patch.object(socket, "create_connection"), patch.object(claude_tier, "call") as completion:
+            with server._db() as db:
+                before = db.execute("SELECT count(*) FROM calls").fetchone()
+            inv = InventoryRegistry()
+            for _ in range(5):
+                inv.summarize([ExternalSource.FRONTIER_CONSULT])
+                inv.summarize([ExternalSource.FRONTIER_CONSULT], paid_context="no-such-card")
+            completion.assert_not_called()
+            with server._db() as db:
+                self.assertEqual(before, db.execute("SELECT count(*) FROM calls").fetchone())
 
 
 class NoActionLaneSemanticsChanged(unittest.TestCase):
-    def test_the_action_tier_vocabulary_is_untouched(self):
+    def test_only_explicit_frontier_actions_are_registered(self):
         from core.actions.action_engine import ACTION_TIERS
 
-        for name in ACTION_TIERS:
-            self.assertNotIn("frontier", name.lower())
+        self.assertEqual({name: tier for name, tier in ACTION_TIERS.items() if "frontier" in name.lower()},
+                         {"frontier_investigate": 0, "consult_frontier": 0})
         self.assertEqual(ACTION_TIERS.get("web_search"), 0)
 
     def test_cost_did_not_enter_egress_origin_class(self):

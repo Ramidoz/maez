@@ -1821,14 +1821,14 @@ def _parse_tool_call(text: str) -> dict | None:
                 if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                     return None
                 rest = m.group(1)[len(blob):]
-                if obj["action"] in ("web_search", "fetch_url") and (
+                if obj["action"] in ("web_search", "fetch_url", "consult_frontier") and (
                     trailing_search_declaration(s[:m.start()])
                     or trailing_search_declaration(rest)
                 ):
                     return None
                 return {"action": obj["action"], "params": params}
             if isinstance(obj, dict) and (
-                _unsafe_value(obj) or "web_search" in blob or "fetch_url" in blob
+                _unsafe_value(obj) or "web_search" in blob or "fetch_url" in blob or "consult_frontier" in blob
             ):
                 return None
 
@@ -1848,7 +1848,7 @@ def _parse_tool_call(text: str) -> dict | None:
         rest = m.group(2)[len(blob):] if blob else m.group(2)
         if name in discovery.INSPECTIONS and not blob:
             return None
-        if name in ("web_search", "fetch_url") and (
+        if name in ("web_search", "fetch_url", "consult_frontier") and (
             not blob
             or trailing_search_declaration(s[:m.start()])
             or trailing_search_declaration(rest, inside_tag=True)
@@ -1876,7 +1876,7 @@ def _parse_tool_call(text: str) -> dict | None:
         blob = _extract_balanced_json(m.group(2))
         tail_after = m.group(2)[len(blob):].lstrip() if blob else ""
         if blob and tail_after.startswith(")"):
-            if name in ("web_search", "fetch_url") and (
+            if name in ("web_search", "fetch_url", "consult_frontier") and (
                 trailing_search_declaration(s[:m.start()])
                 or trailing_search_declaration(tail_after[1:])
             ):
@@ -1889,7 +1889,7 @@ def _parse_tool_call(text: str) -> dict | None:
                     return {"action": name, "params": params}
             except Exception:
                 return None
-        elif name in ("web_search", "fetch_url"):
+        elif name in ("web_search", "fetch_url", "consult_frontier"):
             return None
 
     # Form 4: bare JSON object with "action" key (handles nested params)
@@ -1909,7 +1909,7 @@ def _parse_tool_call(text: str) -> dict | None:
                         if not isinstance(params, dict) or ambiguous_search_params(obj["action"], params):
                             return None
                         rest = s[brace + len(blob):]
-                        if obj["action"] in ("web_search", "fetch_url") and (
+                        if obj["action"] in ("web_search", "fetch_url", "consult_frontier") and (
                             has_enclosing_json_wrapper(s, brace)
                             or trailing_search_declaration(s[:brace])
                             or trailing_search_declaration(rest)
@@ -2066,7 +2066,8 @@ def _planner_experience_scope(surface, user_text, temporal_packet, transcript, h
             continue
         if action == "runtime_observe" and isinstance(params, dict) and params.get("operation") == information_flow.INSPECT:
             continue
-        sources[f"action_result_{index}"] = delivered
+        kind = "consult_frontier" if action == "consult_frontier" else "action"
+        sources[f"{kind}_result_{index}"] = delivered
     # Positions come only from this planner's successful native result appends.
     service_results = {
         f"action_result_{index}": transcript[index]
@@ -3837,7 +3838,7 @@ def run_brain_loop(
             def _item_web_tainted(item) -> bool:
                 if not (isinstance(item, tuple) and item):
                     return False
-                if item[0] in {"web_search", "fetch_url", "frontier_investigate"}:
+                if item[0] in web_containment.WEB_TOOLS or item[0] == "frontier_investigate":
                     return True
                 from core.self_dev.workshop_runtime import result_is_web_tainted
                 return len(item) >= 3 and result_is_web_tainted(item[0], item[2])
@@ -3870,7 +3871,8 @@ def run_brain_loop(
                 if action in web_containment.WEB_TOOLS:
                     from core.search.query import web_receipt_params
                     status = getattr(result, "public_status", None)
-                    params = web_receipt_params(action, dispatch_params, completed=result.success, status=status)
+                    params = ({} if action == "consult_frontier" else
+                              web_receipt_params(action, dispatch_params, completed=result.success, status=status))
                     call = dict(action=action, params=params)
                 if linux_request:
                     inspection_marker = information_flow.planner_inspection_marker(
