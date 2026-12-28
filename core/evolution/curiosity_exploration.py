@@ -17,6 +17,7 @@ from uuid import uuid4
 from core.cognition import capability_router as router
 from core.egress.fetch_for_curiosity import public_request_allowed
 from core.evolution import drive_driven_curiosity as drive, wonderings
+from core.evolution.want_pursuit_bridge import want_id_from_source
 from core.memory import birth_phase, identity
 from core.policies.exceptions import SubjectKindRefused
 from core.search.query import public_search_allowed
@@ -94,7 +95,8 @@ class CuriosityDesk:
             try:
                 source = drive.EncounterSource(row["encounter_source"])
                 if row["source"] != source.value and not (
-                    row["source"] == "manual" and source is drive.EncounterSource.WONDERING_GENERATED
+                    source is drive.EncounterSource.WONDERING_GENERATED
+                    and (row["source"] == "manual" or want_id_from_source(row["source"]))
                 ):
                     continue
                 producer = drive.get_registered_producer(source)

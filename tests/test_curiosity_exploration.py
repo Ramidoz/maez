@@ -990,3 +990,23 @@ def test_typed_history_delivery_is_not_a_malformed_web_request(cycle, monkeypatc
         assert db.execute("SELECT outcome_kind, reward FROM attention_outcomes WHERE episode_id=?",
                           (wake[5].episode_id,)).fetchone() == ("typed_history_pending", None)
     http.open.assert_not_called()
+
+
+def test_want_seed_reaches_real_desk_only_with_independent_public_provenance(anchored, live8):
+    from core.evolution import want_pursuit_bridge as bridge
+
+    desk = live8[0]._start_curiosity()
+    want = {"want_id": "reef", "statement": "I want to understand reef surveys."}
+    wid = bridge.seed_work_order(anchored, want, bond_id=BOND)
+    assert anchored.get(wid)["bond_id"] == BOND
+    assert not list(desk.questions())
+    drive.record_wondering_drive_metadata(
+        anchored, wondering_id=wid, bond_id=BOND, encounter_source=SOURCE,
+        encounter_ref_digest="hmac-sha256:" + "a" * 64,
+        priority_class="world_knowledge", salience=1.0, subject_kind=PUBLIC,
+    )
+    add_question(anchored, source="want:private", kind="owner_bond_relational")
+    add_question(anchored, source="want:foreign", bond="another")
+    add_question(anchored, source="want:wrong", producer="explicit_owner_flag")
+    snap = REAL_COLLECT(curiosity=desk)
+    assert [t.wondering_id for t in snap.threads if t.kind == "wondering"] == [wid]

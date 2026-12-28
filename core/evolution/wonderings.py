@@ -641,6 +641,31 @@ class Wonderings:
                 (wondering_id, max(0, int(limit))),
             )]
 
+    def probe_added_evidence(self, wondering_id: int, probe_id: int | None = None) -> bool:
+        """Check a probe (default latest) against this question's earlier observations.
+
+        A new attempt id or a different wording of the same result is not evidence.
+        Compare in SQLite so the selection path never loads raw probe output.
+        """
+        with self._lock, self._conn() as c:
+            row = c.execute(
+                """
+                SELECT p.evidence_tied AND p.returncode IS NOT NULL
+                       AND (trim(p.stdout) != '' OR trim(p.stderr) != '')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM wondering_probes older
+                            WHERE older.wondering_id=p.wondering_id AND older.id<p.id
+                              AND older.returncode=p.returncode AND older.evidence_tied
+                              AND older.stdout=p.stdout AND older.stderr=p.stderr
+                       )
+                  FROM wondering_probes p
+                 WHERE p.wondering_id=? AND (? IS NULL OR p.id=?)
+                 ORDER BY p.id DESC LIMIT 1
+                """,
+                (wondering_id, probe_id, probe_id),
+            ).fetchone()
+            return bool(row and row[0])
+
     def recent_probes(self, wondering_id: int, limit: int = 10) -> list[dict]:
         with self._lock, self._conn() as c:
             rows = c.execute(
@@ -665,7 +690,7 @@ class Wonderings:
 
         return RECENCY_HALF_LIFE_HOURS * 3600.0
 
-    def pick_next(self) -> Optional[dict]:
+    def pick_next(self, *, eligible=None) -> Optional[dict]:
         """Fair-rotation pick: open/active, deprioritising any
         wondering surfaced via pursuit within
         ``_PURSUIT_PROBE_COOLDOWN_SECONDS``. Among non-cooled-down
@@ -679,28 +704,23 @@ class Wonderings:
         and the doubling is intrusive."""
         with self._lock, self._conn() as c:
             cooldown_threshold = time.time() - self._pursuit_probe_cooldown_seconds()
-            # First try non-cooled-down candidates.
+            # Walk past parked work without starving unrelated questions.
+            # Cooled rows remain the last resort, oldest pursuit first.
             rows = c.execute(
-                "SELECT * FROM wonderings "
-                "WHERE status IN ('open', 'active') "
-                "  AND (last_pursuit_at IS NULL OR last_pursuit_at < ?) "
-                "  AND COALESCE(source, '') NOT IN (?) "
-                "ORDER BY COALESCE(last_advanced, created_at) ASC LIMIT 1",
-                (cooldown_threshold, _QUARANTINED_SOURCE),
-            ).fetchall()
-            if rows:
-                return dict(rows[0])
-            # Fallback: every eligible wondering is in cooldown.
-            # Return the one whose pursuit is OLDEST (least recently
-            # surfaced), so we don't starve forever.
-            rows = c.execute(
-                "SELECT * FROM wonderings "
-                "WHERE status IN ('open', 'active') "
-                "  AND COALESCE(source, '') NOT IN (?) "
-                "ORDER BY COALESCE(last_pursuit_at, created_at) ASC LIMIT 1",
-                (_QUARANTINED_SOURCE,),
-            ).fetchall()
-            return dict(rows[0]) if rows else None
+                """
+                SELECT * FROM wonderings
+                 WHERE status IN ('open', 'active') AND COALESCE(source, '') != ?
+                 ORDER BY CASE WHEN last_pursuit_at >= ? THEN 1 ELSE 0 END,
+                          CASE WHEN last_pursuit_at >= ? THEN last_pursuit_at
+                               ELSE COALESCE(last_advanced, created_at) END, id
+                """,
+                (_QUARANTINED_SOURCE, cooldown_threshold, cooldown_threshold),
+            )
+            for row in rows:
+                candidate = dict(row)
+                if eligible is None or eligible(self, candidate):
+                    return candidate
+            return None
 
     # ── pursuit history (Slice 2 Session 3) ──────────────────────────
 

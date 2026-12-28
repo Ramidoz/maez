@@ -330,7 +330,7 @@ from core.infra.http_security import (
 )
 
 LOOP_INTERVAL = 30  # seconds
-WANT_PURSUIT_COOLDOWN_S = 6 * 3600
+WONDERING_BUDGET_S = 25.0
 HEALTH_PORT = 11435
 WS_PORT = 11436
 S7_INTERNAL_CHANNEL_HEADER = "X-Maez-S7-Internal-Channel"
@@ -2510,6 +2510,10 @@ def _safe_episode_body_counts(episode_store: object | None) -> dict[str, object]
 
 def _record_owner_interaction(daemon: object, *, now: float | None = None) -> None:
     setattr(daemon, "_last_owner_interaction_ts", time.time() if now is None else float(now))
+    ledger = getattr(daemon, "_outreach_ledger", None)
+    if ledger is not None:
+        # An exchange between ticks also consumes earlier belief changes.
+        daemon._outreach_watermarks["belief"] = ledger.revision_seq
     # BrainGateway preempts inference. Also interrupt foreground-blocking
     # one-shot sandbox work between inferences, never living scopes.
     from core.self_dev.workshop_runtime import cancel_background_workshop_jobs
@@ -6120,8 +6124,35 @@ class MaezDaemon:
         except Exception:  # pragma: no cover
             logger.debug("speech transition record skipped", exc_info=True)
 
+    def _has_substantive_outreach_change(self, thought, tools, wondering, owner_stamp):
+        """Consume this cycle's developments together, even on silence or suppression.
+
+        Only producers can advance these cursors. No archive scan, elapsed time,
+        owner response, or retry queue participates in the decision.
+        """
+        changes = {}
+        if thought and thought.strip() and thought.strip() != _HEARTBEAT_OK:
+            changes["thought"] = hashlib.sha256(thought.strip().encode()).digest()
+        if tools.get("curiosity_session_id") and not tools.get("curiosity_failed"):
+            changes["investigation"] = tools["curiosity_session_id"]
+        if tools.get("internal_wake_fired"):
+            changes["wake"] = tools["internal_wake_fired"]
+        if wondering:
+            action = wondering.get("action")
+            if action == "resolved" or (
+                action == "advanced" and wondering.get("new_evidence", wondering.get("evidence_tied"))
+            ):
+                changes["wondering"] = (wondering["wondering_id"], action, wondering.get("probe_id"))
+
+        previous = self._outreach_watermarks
+        if self._outreach_ledger is not None:
+            changes["belief"] = self._outreach_ledger.revision_seq
+        changed = any(previous.get(key) != value for key, value in changes.items())
+        previous.update(changes)
+        return changed and owner_stamp == getattr(self, "_last_owner_interaction_ts", None)
+
     def _check_proactive_opinion(self):
-        """Every 50 cycles, check if there's something worth telling the owner unprompted.
+        """Evaluate one opportunity to speak after an internal development.
 
         2026-04-23 memory-integrity contract (Commit 1):
           - Input is a memory WINDOW, not live signals. The grounding
@@ -6493,6 +6524,7 @@ class MaezDaemon:
             recent_sent = [
                 item.text for item in _window.items if item.source_type == "proactive_opinion"
             ]
+            recent_sent.extend(reply for item in _window.items if (reply := item.telegram_reply()))
             last_text = getattr(self, "_last_proactive_delivery_text", None)
             # Only the fallback expires. A delivery still in the window counts independently.
             if last_text and last_age is not None and last_age < _PROACTIVE_ECHO_TTL_S:
@@ -8438,6 +8470,7 @@ class MaezDaemon:
                 for w in _due_wakes_now:
                     if w.get("id"):
                         ws.mark_done(str(w["id"]), status="fired")
+                        self._last_cycle_tool_summary["internal_wake_fired"] = str(w["id"])
             except Exception:
                 pass
 
@@ -15102,6 +15135,33 @@ class MaezDaemon:
                 return "thermal_limit"
         return None
 
+    def _wondering_eligible(self, store, row):
+        from core.evolution import want_pursuit_bridge as bridge
+        from core.memory import identity
+
+        if bridge.want_id_from_source(row.get("source")) is None:
+            return True
+        return _want_pursuit_enabled() and bridge.can_advance(
+            store, row, wants_store=getattr(self, "wants", None),
+            cards_store=self._want_pursuit_card_store(), bond_id=identity.user_profile_id() or "_LEGACY",
+        )
+
+    def _background_ready(self, owner_stamp):
+        """Respect foreground arbitration and the body's existing rest limits."""
+        if self._exploration_boundary(owner_stamp):
+            return False
+        organ = getattr(self, "_regulation_organ", None)
+        if organ is None:
+            return True
+        from core.plastic.attention_controller import MAX_SAFE_STRAIN
+        from core.plastic.physiology_loop import AUTONOMIC_CONSOLIDATE_PRESSURE
+
+        vitals = organ.presence_vitals()
+        return (
+            (vitals.get("strain") or 0) < MAX_SAFE_STRAIN
+            and (vitals.get("consolidation_pressure") or 0) < AUTONOMIC_CONSOLIDATE_PRESSURE
+        )
+
     def _run_reasoning_turn(self, snap, *, stale_fields, bus, period_s):
         """Announce a deep turn before inference using the existing allocation."""
         self._publish_presence(
@@ -15199,12 +15259,19 @@ class MaezDaemon:
         except Exception:
             logger.exception("Body regulation unavailable, using base interval")
 
+        from core.plastic.belief_ledger import get_live_belief_ledger
+
+        self._outreach_watermarks = {}
+        self._outreach_ledger = get_live_belief_ledger()
+        if self._outreach_ledger is not None:
+            self._outreach_watermarks["belief"] = self._outreach_ledger.revision_seq
         previous_start = None
         self._progress_start = None
         while self._autonomy_active():
             started_mono = time.monotonic()
             period_s = started_mono - previous_start if previous_start is not None else 0.0
             cycle_start = time.time()
+            owner_stamp = getattr(self, "_last_owner_interaction_ts", None)
             self._gateway_recorder_service()
             try:
                 self._start_progress_window(started_mono)
@@ -15997,6 +16064,7 @@ class MaezDaemon:
                         )
                 except Exception as _rr_err:
                     logger.debug("ConsequenceRecallRanker record_outcome failed: %s", _rr_err)
+            _cycle_text_origin = _ORIGIN_UNKNOWN
             quiet_read = type(result) is _QuietLocalRead
             if result is None:
                 # Either gate skipped, or _reason couldn't run. No-op.
@@ -16222,19 +16290,22 @@ class MaezDaemon:
                 if quiet_read:
                     result = None
 
-            # Exploratory mind — advance one wondering with remaining budget.
-            # _reason() ran first. If there's no room left in the cycle, the
-            # wondering step skips this pass so the primary loop never degrades.
+            # The pacing target is a start-to-start interval, not the
+            # worker's execution budget. Primary reasoning still goes first.
+            w_result = None
             try:
                 self._mark_cycle_stage("wondering")
-                cycle_deadline = cycle_start + min(LOOP_INTERVAL, self._last_target_sleep_s) - 2.0
-                if not cycle_preempted and time.time() < cycle_deadline - 10:
+                if not cycle_preempted and self._background_ready(owner_stamp):
+                    cycle_deadline = time.time() + WONDERING_BUDGET_S
                     from daemon.wondering_cycle import advance_one
 
-                    w_result = advance_one(self, deadline=cycle_deadline)
+                    w_result = advance_one(self, deadline=cycle_deadline,
+                                           eligible=self._wondering_eligible,
+                                           ready=lambda stamp=owner_stamp: self._background_ready(stamp))
                     if w_result:
                         logger.info("Wondering advance: %s", w_result)
-                    if _want_pursuit_enabled():
+                    if (_want_pursuit_enabled() and time.time() < cycle_deadline
+                            and self._background_ready(owner_stamp)):
                         try:
                             from core.evolution import want_pursuit_bridge as _wpb
                             from core.evolution.wonderings import get_store as _w_get_store
@@ -16246,16 +16317,23 @@ class MaezDaemon:
                                 _wpb.maybe_propose_terminal(w_result, _w_store, _cards)
                                 _wants = getattr(self, "wants", None)
                                 if _wants is not None:
+                                    from core.memory import identity
+
+                                    bond_id = identity.user_profile_id() or "_LEGACY"
                                     _picked = _wpb.select_want(
                                         _wants,
                                         _w_store,
                                         _cards,
-                                        cooldown_s=WANT_PURSUIT_COOLDOWN_S,
+                                        cooldown_s=_wpb.REFRACTORY_S,
                                         now=time.time(),
                                         is_hard_want=_is_hard_want,
+                                        bond_id=bond_id,
                                     )
-                                    if _picked is not None:
-                                        _wpb.seed_work_order(_w_store, _picked)
+                                    if (_picked is not None and time.time() < cycle_deadline
+                                            and self._background_ready(owner_stamp)):
+                                        _wpb.seed_work_order(_w_store, _picked, bond_id=bond_id)
+                        except BrainPreempted:
+                            raise
                         except Exception:
                             logger.warning(
                                 "want-pursuit bridge step failed; skipping",
@@ -16368,10 +16446,20 @@ class MaezDaemon:
                 except Exception as e:
                     logger.debug("Followup check failed: %s", e)
 
-            # Proactive opinion — every 50 cycles
             self._mark_cycle_stage("proactive_opinion")
-            if not cycle_preempted and self.cycle_count % 50 == 0:
-                self._check_proactive_opinion()
+            authored = _cycle_text_origin in (
+                _DELIVERED_MODEL_OUTPUT, _DELIVERED_MODEL_REWRITTEN, _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT,
+            )
+            thought = result if authored and _wake_kind in ("grounded_reflection", "productive_tool") else None
+            changed = self._has_substantive_outreach_change(thought, _w_tools, w_result, owner_stamp)
+            if changed and not cycle_preempted:
+                try:
+                    if self._background_ready(owner_stamp):
+                        self._check_proactive_opinion()
+                except BrainPreempted:
+                    cycle_preempted = True
+                except Exception:
+                    logger.debug("Outreach admission failed", exc_info=True)
 
             # Session 11o: dream cycle trigger. Fires when the owner has been
             # AFK for >30 min, rate-limited to >=10 min between dreams.

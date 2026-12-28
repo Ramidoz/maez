@@ -14,6 +14,7 @@ from core.evolution import wants as wants_mod
 
 _LOG = logging.getLogger(__name__)
 
+REFRACTORY_S = 30.0
 WANT_SOURCE_PREFIX = "want:"
 TERMINAL_PROPOSAL_ACTION = "want_terminal_proposal"
 
@@ -74,11 +75,23 @@ def record_terminal_approval_satisfaction(wants_store: Any, card: Any) -> str | 
     )
 
 
-def _has_open_want_wondering(wonderings_store: Any) -> bool:
-    for wondering in wonderings_store.list_open(limit=200):
-        if str(wondering.get("source", "")).startswith(WANT_SOURCE_PREFIX):
-            return True
-    return False
+def _updated_at(want: dict) -> float:
+    # Wants.active_wants() returns the latest append-only event, stamped ts.
+    return float(want.get("ts") or want.get("updated_at") or 0.0)
+
+
+def _has_fresh_work(store, row: dict, want: dict | None) -> bool:
+    """A stalled local probe stays in history without buying another turn."""
+    if not row.get("last_advanced"):
+        return True
+    if store.probe_added_evidence(row["id"]):
+        return True
+    if want and _updated_at(want) > row["last_advanced"]:
+        return True
+    return any(
+        item["observed"] and item["created_at"] > row["last_advanced"]
+        for item in store.recent_investigations(row["id"])
+    )
 
 
 def _wants_with_open_proposal(cards_store: Any) -> set[str]:
@@ -90,11 +103,18 @@ def _wants_with_open_proposal(cards_store: Any) -> set[str]:
     return out
 
 
-def _last_pursuit_ts(wonderings_store: Any, want_id: str) -> float:
-    rows = want_pursuit_trail(wonderings_store, want_id)
-    if not rows:
-        return 0.0
-    return max(float(row.get("created_at") or 0.0) for row in rows)
+def can_advance(store, row, *, wants_store, cards_store, bond_id: str) -> bool:
+    """Recheck a previously seeded order before spending another cycle."""
+    want_id = want_id_from_source(row.get("source"))
+    if not want_id or wants_store is None or cards_store is None or row.get("bond_id") != bond_id:
+        return False
+    want = wants_store.current_state(want_id)
+    return bool(
+        want and want["active_state"] == "active"
+        and not wants_mod.is_hard_want(want["statement"])
+        and want_id not in _wants_with_open_proposal(cards_store)
+        and _has_fresh_work(store, row, want)
+    )
 
 
 def select_want(
@@ -102,28 +122,54 @@ def select_want(
     wonderings_store: Any,
     cards_store: Any,
     *,
-    cooldown_s: float,
+    cooldown_s: float = REFRACTORY_S,
     now: float,
     is_hard_want,
+    bond_id: str | None = None,
 ) -> dict | None:
     """Least-recently-pursued eligible active want, or None.
+
+    The old cooldown argument can shorten the physical floor. Expiry alone
+    never provides evidence. A later event must postdate the last attempt.
 
     is_hard_want is required: hard/autonomy wants are not work orders. Callers
     that deliberately want no exclusion must pass ``lambda _: False``.
     """
-    if _has_open_want_wondering(wonderings_store):
+    active = {row.get("want_id"): row for row in wants_store.active_wants()}
+    if not active:
         return None
-
     blocked = _wants_with_open_proposal(cards_store)
+    # Preserve one working inquiry at a time. A stalled one remains open
+    # for its own evidence, without monopolizing every other want.
+    for row in wonderings_store.list_open(limit=-1):
+        wid = want_id_from_source(row.get("source"))
+        if not wid or wid in blocked:
+            continue
+        if bond_id is not None:
+            if row.get("bond_id") != bond_id or wid not in active:
+                continue
+            if is_hard_want(active[wid]["statement"]):
+                continue
+        if _has_fresh_work(wonderings_store, row, active.get(wid)):
+            return None
+        blocked.add(wid)
+
     candidates: list[tuple[float, dict]] = []
-    for want in wants_store.active_wants():
+    for want in active.values():
         want_id = str(want.get("want_id") or "")
         if not want_id or want_id in blocked:
             continue
         if is_hard_want(str(want.get("statement") or "")):
             continue
-        last = _last_pursuit_ts(wonderings_store, want_id)
-        if last and (now - last) < cooldown_s:
+        trail = want_pursuit_trail(wonderings_store, want_id)
+        if any(row.get("status") in {"open", "active", "blocked_pending_approval"} for row in trail):
+            continue
+        last = max(
+            (float(row.get(key) or 0) for row in trail
+             for key in ("created_at", "last_advanced", "resolved_at")),
+            default=0.0,
+        )
+        if trail and not (_updated_at(want) > last and now - last >= min(cooldown_s, REFRACTORY_S)):
             continue
         candidates.append((last, want))
 
@@ -133,10 +179,19 @@ def select_want(
     return candidates[0][1]
 
 
-def seed_work_order(wonderings_store: Any, want: dict) -> int:
+def seed_work_order(wonderings_store: Any, want: dict, *, bond_id: str | None = None) -> int:
+    if not bond_id:
+        from core.memory import identity
+
+        bond_id = identity.user_profile_id()
     want_id = str(want.get("want_id") or "")
-    question = template_question(str(want.get("statement") or ""))
-    wondering_id = wonderings_store.add(question, source=source_for(want_id))
+    statement = str(want.get("statement") or "")
+    if not want_id or wants_mod.is_hard_want(statement):
+        raise ValueError("requires an identified, non-hard want")
+    question = template_question(statement)
+    wondering_id = wonderings_store.add(
+        question, source=source_for(want_id), bond_id=bond_id or "_LEGACY",
+    )
     _LOG.info(
         "want-pursuit seeded work order: want=%s wondering=%s",
         want_id,

@@ -413,7 +413,7 @@ def test_sent_label_is_opt_in_and_aperture_hashes_the_exact_prompt_block():
     assert block.count("[already_sent_to_owner]") == 1
     assert f") [already_sent_to_owner]\n{PREVIOUS}" in block
     assert f") [historical_artifact]\n{HISTORICAL}" in block
-    assert block.endswith(f")\n{DISTINCT}")
+    assert block.endswith(f") [recent_telegram_exchange]\n{DISTINCT}")
     receipt = run.daemon._record_speech_transition.call_args.kwargs
     aperture = receipt["context_aperture"]
     assert aperture["context_block_sha256"] == hashlib.sha256(block.encode()).hexdigest()
@@ -771,6 +771,23 @@ def test_guard_replacement_is_not_maez_speech():
     sent, _ = _run_opinion(audit_mode="guard_substitution", audit_details={
         "scope": "whole_reply", "text_origin": "substrate_guard_replacement"})
     assert not sent
+
+
+@pytest.mark.parametrize("frame", [
+    "the owner (telegram): What changed?\nMaez: ",
+    "the owner asked: What changed?\nMaez replied: ",
+    "Maez: ",
+])
+def test_reply_echo_only_and_opt_in_label(frame):
+    rows = _echo_rows()[:-1] + [
+        ("exchange", frame + DISTINCT + " Details follow.", NOW, "", "telegram_exchange")
+    ]
+    window, _ = recent_observation_window(FakeCollection(rows))
+    assert "[recent_telegram_exchange]" not in render_observation_window(window)
+    assert not _drive_opinion(rows=rows, draft=DISTINCT).sent
+    assert not _drive_opinion(rows=rows, draft="A different observation.", audited=DISTINCT).sent
+    assert _drive_opinion(rows=rows, draft="What changed?").sent
+    assert _drive_opinion(rows=rows, draft=DISTINCT.replace("matches", "changed")).sent
 
 
 if __name__ == "__main__":

@@ -236,12 +236,16 @@ def _synthesis_prompt(wondering: dict, cmd: str, stdout: str, stderr: str,
 
 
 def _call_llm(system_prompt: str, user_prompt: str,
-               num_predict: int, model: str) -> str:
+               num_predict: int, model: str, *, deadline: float) -> str:
     try:
         from core.routing.brain_gateway import with_purpose as _brain_purpose
 
         with _brain_purpose("daemon_cycle_generation", producer="wondering_cycle.generation"):
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return ""
             resp = _llm_client.chat(
+                timeout_s=remaining,
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -308,7 +312,7 @@ def _queue_card(cmd: str, wondering_id: int, daemon, *, execution_root_id: str) 
         return None
 
 
-def advance_one(daemon, deadline: Optional[float] = None) -> Optional[dict]:
+def advance_one(daemon, deadline: Optional[float] = None, *, eligible=None, ready=None) -> Optional[dict]:
     """Advance one wondering by one probe. Returns a small result dict
     (for logging / UI) or None if nothing was done.
 
@@ -316,6 +320,8 @@ def advance_one(daemon, deadline: Optional[float] = None) -> Optional[dict]:
     telegram/pending-card access, LLM backend lock, and the model name.
     `deadline` is an absolute time.time() bound from the caller; we stop
     if we don't have at least _MIN_REMAINING_FOR_ADVANCE seconds.
+    The daemon provides an eligibility filter for automatic selection and
+    a readiness check for foreground or body changes between steps.
 
     Invariants enforced here:
       1. Additive cadence: if the daemon's ollama lock is held (primary
@@ -338,7 +344,7 @@ def advance_one(daemon, deadline: Optional[float] = None) -> Optional[dict]:
         return None
 
     store = _wonderings.get_store()
-    wondering = store.pick_next()
+    wondering = store.pick_next(eligible=eligible)
     if not wondering:
         return None
 
@@ -346,11 +352,11 @@ def advance_one(daemon, deadline: Optional[float] = None) -> Optional[dict]:
     # and yields to owner foreground by preemption instead of by a stale lock
     # check before the request starts.
     return _advance_one_locked(
-        daemon, store, wondering, effective_deadline,
+        daemon, store, wondering, effective_deadline, ready=ready,
     )
 
 
-def _advance_one_locked(daemon, store, wondering, effective_deadline):
+def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=None):
     """Body of advance_one, run with the ollama lock held. Split out so
     the lock try/finally stays narrow and the normal code path reads
     linearly."""
@@ -365,10 +371,27 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     model = getattr(__import__("daemon.maez_daemon", fromlist=["MODEL"]),
                     "MODEL", _default_model)
 
+    def budget_exhausted():
+        # A proposal consumed work even if it left no budget to execute.
+        store.record_probe(
+            wid, cmd="(proposal budget exhausted)", stdout="", stderr="", rc=None,
+            learning="no probe ran within budget", evidence_tied=False, deferred=True,
+        )
+        _emit_outcome(wondering=wondering, action="skipped_budget")
+
     # 1) Ask for a probe (or resolve/abandon)
     probe_prompt = _probe_prompt(wondering, prior)
+    if ready is not None and not ready():
+        return None
     reply = _call_llm(system_prompt, probe_prompt,
-                      _PROBE_LLM_TOKENS, model)
+                      _PROBE_LLM_TOKENS, model, deadline=effective_deadline)
+    # The owner may have arrived during generation. Do not act on a
+    # superseded proposal or queue a card after the budget is exhausted.
+    if time.time() >= effective_deadline:
+        budget_exhausted()
+        return None
+    if ready is not None and not ready():
+        return None
     kind, payload = _parse_decision(reply)
 
     if kind == "resolve":
@@ -445,10 +468,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     # 4) Auto-exec read-only probe
     remaining = effective_deadline - time.time()
     if remaining < 5.0:
-        logger.debug("wondering cycle: not enough time left (%.1fs) to run "
-                     "probe — skipping store-side recording", remaining)
-        _emit_outcome(wondering=wondering, action="skipped_budget",
-                       cmd=cmd)
+        budget_exhausted()
         return None
     exec_timeout = max(3, min(int(remaining - 2), tool_loop.TOOL_TIMEOUT_SEC))
     stdout, stderr, rc, _probe_root = run_probe_with_identity(cmd, timeout=exec_timeout)
@@ -463,34 +483,31 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
     #    - LEARNING_SYNTH_BLOCKED: synth ran, validate_learning rejected
     #      the response (the real drift signal — LLM tried to fabricate)
     remaining = effective_deadline - time.time()
-    learning = ""
     evidence_tied = False
-    synth_state: str
+    learning = _wonderings.LEARNING_SYNTH_TIMEOUT
+    synth_state = "timeout"
+    interrupted = None
     if incomplete:
-        # No synthesis was attempted. Neither a rejected synthesis nor a
-        # lack of synthesis time describes an interrupted process.
         learning = _wonderings.LEARNING_NO_EXIT
         synth_state = "na"
     elif remaining >= 3.0:
-        synth_prompt = _synthesis_prompt(wondering, cmd, stdout, stderr, rc)
-        synth_reply = _call_llm(system_prompt, synth_prompt,
-                                 _SYNTH_LLM_TOKENS, model)
-        candidate = (synth_reply or "").strip().splitlines()
-        candidate = candidate[0].strip() if candidate else ""
-        if candidate and _wonderings.validate_learning(
-            candidate, stdout, stderr, rc,
-        ):
-            learning = candidate
-            evidence_tied = True
-            synth_state = "tied"
-        else:
-            learning = _wonderings.LEARNING_SYNTH_BLOCKED
-            evidence_tied = False
-            synth_state = "invalidated"
-    else:
-        learning = _wonderings.LEARNING_SYNTH_TIMEOUT
-        evidence_tied = False
-        synth_state = "timeout"
+        try:
+            if ready is None or ready():
+                synth_prompt = _synthesis_prompt(wondering, cmd, stdout, stderr, rc)
+                synth_reply = _call_llm(system_prompt, synth_prompt,
+                                         _SYNTH_LLM_TOKENS, model, deadline=effective_deadline)
+                candidate = (synth_reply or "").strip().splitlines()
+                candidate = candidate[0].strip() if candidate else ""
+                if candidate and _wonderings.validate_learning(candidate, stdout, stderr, rc):
+                    learning = candidate
+                    evidence_tied = True
+                    synth_state = "tied"
+                else:
+                    learning = _wonderings.LEARNING_SYNTH_BLOCKED
+                    synth_state = "invalidated"
+        except BrainPreempted as exc:
+            # The shell already returned. Preserve that receipt before yielding.
+            interrupted = exc
 
     # Keep the legacy recorder call shape when the guard is off.
     lineage = {"execution_root_id": _probe_root} if guarded else {}
@@ -499,6 +516,10 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         learning=learning, evidence_tied=evidence_tied, deferred=False,
         **lineage,
     )
+
+    if interrupted is not None:
+        _emit_outcome(wondering=wondering, action="preempted", synth_state=synth_state, rc=rc)
+        raise interrupted
 
     # 6) Mirror the learning into long-term memory when we actually tied
     # it to evidence. This lets recall_for_cycle surface earned probes
@@ -533,4 +554,5 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline):
         "wondering_id": wid, "action": action,
         "cmd": reported_cmd, "rc": rc, "evidence_tied": evidence_tied,
         "probe_id": probe_id, "learning": learning,
+        "new_evidence": evidence_tied and store.probe_added_evidence(wid, probe_id),
     }

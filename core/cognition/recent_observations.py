@@ -52,6 +52,7 @@ its timestamp, its age, and its integrity tag.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Sequence
@@ -84,6 +85,30 @@ class Observation:
     source_type: str = ""
     provenance_source: str = ""
     trust_tier: str = ""
+
+    owner_chars: int | None = None
+    linked_turn: bool = False
+
+    def telegram_reply(self) -> str:
+        """Reply text for duplicate suppression only, never an authorship claim."""
+        if self.source_type != "telegram_exchange":
+            return ""
+        # core.memory.turn_storage writes either a linked pair or a single
+        # transcript. Never treat a linked owner record as a reply.
+        if self.text.startswith("Maez: "):
+            return self.text[len("Maez: "):]
+        if self.linked_turn:
+            return ""
+        marker = "\nMaez replied: " if self.text.startswith("the owner asked: ") else "\nMaez: "
+        if self.owner_chars is not None:
+            header = re.match(r"the owner (?:\([^\r\n)]+\)|asked): ", self.text)
+            if not header or type(self.owner_chars) is not int or self.owner_chars < 0:
+                return ""
+            tail = self.text[header.end() + self.owner_chars:]
+            return tail[len(marker):] if tail.startswith(marker) else ""
+        # Older transcripts have no recorded length. Use only the trailing
+        # reply, excluding owner text and any earlier quoted delimiters.
+        return self.text.rpartition(marker)[2] if marker in self.text else ""
 
     def age_phrase(self, now: datetime) -> str:
         delta = now - self.timestamp
@@ -160,6 +185,8 @@ def _rows_from_result(result: Any) -> list[Observation]:
                 source_type=str(metadata.get("type") or ""),
                 provenance_source=str(metadata.get("provenance_source") or ""),
                 trust_tier=str(metadata.get("trust_tier") or ""),
+                owner_chars=metadata.get("owner_chars"),
+                linked_turn=bool(metadata.get("turn_link_id")),
             )
         )
     return rows
@@ -268,6 +295,8 @@ def render_observation_window(
         marker = f" [{item.integrity}]" if item.integrity else ""
         if annotate_proactive_sent and item.source_type == "proactive_opinion":
             marker += " [already_sent_to_owner]"
+        elif annotate_proactive_sent and item.source_type == "telegram_exchange":
+            marker += " [recent_telegram_exchange]"
         lines.append(
             f"{index}. ({item.timestamp.isoformat()} — "
             f"{item.age_phrase(moment)}){marker}\n{item.text}"

@@ -94,6 +94,7 @@ class _Projection:
 
     def __init__(self):
         self.seq = 0
+        self.revision_seq = 0
         self.claims = {}
         self.memories = {}
         self.topics = {}
@@ -160,6 +161,16 @@ class _Projection:
                 self.origins.add(origin)
                 if not mid:
                     self.by_origin[topic, source, origin] = seq
+            # Only a distinct conflicting answer is a development. Replaying
+            # the same claim or adding a first claim is not a contradiction.
+            if domain == "verifiable_world" and source != "external_web":
+                answers = {
+                    c.answer_hash or c.content_hash
+                    for i in self.topics.get(topic, ())
+                    if (c := self.claims[i]).source_kind != "external_web" and c.status != "refuted"
+                }
+                if answers and self.claims[seq].content_hash not in answers:
+                    self.revision_seq = seq
             self.topics.setdefault(topic, []).append(seq)
             if mid:
                 self.memories[mid] = seq
@@ -193,6 +204,9 @@ class _Projection:
             for key in ((old.source_kind, None), (old.source_kind, old.predicate)):
                 self.calibration[key] = self.calibration.get(key, Calibration()).observe(right)
         self.answered.add(old.topic)
+        if (old.domain == "verifiable_world" and old.source_kind != "external_web"
+                and (verdict != old.status or event["superseding_claim_id"] != old.superseded_by)):
+            self.revision_seq = seq
         self.claims[cid] = replace(
             old,
             status=verdict,
@@ -240,6 +254,7 @@ class _Projection:
             MappingProxyType({k: claims[i] for k, i in self.memories.items()}),
             dict(self.calibration),
             tuple(conflicts),
+            self.revision_seq,
         )
 
 
@@ -470,6 +485,11 @@ class BeliefLedger:
                 self_selected=self_selected,
             )
             return True
+
+    @property
+    def revision_seq(self) -> int:
+        """Last committed world-belief change, including refuted predictions."""
+        return self._snapshot[4]
 
     def get_claim(self, claim_id):
         return self._snapshot[0].get(claim_id) if type(claim_id) is int else None
