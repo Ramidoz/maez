@@ -96,8 +96,10 @@ Set `MAEZ_CODEX_HOME` to a clean, writable directory first. The proxy
 defaults to `memory/plastic/codex_home` under the data root. This directory
 keeps the installation ID and refreshed credentials. Each call gets a
 fresh empty `HOME`. Never reuse the owner's `~/.codex` or its credentials.
-A missing login, `AGENTS.md`, `AGENTS.override.md` or a `skills` entry blocks
-launch. Check the local proxy's `/health` for the Codex setup status.
+A missing login, `AGENTS.md`, `AGENTS.override.md` or a user skill blocks
+launch. Bundled skills are disabled. Codex may leave an empty `skills/`
+directory or its own `skills/.system/` directory. Both paths must be real
+directories if present. Check the local proxy's `/health` for setup status.
 Claude uses its own file-backed subscription login.
 
 Both the daemon and local proxy must use the same ledger and explicitly set

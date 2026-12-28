@@ -35,6 +35,20 @@ def classify_failure(details: str) -> CliError:
     return CliError("adapter_error")
 
 
+def _safe_skills_directory(path: Path) -> bool:
+    """Codex may leave skills/.system behind. Never follow either link."""
+    try:
+        fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            with os.scandir(fd) as entries:
+                return all(entry.name == ".system" and entry.is_dir(follow_symlinks=False)
+                           for entry in entries)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def codex_home_status() -> tuple[Path | None, str]:
     """Local preflight only. Never inherit CODEX_HOME or provision a login."""
     try:
@@ -46,7 +60,10 @@ def codex_home_status() -> tuple[Path | None, str]:
             return None, "unsafe_home"
         # Check names, including dangling links. These entries can supply
         # unscreened instructions even with --ignore-user-config.
-        if {"AGENTS.md", "AGENTS.override.md", "skills"}.intersection(os.listdir(config)):
+        entries = set(os.listdir(config))
+        if {"AGENTS.md", "AGENTS.override.md"} & entries:
+            return None, "unsafe_home"
+        if "skills" in entries and not _safe_skills_directory(config / "skills"):
             return None, "unsafe_home"
         auth = config / "auth.json"
         info = auth.lstat()

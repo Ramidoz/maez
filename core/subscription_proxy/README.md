@@ -102,11 +102,15 @@ CODEX_HOME="${MAEZ_CODEX_HOME:?set dedicated path}" codex login
 ```
 
 Never point this directory at the owner's `~/.codex`, copy or link the
-owner's `auth.json`, or put `AGENTS.md`, `AGENTS.override.md` or `skills`
-in it. If login creates a skills directory, move it outside the dedicated
-home before enabling consultations. The proxy ignores inherited `CODEX_HOME`.
-Each launch uses an empty temporary `HOME` to prevent discovery of the
-owner's `~/.agents/skills`.
+owner's `auth.json`, or add `AGENTS.md` or `AGENTS.override.md`. The proxy
+ignores inherited `CODEX_HOME`. Each launch uses an empty temporary `HOME`
+to prevent discovery of the owner's `~/.agents/skills`.
+
+The proxy passes `-c skills.bundled.enabled=false`. Codex may already have
+created `skills/.system/`. An absent or empty `skills/` directory, or one
+containing only that directory, passes preflight. A symlink at either
+level, a file in place of a directory or any other entry in `skills/`
+returns `unsafe_home` and prevents launch.
 
 The service permits writes under `memory/` with `ProtectHome=read-only`.
 Keep the dedicated directory writable so `installation_id` and OAuth

@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
+from itertools import pairwise
 import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -114,6 +115,7 @@ def test_one_shot_isolated_command_and_jsonl(monkeypatch, output):
         assert args[args.index(key) + 1] == value
     assert {"--ephemeral", "--skip-git-repo-check", "--json"}.issubset(args)
     assert "features.shell_tool=false" in args
+    assert ("-c", "skills.bundled.enabled=false") in pairwise(args)
     assert {"--ignore-user-config", "--ignore-rules"}.issubset(args)
     assert fake.call_args.kwargs["stdin"] == asyncio.subprocess.PIPE
     assert "question" not in args and "instructions" not in args

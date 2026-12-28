@@ -104,6 +104,7 @@ class CodexCliAdapter(Adapter):
                 "--skip-git-repo-check", "--color", "never", "--json",
                 "-o", str(output), "-C", str(root / "work"), "-m", resolved,
                 "-c", 'forced_login_method="chatgpt"',
+                "-c", "skills.bundled.enabled=false",
                 "-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
                 "-c", "features.view_image=false", "-c", "features.apps=false",
                 "-c", "features.multi_agent=false", "-c", 'web_search="disabled"',

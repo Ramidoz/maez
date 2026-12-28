@@ -50,10 +50,17 @@ _TYPE_ONLY = re.compile(
 _PWD_DESCRIPTION = re.compile(
     r"pwd(?:[ \t]+=|[ \t]*:)[ \t]+[a-z]+(?:[ \t]+[a-z]+)+[.!?]?[ \t]*$", re.I | re.M,
 )
-# Keep the public search title controls, including URL slugs such as
-# /The_Secret:_Dare_to_Dream. The value check below still applies.
+# Only public search can treat a colon as title punctuation. Require
+# the whole value to read as words, never just the start of a token.
+_TITLE_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]{2,})"
+# A scheme and a short credential can both look like ordinary words.
+_AUTH_SCHEME = re.compile(
+    r"authorization[ \t]*:[ \t]*(?:basic|bearer|digest|negotiate|ntlm|oauth|token)\b", re.I,
+)
 _PUBLIC_TITLE = re.compile(
-    r"""(?<!["'])(?i:password|token|secret)["']?[ \t]*:[ \t]+[a-zA-Z]+[ \t]+[a-zA-Z]+"""
+    r"""(?<!["'])(?i:authorization|cookie|(?:api|private|access) key|password|token|secret)["']?[ \t]*:[ \t]+"""
+    rf"{_TITLE_WORD}(?:[ \t]+{_TITLE_WORD})+[.!?]?[ \t]*\Z"
+    r"|(?<=\w )(?i:secret|token|password):[ \t]+(?i:explained)[.?]?[ \t]*\Z"
     r"|(?<=/)(?:[A-Z][a-z]+_)+Secret:_[A-Z][a-z]+_\w+",
 )
 _POSSIBLE_CREDENTIAL = re.compile(
@@ -75,7 +82,8 @@ def _contains_credential(text: str, *, excerpt=False) -> bool:
         if match[0].endswith(":"):
             if not match["quote"] and _TYPE_ONLY.match(text, match.end()):
                 continue
-            if not excerpt and _PUBLIC_TITLE.match(text, match.start()):
+            if (not excerpt and _PUBLIC_TITLE.match(text, match.start())
+                    and not _AUTH_SCHEME.match(text, match.start())):
                 continue
         return True
     # Colons and bare "bearer" also occur in ordinary titles and questions.

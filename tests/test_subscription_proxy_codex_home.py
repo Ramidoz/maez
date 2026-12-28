@@ -42,7 +42,7 @@ def health():
 
 @pytest.mark.parametrize("case", [
     "owner", "owner-alias", "missing", "no-login", "linked-login", "hardlinked-login",
-    "AGENTS.md", "AGENTS.override.md", "skills", "dangling-skills", "malformed", "read-only",
+    "AGENTS.md", "AGENTS.override.md", "custom-skill", "malformed", "read-only",
 ])
 def test_unsafe_or_missing_account_never_spawns(tmp_path, owner, monkeypatch, case):
     path = tmp_path / "dedicated"
@@ -59,10 +59,8 @@ def test_unsafe_or_missing_account_never_spawns(tmp_path, owner, monkeypatch, ca
                 auth.symlink_to(owner / "auth.json")
             elif case == "hardlinked-login":
                 auth.hardlink_to(owner / "auth.json")
-        elif case == "skills":
-            (path / case).mkdir()
-        elif case == "dangling-skills":
-            (path / "skills").symlink_to(tmp_path / "missing")
+        elif case == "custom-skill":
+            (path / "skills/custom_skill").mkdir(parents=True)
         elif case == "malformed":
             auth.write_text("bad private contents")
         elif case == "read-only":
@@ -140,3 +138,72 @@ if config == Path(sys.argv[1]):
         assert (path / "installation_id").read_text() == "fixture"
         assert "rotated" in (path / "auth.json").read_text()
         assert "owner" in (owner / "auth.json").read_text()
+
+
+def test_codex_can_run_again_after_bundled_skill_setup(tmp_path, monkeypatch):
+    path = tmp_path / "dedicated"
+    login(path)
+    monkeypatch.setenv("MAEZ_CODEX_HOME", str(path))
+    # Simulate a CLI version that leaves its bundled directory behind,
+    # even if the option to disable installation has been passed.
+    probe = """
+import os
+from pathlib import Path
+system = Path(os.environ["CODEX_HOME"]) / "skills" / ".system"
+system.mkdir(parents=True, exist_ok=True)
+print('{"type":"item.completed","item":{"type":"agent_message","text":"advice"}}')
+print('{"type":"turn.completed"}')
+"""
+    async def fake_cli(*args, **kwargs):
+        return await asyncio.subprocess.create_subprocess_exec(
+            sys.executable, "-I", "-S", "-B", "-c", probe, **kwargs,
+        )
+
+    spawn = AsyncMock(side_effect=fake_cli)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    adapter = CodexCliAdapter()
+
+    def call():
+        return asyncio.run(adapter.call(prompt="question", system_prompt=None, model="codex"))
+
+    assert call().reply == "advice"
+    assert (path / "skills/.system").is_dir()
+    assert call().reply == "advice"
+    assert health()["auth_status"] == "configured"
+
+    (path / "skills/custom_skill").mkdir()
+    assert health()["auth_status"] == "unsafe_home"
+    with pytest.raises(CliError, match="^auth_error$"):
+        call()
+    assert spawn.await_count == 2
+
+
+def test_empty_skills_directory_is_safe(tmp_path, monkeypatch):
+    path = tmp_path / "dedicated"
+    login(path)
+    monkeypatch.setenv("MAEZ_CODEX_HOME", str(path))
+    (path / "skills").mkdir()
+    assert health()["auth_status"] == "configured"
+
+
+@pytest.mark.parametrize("entry", ["skills", "skills/.system", "skills/custom_skill"])
+@pytest.mark.parametrize("kind", ["file", "link", "dangling"])
+def test_skill_links_and_non_directories_are_unsafe(tmp_path, monkeypatch, entry, kind):
+    path = tmp_path / "dedicated"
+    login(path)
+    monkeypatch.setenv("MAEZ_CODEX_HOME", str(path))
+    item = path / entry
+    item.parent.mkdir(exist_ok=True)
+    if kind == "file":
+        item.touch()
+    else:
+        target = tmp_path / "target"
+        if kind == "link":
+            target.mkdir()
+        item.symlink_to(target, target_is_directory=True)
+    spawn = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    assert health()["auth_status"] == "unsafe_home"
+    with pytest.raises(CliError, match="^auth_error$"):
+        asyncio.run(CodexCliAdapter().call(prompt="question", system_prompt=None, model="codex"))
+    spawn.assert_not_called()

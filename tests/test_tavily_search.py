@@ -523,6 +523,8 @@ def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
     "Python 3.14 release notes",
     "OAuth token standard", "API key best practices", "NASA Mars mission",
     "RFC 6750 bearer token", "What is a bearer token?", "bearer bonds explained",
+    "password: token glossary", "Authorization: header syntax", "Set-Cookie: header syntax",
+    "What is a secret: explained", "api key: best practices", "private key: how to generate",
     "The Secret: Dare to Dream film", "Victoria's Secret: company history",
     '"The Secret": Dare to Dream film',
     "what is a token: NLP tokenization explained", "password: best practices",
