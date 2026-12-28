@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.search.query import public_search_allowed
 from core.self_dev import frontier_advisor as advisor
 
 
@@ -32,7 +33,7 @@ def assert_blocked(transport, field, text):
     send.assert_not_called()
 
 
-@pytest.mark.parametrize("field", ["question", "context"])
+@pytest.mark.parametrize("field", ["question", "context", "search"])
 @pytest.mark.parametrize("text", [
     pytest.param("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", id="aws-env"),
     pytest.param("aws_secret_access_key: short", id="aws-yaml"),
@@ -45,12 +46,22 @@ def assert_blocked(transport, field, text):
     pytest.param("pwd=short", id="pwd"),
     pytest.param("access_key: short", id="access-key"),
     "clientSecret: abc", "dbPassword=short", "serviceAccessKey: short",
-    "def f(token: str\n    = 'abc'):", "sk-example", "ghp_fixture", "gho_fixture", "AKIAEXAMPLE", "bearer abc123",
+    "def f(token: str\n    = 'abc'):", "sk-0123456789abcdef", "sk-ant-api-1234567890",
+    "ghp_fixture", "gho_fixture", "AKIAEXAMPLE", "bearer abc123",
+    "pwd=secret123", "pwd: secret123", "pwd = secret123 leaked here", "pwd=short plain words",
+    "db_pwd = private phrase", 'pwd = "private phrase"', '{"pwd": "private phrase"}',
+    "pwd = print working directory\npwd=short", "https://example.org/pwd:_abc_xyz",
+    '"password": horse battery', "https://example.org/AWS_SECRET_ACCESS_KEY:_My_Pass",
+    "https://example.org/Deployment_PWD:_My_Pass",
+    '"pwd": str', '"password": str',
     "authorization: Bearer sample", "ＤＢ＿ＰＷＤ%253A%2520abc", "SERVICE_API_KEY: sample",
     "def f(token: str = 'sample'):", "client_secret: Optional[str] = 'abc'",
     'client_secret: "str"', "private_key: str-value", '{"client_secret": "abc"}',
 ])
 def test_block_credentials_before_reservation(transport, field, text):
+    if field == "search":
+        assert not public_search_allowed(text, "public_topic")
+        return
     assert_blocked(transport, field, text)
 
 
@@ -82,3 +93,20 @@ def test_technical_text_reaches_chosen_adapter(transport, text):
     reserve.assert_called_once()
     send.assert_called_once()
     assert send.call_args.args[0] == "codex" and text in send.call_args.args[1]
+
+
+@pytest.mark.parametrize("field", ["question", "context", "search"])
+@pytest.mark.parametrize("text", [
+    "sk-learn tutorial", "sk-SK locale", "pwd = print working directory",
+    "pwd: print working directory", "def f(token: str)", "client_secret: Optional[str]",
+])
+def test_public_technical_terms_allowed_in_search_and_consult(transport, field, text):
+    if field == "search":
+        assert public_search_allowed(text, "public_topic")
+        return
+    reserve, send = transport
+    params = {"question": "Explain this", field: text}
+    assert advisor.consult(subject_kind="public_topic", **params)["status"] == "results"
+    reserve.assert_called_once()
+    send.assert_called_once()
+    assert text in send.call_args.args[1]

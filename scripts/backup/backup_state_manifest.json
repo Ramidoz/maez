@@ -478,9 +478,10 @@
     {
       "type": "directory",
       "path": "memory/plastic",
+      "exclude_children": ["codex_home"],
       "required": false,
       "class": "required_continuity",
-      "comment": "Plastic state: weight files and their SQLite ledgers. Databases found here are snapshotted through SQLite's backup API from a read-only connection; lock files are copied as plain files and carry no state. required=false: skipped while absent rather than aborting the snapshot."
+      "comment": "Plastic state includes weight files and SQLite ledgers. Exclude the dedicated Codex home because its rotating OAuth credentials are host-local. Databases use SQLite's online backup API from a read-only connection. Lock files are copied as plain files and carry no state."
     },
     {
       "type": "sqlite_db",

@@ -70,6 +70,7 @@ systemd credentials; keep ordinary non-secret config in
 |---|---|---|
 | `MAEZ_SUBSCRIPTION_PROXY_PORT` | bind port | `11438` |
 | `MAEZ_SUBSCRIPTION_PROXY_DB` | budget + trajectory log | `memory/subscription_proxy.db` |
+| `MAEZ_CODEX_HOME` | dedicated persistent Codex login directory | `$MAEZ_DATA/memory/plastic/codex_home` |
 | `MAEZ_CODEX_BIN` | path to `codex` | `/home/rohit/.local/bin/codex` |
 | `MAEZ_CODEX_DEFAULT_MODEL` | model used for `codex` | `gpt-5.4` |
 | `MAEZ_CODEX_TIMEOUT_S` | CLI timeout in seconds | `180` |
@@ -87,6 +88,31 @@ Ordinary Codex requests default to 30 successful calls per hour and
 grant and does not consume ordinary proxy budgets. Each provider must
 be explicitly provisioned. Grants default to unlimited with optional
 `--daily-cap` and `--monthly-cap` limits. Provider throttles still apply.
+
+## One-time Codex setup
+
+Use a fresh, private directory for Maez's ChatGPT subscription login.
+From the installation root, as the proxy user, run the following once.
+Use the same `MAEZ_DATA` or `MAEZ_CODEX_HOME` setting as the service.
+
+```sh
+export MAEZ_CODEX_HOME="${MAEZ_CODEX_HOME:-${MAEZ_DATA:-${MAEZ_HOME:-$PWD}}/memory/plastic/codex_home}"
+mkdir -p -m 700 "$MAEZ_CODEX_HOME"
+CODEX_HOME="${MAEZ_CODEX_HOME:?set dedicated path}" codex login
+```
+
+Never point this directory at the owner's `~/.codex`, copy or link the
+owner's `auth.json`, or put `AGENTS.md`, `AGENTS.override.md` or `skills`
+in it. If login creates a skills directory, move it outside the dedicated
+home before enabling consultations. The proxy ignores inherited `CODEX_HOME`.
+Each launch uses an empty temporary `HOME` to prevent discovery of the
+owner's `~/.agents/skills`.
+
+The service permits writes under `memory/` with `ProtectHome=read-only`.
+Keep the dedicated directory writable so `installation_id` and OAuth
+refreshes survive between sessions. Git and the default Python backup
+manifest exclude `memory/plastic/codex_home/`. Protect overrides and
+full-machine backups separately. After restoring a snapshot, sign in again.
 
 ## Endpoints
 
@@ -107,15 +133,16 @@ again and omits text previews. Immediately before dispatch it claims the
 reservation named by `X-Maez-Consult-Id` for the exact provider and prompt.
 Replays and reservations revoked while queued are refused.
 
-Both CLIs run with separate empty working and temporary directories.
-They use the original file-backed subscription login in `CODEX_HOME` or
-`CLAUDE_CONFIG_DIR` under the service's `ProtectHome=read-only` boundary.
-Keep those directories under the protected home. The proxy never stages
-a disposable copy of a refresh token. If the CLI requires a writable login
-to refresh it, renew the subscription login outside the service.
+Both CLIs use fresh working and scratch directories. Claude uses its
+existing file-backed login under `CLAUDE_CONFIG_DIR`. Codex uses the
+dedicated login described above. Neither login is staged for disposal.
 
 ### `GET /health`
-Returns the adapter list with per-adapter configuration status.
+The Codex entry reports `bin_available`, `auth_configured` and `auth_status`.
+This is a local preflight check. It never starts a CLI or checks token
+validity online. For `unconfigured`, `unsafe_home`, `unwritable` or
+`invalid_login`, inspect the directory and follow the setup instructions.
+An attempted call fails with `auth_error` before spawning Codex.
 
 ### `GET /budget`
 Returns ordinary per-adapter hourly/daily usage and remaining capacity. Call

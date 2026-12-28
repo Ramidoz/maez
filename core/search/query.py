@@ -34,21 +34,27 @@ _CREDENTIAL_KEY = (
     r"(?:(?:api|private|access)[_ -]?key|password|passwd|passphrase|pwd|secret|(?:(?:access|auth|api)[_-]?)?token)"
 )
 _TOKEN_LITERAL = re.compile(
-    r"(?<![a-z0-9])(?:(?:tvly-|glpat-|sk-|gh[pousr]_|AKIA)[\w.+/-]+|"
+    r"(?<![a-z0-9])(?:sk-[a-z0-9_-]{16,}|(?:tvly-|glpat-|gh[pousr]_|AKIA)[\w.+/-]+|"
     r"eyJ[a-z0-9_-]{8,}\.eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})", re.I,
 )
 # Excerpts can include low-entropy values and prefixed keys in either
 # snake_case or camelCase. Start only at the beginning of an identifier.
-_EXCERPT_ASSIGNMENT = re.compile(
-    rf"""(?<![a-z0-9_])[a-z0-9_]*(?:{_CREDENTIAL_KEY}|authorization|cookie)["']?\s*[:=]""", re.I,
+_CREDENTIAL_ASSIGNMENT = re.compile(
+    rf"""(?<![a-z0-9_])[a-z0-9_]*(?:{_CREDENTIAL_KEY}|authorization|cookie)(?P<quote>["'])?\s*[:=]""", re.I,
 )
 _TYPE_ONLY = re.compile(
     r"[ \t]*(?:str|bytes|(?:typing\.)?Optional\[(?:str|bytes)\])(?!\s*=)[ \t]*(?=[,)]|$)", re.M,
 )
-_EXPLICIT_CREDENTIAL = re.compile(
-    rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*=|["']{_CREDENTIAL_KEY}["']\s*:)\s*["']?[^\s"'&;]"""
-    r"""|\bauthorization["']?\s*:\s*["']?bearer\s+\S+""",
-    re.IGNORECASE,
+# A shell glossary can define pwd with spaced punctuation and plain words.
+# Quoted, prefixed and compact assignments remain credentials.
+_PWD_DESCRIPTION = re.compile(
+    r"pwd(?:[ \t]+=|[ \t]*:)[ \t]+[a-z]+(?:[ \t]+[a-z]+)+[.!?]?[ \t]*$", re.I | re.M,
+)
+# Keep the public search title controls, including URL slugs such as
+# /The_Secret:_Dare_to_Dream. The value check below still applies.
+_PUBLIC_TITLE = re.compile(
+    r"""(?<!["'])(?i:password|token|secret)["']?[ \t]*:[ \t]+[a-zA-Z]+[ \t]+[a-zA-Z]+"""
+    r"|(?<=/)(?:[A-Z][a-z]+_)+Secret:_[A-Z][a-z]+_\w+",
 )
 _POSSIBLE_CREDENTIAL = re.compile(
     rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*:\s*|bearer\s+)["']?(?=([^\s"'&;,%]+))""",
@@ -61,12 +67,17 @@ _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
 def _contains_credential(text: str, *, excerpt=False) -> bool:
-    if _TOKEN_LITERAL.search(text) or _EXPLICIT_CREDENTIAL.search(text):
+    if _TOKEN_LITERAL.search(text):
         return True
-    if excerpt:
-        for match in _EXCERPT_ASSIGNMENT.finditer(text):
-            if not (match[0].endswith(":") and _TYPE_ONLY.match(text, match.end())):
-                return True
+    for match in _CREDENTIAL_ASSIGNMENT.finditer(text):
+        if _PWD_DESCRIPTION.match(text, match.start()):
+            continue
+        if match[0].endswith(":"):
+            if not match["quote"] and _TYPE_ONLY.match(text, match.end()):
+                continue
+            if not excerpt and _PUBLIC_TITLE.match(text, match.start()):
+                continue
+        return True
     # Colons and bare "bearer" also occur in ordinary titles and questions.
     # Inspect only the following token, without consuming a later label.
     for match in _POSSIBLE_CREDENTIAL.finditer(text):

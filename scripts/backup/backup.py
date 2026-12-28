@@ -298,7 +298,7 @@ def _lexists_in(dir_fd: int, name: str) -> bool:
     return True
 
 
-def _copy_directory(src: Path, dst: Path) -> None:
+def _copy_directory(src: Path, dst: Path, *, exclude_children=()) -> None:
     """Copy a directory tree without changing it and without leaving it.
 
     * Nothing is ever read through a symlink. The tree is walked with
@@ -336,16 +336,18 @@ def _copy_directory(src: Path, dst: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     root_fd = os.open(src, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        _copy_directory_fd(root_fd, src, dst)
+        _copy_directory_fd(root_fd, src, dst, exclude_children=exclude_children)
     finally:
         os.close(root_fd)
 
 
-def _copy_directory_fd(dir_fd: int, dir_path: Path, dst_dir: Path) -> None:
+def _copy_directory_fd(dir_fd: int, dir_path: Path, dst_dir: Path, *, exclude_children=()) -> None:
     """Copy one directory level; ``dir_path`` names it for SQLite and for the log."""
     regular: list[str] = []
     subdirectories: list[str] = []
     for name in sorted(os.listdir(dir_fd)):
+        if name in exclude_children:
+            continue  # Never stage host-local credentials, even temporarily.
         try:
             info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -710,7 +712,7 @@ def run_backup(
                     ):
                         record(late, late_type)
                 elif etype == "directory":
-                    _copy_directory(src, dst)
+                    _copy_directory(src, dst, exclude_children=entry.get("exclude_children", ()))
                 elif etype in {"file", "secret_file"}:
                     _copy_file(src, dst)
                 elif etype == "glob":

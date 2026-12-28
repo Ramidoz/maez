@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from core.subscription_proxy.adapters.base import Adapter, CallResult
-from core.subscription_proxy.adapters.isolated_cli import CliError, classify_failure, run_once
+from core.subscription_proxy.adapters.isolated_cli import CliError, classify_failure, codex_home_status, run_once
 
 
 def _binary() -> str:
@@ -82,9 +82,14 @@ class CodexCliAdapter(Adapter):
         return model
 
     def health(self) -> dict:
+        config, status = codex_home_status()
         return {
             "adapter": self.name, "bin": _binary(), "bin_available": bool(shutil.which(_binary())),
             "default_model": self.default_model(), "auth_mode": "ChatGPT subscription",
+            "auth_configured": config is not None, "auth_status": status,
+            "setup": None if config else (
+                'Use a clean writable directory and run CODEX_HOME="${MAEZ_CODEX_HOME:?set dedicated path}" codex login once.'
+            ),
         }
 
     async def call(self, *, prompt: str, system_prompt: str | None, model: str) -> CallResult:

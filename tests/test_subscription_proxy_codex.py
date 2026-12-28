@@ -22,6 +22,10 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("MAEZ_FRONTIER_ALLOWANCE_DB", str(tmp_path / "ledger"))
     monkeypatch.setenv("MAEZ_FRONTIER_CONSULT_ENABLED", "1")
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    config = tmp_path / "maez-codex"
+    config.mkdir()
+    (config / "auth.json").write_text('{"tokens":{"refresh_token":"fixture"}}')
+    monkeypatch.setenv("MAEZ_CODEX_HOME", str(config))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "never-forward")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "never-forward")
@@ -56,10 +60,17 @@ def cli(monkeypatch, *, stdout=b"", stderr=b"", rc=0, output=None, timeout=False
         work = Path(cwd)
         home = Path(env["HOME"])
         assert list(work.iterdir()) == []
-        assert home == Path.home() and work != home
+        assert work != home
+        if "CODEX_HOME" in env:
+            assert home != Path.home() and not list(home.iterdir())
+            assert Path(env["CODEX_HOME"]) == Path.home() / "maez-codex"
+            dirs.append(home)
+        else:
+            assert home == Path.home()
         assert kwargs["start_new_session"] is True
         assert "OPENAI_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
-        dirs.extend((work, Path(env["TMPDIR"])))
+        dirs.insert(0, work)
+        dirs.append(Path(env["TMPDIR"]))
 
         async def communicate(data):
             if timeout:
@@ -200,8 +211,7 @@ def test_consult_reports_sanitized_failures(monkeypatch, model, options, status,
 
 
 def test_api_key_login_cannot_spend_paid_quota(monkeypatch, tmp_path):
-    account = tmp_path / ".codex"
-    account.mkdir()
+    account = tmp_path / "maez-codex"
     (account / "auth.json").write_text('{"OPENAI_API_KEY":"private-details"}')
     fake, _, _ = cli(monkeypatch, output="unexpected")
     with pytest.raises(RuntimeError, match="auth_error"):
@@ -292,14 +302,8 @@ def test_advisor_proxy_and_cli_share_one_reservation(monkeypatch, provider, mode
     assert not ledger.claim_dispatch(provider, result["receipt_id"], hashlib.sha256(prompt).hexdigest())
 
 
-@pytest.mark.parametrize("provider,key,subdir,filename", [
-    ("codex", "CODEX_HOME", ".codex", "auth.json"),
-    ("claude", "CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"),
-])
 @pytest.mark.parametrize("override", [False, True])
-def test_cli_reads_original_login_from_empty_workdir(
-    tmp_path, monkeypatch, provider, key, subdir, filename, override,
-):
+def test_claude_reads_original_login_from_empty_workdir(tmp_path, monkeypatch, override):
     import json
     import sys
     from tempfile import TemporaryDirectory
@@ -308,7 +312,8 @@ def test_cli_reads_original_login_from_empty_workdir(
 
     # Only a local Python probe is allowed. Observe the live temporary tree
     # before cleanup, including any credential copies that would be discarded.
-    config = tmp_path / ("custom" if override else subdir)
+    key, filename = "CLAUDE_CONFIG_DIR", ".credentials.json"
+    config = tmp_path / ("custom" if override else ".claude")
     if override:
         monkeypatch.setenv(key, str(config))
     config.mkdir()
@@ -326,7 +331,7 @@ print(json.dumps([str(login), login.is_file(), str(Path.home()), list(work.iterd
 """
     command = [sys.executable, "-I", "-S", "-B", "-c", probe, key, filename]
     with TemporaryDirectory(dir=tmp_path) as root:
-        result = asyncio.run(run_once(Path(root), provider, command, "fixture", 5))
+        result = asyncio.run(run_once(Path(root), "claude", command, "fixture", 5))
         assert json.loads(result) == [str(login), True, str(tmp_path), True, True, True, []]
     assert login.read_text() == '{"fixture":true}'
     assert not Path(root).exists()

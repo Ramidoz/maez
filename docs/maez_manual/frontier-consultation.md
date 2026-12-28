@@ -90,8 +90,17 @@ no spending authority. This separate standing allowance requires owner
 ratification and provisioning. D1 `frontier_investigate` still requires its
 own exact one-shot card. Local `self_dev.propose_tests` stays local.
 
-The owner sets up the subscription CLIs with file-backed logins. Both the
-daemon and local proxy must use the same ledger and explicitly set
+The owner signs in to Codex once with
+`CODEX_HOME="${MAEZ_CODEX_HOME:?set dedicated path}" codex login`.
+Set `MAEZ_CODEX_HOME` to a clean, writable directory first. The proxy
+defaults to `memory/plastic/codex_home` under the data root. This directory
+keeps the installation ID and refreshed credentials. Each call gets a
+fresh empty `HOME`. Never reuse the owner's `~/.codex` or its credentials.
+A missing login, `AGENTS.md`, `AGENTS.override.md` or a `skills` entry blocks
+launch. Check the local proxy's `/health` for the Codex setup status.
+Claude uses its own file-backed subscription login.
+
+Both the daemon and local proxy must use the same ledger and explicitly set
 `MAEZ_FRONTIER_CONSULT_ENABLED=1`. The default ledger is
 `memory/plastic/frontier_allowance.sqlite3`. Override it with
 `MAEZ_FRONTIER_ALLOWANCE_DB` in both processes if needed.

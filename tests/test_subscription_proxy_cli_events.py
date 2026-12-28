@@ -62,7 +62,10 @@ def test_error_classification_uses_distinct_words_and_codes(detail, code):
 
 def test_timeout_releases_pipes_held_by_grandchild(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "fixture"))
+    config = tmp_path / "fixture"
+    config.mkdir()
+    (config / "auth.json").write_text('{"tokens":{"refresh_token":"fixture"}}')
+    monkeypatch.setenv("MAEZ_CODEX_HOME", str(config))
     # The grandchild holds both output pipes after the CLI dies. It exits
     # independently after two seconds even on a regression in group cleanup.
     grandchild = """

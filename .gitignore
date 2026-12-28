@@ -18,6 +18,7 @@ memory/*.ownerlock
 memory/ledger_spool/
 memory/egress_telemetry.key
 memory/drive_curiosity_master.key
+memory/plastic/codex_home/
 memory/chroma/
 # Belt-and-suspenders: after Phase 3 there is also a core/memory/
 # subpackage. A module-path regression could cause a runtime DB to

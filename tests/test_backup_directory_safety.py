@@ -710,3 +710,20 @@ def test_an_unsettled_directory_with_no_whole_directory_marker_fails_the_backup(
         run_backup(source_root=root, backup_root=tmp_path / "backups",
                    timestamp="2026-12-17T00-00-00", manifest=manifest)
     assert not (tmp_path / "backups" / "2026-12-17T00-00-00").exists(), "nothing unverifiable may be finalized"
+
+
+def test_plastic_backup_skips_codex_credentials_but_keeps_usage(tmp_path):
+    from scripts.backup.inventory import load_default_manifest
+
+    root = tmp_path / "maez"
+    plastic = root / "memory/plastic"
+    home = plastic / "codex_home"
+    home.mkdir(parents=True)
+    (home / "auth.json").write_text("dummy credentials")
+    (home / "installation_id").write_text("fixture")
+    (plastic / "frontier_allowance.sqlite3").write_text("fixture-ledger")
+    entry = next(e for e in load_default_manifest()["entries"] if e["path"] == "memory/plastic")
+    result = run_backup(source_root=root, backup_root=tmp_path / "backups", manifest={"entries": [entry]})
+    copied = Path(result["snapshot_path"]) / "memory/plastic"
+    assert not (copied / "codex_home").exists()
+    assert (copied / "frontier_allowance.sqlite3").read_text() == "fixture-ledger"

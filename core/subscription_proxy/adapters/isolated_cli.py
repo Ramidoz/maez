@@ -9,8 +9,11 @@ import json
 import os
 import re
 import signal
+import stat
 from contextlib import suppress
 from pathlib import Path
+
+from core.infra import paths
 
 
 class CliError(RuntimeError):
@@ -32,30 +35,54 @@ def classify_failure(details: str) -> CliError:
     return CliError("adapter_error")
 
 
+def codex_home_status() -> tuple[Path | None, str]:
+    """Local preflight only. Never inherit CODEX_HOME or provision a login."""
+    try:
+        configured = os.environ.get("MAEZ_CODEX_HOME")
+        root = Path(configured) if configured else paths.memory_dir() / "plastic" / "codex_home"
+        config = root.resolve(strict=True)
+        owner = (Path.home() / ".codex").resolve()
+        if config.is_relative_to(owner) or not config.is_dir():
+            return None, "unsafe_home"
+        # Check names, including dangling links. These entries can supply
+        # unscreened instructions even with --ignore-user-config.
+        if {"AGENTS.md", "AGENTS.override.md", "skills"}.intersection(os.listdir(config)):
+            return None, "unsafe_home"
+        auth = config / "auth.json"
+        info = auth.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None, "unsafe_home"
+        if not os.access(config, os.W_OK | os.X_OK) or not os.access(auth, os.R_OK | os.W_OK):
+            return None, "unwritable"
+        login = json.loads(auth.read_bytes())
+        if not isinstance(login, dict) or login.get("OPENAI_API_KEY"):
+            return None, "invalid_login"
+    except FileNotFoundError:
+        return None, "unconfigured"
+    except (OSError, ValueError, RuntimeError):
+        return None, "invalid_login"
+    return config, "configured"
+
+
 async def run_once(
     root: Path, provider: str, argv: list[str], prompt: str, timeout: float,
 ) -> bytes:
-    # ProtectHome=read-only guards the original login. A disposable copy
-    # could lose a rotated refresh token when the working tree is removed.
+    # Login state must survive token rotation. Only the workspace, scratch
+    # directory and Codex's otherwise empty HOME are disposable.
     work, scratch = root / "work", root / "tmp"
     work.mkdir(mode=0o700)
     scratch.mkdir(mode=0o700)
-    home = Path.home()
     if provider == "codex":
-        key, subdir = "CODEX_HOME", ".codex"
+        key = "CODEX_HOME"
+        config, _ = codex_home_status()
+        if config is None:
+            raise CliError("auth_error")
+        home = root / "home"
+        home.mkdir(mode=0o700)
     else:
-        key, subdir = "CLAUDE_CONFIG_DIR", ".claude"
-    config = Path(os.getenv(key) or home / subdir).absolute()
-    if provider == "codex":
-        try:
-            login = json.loads((config / "auth.json").read_bytes())
-        except FileNotFoundError:
-            pass  # The CLI reports missing subscription authentication.
-        except (ValueError, OSError):
-            raise CliError("auth_error") from None
-        else:
-            if not isinstance(login, dict) or login.get("OPENAI_API_KEY"):
-                raise CliError("auth_error")
+        key = "CLAUDE_CONFIG_DIR"
+        home = Path.home()
+        config = Path(os.getenv(key) or home / ".claude").absolute()
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(home),

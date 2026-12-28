@@ -136,6 +136,28 @@ def _production_python_paths() -> list[Path]:
     return paths
 
 
+def _body_state_reads(source: str, *, daemon=False) -> list[int]:
+    """Count key reads in either quote style, ignoring lists of fact names."""
+    if "body_state" not in source:
+        return []
+    tree = ast.parse(source)
+    reads = {
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+        and isinstance(node.slice, ast.Constant) and node.slice.value == "body_state"
+    }
+    if daemon:
+        # This heartbeat samples its own live window. Recognize only that
+        # explicit handoff, leaving other reads in the same function visible.
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and fn.name == "_maybe_run_lean_idle_heartbeat":
+                if '"body_state": self._lean_idle_body_state()' in ast.get_source_segment(source, fn):
+                    for node in ast.walk(fn):
+                        if isinstance(node, ast.keyword) and ast.unparse(node) == "body_state=window['body_state']":
+                            reads.discard(node.value)
+    return sorted(node.lineno for node in reads)
+
+
 def _completion_call_nodes(path: Path) -> list[ast.Call]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     calls: list[ast.Call] = []
@@ -2067,6 +2089,11 @@ class MomentAssemblyBoundaryTests(unittest.TestCase):
             self.assertNotIn("build_bond_topology_slots", text, rel)
             self.assertNotIn("write_bond_topology_record", text, rel)
 
+    def test_body_state_scan_distinguishes_record_reads_from_fact_names(self):
+        self.assertEqual(_body_state_reads('names = ["body_state"]'), [])
+        self.assertEqual(_body_state_reads("value = record[ 'body_state' ]"), [1])
+        self.assertEqual(_body_state_reads('value = window["body_state"]'), [1])
+
     def test_body_state_records_are_write_only_outside_diagnostic_module(self):
         source = (_REPO / "core" / "cognition" / "moment_assembly_diagnostic.py").read_text(
             encoding="utf-8"
@@ -2087,7 +2114,7 @@ class MomentAssemblyBoundaryTests(unittest.TestCase):
             self.assertNotIn("build_body_state_slots", text, rel)
             self.assertNotIn("write_body_state_record", text, rel)
             self.assertNotIn("_BODY_STATE_SAMPLE_CACHE", text, rel)
-            self.assertNotIn('["body_state"]', text, rel)
+            self.assertEqual(_body_state_reads(text, daemon=rel == "daemon/maez_daemon.py"), [], rel)
 
     def test_counterevidence_records_are_write_only_outside_diagnostic_module(self):
         source = (_REPO / "core" / "cognition" / "moment_assembly_diagnostic.py").read_text(
