@@ -384,10 +384,10 @@ DISTINCT = "The overnight backup finished and the checksum matches."
 HISTORICAL = "The disk was at 65.6% capacity."
 
 
-def _echo_rows():
+def _echo_rows(previous=PREVIOUS):
     return _filler(17, NOW - timedelta(minutes=20)) + [
         ("history", HISTORICAL, NOW - timedelta(minutes=2), "historical_artifact"),
-        ("sent", PREVIOUS, NOW - timedelta(minutes=1), "", "proactive_opinion"),
+        ("sent", previous, NOW - timedelta(minutes=1), "", "proactive_opinion"),
         ("ordinary", DISTINCT, NOW, "", "telegram_exchange"),
     ]
 
@@ -424,10 +424,14 @@ def test_sent_label_is_opt_in_and_aperture_hashes_the_exact_prompt_block():
 @pytest.mark.parametrize(("draft", "audited"), [
     (PREVIOUS, None),
     (PREVIOUS.upper().replace(", ", "   ").replace(".", "!"), None),
-    (PREVIOUS.replace("held steady", "remained stable"), None),
+    ("“" + PREVIOUS.replace("The", "Ｔｈｅ") + "”", None),
+    (". ".join(reversed(PREVIOUS.rstrip(".").split(". "))) + ".", None),
+    (PREVIOUS.split(". ")[1], None),
+    (PREVIOUS.replace(". ", " "), None),
     (PREVIOUS, DISTINCT),
     (DISTINCT, PREVIOUS),
-], ids=["exact", "formatting", "wording", "draft-only", "audit-only"])
+], ids=["exact", "formatting", "nfkc-quotes", "reversed", "one-sentence",
+        "removed-period", "draft-only", "audit-only"])
 def test_window_echo_in_draft_or_audited_text_is_suppressed(draft, audited, tmp_path):
     assert len(PREVIOUS) == 217
     path = tmp_path / "proactive_speech_transitions.jsonl"
@@ -461,6 +465,61 @@ def test_last_confirmed_audited_delivery_brakes_echo_with_no_archive_row():
     )
 
 
+@pytest.mark.parametrize("age, expected_sends", [
+    (86_399, 1), (86_400, 2), (30 * 86_400, 2),
+], ids=["within-day", "day-boundary", "thirty-days"])
+def test_process_local_echo_expires_outside_window(age, expected_sends):
+    from daemon import maez_daemon
+
+    with patch.object(maez_daemon, "time") as clock:
+        clock.monotonic.side_effect = [100, 100 + age, 101 + age]
+        run = _drive_opinion(draft=DISTINCT, deliveries=(True, True), interval=0)
+    assert run.sent == [(DISTINCT, "daemon:proactive_opinion")] * expected_sends
+    assert run.daemon.memory.store.call_count == expected_sends
+    assert run.daemon._last_proactive_delivery_mono == (100 if expected_sends == 1 else 101 + age)
+
+
+def test_expired_local_history_does_not_disable_window_matching():
+    from daemon import maez_daemon
+
+    with patch.object(maez_daemon, "time") as clock:
+        clock.monotonic.side_effect = [100, 100 + 30 * 86_400]
+        run = _drive_opinion(rows=_echo_rows(), draft=(DISTINCT, PREVIOUS),
+                             deliveries=(True, True), interval=0)
+    assert run.sent == [(DISTINCT, "daemon:proactive_opinion")]
+    assert "reason=duplicate_recent_proactive" in run.log
+
+
+@pytest.mark.parametrize("previous, update", [
+    (DISTINCT, DISTINCT.replace("finished", "failed")),
+    ("The front door sensor says the door is closed.",
+     "The front door sensor says the door is open."),
+    ("The web service is running and responding normally now.",
+     "The web service is not running and responding normally now."),
+    ("Your meeting with Alice is still on for tomorrow.",
+     "Your meeting with Bob is still on for tomorrow."),
+    ("The backup has been failing for two nights running.",
+     "The backup has been failing for five nights running."),
+    (PREVIOUS, PREVIOUS.replace("held steady", "risen sharply").replace("stayed below", "climbed above")),
+    (PREVIOUS, PREVIOUS.replace("held steady", "remained stable")),
+    (PREVIOUS, "No longer true: " + PREVIOUS),
+    (PREVIOUS, "Just a quick note: " + PREVIOUS),
+    ("The train leaves at 8 p.m. tomorrow.", "The train leaves at 8 p.m."),
+], ids=["backup-failed", "door-open", "negation", "name", "spelled-number",
+        "gauge-reversal", "paraphrase", "negated-wrapper", "wrapper", "abbreviation"])
+def test_changed_words_are_not_mechanical_echoes(previous, update):
+    run = _drive_opinion(rows=_echo_rows(previous), draft=update)
+    assert run.sent == [(update, "daemon:proactive_opinion")]
+    assert run.daemon.memory.store.call_args.args == (update,)
+    assert run.daemon._record_speech_transition.call_args.kwargs["delivery_state"] == "delivered"
+
+
+def test_percent_spacing_alone_is_an_echo():
+    run = _drive_opinion(rows=_echo_rows("Disk usage is 65.6 %."), draft="Disk usage is 65.6%.")
+    assert not run.sent
+    assert "reason=duplicate_recent_proactive" in run.log
+
+
 @pytest.mark.parametrize("draft", [
     DISTINCT, HISTORICAL,
     PREVIOUS + " The footbridge upstream has now closed for repairs.",
@@ -476,8 +535,7 @@ def test_ordinary_history_and_material_updates_still_deliver(draft):
 
 
 def test_change_in_sign_is_a_new_reading():
-    rows = _echo_rows()
-    rows[-2] = ("sent", "The temperature is -5°C.", NOW - timedelta(minutes=1), "", "proactive_opinion")
+    rows = _echo_rows("The temperature is -5°C.")
     run = _drive_opinion(rows=rows, draft="The temperature is 5°C.")
     assert run.sent == [("The temperature is 5°C.", "daemon:proactive_opinion")]
 

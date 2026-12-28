@@ -21,10 +21,11 @@ from core.learning import information_flow as _owner_information_flow
 import core.cognition.observability  # noqa: F401 - preload the trace guard without starting a client
 import threading
 import time
+import unicodedata
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from difflib import SequenceMatcher
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -3721,30 +3722,44 @@ NIGHTLY_EVOLUTION_FLAG = "MAEZ_NIGHTLY_EVOLUTION_ENABLED"
 # OFF; deliberately not present in config/.env. The scheduler and its receipts
 # are unaffected.
 PROACTIVE_OPINION_FLAG = "MAEZ_PROACTIVE_OPINION_ENABLED"
+_PROACTIVE_ECHO_TTL_S = 24 * 60 * 60
+
+
+def _proactive_sentences(text: str) -> list[str]:
+    """Collapse presentation differences while keeping words and signed readings."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    sentences = []
+    # Avoid treating dotted initials such as p.m. as a completed sentence.
+    boundary = r"""(?<=[.!?。])(?<!\.[^\W\d_]\.)["'”’]*\s+"""
+    for part in re.split(boundary, text):
+        # Keep punctuation that carries numeric meaning, including the
+        # minus in -5°C and decimal point in 65.6%.
+        chars = []
+        for i, char in enumerate(part):
+            if char == "%":
+                char = " % "
+            elif unicodedata.category(char).startswith("P"):
+                preceded_by_digit = i > 0 and part[i - 1].isdigit()
+                followed_by_digit = part[i + 1:i + 2].isdigit()
+                if not (followed_by_digit and (char == "-" or preceded_by_digit)):
+                    char = " "
+            chars.append(char)
+        sentence = " ".join("".join(chars).split())
+        if sentence:
+            sentences.append(sentence)
+    return sentences
 
 
 def _is_proactive_echo(text: str, recent: list[str]) -> bool:
-    """Require ordered word overlap covering at least 85% of both messages."""
-    words = re.findall(r"\w+", text.casefold())
-    if not words:
+    """Match the whole message or complete sentences from one prior delivery."""
+    candidate = _proactive_sentences(text)
+    if not candidate:
         return text in recent
-    number = r"[+−-]?\d+(?:\.\d+)?"
-    numbers = re.findall(number, text)
+    whole = " ".join(candidate)
+    counts = Counter(candidate)
     for sent in recent:
-        # A changed reading can be an update even in otherwise identical text.
-        if numbers != re.findall(number, sent):
-            continue
-        prior = re.findall(r"\w+", sent.casefold())
-        if words == prior:
-            return True
-        required = 0.85 * max(len(words), len(prior))
-        if min(len(words), len(prior)) < required:
-            continue
-        edits = SequenceMatcher(None, prior, words, autojunk=False).get_opcodes()
-        # A short new clause can be lost in a long repeated observation.
-        if any(tag == "insert" and end - start >= 3 for tag, _, _, start, end in edits):
-            continue
-        if sum(end - start for tag, _, _, start, end in edits if tag == "equal") >= required:
+        prior = _proactive_sentences(sent)
+        if whole == " ".join(prior) or counts <= Counter(prior):
             return True
     return False
 
@@ -6129,7 +6144,8 @@ class MaezDaemon:
             except ValueError:
                 minimum = 3600
             last_sent = getattr(self, "_last_proactive_delivery_mono", None)
-            if isinstance(last_sent, (int, float)) and time.monotonic() - last_sent < minimum:
+            last_age = time.monotonic() - last_sent if isinstance(last_sent, (int, float)) else None
+            if last_age is not None and last_age < minimum:
                 logger.info("proactive_opinion cycle=%s reason=min_interval sent=false", self.cycle_count)
                 return
             window_size = 20
@@ -6478,7 +6494,8 @@ class MaezDaemon:
                 item.text for item in _window.items if item.source_type == "proactive_opinion"
             ]
             last_text = getattr(self, "_last_proactive_delivery_text", None)
-            if last_text:
+            # Only the fallback expires. A delivery still in the window counts independently.
+            if last_text and last_age is not None and last_age < _PROACTIVE_ECHO_TTL_S:
                 recent_sent.append(last_text)
             duplicate = _survives and (
                 _is_proactive_echo(_pre_audit, recent_sent)
