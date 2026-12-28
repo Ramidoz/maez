@@ -8,6 +8,12 @@ from urllib.parse import parse_qsl
 
 MAX_EXTRACT_CHARS = 6000  # legacy dispatcher view, never the continuation source
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+# Routing ignores link-shaped tokens, including scheme-relative links and
+# bare domains with paths. This broader match never supplies a fetch target.
+_LINK_TOKEN_RE = re.compile(
+    r"(?:https?://|//|(?<![\w.-])(?:[\w-]+\.)+[\w-]+(?::\d+)?[/?#])\S+",
+    re.IGNORECASE,
+)
 _HTML = {"", "text/html", "application/xhtml+xml"}
 _TEXT = {"text/plain", "text/markdown", "text/x-markdown"}
 
@@ -38,9 +44,14 @@ def contains_sensitive_url(text: str) -> bool:
 
 
 def extract_first_url(text: str) -> str | None:
-    """The one owner-URL notion shared by the Layer0 arm and the stash."""
+    """Find the first owner URL for page-read attribution."""
     match = _URL_RE.search(text or "")
     return match.group(0) if match else None
+
+
+def without_url_tokens(text: str) -> str:
+    """Ignore whole link tokens for routing, including paths with <placeholders>."""
+    return _LINK_TOKEN_RE.sub(" ", text)
 
 
 @dataclass(frozen=True)

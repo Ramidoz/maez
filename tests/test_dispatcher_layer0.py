@@ -384,7 +384,7 @@ class DispatcherLayer0Tests(unittest.TestCase):
             ProvenanceFraming.SUBSTRATE_ONLY_NO_FRESH_VALIDATION,
         )
 
-    def test_owner_url_selects_fetch_url_fresh_only_under_flag(self):
+    def test_owner_url_leaves_local_recall_available_under_page_read_flag(self):
         from core.dispatcher.inventory import InventorySummary
         from core.dispatcher.layer0 import Layer0Dispatcher, load_archetype_index
         from core.dispatcher.spec import (
@@ -418,17 +418,32 @@ class DispatcherLayer0Tests(unittest.TestCase):
                 generated_at=1.0,
             )
 
-            with mock.patch.dict("os.environ", {"MAEZ_PAGE_READ_ENABLED": "1"}):
-                spec = Layer0Dispatcher(index=index, encoder=encoder).emit_spec(
+            dispatcher = Layer0Dispatcher(index=index, encoder=encoder)
+            with mock.patch.dict("os.environ", {"MAEZ_PAGE_READ_ENABLED": "1"}, clear=True):
+                for text in (
+                    "Here's what treg is (https://treg.to/call/<id>): a call service.",
+                    "Take a look at https://treg.to/llms.txt",
                     "check https://github.com/ggml-org/llama.cpp/releases - what's the latest release?",
-                    surface="telegram_surface",
-                    inventory=inventory,
-                )
-
-        self.assertEqual(spec.external_sources, [ExternalSource.FETCH_URL])
-        self.assertEqual(spec.substrate_sources, [])
-        self.assertEqual(spec.composition_hint, CompositionHint.FRESH_ONLY)
-        self.assertEqual(spec.provenance_framing, ProvenanceFraming.FRESH_ONLY)
+                    "Example route https://example.org/r/sample",
+                    "https://treg.to/llms.txt",
+                    "Example route www.example.org/r/sample",
+                    "Example route //example.org/r/sample",
+                    "Example route example.org/r/sample",
+                    "Example route https://example.org/fetch/search",
+                ):
+                    with self.subTest(text=text):
+                        spec = dispatcher.emit_spec(text, surface="telegram_surface", inventory=inventory)
+                        self.assertEqual(spec.external_sources, [])
+                        self.assertEqual(spec.substrate_sources, [
+                            SubstrateSource.TELEGRAM_SEMANTIC,
+                            SubstrateSource.ENTITY_INDEX,
+                            SubstrateSource.LIVED_EPISODES,
+                        ])
+                        self.assertEqual(spec.composition_hint, CompositionHint.SUBSTRATE_ONLY)
+                        self.assertEqual(
+                            spec.provenance_framing,
+                            ProvenanceFraming.SUBSTRATE_ONLY_NO_FRESH_VALIDATION,
+                        )
 
     def test_owner_url_flag_off_prior_composition(self):
         from core.dispatcher.inventory import InventorySummary

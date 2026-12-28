@@ -28,7 +28,13 @@ from core.dispatcher.spec import (
     FreshnessClass,
 )
 from core.egress import external_fetch
-from core.search.page_extract import MAX_EXTRACT_CHARS, PageFailure, has_sensitive_query, read_page
+from core.search.page_extract import (
+    MAX_EXTRACT_CHARS,
+    PageFailure,
+    has_sensitive_query,
+    read_page,
+    without_url_tokens,
+)
 
 
 DEFAULT_BRANCH_TIMEOUT_S = 5.0
@@ -528,7 +534,7 @@ def _live_reddit_adapter(
     _source: ExternalSource,
     request: ExternalAdapterRequest,
 ) -> ExternalAdapterPayload:
-    match = SUBREDDIT_RE.search(request.utterance)
+    match = SUBREDDIT_RE.search(without_url_tokens(request.utterance))
     if not match:
         raise _MappedExternalFailure(
             status=ExternalBranchStatus.EMPTY,

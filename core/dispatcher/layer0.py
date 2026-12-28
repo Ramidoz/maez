@@ -30,8 +30,8 @@ from core.dispatcher.spec import (
 )
 from core.routing import explicit_memory_question as _explicit_memory_question
 from core.routing import self_capability_question as _self_capability_question
-from core.search.page_extract import extract_first_url
-from core.search.sense_flag import page_read_enabled, sense_enabled
+from core.search.page_extract import without_url_tokens
+from core.search.sense_flag import sense_enabled
 from memory.embedder import MiniLMEncoder, get_encoder
 
 
@@ -225,29 +225,26 @@ class Layer0Dispatcher:
         inventory: InventorySummary,
     ) -> CompositionSpec:
         del surface  # Layer 0 records shape; downstream surfaces consume separately.
+        # URL paths can look like commands or subreddit names. Only the planner
+        # decides whether to open a link, from the original unmodified turn.
+        utterance = without_url_tokens(utterance)
         explicit_fetch = bool(_EXPLICIT_FETCH_RE.search(utterance))
         explicit_memory = bool(_EXPLICIT_MEMORY_RE.search(utterance))
         content_anchored = bool(_CONTENT_ANCHOR_RE.search(utterance))
-        owner_url_present = page_read_enabled() and bool(extract_first_url(utterance))
         self_capability_question = (
             evidence_precedence_enabled() and _is_self_capability_question(utterance)
         )
         current_world_request = sense_enabled() and _is_current_world_request(utterance)
         source_anchor_candidates = _source_anchor_candidates(utterance)
         live_reddit_anchor = _has_subreddit_anchor(utterance)
-        scores = self.score_classes(utterance)
+        scores = self.score_classes(utterance) if utterance.strip() else []
         accepted = _accepted_classes(scores, self.thresholds)
         limitations = list(inventory.availability_limitations)
 
         if not accepted and scores and scores[0].score >= self.thresholds.no_match_below:
             _append_once(limitations, AvailabilityLimitation.SCORING_LOW_CONFIDENCE)
 
-        if owner_url_present and not explicit_memory:
-            substrate_sources = []
-            external_sources = [ExternalSource.FETCH_URL]
-            hint = CompositionHint.FRESH_ONLY
-            framing = ProvenanceFraming.FRESH_ONLY
-        elif live_reddit_anchor and not explicit_memory:
+        if live_reddit_anchor and not explicit_memory:
             substrate_sources = _available_substrates(
                 inventory,
                 _substrate_candidates(source_anchor_candidates),
@@ -476,7 +473,8 @@ def _available_substrates(
 
 
 def _source_anchor_candidates(utterance: str) -> list[SubstrateSource]:
-    if _REDDIT_ANCHOR_RE.search(utterance):
+    # The web-search veto also calls this with the original turn.
+    if _REDDIT_ANCHOR_RE.search(without_url_tokens(utterance)):
         return [SubstrateSource.REDDIT_SOURCE]
     return []
 
