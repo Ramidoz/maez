@@ -25,13 +25,9 @@ _PARAMS = ("question", "subject_kind", "provider", "context")
 _PRIVATE = re.compile(
     r"identity\.ya?ml|\.local\.(?:env|md|ya?ml)|\.env\b|\.ssh/|\.codex/|\.claude/|"
     r"\b(?:memory|logs)/|-----BEGIN [^-]*PRIVATE KEY|"
-    r"\b(?:password|passwd|secret|api[_ -]?key|token|authorization|cookie)\s*[:=]|"
-    r"\b(?:bearer\s+|sk-|gh[pousr]_|AKIA)[\w.+/-]+|"
     r"\b\d{3}-\d{2}-\d{4}\b|\b(?:my name is|my (?:friend|mother|father) is)\s+\w+",
     re.I,
 )
-# Names need not already be indexed. Conservatively decline plausible full names.
-_NAME = re.compile(r"\b[A-Z][a-z]+[ \t]+[A-Z][a-z]+\b")
 _ROUTE = "route_unavailable"
 _CONTENT = "content_failure"
 _REFUSED = "authority_refused"
@@ -54,12 +50,11 @@ def _mentions_owner(text):
 def public_excerpt_allowed(text: str) -> bool:
     """Apply the public search boundary even for code and encoded excerpts."""
     try:
-        if not public_search_allowed(text, "public_topic"):
+        if not public_search_allowed(text, "public_topic", excerpt=True):
             return False
         for _ in range(5):
             folded = _fold_search_text(text).replace("\\", "/")
-            if (find_secret_pattern_hits(folded) or _PRIVATE.search(folded)
-                    or _NAME.search(folded) or _mentions_owner(folded)):
+            if find_secret_pattern_hits(folded) or _PRIVATE.search(folded) or _mentions_owner(folded):
                 return False
             decoded = unquote_plus(folded, errors="strict")
             if decoded == folded:
@@ -145,6 +140,14 @@ def _check(params, provider):
     return None
 
 
+def usage_label(receipt):
+    """Display local UTC charges separately from the provider's own rate window."""
+    if "today_calls" not in receipt:
+        return ""
+    return (f"today_calls={receipt['today_calls']} month_calls={receipt['month_calls']} "
+            f"daily_cap={receipt['daily_cap'] or 'unlimited'} monthly_cap={receipt['monthly_cap'] or 'unlimited'}")
+
+
 def consult(**params):
     """Return only closed metadata and a bounded answer or content-free failure."""
     request_id = uuid.uuid4().hex
@@ -152,9 +155,16 @@ def consult(**params):
     if provider not in ("codex", "claude"):
         provider = "unknown"
 
+    usage = {}
+
+    def record_usage(budget):
+        if "daily_used" in budget:
+            usage.update(today_calls=budget["daily_used"], month_calls=budget["monthly_used"],
+                         daily_cap=budget["daily_limit"], monthly_cap=budget["monthly_limit"])
+
     def outcome(status, reason="", *, model="", reply=""):
         return dict(receipt_id=request_id, provider=provider, model=model, status=status,
-                    reason=reason, reply=reply, provenance_source="frontier_consult", trust_tier="untrusted")
+                    reason=reason, reply=reply, provenance_source="frontier_consult", trust_tier="untrusted", **usage)
 
     reason = _check(params, provider)
     if reason:
@@ -179,9 +189,12 @@ def consult(**params):
     try:
         budget = ledger.reserve(provider, request_id=request_id,
                                 payload_sha256=hashlib.sha256(prompt.encode()).hexdigest())
+        record_usage(budget)
         if budget["reason"]:
             return outcome(_REFUSED, budget["reason"])
         if not ledger.settle(request_id, send=True):
+            usage.clear()
+            record_usage(ledger.status(provider))
             return outcome(_REFUSED, "revoked_or_expired")
     except (OSError, sqlite3.Error):
         return outcome(_REFUSED, "ledger_unavailable")
@@ -191,6 +204,8 @@ def consult(**params):
         if failure.pre_send:
             try:
                 ledger.release_failed_connect(request_id)
+                usage.clear()
+                record_usage(ledger.status(provider))
             except (OSError, sqlite3.Error):
                 return outcome(_ROUTE, "connection_refused_refund_failed")
         return outcome(failure.category, failure.reason)
@@ -210,4 +225,4 @@ def consult(**params):
     label = f"[frontier_consult untrusted provider={provider} model={model} receipt_id={request_id}]"
     framed = render_tool_text("consult_frontier", label + "\n" + bounded(reply.strip(), 6000),
                               path="frontier_advisor")
-    return outcome("results", model=model, reply=framed)
+    return outcome("results", model=model, reply=f"[frontier_usage {usage_label(usage)}]\n{framed}")

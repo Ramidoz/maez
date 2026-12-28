@@ -1,12 +1,15 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
-"""One-shot subscription CLIs with a private home and empty working directory."""
+"""One-shot subscription CLIs with in-place subscription logins and empty working directories."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import re
+import signal
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -15,14 +18,16 @@ class CliError(RuntimeError):
 
 
 def classify_failure(details: str) -> CliError:
-    lower = details.lower()
-    for code, markers in (
-        ("quota_exhausted", ("quota", "usage limit", "out of credits", "usage_limit")),
-        ("rate_limited", ("429", "rate limit", "rate_limit")),
-        ("auth_error", ("401", "403", "auth", "not logged", "login", "sign in")),
-        ("timeout", ("timed out", "timeout")),
+    # Separate snake_case words in named errors, leaving IDs like job_429 intact.
+    words = re.sub(r"(?<=[a-z])_(?=[a-z])", " ", details.lower())
+    for code, pattern in (
+        ("quota_exhausted", r"\b(?:quota|usage limits?|out of credits)\b"),
+        ("rate_limited", r"(?<![\w-])429(?![\w-])|\brate[ -]limit(?:ed|s|ing)?\b"),
+        ("auth_error", r"(?<![\w-])(?:401|403)(?![\w-])|"
+                       r"\b(?:auth(?:entication|orization)?|unauthorized|not logged|login|sign in)\b"),
+        ("timeout", r"\b(?:timed out|timeout)\b"),
     ):
-        if any(marker in lower for marker in markers):
+        if re.search(pattern, words):
             return CliError(code)
     return CliError("adapter_error")
 
@@ -30,40 +35,36 @@ def classify_failure(details: str) -> CliError:
 async def run_once(
     root: Path, provider: str, argv: list[str], prompt: str, timeout: float,
 ) -> bytes:
-    # The caller owns a private TemporaryDirectory enclosing both directories.
-    # Do not inherit the repository, API keys, user instruction/config files,
-    # plugins, or runtime databases. Stage only the CLI's file-backed login.
-    work = root / "work"
-    home = root / "home"
-    work.mkdir()
-    home.mkdir()
+    # ProtectHome=read-only guards the original login. A disposable copy
+    # could lose a rotated refresh token when the working tree is removed.
+    work, scratch = root / "work", root / "tmp"
+    work.mkdir(mode=0o700)
+    scratch.mkdir(mode=0o700)
+    home = Path.home()
     if provider == "codex":
-        key, subdir, login = "CODEX_HOME", ".codex", "auth.json"
+        key, subdir = "CODEX_HOME", ".codex"
     else:
-        key, subdir, login = "CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"
-    source = Path(os.getenv(key) or Path.home() / subdir) / login
-    config = home / subdir
-    config.mkdir()
-    if source.is_file():
+        key, subdir = "CLAUDE_CONFIG_DIR", ".claude"
+    config = Path(os.getenv(key) or home / subdir).absolute()
+    if provider == "codex":
         try:
-            contents = source.read_bytes()
-            login_data = json.loads(contents)
+            login = json.loads((config / "auth.json").read_bytes())
+        except FileNotFoundError:
+            pass  # The CLI reports missing subscription authentication.
         except (ValueError, OSError):
             raise CliError("auth_error") from None
-        if not isinstance(login_data, dict) or login_data.get("OPENAI_API_KEY"):
-            raise CliError("auth_error")
-        dest = config / login
-        dest.touch(mode=0o600)
-        dest.write_bytes(contents)
+        else:
+            if not isinstance(login, dict) or login.get("OPENAI_API_KEY"):
+                raise CliError("auth_error")
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(home),
-        "TMPDIR": str(root),
+        "TMPDIR": str(scratch),
         key: str(config),
     }
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=work, env=env,
+            *argv, cwd=work, env=env, start_new_session=True,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -72,7 +73,12 @@ async def run_once(
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as error:
-        proc.kill()
+        # Descendants can keep the CLI pipes open even after its leader exits.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            with suppress(ProcessLookupError):
+                proc.kill()
         await proc.wait()
         if isinstance(error, asyncio.CancelledError):
             raise

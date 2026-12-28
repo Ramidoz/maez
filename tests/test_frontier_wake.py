@@ -27,10 +27,12 @@ PARAMS = dict(question="Why use a queue?", subject_kind="public_topic")
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    # Even resolving the patch target imports the engine and opens its stores.
+    for name in ("MAEZ_HOME", "MAEZ_DATA", "MAEZ_CONFIG", "MAEZ_CACHE"):
+        monkeypatch.setenv(name, str(tmp_path))
     monkeypatch.setattr("core.actions.action_engine.BACKUP_DIR", tmp_path / "backups")
     monkeypatch.setattr("core.grounding_judge.judge", Mock(return_value=[]))
     monkeypatch.setenv("MAEZ_SUBJECTIVE_DURATION_LOG", str(tmp_path / "duration.jsonl"))
-    monkeypatch.setenv("MAEZ_CONFIG", str(tmp_path))
     monkeypatch.setattr(workshop_runtime, "DEFAULT_WAKES_DB", tmp_path / "wakes.db")
 
 
@@ -40,7 +42,6 @@ def test_real_consult_wake_credit(wake, engine, monkeypatch, case, tmp_path):
 
     monkeypatch.setenv("MAEZ_FRONTIER_ALLOWANCE_DB", str(tmp_path / "allowance.db"))
     monkeypatch.setenv("MAEZ_FRONTIER_CONSULT_ENABLED", "1")
-    monkeypatch.setenv("MAEZ_DATA", str(tmp_path))
     daemon, chat, *_, bus = wake
     _saturate_progress(bus, monkeypatch)
     if case != "refused":
@@ -74,6 +75,8 @@ def test_real_consult_wake_credit(wake, engine, monkeypatch, case, tmp_path):
     assert daemon._metabolic_store_cycle_thought.call_args.args[2]["trust_tier"] == "untrusted"
     messages = str(chat.call_args.kwargs["messages"])
     assert PARAMS["question"] not in messages
+    if case != "refused":
+        assert "today_calls=1 month_calls=1" in messages
     if case == "answer":
         assert "Use short transactions." in messages and "spoof" not in messages
         assert "<<EXT:" in messages and "<</EXT:" in messages

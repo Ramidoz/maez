@@ -48,16 +48,18 @@ def test_codex_routing_and_health(tmp_path, monkeypatch):
 
 
 def cli(monkeypatch, *, stdout=b"", stderr=b"", rc=0, output=None, timeout=False):
-    process = Mock(returncode=rc, wait=AsyncMock())
+    process = Mock(pid=777, returncode=rc, wait=AsyncMock())
+    monkeypatch.setattr("os.killpg", Mock(side_effect=ProcessLookupError))
     dirs = []
 
     async def spawn(*args, cwd, env, **kwargs):
         work = Path(cwd)
         home = Path(env["HOME"])
         assert list(work.iterdir()) == []
-        assert home != Path.home() and work != home
+        assert home == Path.home() and work != home
+        assert kwargs["start_new_session"] is True
         assert "OPENAI_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env
-        dirs.extend((work, home))
+        dirs.extend((work, Path(env["TMPDIR"])))
 
         async def communicate(data):
             if timeout:
@@ -101,6 +103,7 @@ def test_one_shot_isolated_command_and_jsonl(monkeypatch, output):
         assert args[args.index(key) + 1] == value
     assert {"--ephemeral", "--skip-git-repo-check", "--json"}.issubset(args)
     assert "features.shell_tool=false" in args
+    assert {"--ignore-user-config", "--ignore-rules"}.issubset(args)
     assert fake.call_args.kwargs["stdin"] == asyncio.subprocess.PIPE
     assert "question" not in args and "instructions" not in args
     process.communicate.assert_awaited_once_with(b"instructions\n\nquestion")
@@ -287,3 +290,43 @@ def test_advisor_proxy_and_cli_share_one_reservation(monkeypatch, provider, mode
     prompt = process.communicate.call_args.args[0]
     assert b"Why busy?" in prompt and b"SQLite error 5" in prompt
     assert not ledger.claim_dispatch(provider, result["receipt_id"], hashlib.sha256(prompt).hexdigest())
+
+
+@pytest.mark.parametrize("provider,key,subdir,filename", [
+    ("codex", "CODEX_HOME", ".codex", "auth.json"),
+    ("claude", "CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"),
+])
+@pytest.mark.parametrize("override", [False, True])
+def test_cli_reads_original_login_from_empty_workdir(
+    tmp_path, monkeypatch, provider, key, subdir, filename, override,
+):
+    import json
+    import sys
+    from tempfile import TemporaryDirectory
+
+    from core.subscription_proxy.adapters.isolated_cli import run_once
+
+    # Only a local Python probe is allowed. Observe the live temporary tree
+    # before cleanup, including any credential copies that would be discarded.
+    config = tmp_path / ("custom" if override else subdir)
+    if override:
+        monkeypatch.setenv(key, str(config))
+    config.mkdir()
+    login = config / filename
+    login.write_text('{"fixture":true}')
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", asyncio.subprocess.create_subprocess_exec)
+    probe = """
+import json, os, sys
+from pathlib import Path
+work, scratch = Path.cwd(), Path(os.environ["TMPDIR"])
+login = Path(os.environ[sys.argv[1]]) / sys.argv[2]
+print(json.dumps([str(login), login.is_file(), str(Path.home()), list(work.iterdir()) == [],
+                  scratch.is_dir() and not list(scratch.iterdir()), work != scratch,
+                  [str(f) for f in work.parent.rglob(sys.argv[2])]]))
+"""
+    command = [sys.executable, "-I", "-S", "-B", "-c", probe, key, filename]
+    with TemporaryDirectory(dir=tmp_path) as root:
+        result = asyncio.run(run_once(Path(root), provider, command, "fixture", 5))
+        assert json.loads(result) == [str(login), True, str(tmp_path), True, True, True, []]
+    assert login.read_text() == '{"fixture":true}'
+    assert not Path(root).exists()

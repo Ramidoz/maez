@@ -226,11 +226,14 @@ def _db() -> Iterator[sqlite3.Connection]:
 
 
 def _count_calls(*, adapter: str, seconds: float) -> int:
+    # Only the server assigns provenance_source. The dedicated consult route
+    # accounts separately in FrontierAllowance, including ambiguous failures.
     cutoff = time.time() - seconds
     with _db() as con:
         row = con.execute(
             "SELECT COUNT(*) FROM calls "
-            "WHERE adapter = ? AND ts >= ? AND status = 'ok'",
+            "WHERE adapter = ? AND ts >= ? AND status = 'ok' "
+            "AND provenance_source IS NOT 'frontier_consult'",
             (adapter, cutoff),
         ).fetchone()
     return int(row[0]) if row else 0
@@ -937,26 +940,20 @@ async def _chat_completions(request, *, exact=None, consult=False):
         # T1.5: the budget gate, adapter call, and budget tick are one
         # per-adapter critical section. Otherwise two concurrent calls
         # can both observe N remaining budget before either records.
-        h_cap = _cap(adapter.name, "hourly",
-                     DEFAULT_CAPS.get(adapter.name, {}).get("hourly", 1000))
-        d_cap = _cap(adapter.name, "daily",
-                     DEFAULT_CAPS.get(adapter.name, {}).get("daily", 10000))
-        hour_used = _count_calls(adapter=adapter.name, seconds=3600)
-        if hour_used >= h_cap:
-            if exact_frontier:
-                _frontier_boundary_reply(proof,adapter.name,"blocked_budget",status=429)
-            raise HTTPException(
-                429,
-                f"{adapter.name}: hourly cap reached ({hour_used}/{h_cap})",
-            )
-        day_used = _count_calls(adapter=adapter.name, seconds=86400)
-        if day_used >= d_cap:
-            if exact_frontier:
-                _frontier_boundary_reply(proof,adapter.name,"blocked_budget",status=429)
-            raise HTTPException(
-                429,
-                f"{adapter.name}: daily cap reached ({day_used}/{d_cap})",
-            )
+        # Dedicated Codex/Claude consults require the one-use standing
+        # allowance claim below. All other routes retain the proxy caps.
+        if not consult:
+            limits = DEFAULT_CAPS.get(adapter.name, {})
+            for period, seconds, fallback in (("hourly", 3600, 1000), ("daily", 86400, 10000)):
+                cap = _cap(adapter.name, period, limits.get(period, fallback))
+                used = _count_calls(adapter=adapter.name, seconds=seconds)
+                if used >= cap:
+                    if exact_frontier:
+                        _frontier_boundary_reply(proof, adapter.name, "blocked_budget", status=429)
+                    raise HTTPException(
+                        429,
+                        f"{adapter.name}: {period} cap reached ({used}/{cap})",
+                    )
 
         forward_system, forward_prompt = system_prompt, prompt
         enforced_redact = False

@@ -25,25 +25,34 @@ def _parse(stdout: bytes, output: Path, model: str) -> CallResult:
     # qualifies as a reply.
     usage = {}
     message = ""
+    pending_error = None
+    completed = False
     try:
         for line in stdout.splitlines():
             if not line.strip():
                 continue
             event = json.loads(line)
             kind = event.get("type")
-            if kind in {"error", "turn.failed"}:
+            if kind == "turn.failed":
                 raise classify_failure(str(event))
+            if kind == "error":
+                # Codex also emits these while reconnecting within a turn.
+                pending_error = classify_failure(str(event))
             if kind == "item.completed":
                 item = event.get("item", {})
                 if item.get("type") == "agent_message":
                     message = item.get("text")
             if kind == "turn.completed":
+                completed = True
                 usage = event.get("usage") or {}
         if output.is_file():
             message = output.read_text(encoding="utf-8")
     except (ValueError, AttributeError, OSError):
         raise CliError("content_failure") from None
-    if not isinstance(message, str) or not message.strip() or not isinstance(usage, dict):
+    has_answer = isinstance(message, str) and bool(message.strip())
+    if pending_error is not None and not (completed and has_answer):
+        raise pending_error
+    if not has_answer or not isinstance(usage, dict):
         raise CliError("content_failure")
     for count in (usage.get("input_tokens"), usage.get("output_tokens")):
         if count is not None and (type(count) is not int or not 0 <= count < 2**63):
@@ -86,6 +95,7 @@ class CodexCliAdapter(Adapter):
             output = root / "last-message"
             argv = [
                 _binary(), "exec", "--sandbox", "read-only", "--ephemeral",
+                "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--color", "never", "--json",
                 "-o", str(output), "-C", str(root / "work"), "-m", resolved,
                 "-c", 'forced_login_method="chatgpt"',

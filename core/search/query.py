@@ -30,7 +30,21 @@ _TRAILING_DECLARATION_RE = re.compile(
     r"(?:" + "|".join(r"[\W_]*".join(name) for name in _DECLARATIONS) + r")[\"'\x60\s]*[:=]",
     re.IGNORECASE,
 )
-_CREDENTIAL_KEY = r"(?:api[_-]?key|password|passwd|secret|(?:(?:access|auth|api)[_-]?)?token)"
+_CREDENTIAL_KEY = (
+    r"(?:(?:api|private|access)[_ -]?key|password|passwd|passphrase|pwd|secret|(?:(?:access|auth|api)[_-]?)?token)"
+)
+_TOKEN_LITERAL = re.compile(
+    r"(?<![a-z0-9])(?:(?:tvly-|glpat-|sk-|gh[pousr]_|AKIA)[\w.+/-]+|"
+    r"eyJ[a-z0-9_-]{8,}\.eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})", re.I,
+)
+# Excerpts can include low-entropy values and prefixed keys in either
+# snake_case or camelCase. Start only at the beginning of an identifier.
+_EXCERPT_ASSIGNMENT = re.compile(
+    rf"""(?<![a-z0-9_])[a-z0-9_]*(?:{_CREDENTIAL_KEY}|authorization|cookie)["']?\s*[:=]""", re.I,
+)
+_TYPE_ONLY = re.compile(
+    r"[ \t]*(?:str|bytes|(?:typing\.)?Optional\[(?:str|bytes)\])(?!\s*=)[ \t]*(?=[,)]|$)", re.M,
+)
 _EXPLICIT_CREDENTIAL = re.compile(
     rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*=|["']{_CREDENTIAL_KEY}["']\s*:)\s*["']?[^\s"'&;]"""
     r"""|\bauthorization["']?\s*:\s*["']?bearer\s+\S+""",
@@ -46,9 +60,13 @@ _LEGACY_BYTES = {0xDC00 + byte: byte for byte in range(128, 256)}
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
-def _contains_credential(text: str) -> bool:
-    if _EXPLICIT_CREDENTIAL.search(text):
+def _contains_credential(text: str, *, excerpt=False) -> bool:
+    if _TOKEN_LITERAL.search(text) or _EXPLICIT_CREDENTIAL.search(text):
         return True
+    if excerpt:
+        for match in _EXCERPT_ASSIGNMENT.finditer(text):
+            if not (match[0].endswith(":") and _TYPE_ONLY.match(text, match.end())):
+                return True
     # Colons and bare "bearer" also occur in ordinary titles and questions.
     # Inspect only the following token, without consuming a later label.
     for match in _POSSIBLE_CREDENTIAL.finditer(text):
@@ -112,14 +130,15 @@ def _contains_known_person(query: str) -> bool:
         return any(matches(name) for row in rows for name in row)
 
 
-def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str | None = None) -> bool:
+def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str | None = None,
+                          excerpt: bool = False) -> bool:
     """D2/D4/ADR 0042. A declaration cannot override personal evidence in the terms."""
     from core.safety.cloud_redactor import redact_for_cloud
     from core.search.page_extract import contains_sensitive_url
 
     if type(query) is not str or not query.strip():
         return False
-    if subject_ref is not None and not public_search_allowed(subject_ref, subject_kind):
+    if subject_ref is not None and not public_search_allowed(subject_ref, subject_kind, excerpt=excerpt):
         return False
     try:
         enforce_subject_boundary(SimpleNamespace(
@@ -132,7 +151,7 @@ def public_search_allowed(query: str, subject_kind: object, *, subject_ref: str 
         candidate = query
         for _ in range(5):  # original plus at most four nested URL encodings
             folded = _fold_search_text(candidate)
-            if (contains_sensitive_url(folded) or _contains_credential(folded)
+            if (contains_sensitive_url(folded) or _contains_credential(folded, excerpt=excerpt)
                     or redact_for_cloud(candidate).changed
                     or (folded != candidate and redact_for_cloud(folded).changed)
                     or _contains_known_person(folded)):

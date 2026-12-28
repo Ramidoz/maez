@@ -1,4 +1,4 @@
-"""Owner-provisioned UTC consultation caps for consult_frontier (Decision 34).
+"""Owner-provisioned consultation grants with optional UTC caps (Decision 34).
 
 Separate from D1's one-shot source grants. As in search.tavily_allowance,
 reservations count even after a crash. Only the transport may attest to a
@@ -19,7 +19,7 @@ import uuid
 
 from core.infra import paths
 
-DEFAULT_CAPS = {"codex": (40, 600), "claude": (10, 150)}
+DEFAULT_CAPS = {"codex": (None, None), "claude": (None, None)}
 
 
 def _utc_today():
@@ -51,10 +51,29 @@ class FrontierAllowance:
             db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
             yield db
 
-    def provision(self, provider=None, *, daily=None, monthly=None):
-        """Explicitly replace a grant without resetting consumption."""
+    @staticmethod
+    def _ensure_grants(db):
+        # Prior grants used NOT NULL caps. Rebuild just that table in the
+        # provisioning transaction, retaining caps and revocations verbatim.
+        legacy = any(name in ("daily", "monthly") and required
+                     for _, name, _, required, *_ in db.execute("PRAGMA table_info(allowance)"))
+        if legacy:
+            db.execute("ALTER TABLE allowance RENAME TO prior_allowance")
+        db.execute("""CREATE TABLE IF NOT EXISTS allowance (
+            provider TEXT PRIMARY KEY, daily INTEGER CHECK(daily>0),
+            monthly INTEGER CHECK(monthly>0), revoked INTEGER NOT NULL) STRICT""")
+        if legacy:
+            db.execute("INSERT INTO allowance SELECT provider,daily,monthly,revoked FROM prior_allowance")
+            db.execute("DROP TABLE prior_allowance")
+
+    def provision(self, provider=None, *, daily_cap=None, monthly_cap=None, daily=None, monthly=None):
+        """Replace grants without resetting spend. Each omitted cap is unlimited."""
         providers = _providers(provider)
-        for cap in (daily, monthly):
+        if (daily_cap is not None and daily is not None) or (monthly_cap is not None and monthly is not None):
+            raise ValueError("specify each cap only once")
+        daily_cap = daily if daily_cap is None else daily_cap
+        monthly_cap = monthly if monthly_cap is None else monthly_cap
+        for cap in (daily_cap, monthly_cap):
             if cap is not None and (type(cap) is not int or cap <= 0):
                 raise ValueError("caps must be positive integers")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -63,17 +82,14 @@ class FrontierAllowance:
         except FileExistsError:
             pass
         with self._transaction() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS allowance (
-                provider TEXT PRIMARY KEY, daily INTEGER NOT NULL CHECK(daily>0),
-                monthly INTEGER NOT NULL CHECK(monthly>0), revoked INTEGER NOT NULL) STRICT""")
+            self._ensure_grants(db)
             db.execute("""CREATE TABLE IF NOT EXISTS consultations (
                 id TEXT PRIMARY KEY, provider TEXT NOT NULL, day TEXT NOT NULL,
                 dispatched INTEGER NOT NULL DEFAULT 0, payload_sha256 TEXT) STRICT""")
             db.execute("CREATE INDEX IF NOT EXISTS usage ON consultations(provider,day)")
             for name in providers:
-                default_day, default_month = DEFAULT_CAPS[name]
                 db.execute("INSERT OR REPLACE INTO allowance VALUES (?,?,?,0)",
-                           (name, daily or default_day, monthly or default_month))
+                           (name, daily_cap, monthly_cap))
                 self._invalidate(db, name)
 
     @staticmethod
@@ -108,9 +124,9 @@ class FrontierAllowance:
                 reason = None
                 if revoked:
                     reason = "revoked"
-                elif used >= monthly:
+                elif monthly is not None and used >= monthly:
                     reason = "monthly_cap_exhausted"
-                elif today >= daily:
+                elif daily is not None and today >= daily:
                     reason = "daily_cap_exhausted"
                 result = dict(provider=provider, reason=reason, daily_limit=daily,
                               monthly_limit=monthly, daily_used=today, monthly_used=used)
@@ -166,15 +182,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("provision", "status", "revoke"))
     parser.add_argument("--provider", choices=(*DEFAULT_CAPS, "both"), default="both")
-    parser.add_argument("--daily", type=int)
-    parser.add_argument("--monthly", type=int)
+    parser.add_argument("--daily-cap", "--daily", type=int, help="UTC day limit (default unlimited)")
+    parser.add_argument("--monthly-cap", "--monthly", type=int, help="UTC month limit (default unlimited)")
     args = parser.parse_args()
     provider = None if args.provider == "both" else args.provider
     ledger = FrontierAllowance()
-    if args.operation != "provision" and (args.daily is not None or args.monthly is not None):
+    if args.operation != "provision" and (args.daily_cap is not None or args.monthly_cap is not None):
         parser.error("only provision accepts caps")
     if args.operation == "provision":
-        ledger.provision(provider, daily=args.daily, monthly=args.monthly)
+        ledger.provision(provider, daily_cap=args.daily_cap, monthly_cap=args.monthly_cap)
     elif args.operation == "revoke":
         ledger.revoke(provider)
     print(json.dumps({name: ledger.status(name) for name in _providers(provider)}))

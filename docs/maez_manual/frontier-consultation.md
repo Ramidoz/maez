@@ -1,6 +1,6 @@
 ---
 capability_id: frontier-consultation
-title: Ask for a second opinion using a bounded subscription allowance
+title: Ask for a second opinion using a standing subscription grant
 status: experimental
 gap_signals:
   - "need an outside explanation of a public concept"
@@ -54,11 +54,20 @@ names or unusual secrets. Ask the bonded user about personal connections.
 
 ## What it costs
 
-Each question reserves one call against the chosen subscription. UTC defaults
-are 40 per day and 600 per calendar month for Codex, 10 and 150 for Claude.
-The proxy and provider may impose tighter limits. A proven connection refusal
-before sending releases the reservation. Ambiguous timeouts and requests
-already sent still count, including proxy errors.
+Each provider requires a separate active grant. Provisioning defaults to
+unlimited calls on that subscription. The owner can set a daily cap, a
+monthly cap or both. Ordinary proxy caps do not apply to this action.
+
+Read `today_calls` and `month_calls` on the receipt to pace consultations.
+They count local reservations for the chosen provider over the UTC day
+and calendar month. The receipt shows `daily_cap` and `monthly_cap` as
+numbers or `unlimited` (JSON null). Each accepted reservation counts once.
+A proven connection refusal before sending releases the reservation.
+Ambiguous timeouts and requests already sent still count.
+
+The provider tracks its own subscription window, which can include other
+clients. A provider HTTP 429 can still return `rate_limited` or
+`quota_exhausted`. Local counts cannot predict when that window resets.
 
 ## What can go wrong
 
@@ -72,7 +81,7 @@ There is no automatic retry or silent fallback. Maez decides whether to
 choose another provider or stop. A failed consultation earns −0.30 wake
 credit. A real answer can earn tool observation credit without establishing
 truth. Use `self_diagnostic` with component `frontier_consult` to inspect the
-recent receipt and remaining allowance without contacting either provider.
+recent receipt, local usage and optional limits without contacting either provider.
 
 ## How it's acquired
 
@@ -88,13 +97,18 @@ daemon and local proxy must use the same ledger and explicitly set
 `MAEZ_FRONTIER_ALLOWANCE_DB` in both processes if needed.
 
 ```sh
-python -m core.self_dev.frontier_allowance provision --provider codex --daily 40 --monthly 600
+python -m core.self_dev.frontier_allowance provision --provider codex
 python -m core.self_dev.frontier_allowance provision --provider claude
 python -m core.self_dev.frontier_allowance status
 python -m core.self_dev.frontier_allowance revoke --provider claude
 python -m core.self_dev.frontier_allowance revoke
 ```
 
-Omit the provider to operate on both. Revocation blocks new dispatches
-immediately. It cannot recall an in-flight request. Reprovisioning preserves
-recorded usage. Restore a lost ledger from backup before resuming.
+Omit the provider to operate on both. To set optional limits, add
+`--daily-cap 5` or `--monthly-cap 50` or both to the provision command.
+Each provision replaces the selected provider's limits. An omitted cap
+becomes unlimited. Existing grants keep their limits until reprovisioned.
+
+Revocation blocks new dispatches immediately. It cannot recall an in-flight
+request. Reprovisioning preserves recorded usage. Restore a lost ledger
+from backup before resuming.

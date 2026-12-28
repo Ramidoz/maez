@@ -1,8 +1,10 @@
 """Offline standing-consultation accounting. Never touch the owner's ledger."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -23,12 +25,68 @@ def test_missing_and_partial_grants_are_closed(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
     assert ledger.reserve("codex")["reason"] == "unprovisioned"
     ledger.provision("codex")
-    for provider, limits in (("codex", (40, 600)), ("claude", (10, 150))):
+    for provider in ("codex", "claude"):
         grant = ledger_at(path).status(provider)
         assert grant["reason"] is None
-        assert (grant["daily_limit"], grant["monthly_limit"]) == limits
+        assert grant["daily_limit"] is grant["monthly_limit"] is None
     with pytest.raises(ValueError):
         ledger.reserve("unknown")
+
+
+@pytest.mark.parametrize(("provider", "calls"), [("codex", 601), ("claude", 151)])
+def test_default_grants_count_past_previous_caps_and_revoke(tmp_path, provider, calls):
+    ledger = ledger_at(tmp_path / "ledger.db", today=lambda: date(2026, 1, 1))
+    ledger.provision()
+    for _ in range(calls):
+        grant = ledger.reserve(provider)
+        assert grant["reason"] is None
+        assert ledger.settle(grant["request_id"])
+    ledger.revoke(provider)
+    assert ledger.reserve(provider)["reason"] == "revoked"
+    status = ledger.status(provider)
+    assert status["daily_used"] == status["monthly_used"] == calls
+
+
+def test_independent_optional_caps(tmp_path):
+    ledger = ledger_at(tmp_path / "ledger.db")
+    ledger.provision("codex", daily_cap=1)
+    ledger.provision("claude", monthly_cap=1)
+    for provider, limit, unbounded in (("codex", "daily", "monthly"), ("claude", "monthly", "daily")):
+        grant = ledger.reserve(provider)
+        assert grant["reason"] is None
+        assert grant[f"{limit}_limit"] == 1
+        assert grant[f"{unbounded}_limit"] is None
+        assert ledger.reserve(provider)["reason"] == f"{limit}_cap_exhausted"
+
+
+def test_upgrade_prior_grants_only_on_explicit_provision(tmp_path):
+    path = tmp_path / "ledger.db"
+    path.touch(mode=0o600)
+    with closing(sqlite3.connect(path)) as db:
+        # a9e8fd76 required both caps, even if the owner didn't specify one.
+        db.executescript("""
+            CREATE TABLE allowance (
+                provider TEXT PRIMARY KEY, daily INTEGER NOT NULL CHECK(daily>0),
+                monthly INTEGER NOT NULL CHECK(monthly>0), revoked INTEGER NOT NULL) STRICT;
+            CREATE TABLE consultations (
+                id TEXT PRIMARY KEY, provider TEXT NOT NULL, day TEXT NOT NULL,
+                dispatched INTEGER NOT NULL DEFAULT 0, payload_sha256 TEXT) STRICT;
+            INSERT INTO allowance VALUES ('codex',1,7,0), ('claude',10,150,1);
+            INSERT INTO consultations VALUES ('spent','codex','2026-02-01',2,NULL),
+                                             ('older','claude','2026-02-01',1,NULL);
+        """)
+    ledger = ledger_at(path, today=lambda: date(2026, 2, 1))
+    assert ledger.reserve("codex")["reason"] == "daily_cap_exhausted"
+    assert ledger.reserve("claude")["reason"] == "revoked"
+    ledger.provision("claude")
+    unchanged = ledger.status("codex")
+    assert unchanged["reason"] == "daily_cap_exhausted"
+    assert unchanged["daily_limit"] == 1 and unchanged["monthly_limit"] == 7
+    assert unchanged["daily_used"] == 1
+    updated = ledger.status("claude")
+    assert updated["reason"] is None
+    assert updated["daily_limit"] is updated["monthly_limit"] is None
+    assert updated["monthly_used"] == 1
 
 
 def test_atomic_limits_and_utc_rollover(tmp_path):
@@ -102,6 +160,12 @@ def test_owner_cli(tmp_path, monkeypatch):
     run("provision", "--provider", "codex", "--daily", "5", "--monthly", "10")
     assert run("status")["claude"]["reason"] == "unprovisioned"
     assert run("status")["codex"]["daily_limit"] == 5
+    assert run("provision", "--provider", "claude", "--monthly-cap", "7")["claude"]["daily_limit"] is None
+    assert run("status")["claude"]["monthly_limit"] == 7
+    limited = run("provision", "--provider", "codex", "--daily-cap", "4")["codex"]
+    assert limited["daily_limit"] == 4 and limited["monthly_limit"] is None
+    for grant in run("provision").values():
+        assert grant["daily_limit"] is grant["monthly_limit"] is None
     run("revoke")
     assert run("status")["codex"]["reason"] == "revoked"
 

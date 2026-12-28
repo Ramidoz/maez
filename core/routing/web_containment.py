@@ -65,6 +65,10 @@ def containment_enabled() -> bool:
 
 
 WEB_TOOLS = frozenset({"web_search", "fetch_url", "consult_frontier"})
+_FRONTIER_USAGE = re.compile(
+    r"\[frontier_usage today_calls=[0-9]+ month_calls=[0-9]+ "
+    r"daily_cap=(?:[0-9]+|unlimited) monthly_cap=(?:[0-9]+|unlimited)\]\n"
+)
 
 
 def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = None,
@@ -76,11 +80,18 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
     """
     # A direct consultation already carries a complete envelope. On replay
     # budget the advice, then mint fresh markers even for a truncated frame.
-    if action == "consult_frontier" and text.startswith(standing_instruction() + "\n"):
-        body = text[len(standing_instruction()) + 1:]
-        header = re.match(r"<<EXT:([0-9a-f]{8})>> \[source=CONSULT_FRONTIER digest=sha256:[0-9a-f]{64}\] ", body)
-        if header:
-            text = body[header.end():].removesuffix(f" <</EXT:{header[1]}>>")
+    local = ""
+    if action == "consult_frontier":
+        # Only preserve the local numeric prefix before a complete opening
+        # header. Never lift a usage claim from inside the provider's text.
+        usage = _FRONTIER_USAGE.match(text)
+        start = usage.end() if usage else 0
+        if text.startswith(standing_instruction() + "\n", start):
+            body = text[start + len(standing_instruction()) + 1:]
+            header = re.match(r"<<EXT:([0-9a-f]{8})>> \[source=CONSULT_FRONTIER digest=sha256:[0-9a-f]{64}\] ", body)
+            if header:
+                local = text[:start]
+                text = body[header.end():].removesuffix(f" <</EXT:{header[1]}>>")
     if cap is not None and len(text) > cap:
         from core.infra.bounded_text import bounded, page_prefix
 
@@ -97,7 +108,7 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
     nonce = nonce or new_nonce()
     digest = "sha256:" + sha256(text.encode("utf-8")).hexdigest()
     block = wrap_web_text(text, nonce=nonce, source=action.upper(), digest=digest)
-    view = standing_instruction() + "\n" + block
+    view = local + standing_instruction() + "\n" + block
     if emit:
         emit_receipt(containment_receipt(
             view, nonce=nonce, path=path, expected_segments=1, digest=digest,

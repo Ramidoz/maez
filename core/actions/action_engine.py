@@ -2626,7 +2626,7 @@ class ActionEngine:
                       prerequisites=discovery.PARAMETER_FACTS["consult_frontier"])
     def _do_consult_frontier(self, /, *, question=None, subject_kind=None, provider="codex", context="", **extra):
         """Request one untrusted external opinion under a standing allowance."""
-        from core.self_dev.frontier_advisor import consult
+        from core.self_dev.frontier_advisor import consult, usage_label
 
         receipt = consult(question=question, subject_kind=subject_kind, provider=provider, context=context, **extra)
         reply = receipt.pop("reply")
@@ -2637,6 +2637,8 @@ class ActionEngine:
             output.public_status = (status, provider, receipt["receipt_id"])
         else:
             message = f"{provider} {status} {reason}"
+            if usage := usage_label(receipt):
+                message += f" {usage}"
             if reason == "unknown_parameters":
                 message += ". Accepted parameters: question, subject_kind, provider, context"
             output = ExecutionOutput(message)

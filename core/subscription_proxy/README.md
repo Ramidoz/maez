@@ -82,9 +82,11 @@ systemd credentials; keep ordinary non-secret config in
 | `MAEZ_<ADAPTER>_HOURLY_CAP` | per-adapter hourly cap | see `DEFAULT_CAPS` |
 | `MAEZ_<ADAPTER>_DAILY_CAP` | per-adapter daily cap | see `DEFAULT_CAPS` |
 
-Codex defaults to 30 successful calls per hour and 120 per day. These
-proxy-wide limits are independent of Maez's daily and monthly standing
-allowance.
+Ordinary Codex requests default to 30 successful calls per hour and
+120 per day. The dedicated consultation endpoint uses its own standing
+grant and does not consume ordinary proxy budgets. Each provider must
+be explicitly provisioned. Grants default to unlimited with optional
+`--daily-cap` and `--monthly-cap` limits. Provider throttles still apply.
 
 ## Endpoints
 
@@ -104,16 +106,19 @@ to the same standing allowance ledger. The proxy checks the public excerpt
 again and omits text previews. Immediately before dispatch it claims the
 reservation named by `X-Maez-Consult-Id` for the exact provider and prompt.
 Replays and reservations revoked while queued are refused.
-Both CLIs run with a fresh empty working directory and a temporary home.
-The host must have a file-backed subscription login in the CLI's config
-directory. The proxy stages only the login file and discards temporary
-state, including any credential changes, when the process exits.
+
+Both CLIs run with separate empty working and temporary directories.
+They use the original file-backed subscription login in `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR` under the service's `ProtectHome=read-only` boundary.
+Keep those directories under the protected home. The proxy never stages
+a disposable copy of a refresh token. If the CLI requires a writable login
+to refresh it, renew the subscription login outside the service.
 
 ### `GET /health`
 Returns the adapter list with per-adapter configuration status.
 
 ### `GET /budget`
-Returns per-adapter hourly/daily usage and remaining capacity. Call
+Returns ordinary per-adapter hourly/daily usage and remaining capacity. Call
 this before an expensive batch so you can back off early.
 
 ## Adding a new backend
