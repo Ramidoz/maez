@@ -50,19 +50,20 @@ _TYPE_ONLY = re.compile(
 _PWD_DESCRIPTION = re.compile(
     r"pwd(?:[ \t]+=|[ \t]*:)[ \t]+[a-z]+(?:[ \t]+[a-z]+)+[.!?]?[ \t]*$", re.I | re.M,
 )
-# Only public search can treat a colon as title punctuation. Require
-# the whole value to read as words, never just the start of a token.
-_TITLE_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]{2,})"
-# A scheme and a short credential can both look like ordinary words.
-_AUTH_SCHEME = re.compile(
-    r"authorization[ \t]*:[ \t]*(?:basic|bearer|digest|negotiate|ntlm|oauth|token)\b", re.I,
+# In search, names ending in _token can be programming or protocol terms.
+# Keep prefixed secret/key assignments and quoted config keys out of this path.
+_SEARCH_LABEL = re.compile(
+    r"""(?<!["'])(authorization|cookie|(?:api|private|access) key|password|passphrase|"""
+    r"""(?:[a-z0-9]+_)*token|secret)["']?[ \t]*:[ \t]+""", re.I,
 )
-_PUBLIC_TITLE = re.compile(
-    r"""(?<!["'])(?i:authorization|cookie|(?:api|private|access) key|password|token|secret)["']?[ \t]*:[ \t]+"""
-    rf"{_TITLE_WORD}(?:[ \t]+{_TITLE_WORD})+[.!?]?[ \t]*\Z"
-    r"|(?<=\w )(?i:secret|token|password):[ \t]+(?i:explained)[.?]?[ \t]*\Z"
-    r"|(?<=/)(?:[A-Z][a-z]+_)+Secret:_[A-Z][a-z]+_\w+",
+_TITLE_SLUG = re.compile(r"(?<=/)(?:[A-Z][a-z]+_)+Secret:_[A-Z][a-z]+_\w+")
+_TITLE_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+)"
+_TITLE_HEAD = re.compile(rf"{_TITLE_WORD}|[A-Z]\+\+")
+_TITLE_TERM = re.compile(
+    rf"{_TITLE_WORD}(?:-{_TITLE_WORD})*|v\d+(?:\.\d+)*|\d+(?:[.-]\d+)+[A-Z]?|\([^\w\s]+\)"
 )
+_COOKIE_ATTRIBUTE = re.compile(r"SameSite(?:=(?:Lax|Strict|None))?", re.I)
+_AUTH_SCHEMES = {"basic", "bearer", "digest", "negotiate", "ntlm", "oauth", "token"}
 _POSSIBLE_CREDENTIAL = re.compile(
     rf"""(?<![a-z0-9])(?:{_CREDENTIAL_KEY}["']?\s*:\s*|bearer\s+)["']?(?=([^\s"'&;,%]+))""",
     re.IGNORECASE,
@@ -71,6 +72,32 @@ _POSSIBLE_CREDENTIAL = re.compile(
 # bytes as Latin-1 for name matching, leaving adjacent UTF-8 intact.
 _LEGACY_BYTES = {0xDC00 + byte: byte for byte in range(128, 256)}
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _is_search_title(text: str, start: int) -> bool:
+    """Allow technical prose after a colon without relaxing excerpt screening."""
+    if _TITLE_SLUG.match(text, start):
+        return True
+    label = _SEARCH_LABEL.match(text, start)
+    if not label:
+        return False
+    value = text[label.end():].rstrip(" \t")
+    if value.endswith((".", "?", "!")):
+        value = value[:-1]
+    first, *rest = re.split(r"[ \t]+", value)
+    key, word = label[1].casefold(), first.casefold()
+    if not rest:
+        return word == "explained" and bool(text[:start].strip())
+    # A passphrase can itself be ordinary words. Require a question here.
+    if key == "passphrase" and word not in {"how", "what", "why", "when", "where", "which"}:
+        return False
+    if word == "bearer" or (key == "authorization" and word in _AUTH_SCHEMES):
+        return False
+    # The first field is the likely credential. Allow technical punctuation,
+    # versions and standard numbers later, after a word or a cookie attribute.
+    if not _TITLE_HEAD.fullmatch(first) and not (key == "cookie" and _COOKIE_ATTRIBUTE.fullmatch(first)):
+        return False
+    return all(_TITLE_TERM.fullmatch(term) for term in rest)
 
 
 def _contains_credential(text: str, *, excerpt=False) -> bool:
@@ -82,8 +109,7 @@ def _contains_credential(text: str, *, excerpt=False) -> bool:
         if match[0].endswith(":"):
             if not match["quote"] and _TYPE_ONLY.match(text, match.end()):
                 continue
-            if (not excerpt and _PUBLIC_TITLE.match(text, match.start())
-                    and not _AUTH_SCHEME.match(text, match.start())):
+            if not excerpt and _is_search_title(text, match.start()):
                 continue
         return True
     # Colons and bare "bearer" also occur in ordinary titles and questions.

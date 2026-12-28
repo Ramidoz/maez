@@ -525,18 +525,47 @@ def test_public_label_cannot_override_person_alias(http, tmp_path, monkeypatch):
     "RFC 6750 bearer token", "What is a bearer token?", "bearer bonds explained",
     "password: token glossary", "Authorization: header syntax", "Set-Cookie: header syntax",
     "What is a secret: explained", "api key: best practices", "private key: how to generate",
+    "SyntaxError: Unexpected token: punc (.)",
+    "OAuth error invalid_token: The access token expired",
+    "HTTP cookie: SameSite explained",
+    "OAuth access_token: what is it",
+    "ssh passphrase: how to change it",
+    "CSRF token: OWASP cheat-sheet guide",
+    "password: NIST SP 800-63B guidelines",
+    "vault: permission denied reading secret: kv v2",
+    "cookie: SameSite=Lax meaning",
+    "access_token: JWT or opaque",
+    "print_token: C++ example",
+    "http cookie: explained",
     "The Secret: Dare to Dream film", "Victoria's Secret: company history",
     '"The Secret": Dare to Dream film',
     "what is a token: NLP tokenization explained", "password: best practices",
     "https://en.wikipedia.org/wiki/The_Secret:_Dare_to_Dream",
 ])
 def test_public_topic_control_reaches_provider(http, query):
+    from core.search.query import public_search_allowed
+
+    assert public_search_allowed(query, "public_topic")
     assert ws.search(query, subject_kind="public_topic")["success"]
     http.open.assert_called_once()
     assert json.loads(http.open.call_args.args[0].data)["query"] == query
 
 
 @pytest.mark.parametrize("query", [
+    "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "aws_secret_access_key: short", "private_key=8f14e45fceea167a",
+    "passphrase: correct-horse", "client_secret: abc",
+    "eyJabcdefgh.eyJabcdefgh.signature", "tvly-fakevalue", "glpat-fakevalue",
+    "pwd=short", "access_key: short",
+    "access_token: short", "invalid_token: abc123 expired",
+    "access_token: bearer short", "print_token: abCdEf example",
+    "cookie: session=abc meaning", "cookie: SameSite=private meaning",
+    "cookie: SameSite=Lax meaning client_secret: abc",
+    "passphrase: correct-horse battery staple", "ssh passphrase: fixtureSecret42",
+    "passphrase: correct horse battery staple", "ssh passphrase: correct horse battery staple",
+    "password: code 123456", "Authorization: Example 123456",
+    "secret: kv v2\npassword: short", "password: NIST SP fixture123",
+    "OAuth access_token%3A%20abc123",
     "api_key=fixtureSecret42", "password=fixtureSecret42", "secret=word", "token=x",
     "Authorization: Bearer abc123", "Authorization: bEaReR short",
     "secret: x9k2m7p4", "bearer tok98765", "password: abc123",
