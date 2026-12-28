@@ -236,14 +236,15 @@ def _synthesis_prompt(wondering: dict, cmd: str, stdout: str, stderr: str,
 
 
 def _call_llm(system_prompt: str, user_prompt: str,
-               num_predict: int, model: str, *, deadline: float) -> str:
+               num_predict: int, model: str, *, deadline: float | None = None) -> str | None:
+    """None means no model decision was available. Preemption propagates."""
     try:
         from core.routing.brain_gateway import with_purpose as _brain_purpose
 
         with _brain_purpose("daemon_cycle_generation", producer="wondering_cycle.generation"):
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                return ""
+            remaining = deadline - time.time() if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                return None
             resp = _llm_client.chat(
                 timeout_s=remaining,
                 model=model,
@@ -259,7 +260,7 @@ def _call_llm(system_prompt: str, user_prompt: str,
         raise
     except Exception as e:
         logger.warning("wondering LLM call failed: %s", e)
-        return ""
+        return None
 
 
 def _parse_decision(text: str) -> tuple[str, Optional[str]]:
@@ -371,27 +372,35 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=N
     model = getattr(__import__("daemon.maez_daemon", fromlist=["MODEL"]),
                     "MODEL", _default_model)
 
-    def budget_exhausted():
-        # A proposal consumed work even if it left no budget to execute.
+    def defer_proposal(action):
+        # Model unavailability is not an authored decision to stop.
         store.record_probe(
-            wid, cmd="(proposal budget exhausted)", stdout="", stderr="", rc=None,
-            learning="no probe ran within budget", evidence_tied=False, deferred=True,
+            wid, cmd=f"(proposal {action})", stdout="", stderr="", rc=None,
+            learning=_wonderings.LEARNING_MODEL_UNAVAILABLE, evidence_tied=False, deferred=True,
         )
-        _emit_outcome(wondering=wondering, action="skipped_budget")
+        _emit_outcome(wondering=wondering, action=action)
 
     # 1) Ask for a probe (or resolve/abandon)
     probe_prompt = _probe_prompt(wondering, prior)
     if ready is not None and not ready():
         return None
-    reply = _call_llm(system_prompt, probe_prompt,
-                      _PROBE_LLM_TOKENS, model, deadline=effective_deadline)
-    # The owner may have arrived during generation. Do not act on a
-    # superseded proposal or queue a card after the budget is exhausted.
-    if time.time() >= effective_deadline:
-        budget_exhausted()
-        return None
-    if ready is not None and not ready():
-        return None
+    try:
+        reply = _call_llm(system_prompt, probe_prompt,
+                          _PROBE_LLM_TOKENS, model, deadline=effective_deadline)
+        if reply is None:
+            defer_proposal("model_unavailable")
+            return None
+        # A spent proposal still observes the retry floor if the owner
+        # arrives or the body must rest before execution.
+        if time.time() >= effective_deadline:
+            defer_proposal("skipped_budget")
+            return None
+        if ready is not None and not ready():
+            defer_proposal("preempted")
+            return None
+    except BrainPreempted:
+        defer_proposal("preempted")
+        raise
     kind, payload = _parse_decision(reply)
 
     if kind == "resolve":
@@ -468,7 +477,7 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=N
     # 4) Auto-exec read-only probe
     remaining = effective_deadline - time.time()
     if remaining < 5.0:
-        budget_exhausted()
+        defer_proposal("skipped_budget")
         return None
     exec_timeout = max(3, min(int(remaining - 2), tool_loop.TOOL_TIMEOUT_SEC))
     stdout, stderr, rc, _probe_root = run_probe_with_identity(cmd, timeout=exec_timeout)
@@ -498,7 +507,10 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=N
                                          _SYNTH_LLM_TOKENS, model, deadline=effective_deadline)
                 candidate = (synth_reply or "").strip().splitlines()
                 candidate = candidate[0].strip() if candidate else ""
-                if candidate and _wonderings.validate_learning(candidate, stdout, stderr, rc):
+                if synth_reply is None:
+                    learning = _wonderings.LEARNING_MODEL_UNAVAILABLE
+                    synth_state = "unavailable"
+                elif candidate and _wonderings.validate_learning(candidate, stdout, stderr, rc):
                     learning = candidate
                     evidence_tied = True
                     synth_state = "tied"

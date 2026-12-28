@@ -15177,10 +15177,10 @@ class MaezDaemon:
         finally:
             active_thought = getattr(self, "_active_waking_thought", None)
             if active_thought is not None:
-                try:
+                from contextlib import suppress
+
+                with suppress(Exception):
                     active_thought.release_wake()
-                except Exception:
-                    pass
             self._reason_bus = self._reason_period_s = None
 
     def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False, wake=None):
@@ -16304,8 +16304,7 @@ class MaezDaemon:
                                            ready=lambda stamp=owner_stamp: self._background_ready(stamp))
                     if w_result:
                         logger.info("Wondering advance: %s", w_result)
-                    if (_want_pursuit_enabled() and time.time() < cycle_deadline
-                            and self._background_ready(owner_stamp)):
+                    if _want_pursuit_enabled():
                         try:
                             from core.evolution import want_pursuit_bridge as _wpb
                             from core.evolution.wonderings import get_store as _w_get_store
@@ -16314,9 +16313,12 @@ class MaezDaemon:
                             _w_store = _w_get_store()
                             _cards = self._want_pursuit_card_store()
                             if _cards is not None:
+                                # Finish the advisory record for work already resolved.
+                                # Only starting more work depends on remaining capacity.
                                 _wpb.maybe_propose_terminal(w_result, _w_store, _cards)
                                 _wants = getattr(self, "wants", None)
-                                if _wants is not None:
+                                if (_wants is not None and time.time() < cycle_deadline
+                                        and self._background_ready(owner_stamp)):
                                     from core.memory import identity
 
                                     bond_id = identity.user_profile_id() or "_LEGACY"

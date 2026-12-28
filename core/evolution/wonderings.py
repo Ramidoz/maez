@@ -91,6 +91,7 @@ _STOP_WORDS = frozenset({
 #                             signal: the LLM tried to assert something
 #                             that doesn't appear in the real output.
 LEARNING_NO_OUTPUT = "probe returned no output"
+LEARNING_MODEL_UNAVAILABLE = "(model call unavailable — no decision)"
 LEARNING_NO_EXIT = "(no confirmed process exit)"
 LEARNING_SYNTH_BLOCKED = "(synthesis blocked — no concrete evidence tie)"
 LEARNING_SYNTH_TIMEOUT = "(synthesis skipped — no time left this cycle)"
@@ -480,7 +481,8 @@ class Wonderings:
             )
 
     # ── CRUD ──────────────────────────────────────────────────────────
-    def add(self, question: str, source: str = "manual", *, bond_id: str = "_LEGACY") -> int:
+    def add(self, question: str, source: str = "manual", *, bond_id: str = "_LEGACY",
+            supersede: tuple[int, ...] = ()) -> int:
         question = (question or "").strip()
         if not question:
             raise ValueError("question cannot be empty")
@@ -493,6 +495,17 @@ class Wonderings:
                 (time.time(), question, source, bond_id),
             )
             wid = cur.lastrowid
+            # Preserve every old question, probe and bond. Retire the selected
+            # open rows in the same transaction as their replacement.
+            for old_id in supersede:
+                changed = c.execute(
+                    """UPDATE wonderings SET status='abandoned', conclusion=?
+                       WHERE id=? AND source=? AND bond_id IN (?, '_LEGACY')
+                         AND status IN ('open','active')""",
+                    (f"Superseded by wondering #{wid}", old_id, source, bond_id),
+                )
+                if changed.rowcount != 1:
+                    raise ValueError("superseded order changed before replacement")
             logger.info("wondering added #%d (source=%s): %s",
                         wid, source, question[:80])
             return wid
@@ -641,13 +654,28 @@ class Wonderings:
                 (wondering_id, max(0, int(limit))),
             )]
 
+    def last_probe_interrupted(self, wondering_id: int) -> bool:
+        """Only worker-stamped failures can retry without a new observation."""
+        with self._lock, self._conn() as c:
+            row = c.execute(
+                """SELECT NOT evidence_tied AND learning IN (?, ?)
+                     FROM wondering_probes WHERE wondering_id=? ORDER BY id DESC LIMIT 1""",
+                (LEARNING_MODEL_UNAVAILABLE, LEARNING_SYNTH_TIMEOUT, wondering_id),
+            ).fetchone()
+            return bool(row and row[0])
+
     def probe_added_evidence(self, wondering_id: int, probe_id: int | None = None) -> bool:
         """Check a probe (default latest) against this question's earlier observations.
 
         A new attempt id or a different wording of the same result is not evidence.
-        Compare in SQLite so the selection path never loads raw probe output.
+        Same-command numeric jitter and column alignment changes do not
+        count. Keep the original stdout and stderr for audit and learning.
         """
+        def signature(text):
+            return " ".join(re.sub(r"\d+(?:[.,]\d+)*", "#", text or "").split())
+
         with self._lock, self._conn() as c:
+            c.create_function("probe_signature", 1, signature, deterministic=True)
             row = c.execute(
                 """
                 SELECT p.evidence_tied AND p.returncode IS NOT NULL
@@ -656,7 +684,10 @@ class Wonderings:
                            SELECT 1 FROM wondering_probes older
                             WHERE older.wondering_id=p.wondering_id AND older.id<p.id
                               AND older.returncode=p.returncode AND older.evidence_tied
-                              AND older.stdout=p.stdout AND older.stderr=p.stderr
+                              AND ((older.stdout=p.stdout AND older.stderr=p.stderr)
+                                   OR (older.cmd=p.cmd
+                                       AND probe_signature(older.stdout)=probe_signature(p.stdout)
+                                       AND probe_signature(older.stderr)=probe_signature(p.stderr)))
                        )
                   FROM wondering_probes p
                  WHERE p.wondering_id=? AND (? IS NULL OR p.id=?)
@@ -867,7 +898,11 @@ class Wonderings:
             probe_id = cur.lastrowid
 
             # Update the wondering itself
-            if deferred:
+            if deferred and learning == LEARNING_MODEL_UNAVAILABLE:
+                # No proposed action or refusal. Rotate without bringing
+                # the order any closer to the approval blocking threshold.
+                c.execute("UPDATE wonderings SET last_advanced=? WHERE id=?", (time.time(), wondering_id))
+            elif deferred:
                 # Increment deferral_count. Caller will call mark_blocked
                 # after if threshold is exceeded.
                 c.execute(

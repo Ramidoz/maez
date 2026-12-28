@@ -8,6 +8,7 @@ when the owner approves one of those proposals.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from core.evolution import wants as wants_mod
@@ -80,10 +81,21 @@ def _updated_at(want: dict) -> float:
     return float(want.get("ts") or want.get("updated_at") or 0.0)
 
 
-def _has_fresh_work(store, row: dict, want: dict | None) -> bool:
+def _superseded(row: dict, want: dict, bond_id: str | None) -> bool:
+    """Only an orphan or an outdated question on this bond is replaceable."""
+    if row.get("status") not in {"open", "active"} or not bond_id:
+        return False
+    if row["bond_id"] == "_LEGACY" and bond_id != "_LEGACY":
+        return True
+    return row["bond_id"] == bond_id and row["question"] != template_question(want["statement"])
+
+
+def _has_fresh_work(store, row: dict, want: dict | None, now: float) -> bool:
     """A stalled local probe stays in history without buying another turn."""
     if not row.get("last_advanced"):
         return True
+    if store.last_probe_interrupted(row["id"]):
+        return now - row["last_advanced"] >= REFRACTORY_S
     if store.probe_added_evidence(row["id"]):
         return True
     if want and _updated_at(want) > row["last_advanced"]:
@@ -113,7 +125,8 @@ def can_advance(store, row, *, wants_store, cards_store, bond_id: str) -> bool:
         want and want["active_state"] == "active"
         and not wants_mod.is_hard_want(want["statement"])
         and want_id not in _wants_with_open_proposal(cards_store)
-        and _has_fresh_work(store, row, want)
+        and not _superseded(row, want, bond_id)
+        and _has_fresh_work(store, row, want, time.time())
     )
 
 
@@ -148,9 +161,9 @@ def select_want(
         if bond_id is not None:
             if row.get("bond_id") != bond_id or wid not in active:
                 continue
-            if is_hard_want(active[wid]["statement"]):
+            if is_hard_want(active[wid]["statement"]) or _superseded(row, active[wid], bond_id):
                 continue
-        if _has_fresh_work(wonderings_store, row, active.get(wid)):
+        if _has_fresh_work(wonderings_store, row, active.get(wid), now):
             return None
         blocked.add(wid)
 
@@ -162,15 +175,21 @@ def select_want(
         if is_hard_want(str(want.get("statement") or "")):
             continue
         trail = want_pursuit_trail(wonderings_store, want_id)
-        if any(row.get("status") in {"open", "active", "blocked_pending_approval"} for row in trail):
+        outstanding = [
+            row for row in trail if row.get("status") in {"open", "active", "blocked_pending_approval"}
+        ]
+        if any(not _superseded(row, want, bond_id) for row in outstanding):
             continue
         last = max(
             (float(row.get(key) or 0) for row in trail
              for key in ("created_at", "last_advanced", "resolved_at")),
             default=0.0,
         )
-        if trail and not (_updated_at(want) > last and now - last >= min(cooldown_s, REFRACTORY_S)):
-            continue
+        # Replacing an outstanding orphan continues that inquiry. Earlier
+        # closed orders cannot consume the outstanding work a second time.
+        if trail and not outstanding:
+            if _updated_at(want) <= last or now - last < min(cooldown_s, REFRACTORY_S):
+                continue
         candidates.append((last, want))
 
     if not candidates:
@@ -189,8 +208,13 @@ def seed_work_order(wonderings_store: Any, want: dict, *, bond_id: str | None = 
     if not want_id or wants_mod.is_hard_want(statement):
         raise ValueError("requires an identified, non-hard want")
     question = template_question(statement)
+    bond_id = bond_id or "_LEGACY"
+    replaced = tuple(
+        row["id"] for row in want_pursuit_trail(wonderings_store, want_id)
+        if _superseded(row, want, bond_id)
+    )
     wondering_id = wonderings_store.add(
-        question, source=source_for(want_id), bond_id=bond_id or "_LEGACY",
+        question, source=source_for(want_id), bond_id=bond_id, supersede=replaced,
     )
     _LOG.info(
         "want-pursuit seeded work order: want=%s wondering=%s",

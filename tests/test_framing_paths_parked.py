@@ -5,8 +5,8 @@
     Remove authored semantic reasons for speaking. Do not replace them with an
     opposite instruction.
 
-Both parks are absence-gated and neither disables its scheduler, its receipts,
-or NOTHING as an ordinary outcome.
+Both gates fail closed by absence. Proactive opportunities require a
+substantive change. NOTHING remains an ordinary receipted outcome.
 """
 import ast
 import pathlib
@@ -99,9 +99,18 @@ def test_the_proactive_gate_still_defaults_closed_when_absent():
             os.environ[PROACTIVE_OPINION_FLAG] = before
 
 
-def test_the_proactive_scheduler_and_cadence_are_untouched():
-    assert "self.cycle_count % 50 == 0" in DAEMON
-    assert "_check_proactive_opinion()" in DAEMON
+def test_proactive_opportunity_requires_change_and_keeps_framing_parked():
+    loop = _fn(DAEMON, "_loop")
+    assert "self.cycle_count % 50 == 0" not in ast.unparse(loop)
+    change, = (n for n in ast.walk(loop) if isinstance(n, ast.Assign)
+               and ast.unparse(n).startswith("changed = self._has_substantive_outreach_change("))
+    expected = ast.parse("changed and not cycle_preempted", mode="eval").body
+    gate, = (n for n in ast.walk(loop) if isinstance(n, ast.If)
+             and ast.dump(n.test) == ast.dump(expected))
+    call, = (n for n in ast.walk(loop) if isinstance(n, ast.Call)
+             and ast.unparse(n.func) == "self._check_proactive_opinion")
+    assert change.lineno < gate.lineno
+    assert any(call in ast.walk(stmt) for stmt in gate.body)
 
 
 def test_nothing_remains_an_ordinary_proactive_outcome():

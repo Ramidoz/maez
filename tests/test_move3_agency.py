@@ -401,3 +401,150 @@ def test_update_already_seen_by_last_attempt_cannot_reseed(body, monkeypatch):
         )
         is None
     )
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_legacy_order_replaced_once_without_moving_history(body, previous):
+    d, db, _ = body
+    want_id = d.wants.record_event(statement="Study the tides.")
+    source = bridge.source_for(want_id)
+    if previous:
+        earlier = db.add(bridge.template_question("Study the tides."), source=source)
+        db.abandon(earlier, "earlier trial")
+    old = db.add(bridge.template_question("Study the tides."), source=source)
+    db.record_probe(old, "ls", "legacy history", "", 0, "legacy history", True)
+    d._loop()
+    assert db.get(old)["status"] == "abandoned"
+    assert db.get(old)["bond_id"] == "_LEGACY"
+    assert db.recent_probes(old)[0]["stdout"] == "legacy history"
+    (new,) = db.list_open()
+    assert new["bond_id"] == "current-bond" and new["source"] == source
+    assert not db.recent_probes(new["id"])
+    assert len(db.list_by_source(source)) == 2 + int(previous)
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+def test_refinement_replaces_question_before_model_sees_it(probing, stalled):
+    d, db, chat, runner, order = probing
+    if stalled:
+        db.record_probe(order, "ls", "", "", None, "stalled", False, deferred=True)
+    (current,) = d.wants.active_wants()
+    corrected = "I want to study tides!"
+    d.wants.record_event(
+        want_id=current["want_id"],
+        statement=corrected,
+        event_type=wants.EVENT_REFINED,
+        evidence=dict(
+            supersedes_event_id=current["event_id"],
+            correction_kind="formatting",
+            prior_statement_hash=wants._statement_hash(current["statement"]),
+            operator_rationale="Restore the transcribed punctuation.",
+        ),
+    )
+    chat.return_value = _reply7("no proposal")
+    d._loop()
+    chat.assert_called_once()
+    assert bridge.template_question(corrected) in chat.call_args.kwargs["messages"][1]["content"]
+    assert db.get(order)["status"] == "abandoned"
+    (new,) = db.list_open()
+    assert new["question"] == bridge.template_question(corrected)
+    assert new["bond_id"] == "current-bond"
+    runner.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [ConnectionError(), TimeoutError(), BrainPreempted("foreground")])
+def test_transient_model_failure_retries_after_floor_only(probing, monkeypatch, error):
+    import time
+
+    d, db, chat, runner, order = probing
+    chat.side_effect = [error, _reply7("no proposal")]
+    d._loop()
+    chat.assert_called_once()
+    assert db.get(order)["deferral_count"] == 0
+    assert all(p["cmd"] != "(no command proposed)" for p in db.recent_probes(order))
+    old_time = time.time
+    monkeypatch.setattr(time, "time", lambda: old_time() + 31)
+    d.stop = 4
+    d._loop()
+    assert chat.call_count == 2
+    assert db.recent_probes(order)[0]["cmd"] == "(no command proposed)"
+    monkeypatch.setattr(time, "time", lambda: old_time() + 86400)
+    d.stop = 5
+    d._loop()
+    assert chat.call_count == 2
+    runner.assert_not_called()
+    d._check_proactive_opinion.assert_not_called()
+
+
+def test_transient_synthesis_error_keeps_result_and_allows_fresh_attempt(probing, monkeypatch):
+    import time
+
+    d, db, chat, runner, order = probing
+    chat.side_effect = [_reply7("```bash\nls\n```"), ConnectionError(), _reply7("no proposal")]
+    d._loop()
+    runner.assert_called_once()
+    assert chat.call_count == 2
+    assert db.recent_probes(order)[0]["stdout"] == "actual result"
+    old_time = time.time
+    monkeypatch.setattr(time, "time", lambda: old_time() + 31)
+    d.stop = 3
+    d._loop()
+    assert chat.call_count == 3
+    runner.assert_called_once()
+    d._check_proactive_opinion.assert_not_called()
+
+
+@pytest.mark.parametrize("interrupt", ["owner", "deadline"])
+def test_resolved_want_keeps_card_when_background_window_closes(probing, monkeypatch, interrupt):
+    import time
+
+    d, db, chat, runner, order = probing
+    resolve = db.resolve
+    old_time = time.time
+
+    def finish(*args, **kwargs):
+        resolve(*args, **kwargs)
+        if interrupt == "owner":
+            d._last_owner_interaction_ts += 1
+        else:
+            monkeypatch.setattr(time, "time", lambda: old_time() + 60)
+
+    monkeypatch.setattr(db, "resolve", finish)
+    chat.return_value = _reply7("RESOLVED: the measurement is complete")
+    d._loop()
+    assert db.get(order)["status"] == "resolved"
+    d.cards.create_card.assert_called_once()
+    params = d.cards.create_card.call_args.kwargs["params"]
+    assert params["wondering_id"] == order and params["proposed"] == "satisfied"
+    assert d.wants.current_state(params["want_id"])["active_state"] == "active"
+    runner.assert_not_called()
+
+
+def test_volatile_numeric_probes_do_not_generate_new_opportunities(probing):
+    d, db, chat, runner, order = probing
+    d.stop = 20
+    runner.side_effect = [
+        (f"memory available {n:7d} MB", "", 0, f"probe-{n}") for n in range(999, 1019)
+    ]
+    chat.side_effect = [_reply7("```bash\nfree -m\n```"), _reply7("memory available")] * 20
+    d._loop()
+    assert runner.call_count == 2
+    d._check_proactive_opinion.assert_called_once()
+    assert "1000" in db.recent_probes(order)[0]["stdout"]
+    db.record_probe(order, "free -m", "memory unavailable", "", 0, "memory unavailable", True)
+    assert db.probe_added_evidence(order)
+
+
+def test_preemption_after_generation_respects_retry_floor(probing):
+    d, db, chat, runner, order = probing
+
+    def owner_arrives(**kwargs):
+        d._last_owner_interaction_ts += 1
+        return _reply7("```bash\nls\n```")
+
+    chat.side_effect = owner_arrives
+    d._loop()
+    chat.assert_called_once()
+    runner.assert_not_called()
+    assert db.get(order)["deferral_count"] == 0
+    d._check_proactive_opinion.assert_not_called()

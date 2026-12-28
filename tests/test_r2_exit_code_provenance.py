@@ -40,6 +40,8 @@ from core.actions import tool_loop as _tl
 from core.evolution import wonderings as _w
 
 REPO = Path(__file__).resolve().parent.parent
+# Use a real source file within default_inspection's readable roots.
+READABLE_SOURCE = REPO / "daemon" / "wondering_cycle.py"
 LIVE_STORES = [REPO / p for p in (
     "memory/consequence_memory.db", "memory/audit_log.db", "memory/pending_cards.db",
     "memory/action_trust.db", "memory/quality.db", "memory/wonderings.db",
@@ -209,14 +211,14 @@ class EngineDetectorKeepsTheRealExit(_Isolated):
     def test_a_non_process_action_has_no_code(self):
         self.assertIsNone(_ae.ActionResult("read_file", 0, True, output="x").returncode)
         # Through the engine: a successful non-shell action carries no code.
-        r = self.engine._execute_action("read_file", {"path": str(Path(__file__).resolve())}, "r2", tier=0)
+        r = self.engine._execute_action("read_file", {"path": str(READABLE_SOURCE)}, "r2", tier=0)
         self.assertIs(r.success, True)
         self.assertIsNone(r.returncode)
 
     def test_a_shell_code_never_leaks_into_the_next_execution(self):
         with self._fake_run(5, stderr="boom\n"):
             self.assertEqual(self.engine._execute_action("run_shell", {"cmd": "falsey"}, "r2", tier=0).returncode, 5)
-        r = self.engine._execute_action("read_file", {"path": str(Path(__file__).resolve())}, "r2", tier=0)
+        r = self.engine._execute_action("read_file", {"path": str(READABLE_SOURCE)}, "r2", tier=0)
         self.assertIsNone(r.returncode, "the previous execution's code must not carry over")
 
     def test_an_engine_timeout_has_no_code_and_did_not_complete(self):
