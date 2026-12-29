@@ -1,0 +1,17 @@
+[Unit]
+Description=Maez Jetson passive physiology and optional Aurora witness
+
+[Service]
+Type=simple
+WorkingDirectory=%h/maez-jetson-physiology
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+# Set WITNESS_ARGS in a user drop-in only after provisioning the authenticated forward.
+Environment=WITNESS_ARGS=
+ExecStart=/usr/bin/python3 -m jetson_physiology.daemon $WITNESS_ARGS
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
