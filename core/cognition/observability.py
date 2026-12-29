@@ -251,6 +251,12 @@ class _ActiveTurn:
         output: Any,
         metadata: Optional[dict] = None,
     ) -> None:
+        # A later planner/synthesis prompt can include the same tool page.
+        if isinstance(input, list) and any(
+            isinstance(message, dict) and isinstance(message.get("content"), str)
+            and "[source=CONSULT_FRONTIER digest=" in message["content"] for message in input
+        ):
+            input = "[frontier evidence omitted]"
         self._child(lambda: self._root.start_observation(
             as_type="generation", name=name, model=model, input=input,
             output=output, metadata=metadata or {},
@@ -265,6 +271,8 @@ class _ActiveTurn:
         ok: bool,
         metadata: Optional[dict] = None,
     ) -> None:
+        if name == "consult_frontier":
+            params, output = {}, "[frontier evidence omitted]"
         self._child(lambda: self._root.start_observation(
             as_type="tool", name=name, input=params, output=output,
             metadata={"ok": ok, **(metadata or {})},

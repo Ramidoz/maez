@@ -200,11 +200,17 @@ class BrainLoopAcceptsTurnKwarg(unittest.TestCase):
             resp.message.content = next(responses)
             return resp
 
-        fake_engine = MagicMock()
+        fake_engine = MagicMock(technical_experience=None)
         fake_pipeline = MagicMock()
+        from core.decision_pipeline import PipelineStatus
+
+        fake_engine._capability_registry.return_value = {"tiers": {"run_shell": 2}}
+        fake_engine._resolve_action_handler.return_value.__capability_contract__ = {"owner": "approval_pipeline"}
         fake_pipeline.handle_action = MagicMock(
             return_value=MagicMock(
-                status=MagicMock(value="executed"),
+                status=PipelineStatus.EXECUTED,
+                execution_output="hi",
+                execution_success=True,
                 message="hi",
                 card=None,
             )
@@ -219,6 +225,7 @@ class BrainLoopAcceptsTurnKwarg(unittest.TestCase):
                 turn=FakeTurn(),
             )
 
+        fake_pipeline.handle_action.assert_called_once()
         self.assertGreaterEqual(
             len(recorded["llm_calls"]), 1,
             f"expected at least one llm_call; got {recorded['llm_calls']!r}"
@@ -239,7 +246,7 @@ class BrainLoopAcceptsTurnKwarg(unittest.TestCase):
             resp.message.content = "DONE"
             return resp
 
-        fake_engine = MagicMock()
+        fake_engine = MagicMock(technical_experience=None)
         fake_pipeline = MagicMock()
 
         with patch("core.brain_loop._llm_client.chat",

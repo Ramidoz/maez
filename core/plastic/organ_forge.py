@@ -191,6 +191,42 @@ def validate_sensor_spec(spec: SensorSpec) -> tuple[bool, str]:
     return True, "ok"
 
 
+def valid_organ_name(name) -> bool:
+    return type(name) is str and bool(_SAFE_NAME_RE.fullmatch(name)) and not name.endswith("_")
+
+
+def forge_request(params: dict) -> SensorSpec | None:
+    """Translate the two closed action shapes without coercion or reflecting input."""
+    from core.cognition.capability_discovery import FORGE_FIELDS
+    from core.self_dev.workshop_runtime import WorkshopError
+
+    if params == {"operation": "status"}:
+        return None
+    if params.get("operation") != "propose" or params.keys() - set(FORGE_FIELDS):
+        raise WorkshopError("invalid organ_forge operation or parameters")
+    name, reason = params.get("name"), params.get("reason", "")
+    if not valid_organ_name(name):
+        raise WorkshopError("invalid organ name")
+    if type(reason) is not str or len(reason) > 2000:
+        raise WorkshopError("invalid reason")
+    spec = SensorSpec(path=params.get("path"), extract=params.get("parser"),
+                      key=params.get("pattern", ""), field_index=params.get("field_index", 1),
+                      scale=params.get("scale", 1.0))
+    if (type(spec.extract) is not str or type(spec.field_index) is not int
+            or type(spec.scale) not in (int, float)):
+        raise WorkshopError("invalid parser, field_index or scale")
+    try:
+        valid, why = validate_sensor_spec(spec)
+    except OverflowError:
+        raise WorkshopError("invalid scale") from None
+    if not valid:
+        raise WorkshopError(why.partition(":")[0])
+    path = Path(spec.path)
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise WorkshopError("symlink forbidden")
+    return spec
+
+
 def _read_telemetry_bounded(path: str) -> str:
     """Open strictly O_RDONLY | O_NOFOLLOW and read at most 64 KiB."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -294,16 +330,35 @@ class OrganForge:
         # Per-spec state for delta/rate modes: sha -> (prev_raw, prev_mono)
         self._prev_samples: dict[str, tuple[float, float]] = {}
 
-    def _load_registry(self) -> dict:
-        if not self.registry_path.exists():
-            return {"schema_version": 2, "organs": {}}
+    @staticmethod
+    def read_registry(path: Path) -> dict:
+        """Fail closed on damaged slot assignments before reporting or mutating them."""
         try:
-            data = json.loads(self.registry_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("organs"), dict):
-                return data
-        except Exception:
-            pass
-        return {"schema_version": 2, "organs": {}}
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"schema_version": 2, "organs": {}}
+        if not isinstance(data, dict) or not isinstance(data.get("organs"), dict):
+            raise ValueError("invalid organ registry")
+        used = set()
+        for name, row in data["organs"].items():
+            if (not valid_organ_name(name) or not isinstance(row, dict)
+                    or row.get("name") != name or row.get("status") not in ("active", "dormant", "rejected")):
+                raise ValueError("invalid organ record")
+            slot = row.get("slot")
+            if row["status"] == "rejected" and slot is None:
+                continue
+            if type(slot) is not int or not 0 <= slot < 8 or slot in used:
+                raise ValueError("invalid organ slot")
+            used.add(slot)
+        return data
+
+    def _load_registry(self) -> dict:
+        # Passive sensing tolerates an unavailable registry. Writers must not
+        # mistake a read failure for a fresh set of slots.
+        try:
+            return self.read_registry(self.registry_path)
+        except (OSError, ValueError):
+            return {"schema_version": 2, "organs": {}}
 
     def _save_registry(self, reg: dict) -> None:
         tmp = self.registry_path.with_suffix(".json.tmp")
@@ -487,7 +542,7 @@ class OrganForge:
             measured_ms,
         )
 
-        reg = self._load_registry()
+        reg = self.read_registry(self.registry_path)
         existing = reg["organs"].get(clean_name)
         slot: int | None = None
         if kept:
@@ -520,8 +575,8 @@ class OrganForge:
             evaluated_at=now,
         )
         self._append_trial_ledger(verdict)
-        # Never overwrite an existing active organ with a later rejected submission!
-        if kept or existing is None or existing.get("status") != "active":
+        # A rejected retrial cannot release an active or dormant slot.
+        if kept or existing is None or existing.get("slot") is None:
             reg["organs"][clean_name] = asdict(verdict)
             self._save_registry(reg)
         return verdict

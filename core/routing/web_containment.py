@@ -71,6 +71,37 @@ _FRONTIER_USAGE = re.compile(
 )
 
 
+def _frontier_parts(text):
+    local = ""
+    # Only preserve the local numeric prefix before a complete opening
+    # header. Never lift a usage claim from inside the provider's text.
+    usage = _FRONTIER_USAGE.match(text)
+    start = usage.end() if usage else 0
+    if text.startswith(standing_instruction() + "\n", start):
+        body = text[start + len(standing_instruction()) + 1:]
+        header = re.match(r"<<EXT:([0-9a-f]{8})>> \[source=CONSULT_FRONTIER digest=sha256:[0-9a-f]{64}\] ", body)
+        if header:
+            local = text[:start]
+            text = body[header.end():].removesuffix(f" <</EXT:{header[1]}>>")
+    return local, text
+
+
+def frontier_prefix(view):
+    """Recompute provider offsets when a smaller context fits only part of a page."""
+    from core.infra.bounded_text import page_prefix
+
+    local, body = _frontier_parts(view)
+    page = page_prefix(body) if local else None
+    if not page:
+        return None
+    size, render, receipt = page
+
+    def frame(n):
+        return local + render_tool_text("consult_frontier", render(n), path="frontier_fit", emit=False)
+
+    return size, frame, lambda n: receipt(n).replace("fetch_url", "consult_frontier")
+
+
 def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = None,
                      emit: bool = True, cap: int | None = None) -> str:
     """Contain the final percept, leaving the original tool receipt untouched.
@@ -82,21 +113,12 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
     # budget the advice, then mint fresh markers even for a truncated frame.
     local = ""
     if action == "consult_frontier":
-        # Only preserve the local numeric prefix before a complete opening
-        # header. Never lift a usage claim from inside the provider's text.
-        usage = _FRONTIER_USAGE.match(text)
-        start = usage.end() if usage else 0
-        if text.startswith(standing_instruction() + "\n", start):
-            body = text[start + len(standing_instruction()) + 1:]
-            header = re.match(r"<<EXT:([0-9a-f]{8})>> \[source=CONSULT_FRONTIER digest=sha256:[0-9a-f]{64}\] ", body)
-            if header:
-                local = text[:start]
-                text = body[header.end():].removesuffix(f" <</EXT:{header[1]}>>")
+        local, text = _frontier_parts(text)
     if cap is not None and len(text) > cap:
         from core.infra.bounded_text import bounded, page_prefix
 
-        page = page_prefix(text) if action == "fetch_url" else None
-        if page:
+        page = page_prefix(text) if action in ("fetch_url", "consult_frontier") else None
+        if page and cap >= len(text.partition("\n")[0]) + 2:
             size, render, _ = page
             text = render(size, cap=cap)
         else:

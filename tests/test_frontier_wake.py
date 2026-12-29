@@ -178,3 +178,43 @@ def test_consult_identity_is_private_and_preserves_strict_types():
     for changed in ({"provider": "claude"}, {"reason": "unknown"}, {"context": None}):
         assert primary != execution_fingerprint(ACTION, {**PARAMS, **changed})
     assert PARAMS["question"] not in fingerprint_summary(ACTION, PARAMS)
+
+
+@pytest.mark.parametrize("action,params,reason", [
+    (ACTION, dict(receipt_id="c" * 32, offset=28), "continuation_unavailable"),
+    ("organ_forge", dict(operation="propose", name="aa", path="/etc/passwd", parser="single_float"), "allowlist"),
+    ("organ_forge", dict(operation="propose", name="aa", path="/proc/stat", parser="key_value", pattern="ctxt"),
+     "exceeds_compute_rent"),
+])
+def test_local_failure_credit(wake, engine, monkeypatch, tmp_path, action, params, reason):
+    from core.self_dev import frontier_advisor
+
+    daemon, chat, *_, bus = wake
+    _saturate_progress(bus, monkeypatch)
+    if reason == "exceeds_compute_rent":
+        from core.plastic import bridge
+
+        live = bridge.LivePlasticOrgan(state_dir=tmp_path / "plastic", start_worker=False)
+        live.organ_forge.max_compute_ms = 0
+        monkeypatch.setattr(bridge, "get_live_plastic_organ", lambda: live)
+    transport = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(frontier_advisor, "_request", transport)
+    daemon._get_public_context.return_value = ""
+    engine.execute_pending = engine.execute_tier2_pending = Mock(return_value=[])
+    daemon.actions = engine
+    del daemon._route_capability_nomination
+    sink = tmp_path / "nominations.jsonl"
+    monkeypatch.setenv(router.CAPABILITY_FLAG, "1")
+    monkeypatch.setattr(router, "_LIVE_SINK", sink)
+    monkeypatch.setattr(manifest, "build_manifest", lambda **kw: [SimpleNamespace(capability=action)])
+    monkeypatch.setattr(discovery, "registry", real_registry)
+    first = _reply7(_call7(action, **params))
+    first.pass_id = "ip_abcd0123456789ab"
+    chat.side_effect = [first, _reply7("DONE")]
+    with pytest.raises(_Boundary):
+        daemon._loop()
+    transport.assert_not_called()
+    row = json.loads(sink.read_text())
+    assert not row["executed"] and reason in row["failure_reason"]
+    assert "/etc/passwd" not in str(row)
+    _assert_wake_credit(wake, observed=False, expected_reward=-0.30)

@@ -32,6 +32,11 @@ def standing_instruction() -> str:
     return _INSTRUCTION
 
 
+def strip_markers(text: str) -> str:
+    """Neutralize markers before counting characters in paginated evidence."""
+    return _MARKER_RE.sub("[marker stripped]", text or "")
+
+
 def contain_fresh_text(
     text: str, *, nonce: str, source: str = "", content_digest: str = ""
 ) -> str:
@@ -42,6 +47,6 @@ def contain_fresh_text(
     audit envelope. The page cannot forge this header: it is written by us, after the
     un-spoofable open marker, and the page's own text is marker-stripped into ``safe``.
     """
-    safe = _MARKER_RE.sub("[marker stripped]", text or "")
+    safe = strip_markers(text)
     header = f"[source={source or '?'} digest={content_digest or '?'}]"
     return f"{_OPEN.format(nonce=nonce)} {header} {safe} {_CLOSE.format(nonce=nonce)}"

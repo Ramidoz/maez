@@ -130,6 +130,10 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'schedule_wake': ['Persist a future wakeup: delay_seconds (5..2592000), note (what to wake for or deliver), '
                    'deliver_to_owner (bool, default False; True sends the note to the owner when due, '
                    'refused during untrusted web-tainted turns).'],
+ 'organ_forge': ['operation=status reports active slots, dormant senses, recent trials and sustained error. '
+                 'operation=propose takes name, allowlisted /proc or /sys path, parser '
+                 '(single_float, key_value with literal pattern, or line_field with zero-based field_index), '
+                 'optional scale and reason. Held-out evaluation with 19 placebos.'],
  'organ_trial': ['Declarative read-only Linux telemetry sensor trial (zero code execution). '
                  'name: snake_case; path: allowlisted /proc/pressure/*|/proc/stat|/proc/vmstat|/proc/meminfo|'
                  '/proc/loadavg|/proc/diskstats|/sys/class/thermal/*|/sys/devices/system/cpu/*/cpufreq/*|'
@@ -169,7 +173,9 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                   'does not create a workspace lease.'],
  'consult_frontier': ['question (1-2000 chars), subject_kind (public_topic or code_self_dev), optional '
                       'context (up to 6000 chars), provider (codex default or claude). Public excerpts only. '
-                      'No names, private data or secrets. External untrusted advice, no fallback.'],
+                      'No names, private data or secrets. External untrusted advice, no fallback. '
+                      'Alternatively receipt_id and integer offset=next_offset alone read a cached page '
+                      'with no new call or charge.'],
  'web_search': ['query: choose minimal public search terms. Omit private conversation, personal details '
                 'and third-party identities. Explicit subject_kind=public_topic required for ambient search. max_results '
                 'defaults 5. Returned snippets are external claims; provider/network/current admission can '
@@ -211,8 +217,9 @@ class SelectionRefused(ValueError):
     pass
 
 
+FORGE_FIELDS = ("operation", "name", "path", "parser", "pattern", "field_index", "scale", "reason")
 INSPECTION_METADATA = frozenset({"reason", "reasoning"})
-PRIVATE_INSPECTIONS = ("workshop_skill", "self_diagnostic", "self_dev.propose_tests")
+PRIVATE_INSPECTIONS = ("organ_forge", "workshop_skill", "self_diagnostic", "self_dev.propose_tests")
 INSPECTIONS = (*PRIVATE_INSPECTIONS, "read_file", "search_files", "self_inspect")
 
 
@@ -337,12 +344,16 @@ def registry(engine):
                     'contract':(inspect.getdoc(method) or '')[:160] if callable(method) else 'Existing scoped dispatcher owns validation and authority',
                     'prerequisites':list(annotation.get('prerequisites',())),
                     'authorization':'not_evaluated','operational_availability':'unknown_until_attempt'}
+        if name == 'organ_forge':
+            rows[name]['interface'] = [
+                dict(name=p, kind='KEYWORD_ONLY', required=p == 'operation') for p in FORGE_FIELDS
+            ]
         if name == 'consult_frontier':
             # The Python handler accepts missing and extra fields only to
             # return a typed refusal. Advertise the actual wire contract.
             rows[name]['interface'] = [
-                dict(p, required=p['name'] in ('question', 'subject_kind'))
-                for p in rows[name]['interface'] if p['kind'] != 'VAR_KEYWORD'
+                dict(name=p, kind='KEYWORD_ONLY', required=False)
+                for p in ('question', 'subject_kind', 'provider', 'context', 'receipt_id', 'offset')
             ]
     for name,info in OTHER_INTERFACES.items():
         rows[name]={'name':name,'kind':info['kind'],'contract':info['contract'],

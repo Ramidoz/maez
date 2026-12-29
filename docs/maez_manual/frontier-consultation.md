@@ -52,6 +52,23 @@ minimal public reproduction. Both fields pass through the public search and
 cloud egress checks before reservation. These checks can miss unfamiliar
 names or unusual secrets. Ask the bonded user about personal connections.
 
+## Reading another window
+
+A long answer carries `receipt_id`, `total_chars`, `offset`, `returned_chars`,
+`truncated` and `next_offset`. Offsets count characters in the marker-sanitized
+answer, excluding labels and the containment envelope. A truncated answer
+can be read further with just the same receipt and its integer next offset.
+
+```json
+{"action":"consult_frontier","params":{"receipt_id":"0123456789abcdef0123456789abcdef","offset":740}}
+```
+
+This reads untrusted evidence locally. It makes no proxy call and spends
+no allowance. Usage counts belong to the original consultation. The buffer
+holds up to 16 paged replies in this process. Eviction, process restart or
+a different provenance class yields `content_failure` with
+`continuation_unavailable`. No question is sent again.
+
 ## What it costs
 
 Each provider requires a separate active grant. Provisioning defaults to
@@ -75,7 +92,7 @@ clients. A provider HTTP 429 can still return `rate_limited` or
   or revoked authority and exhausted allowance.
 - `route_unavailable` covers connection failure, quota, throttling, adapter
   failure, authentication or timeout.
-- `content_failure` means the answer was empty or malformed.
+- `content_failure` covers empty or malformed answers, unavailable continuations and offsets past the end.
 
 There is no automatic retry or silent fallback. Maez decides whether to
 choose another provider or stop. A failed consultation earns −0.30 wake

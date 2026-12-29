@@ -388,6 +388,7 @@ ACTION_TIERS = {
     'body_inquire': 0,
     'body_consolidate': 0,
     'organ_trial': 0,
+    'organ_forge': 0,
     'propose_hypothesis': 0,
     'workshop_write': 0,
     'workshop_read': 0,
@@ -1430,6 +1431,14 @@ class ActionEngine:
         from core.cognition import capability_discovery as discovery
         accepted = discovery.inspection_keys(self, action)
         input_error = discovery.inspection_error(accepted, params)
+        if action == "organ_forge":
+            from core.plastic.organ_forge import forge_request
+            from core.self_dev.workshop_runtime import WorkshopError
+
+            try:
+                forge_request(params)
+            except WorkshopError as exc:
+                input_error = exc
         if accepted:
             params = {k: v for k, v in params.items() if k not in discovery.INSPECTION_METADATA}
         # Generate ID for Tier 0 direct executions (not queued)
@@ -1681,7 +1690,7 @@ class ActionEngine:
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
-            if not action.startswith("body_") and action not in {"organ_trial", "propose_hypothesis"}:
+            if not action.startswith("body_") and action not in {"organ_trial", "organ_forge", "propose_hypothesis"}:
                 try:
                     from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
                     from core.plastic.senses import sense_body
@@ -2668,11 +2677,11 @@ class ActionEngine:
 
     @discovery.expose(ambient=True, family="public-provider",
                       prerequisites=discovery.PARAMETER_FACTS["consult_frontier"])
-    def _do_consult_frontier(self, /, *, question=None, subject_kind=None, provider="codex", context="", **extra):
-        """Request one untrusted external opinion under a standing allowance."""
+    def _do_consult_frontier(self, /, **params):
+        """Request an external opinion under a standing allowance or read a local untrusted continuation."""
         from core.self_dev.frontier_advisor import consult, usage_label
 
-        receipt = consult(question=question, subject_kind=subject_kind, provider=provider, context=context, **extra)
+        receipt = consult(**params)
         reply = receipt.pop("reply")
         status, reason, provider = receipt["status"], receipt["reason"], receipt["provider"]
         if status == "results":
@@ -2684,7 +2693,7 @@ class ActionEngine:
             if usage := usage_label(receipt):
                 message += f" {usage}"
             if reason == "unknown_parameters":
-                message += ". Accepted parameters: question, subject_kind, provider, context"
+                message += ". Accepted parameters: question, subject_kind, provider, context OR receipt_id, offset"
             output = ExecutionOutput(message)
             output.failure_class, output.failure_reason = status, reason
             output.public_status = (status, reason, provider)
@@ -2863,6 +2872,33 @@ class ActionEngine:
             },
             sort_keys=True,
         )
+
+    def organ_forge(self, /, **params) -> ActionResult:
+        return self._execute_action("organ_forge", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="body-proprioception",
+                      prerequisites=discovery.PARAMETER_FACTS["organ_forge"])
+    def _do_organ_forge(self, /, **params) -> str:
+        """Inspect sensory organs or evaluate a declarative telemetry proposal."""
+        from dataclasses import asdict
+        from core.plastic.organ_forge import forge_request
+        from core.self_dev.workshop_runtime import WorkshopError
+
+        spec = forge_request(params)
+        from core.plastic.bridge import get_live_plastic_organ, organ_forge_status
+
+        try:
+            if spec is None:
+                return json.dumps(organ_forge_status(), separators=(",", ":"), allow_nan=False)
+            verdict = get_live_plastic_organ().organ_trial(name=params["name"], **asdict(spec))
+        except Exception:
+            raise WorkshopError("organ_forge state or evaluation unavailable") from None
+        if "candidate_rmse" not in verdict:
+            raise WorkshopError("sensor read or validation failed")
+        report = json.dumps(dict(operation="propose", **verdict), allow_nan=False)
+        if not verdict["kept"]:
+            raise WorkshopError(report)
+        return report
 
     def organ_trial(
         self,

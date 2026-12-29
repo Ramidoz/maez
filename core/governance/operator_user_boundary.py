@@ -162,6 +162,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "body_inquire",
     "body_consolidate",
     "organ_trial",
+    "organ_forge",
     "propose_hypothesis",
     "search_files",
     "web_search",

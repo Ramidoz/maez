@@ -137,6 +137,11 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
         return "duration_ms" in status
     if action == "body_consolidate":
         return type(status.get("samples_replayed")) is int and status["samples_replayed"] > 0
+    if action == "organ_forge":
+        if status.get("operation") == "status":
+            return isinstance(status.get("active_slots"), dict) and "stubborn_gap" in status
+        return (status.get("operation") == "propose" and status.get("kept") is True
+                and status.get("status") == "active" and "candidate_rmse" in status)
     if action == "organ_trial":
         # A measured negative verdict is informative. A failed sensor read isn't.
         return "candidate_rmse" in status
@@ -452,6 +457,8 @@ def record_receipt(receipt, *, sink_path=None, require_append=False) -> dict | N
     from pathlib import Path
 
     row = receipt.to_dict() if hasattr(receipt, "to_dict") else dict(receipt)
+    if row.get("capability") == "consult_frontier":
+        row["result_text"] = ""  # Keep the digest and coverage, never journal advice.
     target = sink_path if sink_path is not None else _LIVE_SINK
     if target is None:
         return None if require_append else row

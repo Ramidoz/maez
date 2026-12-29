@@ -159,3 +159,23 @@ def test_an_unverified_history_records_no_older_absence_in_the_receipt(start):
 
 def test_without_a_previous_message_no_bound_is_recorded(start):
     assert rp.summarize_since(None).possible_offline_upper_bound is None
+
+
+@pytest.mark.parametrize("anchor", [None, NOW - timedelta(minutes=9), NOW - timedelta(minutes=2)])
+def test_recent_blackout_survives_clean_restart(start, anchor, monkeypatch):
+    monkeypatch.setattr(rp, "_now", lambda value=None: value or NOW)
+    reboot = NOW - timedelta(minutes=16)
+    rp.heartbeat(now=reboot - timedelta(hours=2, minutes=10))
+    start(reboot)
+    rp.mark_clean_shutdown(now=NOW - timedelta(minutes=6, seconds=1))
+    start(NOW - timedelta(minutes=6))
+    block = rp.current_block(anchor)
+    text, receipt = rp.temporal_packet(anchor)
+    assert block in text and "completed offline interval: ~1s" in block
+    assert "at most ~2h 10m (start unknown)" in block
+    assert "reboot" not in block and "blackout" not in block
+    assert receipt["runtime_continuity"]["continuity_breaks"] == int(anchor == NOW - timedelta(minutes=9))
+    assert "2h 10m" not in read(NOW, NOW + timedelta(days=2))
+    with rp._history_path().open("a") as file:
+        file.write("{\n")
+    assert "2h 10m" not in rp.current_block(anchor)

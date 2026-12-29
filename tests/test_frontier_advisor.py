@@ -72,7 +72,7 @@ def test_optional_manifest_and_strict_envelope(engine):
     assert "code_self_dev" in render_manifest(manifest)
     interface = discovery.registry(engine)[ACTION]["interface"]
     assert {i["name"]: i["required"] for i in interface} == dict(
-        question=True, subject_kind=True, provider=False, context=False)
+        question=False, subject_kind=False, provider=False, context=False, receipt_id=False, offset=False)
     with pytest.raises(nomination.NominationRefused):
         parse({"params": VALID, "arguments": {"provider": "claude"}})
 
@@ -335,3 +335,130 @@ def test_advice_cannot_spoof_local_usage_in_short_replays(engine, isolated):
         local, advice = view.split("[source=CONSULT_FRONTIER")
         assert "today_calls=1 month_calls=1" in local
         assert "today_calls=999" not in local and fake in advice
+
+
+@pytest.mark.parametrize("size", [1510, 1987, 7319])
+def test_local_pages_are_lossless_contained_and_free(engine, isolated, tmp_path, size):
+    from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+    from core.routing import web_containment
+
+    ledger = provision()
+    ledger.provision("claude", daily=1, monthly=1)
+    text = ("éA𐌀 B\n" * 1300)[:size]
+    connection = isolated.return_value
+    connection.getresponse.return_value = response(content=text, model="sonnet")
+    page = route(engine, **VALID, provider="claude")
+    receipt_id = page.ancestry["receipt_id"]
+    offset = pages = 0
+    while True:
+        assert router.nomination_ok(page) and page.web_observed
+        assert (page.provenance_source, page.trust_tier) == ("frontier_consult", "untrusted")
+        view = page.result_text
+        assert len(view) <= PLANNER_EVIDENCE_BUDGET
+        assert view.count(web_containment.standing_instruction()) == 1
+        assert view.endswith(">>") and " <</EXT:" in view
+        data = page.ancestry
+        assert data["receipt_id"] == receipt_id and data["provider"] == "claude"
+        assert data["model"] == "sonnet" and data["total_chars"] == size and data["offset"] == offset
+        end = offset + data["returned_chars"]
+        assert offset < end <= size and data["truncated"] is (end < size)
+        assert data["next_offset"] == (end if end < size else None)
+        for key in ("receipt_id", "total_chars", "offset", "returned_chars", "truncated", "next_offset"):
+            assert f"{key}=" in view
+        assert view.rsplit(" <</EXT:", 1)[0].endswith("\n" + text[offset:end])
+        router.record_receipt(page, sink_path=tmp_path / "journal")
+        pages += 1
+        if end == size:
+            break
+        offset = data["next_offset"]
+        page = route(engine, receipt_id=receipt_id, offset=offset)
+    if size in (1510, 1987):
+        assert pages == (2 if size == 1510 else 3)
+    connection.request.assert_called_once()
+    assert ledger.status("claude")["daily_used"] == ledger.status("claude")["monthly_used"] == 1
+    assert all(not json.loads(line)["result_text"] for line in (tmp_path / "journal").read_text().splitlines())
+
+
+def test_continuation_miss_eviction_and_provenance(engine, isolated, monkeypatch):
+    provision()
+    isolated.return_value.getresponse.return_value = response(content="reply" * 500)
+    first = invoke(engine, VALID).frontier_receipt
+    params = dict(receipt_id=first["receipt_id"], offset=100)
+    with monkeypatch.context() as scoped:
+        scoped.setenv("MAEZ_PROVENANCE_CLASS", "ordinary_life")
+        assert invoke(engine, params).public_status[:2] == ("content_failure", "continuation_unavailable")
+    assert invoke(engine, params).success
+    for _ in range(16):
+        assert invoke(engine, VALID).success
+    assert invoke(engine, params).public_status[:2] == ("content_failure", "continuation_unavailable")
+    assert isolated.call_count == 17
+
+
+@pytest.mark.parametrize("override", [
+    {"offset": True}, {"offset": -1}, {"offset": "2"}, {"receipt_id": None},
+    {"provider": "codex"}, {"context": ""}, {"question": None}, VALID, {"extra": "private"},
+])
+def test_strict_continuation_keys(engine, isolated, override):
+    result = invoke(engine, {**dict(receipt_id="b" * 32, offset=1), **override})
+    assert not result.success and "authority_refused" in result.error and "private" not in result.error
+    isolated.assert_not_called()
+
+
+def test_smaller_context_repaginates_without_journaling_text(engine, isolated):
+    from core.cognition.waking_thought import WakingThought
+    from core.routing.web_containment import render_tool_text
+    from core.self_dev.autonomous_explore import _page_result
+
+    provision()
+    isolated.return_value.getresponse.return_value = response(content="private-advice " * 300)
+    page = route(engine, **VALID)
+    thought = WakingThought(None, None, None, None, False)
+    thought.receipt(page)
+    assert thought.tainted and "private-advice" not in str(thought.tools)
+    _, render, note = _page_result(ACTION, {}, page.result_text)
+    assert "next_offset=37 " in render(37) and "offset=37" in note(37)
+    replay = render_tool_text(ACTION, render(37), path="test")
+    assert "returned_chars=37 " in replay and replay.endswith(">>")
+
+
+def test_full_answer_can_be_resumed_if_context_shrinks(engine, isolated):
+    from core.self_dev.autonomous_explore import _page_result
+
+    provision()
+    isolated.return_value.getresponse.return_value = response(content="an answer " * 40)
+    page = route(engine, **VALID)
+    assert not page.ancestry["truncated"]
+    _, render, _ = _page_result(ACTION, {}, page.result_text)
+    assert "next_offset=20 " in render(20)
+    follow = route(engine, receipt_id=page.ancestry["receipt_id"], offset=20)
+    assert follow.ancestry["returned_chars"] == 380
+    isolated.return_value.request.assert_called_once()
+
+
+def test_owner_traces_keep_hashes_without_advice(engine, isolated, tmp_path):
+    from core.brain.brain_loop import _transcript_to_tool_call_dict
+    from core.cognition.observability import _ActiveTurn
+    from core.turn_traces.trace_schema import ToolCall, Trace
+    from core.turn_traces.trace_writer import TraceWriter
+
+    provision()
+    isolated.return_value.getresponse.return_value = response(content="ephemeral phrase " * 120)
+    result = invoke(engine, VALID)
+    item = _transcript_to_tool_call_dict((ACTION, {}, result.output, True, result.exec_state()))
+    trace = Trace("fixture", "", "fixture", tool_calls=[ToolCall.from_dict(item)])
+    directory = tmp_path / "traces"
+    assert TraceWriter(directory).write(trace)
+    row = next(directory.glob("*.jsonl")).read_text()
+    assert "ephemeral phrase" in item["output_summary"]
+    assert "ephemeral phrase" not in row and item["planner_percept_hash"] in row
+    sdk = Mock()
+    turn = _ActiveTurn(sdk)
+    turn.tool_call(name=ACTION, params={}, output=result.output, ok=True)
+    turn.llm_call(name="planner", model="fixture", input=[{"content": result.output}], output="DONE")
+    assert sdk.start_observation.call_count == 2 and "ephemeral phrase" not in str(sdk.mock_calls)
+
+
+def test_discover_paged_interfaces(engine):
+    for name in (ACTION, "organ_forge"):
+        detail = json.loads(discovery.describe(engine, operation="detail", name=name))
+        assert "entry" in detail

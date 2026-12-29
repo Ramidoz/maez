@@ -151,7 +151,8 @@ class NothingElseMoved(unittest.TestCase):
     def test_t12_the_autonomous_cycle_system_message_is_byte_stable(self):
         src = Path("daemon/maez_daemon.py").read_text(encoding="utf-8")
         self.assertIn(
-            'system_content = self.system_prompt + "\\n\\n" + _STATIC_CYCLE_INSTRUCTIONS',
+            "instructions = _QUIET_CYCLE_INSTRUCTIONS if quiet_reads else _STATIC_CYCLE_INSTRUCTIONS\n"
+            '        system_content = self.system_prompt + "\\n\\n" + instructions',
             src,
             "the KV-stable cycle system message must not gain a mutating packet",
         )

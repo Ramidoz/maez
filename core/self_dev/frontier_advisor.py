@@ -5,16 +5,20 @@ opens or resolves a D1 card, and never consults a second provider implicitly.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import http.client
 import json
 import os
 import re
 import sqlite3
+import threading
 from urllib.parse import unquote_plus
 import uuid
 
+from core.actions.execution_identity import provenance_class
 from core.egress import gate
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, page_window
 from core.infra.secrets import find_secret_pattern_hits
 from core.memory import identity
 from core.search.query import _fold_search_text, _normalize_search_text, public_search_allowed
@@ -148,6 +152,27 @@ def usage_label(receipt):
             f"daily_cap={receipt['daily_cap'] or 'unlimited'} monthly_cap={receipt['monthly_cap'] or 'unlimited'}")
 
 
+# Only validated answers from the 64 KiB transport enter this process-local
+# cache. The ledger and receipts never own a copy of the answer.
+_pages: OrderedDict[tuple[int, str, str], tuple[dict, str]] = OrderedDict()
+_page_lock = threading.Lock()
+
+
+def _window(receipt, text, offset):
+    from core.routing.web_containment import render_tool_text
+
+    prefix = f"[frontier_usage {usage_label(receipt)}]\n"
+    identity = (f"provider={receipt['provider']} model={receipt['model']} "
+                f"receipt_id={receipt['receipt_id']}")
+    action = "consult_frontier"
+    overhead = len(render_tool_text(action, "", path="frontier_advisor", emit=False))
+    cap = PLANNER_EVIDENCE_BUDGET - len(prefix) - overhead
+    body, coverage = page_window(text[offset:], offset=offset, total=len(text),
+                                 metadata=f" untrusted {identity}", cap=cap)
+    framed = render_tool_text(action, body, path="frontier_advisor")
+    return dict(receipt, **coverage, reply=prefix + framed)
+
+
 def consult(**params):
     """Return only closed metadata and a bounded answer or content-free failure."""
     request_id = uuid.uuid4().hex
@@ -165,6 +190,25 @@ def consult(**params):
     def outcome(status, reason="", *, model="", reply=""):
         return dict(receipt_id=request_id, provider=provider, model=model, status=status,
                     reason=reason, reply=reply, provenance_source="frontier_consult", trust_tier="untrusted", **usage)
+
+    if "receipt_id" in params or "offset" in params:
+        provider = "unknown"
+        if params.keys() != {"receipt_id", "offset"}:
+            return outcome(_REFUSED, "invalid_continuation_parameters")
+        rid, offset = params["receipt_id"], params["offset"]
+        if type(rid) is not str or not re.fullmatch("[a-f0-9]{32}", rid):
+            return outcome(_REFUSED, "invalid_receipt_id")
+        if type(offset) is not int or offset < 0:
+            return outcome(_REFUSED, "invalid_offset")
+        key = (os.getpid(), provenance_class(), rid)
+        with _page_lock:
+            if key not in _pages:
+                return outcome(_CONTENT, "continuation_unavailable")
+            receipt, text = _pages[key]
+            if offset >= len(text):
+                return outcome(_CONTENT, "offset_past_end")
+            _pages.move_to_end(key)
+        return _window(receipt, text, offset)
 
     reason = _check(params, provider)
     if reason:
@@ -219,10 +263,14 @@ def consult(**params):
         return outcome(_CONTENT, "malformed_reply")
     if not _visible(reply):
         return outcome(_CONTENT, "empty_reply")
-    from core.infra.bounded_text import bounded
-    from core.routing.web_containment import render_tool_text
+    from core.dispatcher.fresh_containment import strip_markers
 
-    label = f"[frontier_consult untrusted provider={provider} model={model} receipt_id={request_id}]"
-    framed = render_tool_text("consult_frontier", label + "\n" + bounded(reply.strip(), 6000),
-                              path="frontier_advisor")
-    return outcome("results", model=model, reply=f"[frontier_usage {usage_label(usage)}]\n{framed}")
+    text = strip_markers(reply)
+    receipt = outcome("results", model=model)
+    window = _window(receipt, text, 0)
+    # A later token fit can shorten even a complete first window.
+    with _page_lock:
+        _pages[(os.getpid(), provenance_class(), request_id)] = (receipt, text)
+        if len(_pages) > 16:
+            _pages.popitem(last=False)
+    return window

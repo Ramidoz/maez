@@ -409,7 +409,7 @@ class WakingThought:
                 action=action,
                 params={} if private_inspection(action, ok) else params,
                 ok=ok,
-                output=output,
+                output="" if action == "consult_frontier" and ok else output,
                 web_tainted=self.tainted,
             )
         )

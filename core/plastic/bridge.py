@@ -19,6 +19,7 @@ Engineering properties:
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict
 import fcntl
 import hashlib
 import json
@@ -48,7 +49,7 @@ from core.plastic.neuromodulator import (
     SampledBroadcast,
     build_pre_call_state,
 )
-from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, validate_sensor_spec
+from core.plastic.organ_forge import OrganForge, SensorSpec, detect_stubborn_gap, valid_organ_name, validate_sensor_spec
 from core.plastic.senses import BODY_DIM, SENSOR_SCHEMA_VERSION, BodySnapshot, sense_body
 from core.plastic.world_model import LATENT_DIM, ConsolidationReport, LearnStep, PlasticBodyBrain
 
@@ -294,12 +295,7 @@ class LivePlasticOrgan:
         cph = self.cortex_brain.physiology
         mst = self.memory_brain.snapshot_stats()
         forge_stats = self.organ_forge.summary_stats()
-        gap = detect_stubborn_gap(
-            motor_ema_surprise=self._sustained_surprise(self.brain),
-            cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
-            total_consolidations=ph.total_consolidations + cph.total_consolidations,
-            total_updates=ph.total_updates + cph.total_updates,
-        )
+        gap = self._organ_gap()
         meta = {
             "updated_at": time.time(),
             "motor_updates": ph.total_updates,
@@ -1041,6 +1037,16 @@ class LivePlasticOrgan:
         finally:
             self._lock.release()
 
+    def _organ_gap(self):
+        ph = self.brain.physiology
+        cph = self.cortex_brain.physiology
+        return detect_stubborn_gap(
+            motor_ema_surprise=self._sustained_surprise(self.brain),
+            cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
+            total_consolidations=ph.total_consolidations + cph.total_consolidations,
+            total_updates=ph.total_updates + cph.total_updates,
+        )
+
     def organ_trial(
         self,
         *,
@@ -1128,14 +1134,7 @@ class LivePlasticOrgan:
             residual_targets.append(actual_log_ms - pred_log_ms)
 
         with self._lock, self._file_lock():
-            ph = self.brain.physiology
-            cph = self.cortex_brain.physiology
-            gap = detect_stubborn_gap(
-                motor_ema_surprise=self._sustained_surprise(self.brain),
-                cortex_ema_surprise=self._sustained_surprise(self.cortex_brain),
-                total_consolidations=ph.total_consolidations + cph.total_consolidations,
-                total_updates=ph.total_updates + cph.total_updates,
-            )
+            gap = self._organ_gap()
             verdict = self.organ_forge.evaluate_and_register(
                 name=clean_name,
                 spec=spec,
@@ -1194,6 +1193,41 @@ class LivePlasticOrgan:
             f"consolidation pressure={s['consolidation_pressure']:.2f}, "
             f"gpu={s['gpu_temp_c']:.0f}C{gap_note}.{regulation}"
         )
+
+
+def organ_forge_status() -> dict:
+    """Observe existing state without starting a worker or sampling a sensor."""
+    with _LIVE_LOCK:
+        live = _LIVE_ORGAN
+    if live is None:
+        return _forge_snapshot(DEFAULT_STATE_DIR / "organs", gap=None, gap_available=False)
+    with live._lock:
+        return _forge_snapshot(live.organ_forge.organs_dir, gap=live._organ_gap(), gap_available=True)
+
+
+def _forge_snapshot(directory: Path, *, gap, gap_available: bool) -> dict:
+    organs = OrganForge.read_registry(directory / "registry.json")["organs"]
+    active = {k: v["slot"] for k, v in organs.items() if v["status"] == "active"}
+    dormant = [k for k, v in organs.items() if v["status"] == "dormant"]
+    trials = []
+    try:
+        with (directory / "trials.jsonl").open("rb") as ledger:
+            size = ledger.seek(0, os.SEEK_END)
+            ledger.seek(max(0, size - 16384))
+            if ledger.tell():
+                ledger.readline()
+            for line in ledger.read().splitlines()[-3:]:
+                row = json.loads(line)
+                if (not valid_organ_name(row["name"]) or row["status"] not in ("active", "rejected", "dormant")
+                        or type(row["placebo_rank"]) is not int or not 1 <= row["placebo_rank"] <= 20
+                        or type(row["evaluated_at"]) not in (int, float)):
+                    raise ValueError("invalid organ trial")
+                trials.append({k: row[k] for k in ("name", "status", "placebo_rank", "evaluated_at")})
+    except FileNotFoundError:
+        pass
+    return dict(operation="status", active_slots=active, dormant=dormant,
+                recent_trials=trials, gap_available=gap_available,
+                stubborn_gap=asdict(gap) if gap else None)
 
 
 def get_live_plastic_organ(state_dir: Path | str = DEFAULT_STATE_DIR) -> LivePlasticOrgan:

@@ -130,6 +130,10 @@ def _call_fingerprint(action: str, params: dict) -> str:
 
 def _page_result(action, params, output):
     """Page file contents, never the serialized JSON (escapes aren't file offsets)."""
+    if action == "consult_frontier":
+        from core.routing.web_containment import frontier_prefix
+        if page := frontier_prefix(output):
+            return page
     if action == "fetch_url":
         from core.infra.bounded_text import page_prefix
         page = page_prefix(output)
@@ -349,6 +353,8 @@ def run_autonomous_session(
         res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS or result_is_web_tainted(
             action, output
         )
+        if action == "organ_forge":
+            res.failed_request |= not ok
         if action == "workshop_skill":
             res.failed_request |= not ok
             skill_views.record(seen, _call_fingerprint(action, params), params, ok=ok)

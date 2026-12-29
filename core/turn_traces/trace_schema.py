@@ -338,7 +338,13 @@ class Trace:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        # Synthesis uses the original in-process percept. Keep only coverage,
+        # provenance and percept hashes on the durable trace.
+        for call in row["tool_calls"]:
+            if isinstance(call, dict) and call.get("name") == "consult_frontier":
+                call["output_summary"] = ""
+        return row
 
     def to_jsonl_line(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, separators=(",", ":"))

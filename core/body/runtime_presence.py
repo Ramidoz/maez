@@ -57,8 +57,8 @@ import logging
 import math
 import os
 import uuid
-from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+from dataclasses import dataclass, asdict, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -435,6 +435,9 @@ class OwnerGapContinuity:
     # This process's own start is a break inside the interval. Damage
     # elsewhere in the file cannot undo that.
     restarted_in_interval: bool = False
+    # Independent of the dialogue anchor. Never added to the owner totals.
+    earlier_break_in_24h_seconds: float | None = None
+    earlier_break_in_24h_exact: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -540,8 +543,6 @@ def summarize_since(
 ) -> OwnerGapContinuity:
     """Fold every boundary in the interval into a constant-size summary."""
     anchor = _parse(since) if isinstance(since, str) else since
-    if anchor is None:
-        return OwnerGapContinuity(since="", anchor_available=False)
     end = _now(now)
     rows = _boundary_rows(history_path)
     own = _CURRENT if history_path is None else None
@@ -550,6 +551,24 @@ def summarize_since(
     ):
         # The file lost this process's own start. The process still holds it.
         rows += [None, {"event": "instance_start", **own.to_dict()}]
+    summary = (_fold_boundaries(rows, own, anchor, end) if anchor is not None
+               else OwnerGapContinuity(since="", anchor_available=False))
+    if not own or not own.continuity_break:
+        return summary
+
+    # A message after a restart moves the dialogue anchor past it. Use the
+    # same history snapshot and damage checks for an independent rolling day.
+    recent = _fold_boundaries(rows, own, end - timedelta(hours=24), end)
+    longest = recent.longest_break_seconds
+    latest = recent.most_recent_break_seconds
+    if (recent.restarted_in_interval and longest is not None and latest is not None
+            and longest > latest):
+        return replace(summary, earlier_break_in_24h_seconds=longest,
+                       earlier_break_in_24h_exact=recent.longest_break_exact)
+    return summary
+
+
+def _fold_boundaries(rows, own, anchor, end) -> OwnerGapContinuity:
     invalidated, corrections_readable = _invalidations(r for r in rows if r is not None)
     # Coverage is INCOMPLETE unless the history reaches back past the
     # anchor — otherwise boundaries may have happened that were never
@@ -599,7 +618,7 @@ def summarize_since(
                 damaged = True
             in_window.append((started, r))
         previous, previous_time = r.get("instance_id"), started
-    if history_path is None and _CURRENT and previous != _CURRENT.instance_id:
+    if own and previous != own.instance_id:
         damaged = True
 
     breaks = [(t, r) for t, r in in_window if r.get("continuity_break")]
@@ -666,13 +685,19 @@ def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
     """Constant-size rendering: identical line count for 1 break or 50."""
     anchor = _parse(summary.since)
     when = anchor.astimezone().strftime("%Y-%m-%d %H:%M %z") if anchor else "?"
-    if not summary.anchor_available:
-        return ["- interval since your previous message: anchor unavailable"]
 
     def bound(seconds, exact):
         if seconds is None:
             return "none recorded"
         return f"~{_human(seconds)}" if exact else f"at most ~{_human(seconds, ceiling=True)} (start unknown)"
+
+    lines = []
+    earlier = summary.earlier_break_in_24h_seconds
+    if earlier is not None:
+        lines.append("- earlier recorded continuity break within the last 24h: "
+                     + bound(earlier, summary.earlier_break_in_24h_exact))
+    if not summary.anchor_available:
+        return lines + ["- interval since your previous message: anchor unavailable"]
 
     uncertain = summary.coverage == "unknown"
     incomplete = uncertain or summary.coverage == "incomplete"
@@ -683,7 +708,7 @@ def _describe_owner_gap(summary: OwnerGapContinuity) -> list[str]:
     # for an interval it does not cover.
     unknown = "unknown" if uncertain else "unknown — history begins after that message"
     suffix = " (recorded)" if incomplete else ""
-    lines = [f"- since your previous message ({when}):"]
+    lines.append(f"- since your previous message ({when}):")
     lines.append(f"    runtime instances started: {summary.instances_started}{suffix}")
     lines.append(f"    continuity breaks: {summary.continuity_breaks}{suffix}")
     lines.append(
@@ -993,7 +1018,7 @@ def current_block(since=None) -> str:
     `since` is the previous owner turn's timestamp. Given one, the block
     describes continuity across THAT interval — every boundary in it —
     instead of only the boundary that happened to be most recent. Without
-    one it degrades to the immediate boundary AND says the anchor is
+    one it retains the immediate and recent facts and says the anchor is
     missing, because presenting the last boundary as if it were the whole
     interval is precisely the 2026-09-02 defect.
     """
