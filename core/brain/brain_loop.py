@@ -1578,10 +1578,11 @@ def _record_tool_failure(action: str, params: dict, error: str,
     actions. Fail-safe: any exception in the recorder is swallowed —
     logging is the primary signal, consequence_memory is the
     enrichment."""
-    if action == "workshop_read":
-        return  # native receipt and its typed consequence own this domain
     try:
         from core import consequence_memory as _cm
+        if action == "workshop_read":
+            _cm.record_read_failure(execution_root_id, surface=surface)
+            return
         # Context = what Maez tried. Keep short and greppable.
         cmd = (params or {}).get("cmd") if isinstance(params, dict) else ""
         context = f"action={action} cmd={cmd!r}" if cmd else f"action={action}"
@@ -2770,6 +2771,14 @@ def run_brain_loop(
             allowed.add(_frontier.OPERATION)
             _request_tool_manifest += "\n"+frontier_offer
 
+    from core.infra.env_flags import strict_env_flag as _consent_flag
+
+    _consent_enabled = _consent_flag("MAEZ_CONVERSATIONAL_CONSENT_ENABLED")
+    read_owner = ((surface == "telegram_surface" and workshop_owner is True)
+                  or (surface == "cockpit" and experience_owner is True))
+    # Private reports are eligible only on authenticated owner turns.
+    # A turn that can parse consent must never see a past correction as input.
+    lesson_owner = read_owner or (surface == "telegram_surface" and experience_owner is True)
     _consequence_exposed_ids: list = []
     if recovery_seed is not None:
         # Recovery pass: an earlier approved action has just failed and
@@ -2989,7 +2998,7 @@ def run_brain_loop(
                 limit=3,
                 window_hours=168,
                 exclude_classes=_cm.SCAR_CLASSES,
-            )
+            ) if lesson_owner and _trial is None and not _consent_enabled else []
             if _similar:
                 _reports = _cm.planner_reports(_similar, allowed)
                 if _reports:
@@ -3136,9 +3145,6 @@ def run_brain_loop(
     # Conversational-consent flag gate: the planner prompt and CONSENT_INTENT
     # parsing exist ONLY when the spine flag is on — flag-off cognition must
     # be byte-identical to the pre-spine prompt.
-    from core.infra.env_flags import strict_env_flag as _consent_flag
-
-    _consent_enabled = _consent_flag("MAEZ_CONVERSATIONAL_CONSENT_ENABLED")
     _planner_system = "You are Maez planning tool use. For the tool step emit ONE TOOL_CALL line or DONE."
     if _consent_enabled:
         _planner_system = (
@@ -3148,8 +3154,6 @@ def run_brain_loop(
             "standing_pre_consent, or none; card_hint; and confidence."
         )
     reader = None
-    read_owner = ((surface == "telegram_surface" and workshop_owner is True)
-                  or (surface == "cockpit" and experience_owner is True))
     if (read_owner
             and _trial is None and recovery_seed is None and not _consent_enabled
             and "workshop_read" in allowed):
@@ -4056,11 +4060,15 @@ def run_brain_loop(
             history.append(f"TOOL_CALL: {_json.dumps(call)}\nRESULT: {planner_result}")
             # Record failures from the action engine layer too —
             # these are the "ran but returned non-zero" class.
-            _record_tool_failure(
-                action, params, result.error or "(no error text)",
-                surface="brain_loop/action",
-                execution_root_id=_call_root,
-            )
+            # Only a committed row from this dispatch discharges the fallback.
+            if not (action == "workshop_read" and getattr(result, "execution_root_id", None) == _call_root
+                    and type(getattr(result, "read_consequence_id", None)) is int
+                    and result.read_consequence_id > 0):
+                _record_tool_failure(
+                    action, params, result.error or "(no error text)",
+                    surface="brain_loop/action",
+                    execution_root_id=_call_root,
+                )
 
     else:
         if _nm_effective_max_iters > 0:

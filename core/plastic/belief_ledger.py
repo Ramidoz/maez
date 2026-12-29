@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 import fcntl
 import hashlib
 import json
@@ -28,6 +29,9 @@ _NONFACT = {
     "maez_reflection": "self_observation",
 }
 _OBSERVATIONS = {"independent_observation", "experienced_consequence"}
+# Origins of *predictions*, never evidence classes. Only a separate verification
+# can establish a fact. The native read predictor uses the private writer.
+_WORLD_PREDICTORS = frozenset({"peer", "maez_self", "workshop", "tool_witness", "external_web"})
 _READ = "workshop_forecast"
 _READ_PREDICATE = "workshop_read.completed"
 _READ_WINDOW = 5
@@ -35,6 +39,7 @@ _READ_TTL = 7 * 86400
 _VERIFIERS = {"tool_execution", "workshop_experiment", "empirical_sensor", "external_check"}
 _VERDICTS = {"confirmed", "refuted", "inconclusive"}
 _KIND = re.compile(r"[a-z][a-z0-9_.:-]{0,95}")
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 
 def digest(text: str) -> str:
@@ -45,6 +50,27 @@ def _receipt(topic, verifier, observed_truth, self_selected):
     """One measurement can settle competing predictions of one answer."""
     answer = digest(observed_truth) if observed_truth is not None else None
     return topic, verifier, answer, self_selected
+
+
+def _scalar_hash(value):
+    """Compare exact JSON numbers and booleans independently of receipt wording."""
+    text = (value or "").strip()
+    if text in ("true", "false"):
+        return digest(text)
+    if not _NUMBER.fullmatch(text):
+        return None
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not number:
+        return digest("0")
+    if abs(number.adjusted()) > 4096:  # never expand an unbounded exponent
+        return digest(text)
+    canonical = format(number, "f")
+    if "." in canonical:
+        canonical = canonical.rstrip("0").rstrip(".")
+    return digest(canonical)
 
 
 def _text(value, limit=512):
@@ -94,6 +120,7 @@ class Claim:
     source_accuracy: float = 0.5
     forecast_open: bool = False
     answer_hash: str | None = None
+    has_scalar_answer: bool = False
 
     @property
     def evidence_class(self):
@@ -136,6 +163,7 @@ class ReadChoice:
 @dataclass(frozen=True)
 class _Sample:
     at: float
+    attempt: int  # committed forecast sequence, even when the clock has not ticked
     completed: bool
     root: str
     fingerprint: str
@@ -148,6 +176,7 @@ class _Snapshot:
     calibration: dict
     conflicts: tuple
     revision: int
+    outreach_revision: int
     subjects: dict
     samples: dict
     seq: int
@@ -170,6 +199,7 @@ class _Projection:
     def __init__(self):
         self.seq = 0
         self.revision_seq = 0
+        self.outreach_revision_seq = 0
         self.claims = {}
         self.memories = {}
         self.topics = {}
@@ -207,6 +237,20 @@ class _Projection:
             topics.add(topic)
         return first
 
+    def _confirmed(self, ids):
+        """Only measured answers compete when a proposition has scalar readings."""
+        checked = [
+            c
+            for i in ids
+            if (c := self.claims[i]).source_kind != "external_web" and c.status == "confirmed"
+        ]
+        measured = {c.content_hash for c in checked if c.has_scalar_answer}
+        return {
+            c.claim_id: c.answer_hash or c.content_hash
+            for c in checked
+            if c.has_scalar_answer or c.content_hash not in measured
+        }
+
     def _correction(self, claim, confirmed):
         if claim.status != "refuted":
             return None
@@ -233,6 +277,14 @@ class _Projection:
         if event["kind"] == "claim":
             domain, source = event["domain"], event["source_kind"]
             predicate = event["predicate"]
+            if (
+                domain == "verifiable_world"
+                and source not in _WORLD_PREDICTORS
+                and (source, predicate) != (_READ, _READ_PREDICATE)
+            ):
+                # Retain historical IDs and source bindings without letting a
+                # legacy free-form producer compete with factual predictions.
+                domain = "personal_testimony" if source == "owner" else "unclassified"
             topic = digest(json.dumps([domain, predicate, event["topic_key"]]))
             key = (topic, source)
             mid = event["source_memory_id"]
@@ -275,7 +327,7 @@ class _Projection:
                     for identity in (c.content_hash, c.answer_hash or c.content_hash)
                 }
                 if answers and self.claims[seq].content_hash not in answers:
-                    self.revision_seq = seq
+                    self.revision_seq = self.outreach_revision_seq = seq
             self.topics.setdefault(topic, []).append(seq)
             if mid:
                 self.memories[mid] = seq
@@ -285,11 +337,15 @@ class _Projection:
         old = self.claims[cid]
         if "consequence" in event:
             consequence = event["consequence"]
-            _, forecast = self.pending_reads.pop(ref)
+            attempt, forecast = self.pending_reads.pop(ref)
             key = forecast["topics"][forecast["selected"]]
             samples = self.read_samples.get(key, ())
             sample = _Sample(
-                consequence["ended_at"], verdict == "confirmed", ref, forecast["fingerprint"]
+                consequence["ended_at"],
+                attempt,
+                verdict == "confirmed",
+                ref,
+                forecast["fingerprint"],
             )
             self.read_samples[key] = (*samples, sample)[-_READ_WINDOW:]
         self.checked.add((cid, ref))
@@ -300,6 +356,8 @@ class _Projection:
             event.get("self_selected", False),
         )
         first_seen, original = self.receipts.setdefault(ref, (seq, measurement))
+        if old.domain in {"unclassified", "personal_testimony", "owner_consent"}:
+            return  # preserve the receipt reservation, never score or revise
         if verdict == "inconclusive":
             if event["observed_truth"] is not None:
                 # An answer can be disclosed even when it settles no claim.
@@ -321,44 +379,59 @@ class _Projection:
             for key in ((old.source_kind, None), (old.source_kind, old.predicate)):
                 self.calibration[key] = self.calibration.get(key, Calibration()).observe(right)
         self.answered.add(old.topic)
-        # The proposition is fixed. A different description of a confirming
-        # measurement is still the same answer. Keep the first answer identity
-        # across retranscriptions and distinct sources of the same proposition.
-        same = next(
-            (
-                c
-                for i in self.topics[old.topic]
-                if (c := self.claims[i]).source_kind != "external_web"
-                and c.content_hash == old.content_hash
-                and c.status == verdict
-            ),
-            None,
-        )
-        answer = (
-            same.answer_hash
-            if same
-            else (digest(event["observed_truth"]) if event["observed_truth"] else None)
-        )
+        # Receipts retain their exact hashes. A scalar measurement can change
+        # independently of the verdict. Prose alone cannot establish that.
+        previous = old
+        if old.status == "unverified":
+            previous = max(
+                (
+                    c
+                    for i in self.topics[old.topic]
+                    if (c := self.claims[i]).source_kind != "external_web"
+                    and c.content_hash == old.content_hash
+                    and c.status == verdict
+                ),
+                key=lambda c: (c.has_scalar_answer, c.verification_seq),
+                default=old,
+            )
+        answer = _scalar_hash(event["observed_truth"])
+        # A prose recheck preserves this claim's own measurement. It cannot
+        # borrow a scalar from another source that predicted the same thing.
+        if answer is not None:
+            measured = True
+        elif old.status == verdict:
+            answer, measured = old.answer_hash, old.has_scalar_answer
+        else:
+            measured = False
+            answer = (
+                previous.answer_hash
+                if previous.status == verdict and not previous.has_scalar_answer
+                else measurement[2]
+            )
         revised = replace(
             old,
             status=verdict,
             confidence=float(right),
             eligible=eligible,
             answer_hash=answer if right else None,
+            has_scalar_answer=right and measured,
             verification_seq=seq,
             superseded_by=event["superseding_claim_id"],
         )
-        previous = same if old.status == "unverified" and same else old
-        changed = previous.status != verdict
+        changed = previous.status != verdict or (
+            revised.has_scalar_answer
+            and (previous.answer_hash or previous.content_hash)
+            != (revised.answer_hash or revised.content_hash)
+        )
         if not changed and previous.superseded_by != revised.superseded_by:
-            confirmed = {
-                i: c.answer_hash or c.content_hash
-                for i in self.topics[old.topic]
-                if (c := self.claims[i]).source_kind != "external_web" and c.status == "confirmed"
-            }
+            confirmed = self._confirmed(self.topics[old.topic])
             changed = self._correction(previous, confirmed) != self._correction(revised, confirmed)
         if changed and old.domain == "verifiable_world" and old.source_kind != "external_web":
             self.revision_seq = seq
+            # A first default read establishes a baseline. Preserve any earlier
+            # contradiction until the daemon consumes it, even across replay.
+            if old.source_kind != _READ or previous.status != "unverified":
+                self.outreach_revision_seq = seq
         self.claims[cid] = revised
 
     def publish(self):
@@ -368,14 +441,14 @@ class _Projection:
             # Never point a correction at raw web prose. Several witnesses
             # may independently confirm the same answer in different words.
             safe = [c for c in group if c.source_kind != "external_web"]
-            confirmed = {
-                c.claim_id: c.answer_hash or c.content_hash for c in safe if c.status == "confirmed"
-            }
-            by_text = {
-                c.content_hash: confirmed[c.claim_id] for c in safe if c.claim_id in confirmed
-            }
-            answers = {
-                by_text.get(c.content_hash, c.content_hash) for c in safe if c.status != "refuted"
+            confirmed = self._confirmed(ids)
+            # A rephrasing can agree, but two different measured answers to
+            # identical claim text must remain visible until they converge.
+            verified_text = {c.content_hash for c in safe if c.claim_id in confirmed}
+            answers = set(confirmed.values()) | {
+                c.content_hash
+                for c in safe
+                if c.status == "unverified" and c.content_hash not in verified_text
             }
             if len(answers) > 1 and group[0].domain == "verifiable_world":
                 conflicts.append((topic[:16], len(answers)))
@@ -396,6 +469,7 @@ class _Projection:
             dict(self.calibration),
             tuple(conflicts),
             self.revision_seq,
+            self.outreach_revision_seq,
             {key: tuple(ids) for key, ids in self.subjects.items()},
             dict(self.read_samples),
             self.seq,
@@ -525,6 +599,7 @@ class BeliefLedger:
             raise ValueError("Invalid domain or source")
         if (
             source_kind in _OBSERVATIONS
+            or (domain == "verifiable_world" and source_kind not in _WORLD_PREDICTORS)
             or source_kind == _READ
             or predicate == _READ_PREDICATE
             or _NONFACT.get(source_kind, domain) != domain
@@ -615,7 +690,7 @@ class BeliefLedger:
             c = self.get_claim(claim_id)
             if (
                 not c
-                or c.domain in {"personal_testimony", "owner_consent"}
+                or c.domain in {"unclassified", "personal_testimony", "owner_consent"}
                 or c.source_kind in _NONFACT
                 or c.source_kind == _READ
                 or evidence_ref in self._state.read_roots
@@ -661,6 +736,11 @@ class BeliefLedger:
     def revision_seq(self) -> int:
         """Last committed world-belief change, including refuted predictions."""
         return self._snapshot.revision
+
+    @property
+    def outreach_revision_seq(self) -> int:
+        """Last development eligible for outreach, excluding initial read calibration."""
+        return self._snapshot.outreach_revision
 
     def get_claim(self, claim_id):
         return self._snapshot.claims.get(claim_id) if type(claim_id) is int else None
@@ -720,14 +800,17 @@ class BeliefLedger:
     def read_choice(self, topics):
         """Default read, last five acknowledged outcomes within seven days.
 
-        Each path has the same Beta(1,1) prior. A tie preserves nomination
-        order, including a completely unknown set. No passive probes.
+        Each path has the same Beta(1,1) prior. Break ties by oldest attempt,
+        preserving nomination order for equally unknown paths. No passive probes.
         """
         snapshot, now = self._snapshot, time.time()
         windows = [snapshot.recent(topic, now) for topic in topics]
         probabilities = tuple(map(_reliability, windows))
         support = tuple(map(len, windows))
-        selected = max(range(len(topics)), key=probabilities.__getitem__)
+        selected = min(
+            range(len(topics)),
+            key=lambda i: (-probabilities[i], windows[i][-1].attempt if windows[i] else 0),
+        )
         return ReadChoice(tuple(topics), probabilities, support, selected, snapshot.seq)
 
     def _seal_read(self, root, fingerprint, choice, provenance):
@@ -781,7 +864,7 @@ class BeliefLedger:
             return self._append(
                 con,
                 kind="read_forecast",
-                rule="workshop_read.v1",
+                rule="workshop_read.v2",
                 claim_id=cid,
                 root=root,
                 fingerprint=fingerprint,

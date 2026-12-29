@@ -1015,7 +1015,7 @@ def test_external_partition_survives_verdict_sort_and_daily_selection(tmp_path, 
             "result",
             row["content"],
             source_memory_id=row["id"],
-            domain="verifiable_world",
+            domain="personal_testimony" if kind == "owner" else "verifiable_world",
             source_kind=kind,
         )
         if kind == "external_web":

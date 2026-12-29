@@ -72,15 +72,13 @@ def rank(ranker, *rows):
 
 def test_conflict_append_only_refutation_in_either_order_rebuild_and_no_echo(tmp_path):
     ledger, rr = world(tmp_path)
-    original = row(
-        "one", "private wrong answer", "owner_chat_fact", provenance_source="user_utterance"
-    )
+    original = row("one", "private wrong answer", "workshop")
     better = row("two", "measured correction", "maez_remember")
-    a = claim(ledger, "private topic", original, "owner")
+    a = claim(ledger, "private topic", original, "workshop")
     b = claim(ledger, "private topic", better, "maez_self")
     assert ledger.unresolved_conflicts(limit=1)
     assert "private" not in repr(ledger.unresolved_conflicts())
-    assert ledger.source_calibration("owner").accuracy == 0.5
+    assert ledger.source_calibration("workshop").accuracy == 0.5
     assert check(ledger, a, False)
     assert ledger.get_claim(a).superseded_by is None
     assert check(ledger, b, True)
@@ -150,7 +148,7 @@ def test_verification_gate_dedup_and_invalid_supersession(tmp_path):
     check(ledger, duplicate, True)
     assert ledger.source_calibration("maez_self").trials == 1
     with pytest.raises(ValueError):
-        claim(ledger, "new topic", row("m", "different"), "owner")
+        claim(ledger, "new topic", row("m", "different"), "peer")
     with pytest.raises(ValueError):
         claim(ledger, "t", row("bad", "nan"), "peer", prior_confidence=float("nan"))
 
@@ -249,9 +247,9 @@ def test_verified_attribution_is_prospective_single_use_and_replayable(tmp_path)
 
 def test_cache_and_ranking_never_wait_on_training_or_database(tmp_path):
     ledger, rr = world(tmp_path)
-    x, y = row("x", "right"), row("y", "wrong", "owner_chat_fact")
+    x, y = row("x", "right"), row("y", "wrong", "workshop")
     check(ledger, claim(ledger, "z", x, "peer"), True)
-    claim(ledger, "z", y, "owner")
+    claim(ledger, "z", y, "workshop")
     result = []
     ready = threading.Event()
 
@@ -287,20 +285,12 @@ def run_twin(root, identity, invert):
         answer = a + b
         topic = f"sum:{n}:{a}:{b}"
         candidates = [
-            ("instrument_x", row(f"accurate{n}", str(answer), "peer_observation")),
+            ("tool_witness", row(f"accurate{n}", str(answer), "tool_observation")),
             (
-                "instrument_y",
+                "peer",
                 row(f"noisy{n}", str(answer + int(rng.random() < 0.85)), "peer_observation"),
             ),
-            (
-                "owner",
-                row(
-                    f"owner{n}",
-                    str(answer + 1),
-                    "owner_chat_fact",
-                    provenance_source="user_utterance",
-                ),
-            ),
+            ("workshop", row(f"biased{n}", str(answer + 1), "workshop")),
         ]
         rng.shuffle(candidates)
         ids = {r["id"]: claim(ledger, topic, r, k) for k, r in candidates}
@@ -335,11 +325,12 @@ def run_twin(root, identity, invert):
     from core.plastic.belief_ledger import digest
 
     assert ledger.get_memory_epistemic("home").content_hash == digest(identity)
-    assert ledger.source_calibration("owner").trials == 40
-    assert ledger.source_calibration("instrument_x").trials == 40
+    assert ledger.source_calibration("owner").trials == 0
+    for source in ("tool_witness", "peer", "workshop"):
+        assert ledger.source_calibration(source).trials == 40
     assert (
-        ledger.source_calibration("instrument_x").accuracy
-        > ledger.source_calibration("instrument_y").accuracy
+        ledger.source_calibration("tool_witness").accuracy
+        > ledger.source_calibration("peer").accuracy
     )
 
     def mean(rows):
@@ -390,7 +381,7 @@ def test_no_posthoc_credit_and_no_tainted_or_forged_forecast(tmp_path):
     assert not rr.record_verified_recall_outcome(token)["recorded"]
     assert rr.total_updates == 0
     z = row("z", "10")
-    c = claim(ledger, "two", z, "new_peer")
+    c = claim(ledger, "two", z, "tool_witness")
     rank(rr, z)
     token = rr.forecast_recall("z")
     rank(rr, dict(z, web_tainted=True))
@@ -400,7 +391,7 @@ def test_no_posthoc_credit_and_no_tainted_or_forged_forecast(tmp_path):
 
 def test_corroboration_groups_by_answer_and_excludes_raw_web_links(tmp_path):
     ledger, rr = world(tmp_path)
-    bad = claim(ledger, "measurement", row("wrong", "A"), "owner")
+    bad = claim(ledger, "measurement", row("wrong", "A"), "maez_self")
     raw = claim(ledger, "measurement", row("web", "B"), "external_web")
     right = claim(ledger, "measurement", row("good", "[world] B"), "peer")
     measured = claim(ledger, "measurement", row("tool", "[observed] B"), "tool_witness")
@@ -473,12 +464,12 @@ def test_independent_evidence_through_real_core_selector_and_supersession(tmp_pa
     monkeypatch.setattr(rrmod, "_LIVE_RANKER", rr)
     monkeypatch.setenv("MAEZ_PLASTIC_BODY_ENABLED", "1")
     topic = "measurement"
-    mm.store_core("hypothesis A", source="owner_chat_fact", provenance_source="user_utterance")
+    mm.store_core("hypothesis A", source="peer_observation")
     (wrong,) = mm.get_all_core()
     assert "Remembered" in engine._do_remember_fact(fact="hypothesis B", category="world")
     note = mm.get_all_core()[-1]
     self_id = note["id"]
-    bad = claim(ledger, topic, wrong, "owner")
+    bad = claim(ledger, topic, wrong, "peer")
     good = claim(ledger, topic, note, "maez_self")
     assert check(ledger, bad, False)
     assert check(ledger, good, True, observed_truth="B")
@@ -580,10 +571,10 @@ def test_mismatched_id_cannot_capture_earned_utility_and_verified_beats_nearest_
     ledger, rr = world(tmp_path)
     best = row("best", "ground truth", "maez_remember")
     best["distance"] = 1
-    guess = row("guess", "estimated", "owner_chat_fact", provenance_source="user_utterance")
+    guess = row("guess", "estimated", "peer_observation")
     guess["distance"] = 0
     a = claim(ledger, "measurement", best, "maez_self")
-    claim(ledger, "measurement", guess, "owner", prior_confidence=1.0)
+    claim(ledger, "measurement", guess, "peer", prior_confidence=1.0)
     assert check(ledger, a, True)
     assert rank(rr, guess, best) == [best, guess]
     altered = dict(best, content="changed text")
@@ -646,12 +637,12 @@ def test_independently_selected_trials_calibrate_sources_symmetrically(tmp_path)
     ledger, rr = world(tmp_path)
     for n in range(12):
         left = claim(ledger, str(n), row(f"s-{n}", "a"), "maez_self")
-        right = claim(ledger, str(n), row(f"p-{n}", "b"), "owner")
+        right = claim(ledger, str(n), row(f"p-{n}", "b"), "peer")
         assert check(ledger, left, True) and check(ledger, right, False)
     mine = row("mine", "a")
-    theirs = row("theirs", "b", "owner_chat_fact")
+    theirs = row("theirs", "b", "peer_observation")
     a = claim(ledger, "new", mine, "maez_self")
-    b = claim(ledger, "new", theirs, "owner")
+    b = claim(ledger, "new", theirs, "peer")
     assert rank(rr, theirs, mine) == [mine, theirs]
     assert ledger.get_claim(a).source_accuracy > ledger.get_claim(b).source_accuracy
     assert check(ledger, b, True) and check(ledger, a, False)

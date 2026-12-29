@@ -2513,7 +2513,7 @@ def _record_owner_interaction(daemon: object, *, now: float | None = None) -> No
     ledger = getattr(daemon, "_outreach_ledger", None)
     if ledger is not None:
         # An exchange between ticks also consumes earlier belief changes.
-        daemon._outreach_watermarks["belief"] = ledger.revision_seq
+        daemon._outreach_watermarks["belief"] = ledger.outreach_revision_seq
     # BrainGateway preempts inference. Also interrupt foreground-blocking
     # one-shot sandbox work between inferences, never living scopes.
     from core.self_dev.workshop_runtime import cancel_background_workshop_jobs
@@ -6146,7 +6146,7 @@ class MaezDaemon:
 
         previous = self._outreach_watermarks
         if self._outreach_ledger is not None:
-            changes["belief"] = self._outreach_ledger.revision_seq
+            changes["belief"] = self._outreach_ledger.outreach_revision_seq
         changed = any(previous.get(key) != value for key, value in changes.items())
         previous.update(changes)
         return changed and owner_stamp == getattr(self, "_last_owner_interaction_ts", None)
@@ -15267,7 +15267,7 @@ class MaezDaemon:
         self._outreach_watermarks = {}
         self._outreach_ledger = get_live_belief_ledger()
         if self._outreach_ledger is not None:
-            self._outreach_watermarks["belief"] = self._outreach_ledger.revision_seq
+            self._outreach_watermarks["belief"] = self._outreach_ledger.outreach_revision_seq
         previous_start = None
         self._progress_start = None
         while self._autonomy_active():

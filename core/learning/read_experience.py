@@ -81,7 +81,8 @@ class ReadExperience:
         fingerprint = execution_fingerprint("workshop_read", params)
         return self.ledger._seal_read(root, fingerprint, choice, self.provenance)
 
-    def observe(self, ticket, row, *, persisted, result):
+    def observe(self, ticket, row, *, persisted, result) -> int | None:
+        """Return the committed consequence-memory row ID, if the mirror succeeded."""
         if (
             not self.active()
             or persisted is not True
@@ -115,7 +116,7 @@ class ReadExperience:
         if event is not None:
             # This is a searchable mirror. No generic event or model-provided
             # metadata can flow back into the predictor.
-            consequence_memory._mirror_read(event)
+            return consequence_memory._mirror_read(event)
 
     @staticmethod
     def _references(owner_text, transcript):

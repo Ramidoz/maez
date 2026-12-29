@@ -270,7 +270,7 @@ def test_memory_rebinding_cannot_launder_a_verification_reference(tmp_path):
     assert _check(cold, cid, "receipt")
     for mid, ref in (("receipt", "new-root"), ("other", "receipt")):
         with pytest.raises(ValueError):
-            _claim(ledger, mid, "observer", ref)
+            _claim(ledger, mid, "tool_witness", ref)
     assert cold.rebuild_from_ledger() == 2
 
 
@@ -278,7 +278,7 @@ def test_automatic_supersession_cannot_link_a_refutation_to_identical_content(tm
     db = tmp_path / "belief.db"
     book = beliefs.BeliefLedger(db_path=db)
     first = _claim(book, "old", "peer", BASIS)
-    second = _claim(book, "new", "testimony", "another")
+    second = _claim(book, "new", "workshop", "another")
     assert _check(book, second, "observation-a")
     assert not _check(book, first, "observation-b", "refuted", superseding_claim_id=second)
     assert _check(book, first, "observation-b", "refuted")
@@ -408,17 +408,17 @@ def test_a_prior_measurement_is_not_a_prospective_trial_after_restart(tmp_path, 
     db = tmp_path / "belief.db"
     book = beliefs.BeliefLedger(db_path=db)
     first = _claim(book, "first", "peer", BASIS)
-    before = _claim(book, "second", "prior", "test-only-2")
+    before = _claim(book, "second", "workshop", "test-only-2")
     assert _check(book, first, "earlier", "inconclusive", observed_truth=answer)
     again = beliefs.BeliefLedger(db_path=db)
-    late = _claim(again, "later", "other", "test-only-3")
+    late = _claim(again, "later", "maez_self", "test-only-3")
     assert again.get_claim(late).forecast_open == (answer is None)
     assert _check(again, late, "earlier", observed_truth=answer)
     assert _check(again, before, "earlier", observed_truth=answer)
     cold = beliefs.BeliefLedger(db_path=db)
     assert cold.get_claim(late).status == "confirmed"
-    assert cold.source_calibration("other").trials == 0
-    assert cold.source_calibration("prior").trials == 1
+    assert cold.source_calibration("maez_self").trials == 0
+    assert cold.source_calibration("workshop").trials == 1
 
 
 @pytest.mark.parametrize("append_genesis", [True, False])
@@ -567,7 +567,7 @@ def test_origin_disclosed_between_predictions_cannot_count_twice(tmp_path):
     book.record_claim(
         "other",
         VIEW,
-        source_kind="other",
+        source_kind="workshop",
         domain="verifiable_world",
         source_memory_id="old-note",
         source_ref=BASIS,

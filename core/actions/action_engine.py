@@ -965,6 +965,7 @@ class ActionResult:
         self.success = success
         self.output = output
         self.typed_history = typed_history
+        self.read_consequence_id: int | None = None  # local acknowledgement, outside exec_state
         self.error = error
         self.duration = duration
         # Identity Spine V0: the one root this execution is known by, from
@@ -1829,18 +1830,19 @@ class ActionEngine:
             process_timed_out = (
                 is_sealed_process_witness(raw_channel) and bool(raw_channel.timed_out)
             )
-            settle(channel=channel, read_error=e if read_forecast else None,
-                   process_timed_out=process_timed_out,
-                   authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
-                   execution_completed=False,
-                   result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
-                   failure_phase=(PHASE_RUNTIME if execution_started else PHASE_DISPATCH),
-                   failure_reason=str(e))
+            recorded = settle(
+                channel=channel, read_error=e if read_forecast else None,
+                process_timed_out=process_timed_out,
+                authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
+                execution_completed=False,
+                result_status=(RESULT_RUNTIME_ERROR if execution_started else RESULT_INPUT_ERROR),
+                failure_phase=(PHASE_RUNTIME if execution_started else PHASE_DISPATCH),
+                failure_reason=str(e))
             # `execution_started` separates "no such action / bad params,
             # nothing ran" from "it ran and raised". The 2026-08-30
             # read_file case is the latter: authority permitted it, the
             # handler opened the file, and decoding failed afterwards.
-            return ActionResult(
+            result = ActionResult(
                 action, tier, False, error=str(e), duration=duration,
                 execution_root_id=action_id,
                 authority_decision=AUTHORITY_PERMITTED,
@@ -1856,6 +1858,19 @@ class ActionEngine:
                 failure_reason=str(e),
                 returncode=(channel or {}).get("returncode"),
             )
+            if action == "workshop_read" and _trial is None:
+                if type(recorded) is int and recorded > 0:
+                    result.read_consequence_id = recorded
+                else:
+                    # Direct reads also bypass the planner. A failed mirror or
+                    # an inadmissible observation still leaves a redacted report.
+                    try:
+                        from core.learning.consequence_memory import record_read_failure
+                        result.read_consequence_id = record_read_failure(
+                            action_id, surface="action_engine", error=e)
+                    except Exception as exc:
+                        logger.debug("Read failure report unavailable (%s)", type(exc).__name__)
+            return result
 
     # ------------------------------------------------------------------ #
     #  Session 11z primitives — run_shell and write_any_file                #
@@ -1881,7 +1896,7 @@ class ActionEngine:
                  utility_output=None, channel: "dict | None" = None, state_transition: "dict | None" = None,
                  process_timed_out: bool = False, file_issues=None, predicted_by=None, shadow_frame=None,
                  read_forecast=None, read_error=None,
-                 **fields) -> "tuple | None":
+                 **fields) -> "tuple | int | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
         The shell result and any state transition are THIS execution's own,
@@ -1889,6 +1904,7 @@ class ActionEngine:
         (R2b); nothing is reconstructed from the returned string and nothing
         is read from shared engine state. Never raises into the execution path.
         """
+        read_id = None
         try:
             shell = unwrap_channel(channel) or {}
             st_dict = (
@@ -1913,8 +1929,8 @@ class ActionEngine:
             if read_forecast is not None:
                 try:
                     reader, ticket = read_forecast
-                    reader.observe(ticket, row, persisted=_persisted,
-                                   result=read_error if read_error is not None else utility_output)
+                    read_id = reader.observe(ticket, row, persisted=_persisted,
+                                             result=read_error if read_error is not None else utility_output)
                 except Exception as exc:
                     logger.debug("Workshop observation unavailable (%s)", type(exc).__name__)
             if hasattr(self, "_utility_receipts"):
@@ -1952,6 +1968,7 @@ class ActionEngine:
                 return row["execution_root_id"], row["execution_fingerprint"], row["output_sha256"]
         except Exception:
             logger.debug("execution receipt not written", exc_info=True)
+        return read_id
 
     def run_shell(self, cmd: str, reason: str) -> ActionResult:
         """Run any shell command. No allowlists. Covenant gate + audit

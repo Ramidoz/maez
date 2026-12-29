@@ -61,6 +61,7 @@ import json
 from collections.abc import Iterator
 import logging
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -70,12 +71,7 @@ from typing import Optional
 logger = logging.getLogger("maez.consequence_memory")
 
 def _default_db_path() -> Path:
-    """Resolve through `core.infra.paths` so a non-default install
-    location gets the right DB path. Env-override
-    `MAEZ_CONSEQUENCE_MEMORY_DB` still wins."""
-    override = os.environ.get("MAEZ_CONSEQUENCE_MEMORY_DB")
-    if override:
-        return Path(override)
+    """Resolve the installation's ordinary store independently of test overrides."""
     try:
         from core.infra import paths as _paths
         return _paths.memory_dir() / "consequence_memory.db"
@@ -89,7 +85,16 @@ def _default_db_path() -> Path:
         )
 
 
-DB_PATH = _default_db_path()
+_ORDINARY_DB = _default_db_path()
+DB_PATH = Path(os.environ.get("MAEZ_CONSEQUENCE_MEMORY_DB") or _ORDINARY_DB)
+
+
+def _database_path() -> Path:
+    # Collection may import this module before the test marker exists.
+    # Resolve isolation at use time, leaving explicit scratch paths intact.
+    from core.actions.execution_identity import isolated_sink
+
+    return isolated_sink(DB_PATH) if DB_PATH == _ORDINARY_DB else DB_PATH
 
 # Known classes — the producer-side code imports these constants
 # rather than passing raw strings, so typos are caught at import time.
@@ -124,8 +129,9 @@ _KNOWN_CLASSES = frozenset({
 
 @contextlib.contextmanager
 def _connect() -> Iterator[sqlite3.Connection]:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB_PATH, timeout=5.0, check_same_thread=False)
+    path = _database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
     con.execute(
         """
         CREATE TABLE IF NOT EXISTS events (
@@ -217,6 +223,26 @@ def _mirror_read(consequence):
     # consequence. A failed search-index write cannot undo that receipt.
     return _insert(CLASS_EXPERIENCED_CONSEQUENCE, "workshop_read", consequence["outcome"],
                    "", "action_engine", (), consequence)
+
+
+def record_read_failure(root, *, surface, error=None):
+    """Fallback only. Keep the failure visible without teaching from a path or error string."""
+    from core.actions.execution_identity import provenance_class
+    from core.learning.technical_trial import current
+    from core.self_dev.workshop_runtime import WorkshopError, WorkshopMissing
+
+    if current() is not None or provenance_class() not in ("ordinary_life", "test"):
+        return None
+    outcome = "read_failed"
+    if isinstance(error, WorkshopMissing):
+        outcome = "missing"
+    elif isinstance(error, WorkshopError):
+        outcome = "workshop_error"
+    return record_event(
+        kind=CLASS_TOOL_FAILURE, context="action=workshop_read", outcome=outcome,
+        surface=surface, tags=["workshop_read"],
+        extra={"execution_root_id": root} if root else None,
+    )
 
 
 def _insert(kind, context, outcome, feedback, surface, tags, extra):
@@ -490,7 +516,7 @@ def coverage(*, _db_path: str | Path | None = None) -> dict:
     A6 uses this instead of stats() because stats() goes through _connect(),
     which creates the DB/schema. Reporting no_data must not create data.
     """
-    path = Path(_db_path) if _db_path is not None else DB_PATH
+    path = Path(_db_path) if _db_path is not None else _database_path()
     try:
         from core.infra.ro_sqlite import _ro_connect
 
@@ -577,17 +603,58 @@ def stats(*, window_hours: Optional[int] = None) -> dict:
 
 # ── convenience: prompt block for cycle / reason injection ────────────
 
+def _planner_lesson(event):
+    """Select a diagnostic or correction, never a command transcript."""
+    from core.infra.bounded_text import bounded
+    from core.infra.public_user_shaping import strip_pii
+    from core.infra.secrets import find_secret_pattern_hits, is_secret_name
+    from core.routing.llm_client import sanitize_prompt_text
+    from core.search.page_extract import contains_sensitive_url
+
+    text = (event.feedback or "").strip() or (event.outcome or "").strip()
+    text = bounded(text, 4096)
+    if not text:
+        return ""
+    status = ""
+    if event.kind == CLASS_TOOL_FAILURE:
+        # TimeoutExpired includes argv, even when the original row was cut
+        # short before the duration. Never replay it or the stdout channel.
+        if text.startswith("Command '"):
+            return "command timed out" if " timed out after " in text else "command error"
+        diagnostic = text.partition("\nstdout:")[0].splitlines()
+        text = diagnostic[0]
+        if text.startswith("stdout:"):
+            return ""
+        if re.fullmatch(r"exit=-?[0-9]+", text):
+            status = text
+            stderr = next((s[7:].strip() for s in diagnostic[1:] if s.startswith("stderr:")), "")
+            if stderr:
+                text = f"{status}: {stderr}"
+    text = " ".join(sanitize_prompt_text(text).split())
+    fields = re.findall(r"""\b([\w-]+)["']?\s*[:=]""", text)
+    if (find_secret_pattern_hits(text) or contains_sensitive_url(text)
+            or any(is_secret_name(k.replace("-", "_")) or k.lower() == "authorization"
+                   for k in fields)):
+        return status
+    return bounded(strip_pii(text)[0], 400)
+
+
 def planner_reports(events, allowed):
-    """Only closed metadata from legacy reports. No payload, verdict or permission."""
+    """Bounded unverified lessons. Never project commands, extra metadata or read reports."""
+
     reports = []
     for event in events:
         if (event.kind not in _KNOWN_CLASSES or event.kind in SCAR_CLASSES
                 or event.kind == CLASS_EXPERIENCED_CONSEQUENCE):
             continue
-        action = next((t for t in event.tags if t in allowed), None)
-        if action == "workshop_read" or event.context.startswith("action=workshop_read"):
+        if "workshop_read" in event.tags or event.context.startswith("action=workshop_read"):
             continue  # current read evidence comes only from the ledger
-        reports.append({"id": event.id, "kind": event.kind, "action": action})
+        action = next((t for t in event.tags if t in allowed), None)
+        lesson = _planner_lesson(event)
+        if not lesson:
+            continue  # no exposure credit for an empty report
+        reports.append({"id": event.id, "kind": event.kind, "action": action,
+                        "lesson": lesson})
     return reports
 
 

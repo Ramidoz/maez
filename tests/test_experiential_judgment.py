@@ -845,4 +845,347 @@ def test_legacy_read_failures_cannot_hide_other_reports_or_reintroduce_payloads(
     _, frames = plan(engine, monkeypatch, {"path": "missing.txt"}, text="Check workshop please")
     assert "PRIVATE" not in str(frames[0])
     assert '"action":"workshop_list"' in str(frames[0])
-    assert len(cm.recent(kind="tool_failure")) == 5
+    assert len(cm.recent(kind="tool_failure")) == 6  # includes the redacted fallback
+    assert len(cm.recent(kind="experienced_consequence")) == 1
+
+
+def test_review_planner_delivers_bounded_lessons_before_marking_exposure(
+    workshop, monkeypatch, tmp_path
+):
+    engine, root = workshop
+    reader = attach(engine, tmp_path / "b.db")
+    (root / "report.txt").write_text("PRIVATE FILE")
+    assert engine.workshop_read("report.txt").success
+    assert reader.packet("Inspect report.txt", [])
+    tail = "more " * 300 + "PRIVATE TAIL"
+    failed = cm.record_event(
+        kind=cm.CLASS_TOOL_FAILURE,
+        context="report action=run_shell cmd=PRIVATE",
+        tags=["run_shell"],
+        outcome="exit=1: missing report directory " + tail,
+    )
+    correction = cm.record_event(
+        kind=cm.CLASS_USER_CORRECTION,
+        context="report",
+        outcome="PRIVATE SUPERSEDED",
+        feedback='Use the "monthly" report instead.\n' + tail,
+    )
+    cm.record_event(kind=cm.CLASS_USER_CORRECTION, context="report", outcome=" ", feedback=" ")
+    cm.record_event(
+        kind=cm.CLASS_TOOL_FAILURE, context="action=workshop_read", outcome="report PRIVATE"
+    )
+    assert not any(e.heeded for e in cm.recent())
+    _, frames = plan(engine, monkeypatch, {"path": "report.txt"}, text="Inspect report report.txt")
+    lines = [line for m in frames[0] for line in m["content"].splitlines()]
+    (packet,) = [json.loads(line) for line in lines if line.startswith('{"unverified_history":')]
+    by_id = {r["id"]: r for r in packet["unverified_history"]}
+    assert by_id[failed]["kind"] == "tool_failure"
+    assert by_id[failed]["action"] == "run_shell"
+    assert by_id[failed].get("lesson", "").startswith("exit=1: missing report directory")
+    assert by_id[correction]["kind"] == "user_correction"
+    assert by_id[correction]["lesson"].startswith('Use the "monthly" report instead.')
+    assert all(0 < len(r["lesson"]) <= 400 for r in by_id.values())
+    assert "PRIVATE" not in str(frames[0])
+    assert "independent_observation" in str(frames[0])
+    assert set(by_id) == {e.id for e in cm.recent() if e.heeded} == {failed, correction}
+
+
+def test_review_tied_routes_reprobe_oldest_after_recovery(workshop, monkeypatch, tmp_path):
+    from core.plastic import belief_ledger
+
+    engine, root = workshop
+    db = tmp_path / "b.db"
+    attach(engine, db)
+    now = belief_ledger.time.time()
+    monkeypatch.setattr(belief_ledger.time, "time", lambda: now)  # order even at equal timestamps
+    for _ in range(5):
+        assert not engine.workshop_read("a").success
+    (root / "b").write_text("ok")
+    for _ in range(3):
+        assert engine.workshop_read("b").success
+    (root / "b").unlink()
+    (root / "a").write_text("restored")
+    outcomes = []
+    for n in range(12):
+        if n == 5:
+            reader = attach(engine, db)  # recover recency on cold replay
+            choice = reader.nominate(["b", "a"])
+            assert choice.probabilities == (1 / 7, 1 / 7)
+        plan(engine, monkeypatch, {"equivalent_paths": ["b", "a"]})
+        outcomes.append(receipts(tmp_path)[-1]["execution_completed"])
+    assert outcomes.count(False) == 5
+    assert outcomes == [False] * 5 + [True] * 7
+
+
+def test_review_first_reads_are_quiet_but_each_reversal_counts_once(
+    workshop, tmp_path, monkeypatch
+):
+    from daemon import maez_daemon as md
+
+    engine, root = workshop
+    ledger = attach(engine, tmp_path / "b.db").ledger
+    d = md.MaezDaemon.__new__(md.MaezDaemon)
+    d._outreach_ledger = ledger
+    d._outreach_watermarks = {}
+    monkeypatch.setattr("core.self_dev.workshop_runtime.cancel_background_workshop_jobs", Mock())
+    md._record_owner_interaction(d, now=1)
+
+    def changed():
+        return d._has_substantive_outreach_change("HEARTBEAT_OK", {}, None, 1)
+
+    observed = []
+    for name in ("a", "b", "c"):
+        (root / name).write_text("ok")
+        previous = ledger.revision_seq
+        assert engine.workshop_read(name).success
+        assert ledger.revision_seq > previous
+        observed.append(changed())
+    (root / "a").unlink()
+    assert not engine.workshop_read("a").success
+    (root / "d").write_text("ok")
+    assert engine.workshop_read("d").success  # cannot mask the earlier refutation
+    ledger.rebuild_from_ledger()
+    observed.extend([changed(), changed()])
+    assert not engine.workshop_read("a").success
+    observed.append(changed())
+    (root / "a").write_text("restored")
+    assert engine.workshop_read("a").success
+    observed.extend([changed(), changed()])
+    assert observed == [False, False, False, True, False, False, True, False]
+    md._record_owner_interaction(d, now=1)
+    assert not changed()
+
+
+@pytest.mark.parametrize("mode", ["symlink", "no_reader", "mirror_failed", "mirrored"])
+def test_review_failed_reads_leave_one_consequence_per_execution(
+    workshop, monkeypatch, tmp_path, mode
+):
+    engine, root = workshop
+    reader = attach(engine, tmp_path / "b.db")
+    name = "private-name.txt"
+    if mode == "symlink":
+        (root / "target").write_text("private content")
+        (root / name).symlink_to(root / "target")
+    elif mode == "no_reader":
+        engine.read_experience = None
+    elif mode == "mirror_failed":
+        monkeypatch.setattr(cm, "_mirror_read", lambda event: None)
+    result, _ = plan(engine, monkeypatch, {"path": name})
+    (call,) = result.tool_calls
+    (row,) = receipts(tmp_path)
+    assert row["execution_completed"] is False
+    assert row["execution_root_id"] == call["call_id"]
+    assert bool(reader.ledger.revision_seq) == (mode in {"mirrored", "mirror_failed"})
+    (event,) = cm.recent()
+    assert event.extra["execution_root_id"] == call["call_id"]
+    assert event.kind == ("experienced_consequence" if mode == "mirrored" else "tool_failure")
+    assert "workshop_read" in event.context and event.outcome
+    assert "private" not in str(event)
+    assert not cm.relevant(context_snippet="workshop_read")
+
+
+@pytest.mark.parametrize("first,second", [(443, 8443), ("443", "8443")])
+def test_review_changed_measurement_revises_once_even_after_replay(tmp_path, first, second):
+    from core.plastic.belief_ledger import digest
+
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    cid = ledger.record_claim("port", "active port", domain="verifiable_world", source_kind="peer")
+    assert verify(ledger, cid, "one", first)
+    first_revision = ledger.revision_seq
+    assert verify(ledger, cid, "two", first)
+    assert ledger.revision_seq == first_revision
+    assert verify(ledger, cid, "three", second)
+    assert ledger.get_claim(cid).answer_hash == digest("8443")
+    assert ledger.revision_seq > first_revision
+    revised = ledger.revision_seq
+    assert verify(ledger, cid, "four", second)
+    assert verify(ledger, cid, "five", "Port reachable again")
+    ledger.rebuild_from_ledger()
+    assert ledger.get_claim(cid).answer_hash == digest("8443")
+    assert ledger.revision_seq == revised
+    assert ledger.source_calibration("peer").trials == 1
+
+
+@pytest.mark.parametrize("source", ["owner", "alt.instrument", "arbitrary", "owner:consent"])
+def test_review_world_claims_require_registered_hypothesis_sources(tmp_path, source):
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    with pytest.raises(ValueError):
+        ledger.record_claim(
+            "port", "443", source_kind=source, source_memory_id="note", domain="verifiable_world"
+        )
+    assert not events(ledger)
+
+
+def test_review_legacy_owner_world_rows_cannot_supply_independent_evidence(tmp_path):
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    cid = ledger.record_claim("port", "443", domain="verifiable_world", source_kind="peer")
+    assert verify(ledger, cid, "one", 443)
+    before = ledger.revision_seq
+    claim, check = events(ledger)
+    with closing(sqlite3.connect(ledger.db_path)) as db, db:
+        old = ledger._append(db, **dict(claim, source_kind="owner", claim_text="8443"))
+        ledger._append(db, **dict(check, claim_id=old, evidence_ref="old", observed_truth="8443"))
+    ledger.rebuild_from_ledger()
+    assert ledger.revision_seq == before
+    assert not ledger.unresolved_conflicts()
+    assert not verify(ledger, old, "retry", 8443)
+    assert [c["claim_id"] for c in ledger.evidence_for("port")["independent_observation"]] == [cid]
+    assert ledger.get_claim(old).evidence_class == "owner_testimony"
+    assert len(events(ledger)) == 4
+
+
+@pytest.mark.parametrize("mode", ["symlink", "no_reader"])
+def test_review_native_failure_without_planner_retains_a_redacted_record(workshop, tmp_path, mode):
+    engine, root = workshop
+    if mode == "symlink":
+        attach(engine, tmp_path / "b.db")
+        (root / "private").symlink_to(root / "target")
+    else:
+        engine.read_experience = None
+    result = engine.workshop_read("private")
+    assert not result.success
+    (failure,) = cm.recent()
+    assert failure.kind == "tool_failure" and "private" not in str(failure)
+    assert failure.extra["execution_root_id"] == result.execution_root_id
+
+
+def test_review_legacy_unknown_predictors_cannot_supersede_a_verified_claim(tmp_path):
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    first = ledger.record_claim("port", "443", domain="verifiable_world", source_kind="peer")
+    assert verify(ledger, first, "real", 8443, "refuted")
+    before = ledger.revision_seq
+    claim, check = events(ledger)
+    with closing(sqlite3.connect(ledger.db_path)) as db, db:
+        old = ledger._append(db, **dict(claim, source_kind="unknown", claim_text="8443"))
+        ledger._append(db, **dict(check, claim_id=old, evidence_ref="past", verdict="confirmed"))
+    ledger.rebuild_from_ledger()
+    assert ledger.get_claim(first).superseded_by is None
+    assert ledger.get_claim(old).evidence_class is None
+    assert not verify(ledger, old, "again", 8443)
+    assert ledger.revision_seq == before
+
+
+def test_review_shell_lesson_omits_captured_streams_commands_and_secrets(workshop, monkeypatch):
+    from subprocess import TimeoutExpired
+
+    engine, _ = workshop
+    for error in (
+        "exit=1\nstderr: missing report directory /tmp/PRIVATE\nstdout: PRIVATE OUTPUT",
+        "exit=2\nstderr: invalid token=PRIVATE\nstdout: uninterpreted output",
+        str(TimeoutExpired(["bash", "-c", "echo PRIVATE"], timeout=120)),
+    ):
+        cm.record_event(
+            kind=cm.CLASS_TOOL_FAILURE,
+            context="action=run_shell cmd='report PRIVATE'",
+            outcome=error,
+            tags=["run_shell", "report"],
+        )
+    _, frames = plan(engine, monkeypatch, {"path": "report.txt"}, text="Inspect the report")
+    wire = frames[0][-1]["content"]
+    assert "missing report directory" in wire and "exit=2" in wire
+    assert "timed out" in wire and "PRIVATE" not in wire
+    assert "stdout:" not in wire and "uninterpreted output" not in wire
+    assert all("PRIVATE" in e.outcome for e in cm.recent() if e.heeded)
+
+
+@pytest.mark.parametrize("owner,consent", [(False, "0"), (True, "1")])
+def test_review_private_lessons_never_reach_untrusted_or_consent_planners(
+    workshop, monkeypatch, owner, consent
+):
+    engine, _ = workshop
+    monkeypatch.setenv("MAEZ_CONVERSATIONAL_CONSENT_ENABLED", consent)
+    cid = cm.record_event(kind=cm.CLASS_USER_CORRECTION, context="report", outcome="PRIVATE")
+    _, frames = plan(engine, monkeypatch, {"path": "file"}, text="Inspect report", owner=owner)
+    assert "PRIVATE" not in str(frames)
+    assert not next(e for e in cm.recent() if e.id == cid).heeded
+
+
+def test_review_default_consequence_sink_is_isolated_even_after_collection(
+    workshop, tmp_path, monkeypatch
+):
+    import importlib
+    import tempfile
+    from core.infra import paths
+
+    engine, _ = workshop
+    engine.read_experience = None
+    fake_install = tmp_path / "ordinary"
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(paths, "memory_dir", lambda: fake_install)
+            m.setattr(tempfile, "tempdir", str(tmp_path))
+            m.delenv("MAEZ_CONSEQUENCE_MEMORY_DB", raising=False)
+            m.delenv("PYTEST_CURRENT_TEST", raising=False)
+            m.delenv("MAEZ_PROVENANCE_CLASS", raising=False)
+            importlib.reload(cm)
+            m.setenv("PYTEST_CURRENT_TEST", "workshop")
+            assert not engine.workshop_read("missing").success
+            assert len(cm.recent()) == 1
+            assert not fake_install.exists()
+    finally:
+        importlib.reload(cm)
+
+
+@pytest.mark.parametrize("equivalent", [" 443 ", 443.0, "4.43e2"])
+def test_review_equal_numeric_answers_keep_standing_and_exact_receipts(tmp_path, equivalent):
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    cid = ledger.record_claim("port", "active port", domain="verifiable_world", source_kind="peer")
+    assert verify(ledger, cid, "one", 443)
+    first = ledger.get_claim(cid)
+    before = ledger.revision_seq
+    assert verify(ledger, cid, "two", equivalent)
+    assert events(ledger)[-1]["observed_truth"] == str(equivalent)
+    ledger.rebuild_from_ledger()
+    assert ledger.get_claim(cid).answer_hash == first.answer_hash
+    assert ledger.revision_seq == before
+
+
+def test_review_prose_cannot_copy_a_different_sources_measurement(tmp_path):
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    a, b = [
+        ledger.record_claim("port", "active port", domain="verifiable_world", source_kind=kind)
+        for kind in ("peer", "workshop")
+    ]
+    assert verify(ledger, a, "one", 443)
+    assert verify(ledger, b, "two", 443)
+    first = ledger.get_claim(b)
+    assert verify(ledger, a, "three", 8443)
+    revised = ledger.revision_seq
+    assert verify(ledger, b, "four", "Reachable again")
+    ledger.rebuild_from_ledger()
+    assert ledger.get_claim(b).answer_hash == first.answer_hash
+    assert ledger.revision_seq == revised
+    assert ledger.unresolved_conflicts()
+    assert verify(ledger, b, "five", 8443)
+    assert not ledger.unresolved_conflicts() and ledger.revision_seq > revised
+
+
+def test_review_confirmation_without_a_measurement_cannot_freeze_another_sources_port(tmp_path):
+    from core.plastic.belief_ledger import digest
+
+    ledger = BeliefLedger(db_path=tmp_path / "b.db")
+    a, b = [
+        ledger.record_claim("port", "active port", domain="verifiable_world", source_kind=kind)
+        for kind in ("peer", "workshop")
+    ]
+    assert verify(ledger, a, "one", 443)
+    before = ledger.revision_seq
+    assert verify(ledger, b, "two", "Reachable again")
+    assert ledger.revision_seq == before
+    assert verify(ledger, a, "three", 8443)
+    ledger.rebuild_from_ledger()
+    assert ledger.get_claim(a).answer_hash == digest("8443")
+    assert ledger.get_claim(b).answer_hash != digest("443")
+    assert not ledger.unresolved_conflicts()
+
+
+@pytest.mark.parametrize("credential", ["password: PRIVATE", '"api_key": "PRIVATE"'])
+def test_review_credential_diagnostic_retains_only_exit_status(credential):
+    cm.record_event(
+        kind=cm.CLASS_TOOL_FAILURE,
+        context="shell",
+        tags=["run_shell"],
+        outcome=f"exit=1\nstderr: {credential}",
+    )
+    (report,) = cm.planner_reports(cm.recent(), {"run_shell"})
+    assert report["lesson"] == "exit=1"
