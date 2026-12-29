@@ -57,6 +57,10 @@ def native_function(trial, case, *, overrides=None, imports=None, events=None):
                                  action_result=noop, evidence_label=noop)
     fake = {
         'core.learning': types.SimpleNamespace(attended_workbench_trial=workbench, information_flow=flow),
+        'core.routing.llm_client': types.SimpleNamespace(LlamaCppContextRejected=type('Rejected', (Exception,), {})),
+        'core.routing.prompt_budget': types.SimpleNamespace(planner_estimate=lambda *a:
+            types.SimpleNamespace(exceeded=False, prompt_tokens=100, context_limit=8192)),
+        'core.plastic': types.SimpleNamespace(bridge=types.SimpleNamespace(_LIVE_ORGAN=None)),
         'core.health.shared_executor': types.SimpleNamespace(LLM_CALL_TIMEOUT_S=1),
         'core.cognition.waking_thought': types.SimpleNamespace(planner_thinking=lambda *args: False),
         'contextlib': types.SimpleNamespace(nullcontext=nullcontext),
@@ -99,10 +103,15 @@ def native_function(trial, case, *, overrides=None, imports=None, events=None):
         return engine._execute_action(action, dict(params), reasoning, tier=0, action_id=action_id)
 
     namespace = {
+        'PLANNER_RUNAWAY_FUSE': 24,
+        '_planner_thermal_state': lambda organ: (None, False),
+        '_percept_hash': lambda value: value,
+        'tool_window_notice': lambda why: '',
         'time': time,
         'length_feedback': lambda response: '',
         '_source_reading_guidance': lambda: '',
         'discovery': types.SimpleNamespace(
+            PRIVATE_INSPECTIONS=(), INSPECTIONS=(), inspection_keys=lambda *a: (), inspection_error=noop,
             bootstrap=lambda *a, **k: 'TEST_ONLY read_file manifest',
             selectable_names=lambda *a, **k: {'read_file'},
             route=lambda engine, action, **kw: {'route': 'direct' if action == 'read_file' else 'unavailable',
@@ -118,6 +127,7 @@ def native_function(trial, case, *, overrides=None, imports=None, events=None):
         'page_read_enabled': lambda: False,
         '_run_dispatcher_pipeline': dispatcher,
         '_json': json,
+        'web_containment': types.SimpleNamespace(WEB_TOOLS=(), render_tool_text=lambda action, value, **kw: value),
         '_technical_experience_packet': lambda engine: '',
         '_technical_reference_offer': lambda engine, packet: None,
         '_llm_client': types.SimpleNamespace(chat=chat),
@@ -217,9 +227,10 @@ class ExitWitnessTests(unittest.TestCase):
                 self.assertEqual(native_function(self.m, case)(), '')
                 self.assertEqual(native_function(self.m, case)(return_structured=True), {'transcript': ''})
         self.assertRaises(self.m.TrialRefused.__bases__[0], native_function(self.m, 'preempted'))
-        # Existing recovery currently catches an uninitialized consequence-local
-        # before parsing; preserve that baseline rather than repairing it here.
-        self.assertEqual(native_function(self.m, 'recovery')(), '')
+        # Recovery now reaches its explicit terminal transcript.
+        recovered = native_function(self.m, 'recovery')()
+        self.assertIn('recovery_dead_end', recovered)
+        self.assertIn('NO_RECOVERY_FOUND: TEST_ONLY fixture', recovered)
         self.assertIsNone(self.m.current())
 
     def test_session_persists_only_witness_and_counters_and_closes(self):

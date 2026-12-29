@@ -325,6 +325,10 @@ class InterpretationCandidate:
             )
 
     @property
+    def evidence_class(self) -> str:
+        return "maez_reflection"
+
+    @property
     def formed_in_trace_id(self) -> str:
         """The turn in which the interpretation was FORMED.
 

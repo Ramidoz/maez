@@ -118,11 +118,25 @@ class ToolCallRootSurvives(_Isolated):
         engine = ActionEngine()
         if not live_authority:
             engine._s7_invocation_gate = lambda *a, **k: None
+        # run_shell now requires a pipeline. This identity fixture exercises
+        # the native engine (including its real S7 refusal) without an audit LLM.
+        from core.decision.decision_pipeline import PipelineResult, PipelineStatus
+
+        def dispatch(*, action, params, reason, execution_root_id, **_):
+            result = engine._execute_action(action, params, reason, tier=0, action_id=execution_root_id)
+            return PipelineResult(
+                status=(PipelineStatus.REFUSED_COVENANT if result.authority_decision == "refused"
+                        else PipelineStatus.EXECUTED),
+                execution_root_id=result.execution_root_id, message=result.error or "",
+                execution_output=result.output, execution_success=result.success,
+            )
+
+        pipeline = mock.Mock(handle_action=dispatch)
         with mock.patch.object(bl._llm_client, "chat", side_effect=[_Resp(), _Done(), _Done()]) as chat:
             res = bl.run_brain_loop(
                 self.REACHES_PLANNER,
                 action_engine=engine,
-                get_pipeline=lambda: None,
+                get_pipeline=lambda: pipeline,
                 user_id="rohit", chat_id="1", surface="telegram_surface",
                 return_structured=True,
             )
@@ -504,7 +518,8 @@ class PipelineCorroboratesOneRoot(_Isolated):
         pipe = DecisionPipeline(action_engine=ActionEngine(), card_store=store, audit_log=audit)
         verdict = AuditVerdict(decision=Decision.APPROVE_WITH_CARD, confidence=0.9, reasoning="t",
                                concerns=[], mitigations=[], summary="s", answers={}, nonce="n", latency_ms=1)
-        with mock.patch("core.decision.decision_pipeline.audit_action", return_value=verdict):
+        with (mock.patch("core.decision.decision_pipeline.audit_action", return_value=verdict),
+              mock.patch("core.safety.owner_trust._apt_package_exists", return_value=True)):
             res = pipe.handle_action(action="run_shell", params={"cmd": "sudo apt-get install -y cowsay"},
                                      reason="t", user_id="rohit", chat_id="1")
         self.assertIsNotNone(res.card, (res.status, res.message))

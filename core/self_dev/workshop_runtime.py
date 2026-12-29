@@ -92,6 +92,14 @@ class WorkshopError(ValueError):
     """Raised on invalid paths, quota breaches, symlink escapes, or sandbox failure."""
 
 
+class WorkshopMissing(WorkshopError):
+    """A missing component inside the workshop, distinct from unsafe or unreadable."""
+
+
+class WorkshopReadOutput(str):
+    """The handler completed a native workshop read and serialized its result."""
+
+
 class WorkshopWriteResult(dict):
     """Plain dict return carrying an optional sealed OS FileTransitionWitness."""
 
@@ -276,7 +284,7 @@ def _open_dir_chain(
                 nxt = os.open(part, flags, dir_fd=cur_fd)
             except FileNotFoundError:
                 if not create:
-                    raise WorkshopError(f"directory not found in workshop: {'/'.join(dir_parts)!r}")
+                    raise WorkshopMissing(f"directory not found in workshop: {'/'.join(dir_parts)!r}")
                 # The missing subtree needs every remaining parent plus the file.
                 if len(dir_parts) - index + 1 > free_entries:
                     raise WorkshopError("workshop entry limit exceeded")
@@ -653,7 +661,7 @@ def workshop_read(
         try:
             st = os.lstat(filename, dir_fd=parent_fd)
         except FileNotFoundError as exc:
-            raise WorkshopError(f"file not found in workshop: {norm_rel!r}") from exc
+            raise WorkshopMissing(f"file not found in workshop: {norm_rel!r}") from exc
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise WorkshopError(f"not a regular file in workshop: {norm_rel!r}")
         try:

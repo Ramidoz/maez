@@ -49,7 +49,7 @@ HIPPOCAMPUS_TEXT_RECALL_FLAG = "MAEZ_HIPPOCAMPUS_TEXT_RECALL"
 
 
 def recall_ranker_live_enabled() -> bool:
-    """Return True iff live recall reordering & outcome writes are explicitly enabled."""
+    """Return True iff live recall reordering is explicitly enabled."""
     return strict_env_flag(RECALL_RANKER_LIVE_FLAG)
 
 
@@ -193,6 +193,8 @@ class ConsequenceRecallRanker:
         belief_ledger: BeliefLedger | None = None,
     ) -> None:
         self.db_path = Path(db_path or DEFAULT_RECALL_DB)
+        if checkpoint_path is None and db_path is not None and self.db_path != DEFAULT_RECALL_DB:
+            checkpoint_path = self.db_path.with_suffix(".pt")
         self.checkpoint_path = Path(checkpoint_path or DEFAULT_RECALL_CKPT)
         self.shadow_log_path = Path(
             shadow_log_path
@@ -560,7 +562,10 @@ class ConsequenceRecallRanker:
         untrusted_ids: Sequence[str] = (),
         now_ts: float | None = None,
     ) -> dict[str, Any]:
-        """Durably record verified downstream outcome for actually delivered memories."""
+        """Legacy offline training only. Live credit requires a verified forecast."""
+        if (self is _LIVE_RANKER or self.db_path.resolve() == DEFAULT_RECALL_DB.resolve()
+                or self.checkpoint_path.resolve() == DEFAULT_RECALL_CKPT.resolve()):
+            return {"recorded": False, "reason": "verified_recall_required"}
         reward = compute_recall_reward(
             outcome_kind=outcome_kind,
             tool_succeeded=tool_succeeded,

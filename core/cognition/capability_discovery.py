@@ -439,7 +439,7 @@ def bootstrap(engine,*,mode='owner'):
 
 
 def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,frontier_offered=False,
-                      pipeline=None,reasoning='',action_id='',request_context=None):
+                      pipeline=None,reasoning='',action_id='',request_context=None,read_choice=None):
     if action in (None,'DONE','QUIET','REFUSE','ASK'):return None
     if type(params) is not dict:raise SelectionRefused('params_must_be_object')
     if mode == "ambient" and action in ("web_search", "fetch_url"):
@@ -465,4 +465,6 @@ def dispatch_selected(engine,action,params,*,mode='owner',technical_scope=False,
     tier=engine._capability_registry()['tiers'].get(action)
     if type(tier) is not int:raise SelectionRefused('unregistered_tier; nothing executed')
     # Exact name/material preserved; NEVER call public delayed queue wrappers.
-    return engine._execute_action(action,dict(params),reasoning,tier=tier,action_id=action_id)
+    # Host-only decision provenance is separate from primitive arguments.
+    evidence = {'read_choice': read_choice} if action == 'workshop_read' and read_choice is not None else {}
+    return engine._execute_action(action,dict(params),reasoning,tier=tier,action_id=action_id,**evidence)

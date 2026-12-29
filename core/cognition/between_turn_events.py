@@ -75,6 +75,7 @@ class BetweenTurnEvent:
     observation_returned: str = "no"   # "yes" | "limited" | "no"
     authority_reason: str = ""
     args_summary: str = ""
+    owner_consent: str | None = None  # past decision about this card only
 
 
 def _truncate(value: Any, limit: int) -> str:
@@ -127,7 +128,23 @@ def _event_from_record(record: Any) -> BetweenTurnEvent | None:
         ).isoformat()
     else:
         stamp = str(resolved_at or "")
+    # Lane 3 can block before classification, or deny on a dialogue cap.
+    # A resolving actor alone is insufficient to attribute a decision.
+    actor = getattr(record, "resolved_by_user_id", None)
+    via = getattr(record, "resolved_via", None)
+    consent = None
+    dialog = (str(getattr(record, "lane", "")) == "3"
+              or getattr(record, "audit_decision", None) == "ESCALATE")
+    if actor and actor == getattr(record, "user_id", None) and not dialog:
+        if status in {"denied", "done", "failed"} and via in {
+            "button", "keyword", "reaction", "founder_webauthn_workspace_card",
+            "founder_webauthn_capability_card",
+        }:
+            consent = "denied" if status == "denied" else "granted"
+        elif status == "blocked" and via in {"s7", "lineage"}:
+            consent = "granted"
     return BetweenTurnEvent(
+        owner_consent=consent,
         request_id=str(getattr(record, "request_id", "") or "?"),
         capability=capability,
         previous_state="pending (awaiting the owner's decision)",
@@ -204,6 +221,8 @@ def render_events_block(events: Sequence[BetweenTurnEvent]) -> str:
             lines.append(f"   arguments: {event.args_summary}")
         lines.append(f"   previous_state: {event.previous_state}")
         lines.append(f"   terminal_state: {event.terminal_state}")
+        if event.owner_consent:
+            lines.append(f"   owner_consent: {event.owner_consent} (this card only)")
         lines.append(
             f"   authority_permitted_execution: {event.authority_permitted}"
         )

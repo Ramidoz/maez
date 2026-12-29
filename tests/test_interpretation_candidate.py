@@ -254,7 +254,7 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
         self.assertFalse(PRODUCTION_WIRING_DEFAULT_ON,
                          "the formation gate must default off")
 
-    def test_only_the_2bb_producer_imports_this_and_it_is_unwired(self):
+    def test_candidate_imports_match_the_reviewed_consumers(self):
         # Structural, not textual. `core/cognition/moment_assembly_diagnostic.py`
         # already has an unrelated organ slot literally named
         # `interpretation_candidates`; a substring scan would report it as
@@ -262,9 +262,10 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
         import ast
         from pathlib import Path
 
+        checkout = Path(__file__).resolve().parents[1]
         importers = []
         for root in ("core", "daemon", "skills", "memory"):
-            for path in Path("/home/rohit/maez", root).rglob("*.py"):
+            for path in (checkout / root).rglob("*.py"):
                 if path.name == "interpretation_candidate.py":
                     continue
                 try:
@@ -278,28 +279,24 @@ class IntakeIsSourceNeutralTests(unittest.TestCase):
                     elif isinstance(node, ast.Import):
                         mod = " ".join(a.name for a in node.names)
                     if "interpretation_candidate" in mod:
-                        importers.append(str(path))
+                        importers.append(str(path.relative_to(checkout)))
         importers = sorted(set(importers))
-        # 2026-08-31: the authorized boundary widened by exactly one
-        # module. Phase 2B-C0 imports the STATE VOCABULARY to record
-        # aperture/selection/delivery — it does not construct, mutate or
-        # deliver candidates. Tightened rather than relaxed: any third
-        # importer still fails here.
-        self.assertEqual(
-            importers, [
-                "/home/rohit/maez/core/learning/recovery_aperture.py",
-                "/home/rohit/maez/core/learning/self_nomination.py",
-            ],
-            "only the 2B-B producer and the 2B-C0 aperture organ may import this")
+        # The notebook and attended workbench already retain interpretations.
+        # The snapshot reader imports only the canonical digest.
+        self.assertEqual(importers, [
+            "core/cognition/nominated_snapshot.py",
+            "core/learning/attended_workbench_trial.py",
+            "core/learning/ordinary_experience.py",
+            "core/learning/recovery_aperture.py",
+            "core/learning/self_nomination.py",
+        ])
 
     def test_the_c0_importer_takes_only_state_names_never_the_candidate_type(self):
         """C0 may name states; it may not build or hold a candidate."""
         import ast
         from pathlib import Path
 
-        tree = ast.parse(Path(
-            "/home/rohit/maez/core/learning/recovery_aperture.py"
-        ).read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "core/learning/recovery_aperture.py").read_text(encoding="utf-8"))
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and "interpretation_candidate" in (

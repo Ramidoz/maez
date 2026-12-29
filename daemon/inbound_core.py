@@ -1233,6 +1233,7 @@ async def run_inbound_turn(
         checkpoint_outcome = None
         jarvis_transcript = ""
         tool_window_closed_reason = ""
+        read_history = None
         dispatcher_transcript = ""
         combined_mode = False
         jarvis_tool_calls: list[dict] = []
@@ -1394,6 +1395,7 @@ async def run_inbound_turn(
                     logger.debug("pre-planner recognition skipped", exc_info=True)
 
                 from core.actions.workspace_host import owner_inbound_scope as _workspace_owner_scope
+                from core.actions.workspace_host import workshop_history_owner
 
                 with with_purpose(BrainPurpose.OWNER_REPLY, producer="inbound_core.brain_loop_dispatch"):
                     _result = await loop.run_in_executor(
@@ -1416,6 +1418,8 @@ async def run_inbound_turn(
                                 delivery_packet=_delivery_packet,
                                 experience_owner=_experience_direct,
                                 frontier_feedback=_frontier_feedback,
+                                workshop_owner=workshop_history_owner(
+                                    daemon, owner_surface_label, raw_platform_metadata, text, chat_id),
                                 technical_scope=_workspace_owner_scope(
                                     owner_surface_label, raw_platform_metadata),
                                 **_meaning_kwargs,
@@ -1432,6 +1436,7 @@ async def run_inbound_turn(
                 if hasattr(_result, "transcript"):
                     jarvis_transcript = _result.transcript or ""
                     tool_window_closed_reason = getattr(_result, "tool_window_closed_reason", "")
+                    read_history = getattr(_result, "read_history", None)
                     jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
                     jarvis_recall_items = tuple(getattr(_result, "recall_items", ()) or ())
                     consent_intent = getattr(_result, "consent_intent", None)
@@ -1447,6 +1452,7 @@ async def run_inbound_turn(
             logger.warning("brain_loop failed on %s: %s", owner_surface_label, e)
             jarvis_transcript = ""
             tool_window_closed_reason = ""
+            read_history = None
             jarvis_tool_calls = []
             jarvis_recall_items = ()
             brain_failed = True
@@ -1601,6 +1607,7 @@ async def run_inbound_turn(
                             owner_surface_label,
                             transcript=jarvis_transcript or "",
                             **({"tool_window_closed_reason": tool_window_closed_reason} if tool_window_closed_reason else {}),
+                            **({"read_history": read_history} if read_history is not None else {}),
                             dispatcher_transcript=dispatcher_transcript,
                             combined_mode=combined_mode,
                             context_note=context_note,

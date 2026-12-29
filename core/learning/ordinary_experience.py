@@ -1243,8 +1243,20 @@ def _ordinary_view(rows, lane, surface, links=False):
     return kept, read_view(kept)[0], nav, aside
 
 
+def _evidence_label(record):
+    # Recompute from validated provenance even on replay. The model cannot
+    # label an interpretation, an external claim or a tool excerpt as fact.
+    if (record["kind"] == "interpretation" and record["authorship"] == "Maez"
+            and record["standing"] == "unadjudicated"):
+        return {"evidence_class": "maez_reflection"}
+    if (record["origin_lane"] == "owner" and record["kind"] == "observation"
+            and len(record["source_lineage"]) == 1 and _interaction_basis(record)):
+        return {"evidence_class": "owner_testimony"}
+    return {}
+
+
 def projection(record):
-    return {key:record[key] for key in (
+    return _evidence_label(record) | {key:record[key] for key in (
         "id","kind","text","previous","authorship","acquired_at","source_lineage",
         "revision_relation","origin_lane","standing","still_current")}
 
@@ -1414,7 +1426,7 @@ def catalog(record):
         preview = preview[:-1]
     info = {key:record[key] for key in ("id","kind","previous","acquired_at","origin_lane",
                                        "authorship","standing","still_current")}
-    return info | {"preview":preview,"preview_truncated":preview!=record["text"],
+    return _evidence_label(record) | info | {"preview":preview,"preview_truncated":preview!=record["text"],
                    "source_kinds":list(dict.fromkeys(row["kind"] for row in record["source_lineage"]))}
 
 

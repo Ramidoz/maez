@@ -42,6 +42,13 @@ from core.routing.generation_boundary import length_feedback
 from core.search.sense_flag import page_read_enabled, sense_enabled
 
 
+@dataclass(frozen=True)
+class ReadHistory:
+    """Process-local projection. Never reconstructed from transcript or HTTP JSON."""
+    packet: str
+    surface: str
+
+
 @dataclass
 class BrainLoopResult:
     """Slice 3 of the trace work — structured return from the tool
@@ -82,6 +89,7 @@ class BrainLoopResult:
     combined_mode: bool = False
     checkpoint_findings: tuple[dict, ...] = ()
     tool_window_closed_reason: str = ""
+    read_history: ReadHistory | None = None
 
 
 def tool_window_notice(reason: str) -> str:
@@ -1570,6 +1578,8 @@ def _record_tool_failure(action: str, params: dict, error: str,
     actions. Fail-safe: any exception in the recorder is swallowed —
     logging is the primary signal, consequence_memory is the
     enrichment."""
+    if action == "workshop_read":
+        return  # native receipt and its typed consequence own this domain
     try:
         from core import consequence_memory as _cm
         # Context = what Maez tried. Keep short and greppable.
@@ -2422,6 +2432,15 @@ def _technical_reference_offer(action_engine, packet):
         return None
 
 
+def _read_history(reader, user_text, transcript):
+    try:
+        packet = reader.packet(user_text, transcript)
+        return packet if type(packet) is str and len(packet) <= 2048 else ""
+    except Exception as exc:
+        logger.debug("Workshop history unavailable (%s)", type(exc).__name__)
+        return ""
+
+
 def _run_attended_workbench_loop(user_text, *, action_engine, model, max_iters, return_structured):
     """Synchronous native branch: no dispatcher, fanout, judge or worker.
 
@@ -2538,6 +2557,7 @@ def run_brain_loop(
     delivery_packet: str = "",
     technical_scope: dict | None = None,  # trusted host only, never tool JSON
     experience_owner: bool = False,
+    workshop_owner: bool = False,
     frontier_feedback: list | None = None,  # trusted unified owner ingress only
     meaning_turn=None,  # trusted unified owner ingress only
 ) -> "str | BrainLoopResult":
@@ -2592,7 +2612,7 @@ def run_brain_loop(
     if technical_scope is not None:
         from core.actions.workspace_lease import request_scope
         with request_scope(**technical_scope):
-            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, search_receipts=search_receipts, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, frontier_feedback=frontier_feedback, meaning_turn=meaning_turn)
+            return run_brain_loop(user_text, action_engine=action_engine, get_pipeline=get_pipeline, user_id=user_id, chat_id=chat_id, surface=surface, model=model, max_iters=max_iters, recovery_seed=recovery_seed, send_intermediate=send_intermediate, chat_history=chat_history, turn=turn, return_structured=return_structured, search_receipts=search_receipts, action_referents=action_referents, temporal_packet=temporal_packet, delivery_packet=delivery_packet, experience_owner=experience_owner, workshop_owner=workshop_owner, frontier_feedback=frontier_feedback, meaning_turn=meaning_turn)
     def _trial_exit(code):
         if _trial is not None:
             _trial.record_pre_tool_exit(code)
@@ -2971,8 +2991,9 @@ def run_brain_loop(
                 exclude_classes=_cm.SCAR_CLASSES,
             )
             if _similar:
-                _block = _cm.format_for_prompt(_similar, max_events=3)
-                if _block:
+                _reports = _cm.planner_reports(_similar, allowed)
+                if _reports:
+                    _block = _json.dumps({"unverified_history": _reports}, separators=(",", ":"))
                     # G6, 2026-09-05. This used to call mark_heeded() HERE —
                     # after formatting and before the model was called. A
                     # planner that failed, was preempted, or repeated the very
@@ -2984,7 +3005,7 @@ def run_brain_loop(
                     # The ids are only carried now; exposure is recorded after
                     # the planner call returns, because that is when these
                     # bytes were actually on the wire.
-                    _consequence_exposed_ids = [_e.id for _e in _similar]
+                    _consequence_exposed_ids = [_report["id"] for _report in _reports]
                     _consequences_block = "\n" + _block + "\n"
         except Exception as _cm_exc:
             logger.debug("consequence_memory lookup failed: %s", _cm_exc)
@@ -3126,6 +3147,19 @@ def run_brain_loop(
             "emit one CONSENT_INTENT JSON line with kind approve, deny, "
             "standing_pre_consent, or none; card_hint; and confidence."
         )
+    reader = None
+    read_owner = ((surface == "telegram_surface" and workshop_owner is True)
+                  or (surface == "cockpit" and experience_owner is True))
+    if (read_owner
+            and _trial is None and recovery_seed is None and not _consent_enabled
+            and "workshop_read" in allowed):
+        candidate = getattr(action_engine, "read_experience", None)
+        if candidate is not None and candidate.active() is True:
+            reader = candidate
+            _planner_system += (
+                '\nOptional workshop_read {"equivalent_paths":["a","b"]} nominates 2–4 '
+                'interchangeable copies for ONE default read. A single path stays exact.'
+            )
 
     # Phase 3b Organ #5: episode-level wordless neuromodulation for ordinary
     # tool-planning turns (strictly excluding pinned technical/workbench/recovery trials).
@@ -3251,6 +3285,13 @@ def run_brain_loop(
         )
         # Include the sensor itself. It belongs to this frame only, never history.
         _planner_messages[-1]["content"] = convo + state.format(pct="100.0")
+        read_history = _read_history(reader, user_text, transcript) if reader else ""
+        if read_history:
+            original = _planner_messages[0]["content"]
+            _planner_messages[0]["content"] = original + "\n\n" + read_history
+            if planner_estimate(_planner_messages, previous_usage).exceeded:
+                _planner_messages[0]["content"] = original
+                read_history = ""
         budget = planner_estimate(_planner_messages, previous_usage)
         if budget.exceeded:
             closed_reason = "context_ceiling"
@@ -3282,6 +3323,8 @@ def run_brain_loop(
             # in the real messages and records the component only on a
             # unique exact match. A declaration alone would be a claim.
             _declared = {}
+            if read_history:
+                _declared["workshop_read_history"] = read_history
             if _technical_packet:
                 _declared["technical_experience"] = _technical_packet
             if temporal_packet:
@@ -3361,6 +3404,8 @@ def run_brain_loop(
             break
 
         call = None if boundary else _parse_tool_call(text)
+        alternatives = bool(call and call.get("action") == "workshop_read"
+                            and "equivalent_paths" in call.get("params", {}))
         # The generation trace precedes dispatch. Screen names before any
         # trace, transcript, repeat notice or failure memory can echo values.
         invalid_inspection = private_call = False
@@ -3387,7 +3432,7 @@ def run_brain_loop(
                 _llm_meta["neuromod_active"] = _nm_decision.active_modulation
             # Truncated and malformed proposals never reach the handler's
             # parameter screen. Keep the generation metadata without the payload.
-            omit_proposal = (private_call if call else "tool_call" in text.casefold() or any(
+            omit_proposal = (private_call or alternatives if call else "tool_call" in text.casefold() or any(
                 name in text for name in (*web_containment.WEB_TOOLS, *discovery.INSPECTIONS)
             ))
             turn.llm_call(
@@ -3487,6 +3532,26 @@ def run_brain_loop(
         pending_boundary = ""
         action = call.get("action")
         params = call.get("params", {}) or {}
+        read_choice = None
+        if alternatives and _trial is None:
+            try:
+                if reader is None or set(params) != {"equivalent_paths"}:
+                    raise ValueError("not an interchangeable read")
+                paths = params["equivalent_paths"]
+                read_choice = reader.nominate(paths)
+                params = {"path": paths[read_choice.selected]}
+                call = {"action": action, "params": params}
+            except (ValueError, TypeError):
+                history.append("INPUT_ERROR: invalid workshop read alternatives. Nothing executed.")
+                if stalled_again("invalid_read_alternatives"):
+                    closed_reason = "zero_progress"
+                    break
+                continue
+        if action == "workshop_read" and reader is not None:
+            try:
+                read_choice = reader.with_interaction(read_choice, params, user_text)
+            except Exception as exc:
+                logger.debug("Workshop source reference unavailable (%s)", type(exc).__name__)
         # Keep the exact arguments for dispatch and dedup only. No refused
         # request may echo private terms into the next prompt or transcript.
         dispatch_params = params
@@ -3867,7 +3932,8 @@ def run_brain_loop(
                 result = discovery.dispatch_selected(
                     action_engine,action,dispatch_params,mode='owner',
                     technical_scope=_technical_context is not None,
-                    reasoning=legacy_reason,action_id=_call_root)
+                    reasoning=legacy_reason,action_id=_call_root,
+                    **({"read_choice": read_choice} if read_choice is not None else {}))
                 if action in web_containment.WEB_TOOLS:
                     from core.search.query import web_receipt_params
                     status = getattr(result, "public_status", None)
@@ -4111,8 +4177,10 @@ def run_brain_loop(
         search_receipts.extend(planner_search_receipts(web_call_dicts))
         search_receipts.extend(planner_fetch_receipts(web_call_dicts))
     if return_structured:
+        history_packet = _read_history(reader, "", transcript) if reader else ""
         return BrainLoopResult(
             transcript=transcript_str,
+            **({"read_history": ReadHistory(history_packet, surface)} if history_packet else {}),
             tool_window_closed_reason=closed_reason,
             tool_calls=[
                 _transcript_to_tool_call_dict(item) for item in transcript

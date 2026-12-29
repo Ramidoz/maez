@@ -9551,6 +9551,7 @@ class MaezDaemon:
         *,
         transcript: str = "",
         tool_window_closed_reason: str = "",
+        read_history=None,
         context_note: str | ProvenancedText | None = None,
         photo_analysis: "str | None" = None,
         signals_present: "list | None" = None,
@@ -10713,6 +10714,8 @@ class MaezDaemon:
             logger.debug("body_evidence packet skipped", exc_info=True)
             _body_evidence_block = ""
             _body_evidence_events = []
+        if read_history is not None:
+            _body_evidence_block = _with_read_history(_body_evidence_block, read_history, source)
         if _window_notice:
             # Both the legacy and focused speakers receive this late packet.
             _body_evidence_block = "\n\n".join(filter(None, (_body_evidence_block, _window_notice)))
@@ -16042,28 +16045,9 @@ class MaezDaemon:
                     if _cf_started_for_wake:
                         self._cancel_wake_comparison(_episode)
                     logger.debug("AttentionController record_outcome failed: %s", _att_rec_err)
-            # Slice B: feed verified background-cycle consequences to ConsequenceRecallRanker
-            # (strictly background cycles only — never owner_reply per ADR 0024).
-            # Step 1 (2026-12-23): only write cycle-spray outcomes when live ranker is opted in;
-            # in default shadow mode, stop polluting recall_utility.db with pre-audit whole-cycle credit.
-            _recalled_ids_cycle = getattr(self, "_last_cycle_recalled_ids", None) or []
-            if _cycle_doorman_gate.wake and _recalled_ids_cycle and not cycle_preempted:
-                try:
-                    from core.plastic.recall_ranker import (
-                        get_live_recall_ranker as _get_rr,
-                        recall_ranker_live_enabled as _rr_live_on,
-                    )
-
-                    _rr_live = _get_rr() if _rr_live_on() else None
-                    if _rr_live is not None:
-                        _rr_live.record_outcome(
-                            delivered_ids=_recalled_ids_cycle,
-                            outcome_kind=_wake_kind,
-                            tool_succeeded=_wake_kind == "productive_tool",
-                            untrusted_ids=getattr(self, "_last_cycle_untrusted_recalled_ids", ()),
-                        )
-                except Exception as _rr_err:
-                    logger.debug("ConsequenceRecallRanker record_outcome failed: %s", _rr_err)
+            # Decision 23 / ADR 0024. A whole-cycle outcome cannot settle a
+            # particular recall forecast, even with learned ordering enabled.
+            # Attention is priced above. No recall utility is awarded here.
             _cycle_text_origin = _ORIGIN_UNKNOWN
             quiet_read = type(result) is _QuietLocalRead
             if result is None:
@@ -16546,7 +16530,7 @@ class MaezDaemon:
         try:
             from core.plastic.recall_ranker import initialize_live_recall_ranker
 
-            initialize_live_recall_ranker()
+            _bind_read_experience(self.actions, initialize_live_recall_ranker())
         except Exception:
             logger.exception("Plastic recall unavailable, using legacy recall")
         # Single serialized ledger owner (U5 council ruling, 2026-08-23):
@@ -18149,6 +18133,23 @@ class MaezDaemon:
             except Exception:
                 pass
             self._health_server = None
+
+
+def _with_read_history(block, history, source):
+    from core.brain.brain_loop import ReadHistory
+
+    if type(history) is not ReadHistory or history.surface != source or source not in ("telegram_surface", "cockpit"):
+        return block
+    return "\n\n".join(filter(None, (block, history.packet)))
+
+
+def _bind_read_experience(actions, ranker, *, provenance="ordinary_life"):
+    """Use the daemon's existing ledger even when recall ordering is in shadow."""
+    from core.learning.read_experience import ReadExperience
+
+    ledger = ranker.belief_ledger if ranker is not None else None
+    if ledger is not None:
+        actions.read_experience = ReadExperience(ledger, provenance=provenance)
 
 
 def daemonize():

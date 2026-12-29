@@ -1034,6 +1034,7 @@ class ActionEngine:
         self.daemon = daemon
         self._utility_receipts = {}  # latest closed observations only, never action parameters
         self.technical_experience = technical_experience  # host injection; default OFF
+        self.read_experience = None  # daemon binds its existing ledger after startup
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         # T2.D (2026-05-04): re-entrant lock guarding `_pending` against
         # concurrent access from sync entry points (telegram callbacks,
@@ -1411,7 +1412,8 @@ class ActionEngine:
                         action_id: str = "",
                         s7_authorized: bool = False,
                         s7_execution_grant: object = None,
-                        s7_authorization_params: dict | None = None) -> ActionResult:
+                        s7_authorization_params: dict | None = None,
+                        read_choice=None) -> ActionResult:
         """Execute a single action with full safety and logging."""
         from core.learning.attended_workbench_trial import current as _workbench_current
         _workbench = _workbench_current()
@@ -1486,12 +1488,14 @@ class ActionEngine:
         # fsync/body-sense overhead is never mischarged as execution time or
         # misclassified as a retrospective prediction.
         start = time.time()
+        read_forecast = None
 
         def settle(**fields):
             # Revoke on every exit, including interruption before the receipt
             # hook runs. Never search by root for a missing dispatch frame.
             with shadow_frame.settling():
                 return self._receipt(action_id, action, params, tier, start, predicted_by=predicted_by,
+                                     read_forecast=read_forecast,
                                      shadow_frame=shadow_frame, **fields)
 
         def record_counters(outcome: str) -> None:
@@ -1662,6 +1666,16 @@ class ActionEngine:
                     pass  # optional inference cannot change native dispatch
             if _trial is not None:
                 _trial.check()  # gates may have consumed the remaining trial window
+            elif action == "workshop_read" and tier == 0:
+                reader = getattr(self, "read_experience", None)
+                if reader is not None:
+                    try:
+                        ticket = reader.prepare(action_id, params, read_choice)
+                        if ticket is not None:
+                            read_forecast = reader, ticket
+                    except Exception as exc:
+                        logger.debug("Workshop prediction unavailable (%s)", type(exc).__name__)
+                    start = time.time()
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
@@ -1815,7 +1829,7 @@ class ActionEngine:
             process_timed_out = (
                 is_sealed_process_witness(raw_channel) and bool(raw_channel.timed_out)
             )
-            settle(channel=channel,
+            settle(channel=channel, read_error=e if read_forecast else None,
                    process_timed_out=process_timed_out,
                    authority_decision=AUTHORITY_PERMITTED, execution_started=execution_started,
                    execution_completed=False,
@@ -1866,6 +1880,7 @@ class ActionEngine:
     def _receipt(self, action_id, action, params, tier, start, *,
                  utility_output=None, channel: "dict | None" = None, state_transition: "dict | None" = None,
                  process_timed_out: bool = False, file_issues=None, predicted_by=None, shadow_frame=None,
+                 read_forecast=None, read_error=None,
                  **fields) -> "tuple | None":
         """Write the execution receipt — the canonical WC1/WC3 root record.
 
@@ -1895,6 +1910,13 @@ class ActionEngine:
                 _workbench.record_native_receipt(row)
                 return  # this scoped receipt must not enter unrelated ordinary sinks
             _persisted = _record_execution_receipt(row)
+            if read_forecast is not None:
+                try:
+                    reader, ticket = read_forecast
+                    reader.observe(ticket, row, persisted=_persisted,
+                                   result=read_error if read_error is not None else utility_output)
+                except Exception as exc:
+                    logger.debug("Workshop observation unavailable (%s)", type(exc).__name__)
             if hasattr(self, "_utility_receipts"):
                 try:
                     from core.self_dev.diagnostic_report import ACTIONS, note_result
@@ -2992,7 +3014,7 @@ class ActionEngine:
         )
         if rec.get("web_tainted"):
             _REMEMBER_TURN_STATE.saw_external_web = True
-        return json.dumps({"web_tainted": rec["web_tainted"], **rec})
+        return wr.WorkshopReadOutput(json.dumps({"web_tainted": rec["web_tainted"], **rec}))
 
     def workshop_list(self, path: str = "", reasoning: str = "") -> ActionResult:
         """Tier 0: list files/projects inside Maez's workshop."""

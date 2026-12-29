@@ -94,6 +94,7 @@ DB_PATH = _default_db_path()
 # Known classes — the producer-side code imports these constants
 # rather than passing raw strings, so typos are caught at import time.
 CLASS_TOOL_FAILURE = "tool_failure"
+CLASS_EXPERIENCED_CONSEQUENCE = "experienced_consequence"
 CLASS_CARD_REJECTED = "card_rejected"
 CLASS_USER_CORRECTION = "user_correction"
 CLASS_FIXATION_EPISODE = "fixation_episode"
@@ -113,7 +114,7 @@ SCAR_CLASSES = frozenset({
 })
 
 _KNOWN_CLASSES = frozenset({
-    CLASS_TOOL_FAILURE, CLASS_CARD_REJECTED, CLASS_USER_CORRECTION,
+    CLASS_TOOL_FAILURE, CLASS_CARD_REJECTED, CLASS_USER_CORRECTION, CLASS_EXPERIENCED_CONSEQUENCE,
     CLASS_FIXATION_EPISODE, CLASS_APPROVAL_TIMEOUT,
     CLASS_CAPABILITY_DEGRADED,
 }) | SCAR_CLASSES
@@ -202,10 +203,23 @@ def record_event(
     """Persist one consequence event. Returns the row id, or None if
     the write failed (callers may not care).
 
-    `kind` SHOULD be one of the CLASS_* constants but any string is
-    accepted — this module stays out of the business of validating
-    taxonomy. A warning logs for unknown classes so typos surface.
+    Legacy labels stay extensible. The five evidence classes have
+    dedicated producers and cannot be created with generic metadata.
     """
+    if kind in {"owner_testimony", "owner_consent", "independent_observation",
+                CLASS_EXPERIENCED_CONSEQUENCE, "maez_reflection"}:
+        return None
+    return _insert(kind, context, outcome, feedback, surface, tags, extra)
+
+
+def _mirror_read(consequence):
+    # The ledger transaction has already committed the verification and
+    # consequence. A failed search-index write cannot undo that receipt.
+    return _insert(CLASS_EXPERIENCED_CONSEQUENCE, "workshop_read", consequence["outcome"],
+                   "", "action_engine", (), consequence)
+
+
+def _insert(kind, context, outcome, feedback, surface, tags, extra):
     if kind not in _KNOWN_CLASSES:
         logger.warning(
             "consequence_memory: unknown kind %r (known: %s) — "
@@ -362,6 +376,8 @@ def recent(
     kind: Optional[str] = None,
     window_hours: Optional[int] = None,
     limit: int = 20,
+    exclude_classes: tuple[str, ...] = (),
+    omit_read_reports: bool = False,
 ) -> list[ConsequenceEvent]:
     """Most recent events, optionally filtered by class and time
     window. Returns [] on any error."""
@@ -379,6 +395,15 @@ def recent(
             if kind:
                 q += " AND class = ?"
                 params.append(kind)
+            for excluded in exclude_classes:
+                q += " AND class != ?"
+                params.append(excluded)
+            if omit_read_reports:
+                # Pre-bridge read failures must not take up any of the
+                # limited retrieval slots or bring paths into the frame.
+                q += (" AND NOT (class = ? AND (context GLOB 'action=workshop_read*'"
+                      " OR instr(',' || tags || ',', ',workshop_read,') > 0))")
+                params.append(CLASS_TOOL_FAILURE)
             # self-dev review on 261a8db (concern #4): `if
             # window_hours:` treated 0 as "no filter", so a caller
             # passing 0 (meaning "events from the last zero hours"
@@ -438,12 +463,11 @@ def relevant(
         pool = recent(
             window_hours=window_hours,
             limit=max(limit * 20, 100),
+            exclude_classes=(*(exclude_classes or ()), CLASS_EXPERIENCED_CONSEQUENCE),
+            omit_read_reports=True,
         )
-        excluded = {str(kind) for kind in (exclude_classes or ())}
         scored: list[tuple[int, ConsequenceEvent]] = []
         for e in pool:
-            if e.kind in excluded:
-                continue
             haystack = " ".join([e.context, e.outcome, e.feedback,
                                   " ".join(e.tags)]).lower()
             tokens = {t for t in haystack.split() if len(t) > 2}
@@ -553,13 +577,28 @@ def stats(*, window_hours: Optional[int] = None) -> dict:
 
 # ── convenience: prompt block for cycle / reason injection ────────────
 
+def planner_reports(events, allowed):
+    """Only closed metadata from legacy reports. No payload, verdict or permission."""
+    reports = []
+    for event in events:
+        if (event.kind not in _KNOWN_CLASSES or event.kind in SCAR_CLASSES
+                or event.kind == CLASS_EXPERIENCED_CONSEQUENCE):
+            continue
+        action = next((t for t in event.tags if t in allowed), None)
+        if action == "workshop_read" or event.context.startswith("action=workshop_read"):
+            continue  # current read evidence comes only from the ledger
+        reports.append({"id": event.id, "kind": event.kind, "action": action})
+    return reports
+
+
 def format_for_prompt(
     events: list[ConsequenceEvent], *, max_events: int = 5,
 ) -> str:
     """Render events as a compact prompt block for injection into
     the cycle / reasoning prompt. Empty string when no events so the
     caller can cleanly concatenate."""
-    filtered = [event for event in events if event.kind not in SCAR_CLASSES]
+    filtered = [event for event in events if event.kind not in SCAR_CLASSES
+                and event.kind != CLASS_EXPERIENCED_CONSEQUENCE]
     if not filtered:
         return ""
     lines = ["[LEARNED FROM PAST MISTAKES]"]

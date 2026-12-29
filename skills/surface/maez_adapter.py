@@ -1330,6 +1330,7 @@ class MaezMessageHandler:
             checkpoint_outcome = None
             jarvis_transcript = ""
             tool_window_closed_reason = ""
+            read_history = None
             jarvis_tool_calls: list[dict] = []
             jarvis_recall_items = ()
             dispatcher_transcript = ""
@@ -1350,6 +1351,7 @@ class MaezMessageHandler:
                     # text. Falls back to a string + empty tool_calls
                     # if a future change reverts the structured API.
                     from core.actions.workspace_host import owner_inbound_scope as _workspace_owner_scope
+                    from core.actions.workspace_host import workshop_history_owner
                     from core.learning.ordinary_experience import direct_owner as _experience_owner
                     _experience_direct = _experience_owner(self.daemon, getattr(event, "raw_message", None))
 
@@ -1370,6 +1372,8 @@ class MaezMessageHandler:
                                     return_structured=True,
                                     action_referents=action_referents,
                                     experience_owner=_experience_direct,
+                                    workshop_owner=workshop_history_owner(
+                                        self.daemon, SURFACE_NAME, getattr(event, "raw_message", None), text, chat_id),
                                     technical_scope=_workspace_owner_scope(
                                         SURFACE_NAME,getattr(event,"raw_message",None)),
                                 )
@@ -1381,6 +1385,7 @@ class MaezMessageHandler:
                     if hasattr(_result, "transcript"):
                         jarvis_transcript = _result.transcript or ""
                         tool_window_closed_reason = getattr(_result, "tool_window_closed_reason", "")
+                        read_history = getattr(_result, "read_history", None)
                         jarvis_tool_calls = list(getattr(_result, "tool_calls", []) or [])
                         jarvis_recall_items = tuple(getattr(_result, "recall_items", ()) or ())
                         dispatcher_transcript = getattr(
@@ -1395,6 +1400,7 @@ class MaezMessageHandler:
                 logger.warning("brain_loop failed on %s: %s", SURFACE_NAME, e)
                 jarvis_transcript = ""
                 tool_window_closed_reason = ""
+                read_history = None
                 jarvis_tool_calls = []
                 jarvis_recall_items = ()
                 dispatcher_transcript = ""
@@ -1439,6 +1445,7 @@ class MaezMessageHandler:
                                 SURFACE_NAME,
                                 transcript=jarvis_transcript or "",
                                 **({"tool_window_closed_reason": tool_window_closed_reason} if tool_window_closed_reason else {}),
+                                **({"read_history": read_history} if read_history is not None else {}),
                                 context_note=event.channel_prompt,
                                 photo_analysis=getattr(
                                     event, "photo_analysis_text", None

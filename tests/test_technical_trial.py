@@ -401,7 +401,9 @@ class TrialTests(unittest.TestCase):
                      '_transition_hooks.frame_before_action'):
             self.assertLess(guard, first_call(name))
         brain = (ROOT / 'core/brain/brain_loop.py').read_text()
-        self.assertIn('_trial.proposal(action, params)', brain)
+        # The trial sees the exact dispatch arguments, before presentation
+        # redaction. Workshop read selection is outside technical trials.
+        self.assertIn('_trial.proposal(action, dispatch_params)', brain)
         self.assertIn('_trial.check()', brain)
         dispatch_try, index = next((block, i) for block in fn.body if isinstance(block, ast.Try)
                                    for i, n in enumerate(block.body) if isinstance(n, ast.Assign)

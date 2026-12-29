@@ -35,6 +35,29 @@ def _sha(value):
     return hashlib.sha256(_bytes(value)).hexdigest()
 
 
+def project_execution(receipt, *, provenance, actions):
+    """Shared native receipt gate. No journal access or change to technical scope."""
+    keys = ('schema_version', 'execution_root_id', 'provenance_class', 'action',
+            'authority_decision', 'execution_started', 'execution_completed',
+            'result_status', 'duration_ms', 'started_at', 'ended_at')
+    p = {k: receipt.get(k) for k in keys}
+    if (p['schema_version'] != 'execution-receipt-v1'
+            or p['provenance_class'] != provenance
+            or not isinstance(p['execution_root_id'], str)
+            or not _ROOT.fullmatch(p['execution_root_id'])
+            or p['action'] not in actions
+            or p['authority_decision'] != 'permitted' or p['execution_started'] is not True
+            or p['result_status'] not in {'success', 'runtime_error'}
+            or type(p['execution_completed']) is not bool
+            or p['execution_completed'] != (p['result_status'] == 'success')
+            or type(p['duration_ms']) is not int or not 0 <= p['duration_ms'] <= 86400000
+            or any(type(p[k]) not in (int, float) or not math.isfinite(p[k])
+                   for k in ('started_at', 'ended_at'))
+            or p['ended_at'] < p['started_at']
+            or p['duration_ms'] != int((p['ended_at'] - p['started_at']) * 1000)):
+        raise ValueError('not a scoped completed channel outcome')
+    return p
+
 class TechnicalExperience:
     """One explicit portable journal, one writer, finite prospective scope.
 
@@ -164,26 +187,7 @@ class TechnicalExperience:
                 'standing': 'unadjudicated; applicability UNKNOWN'}
 
     def _project(self, receipt):
-        keys = ('schema_version', 'execution_root_id', 'provenance_class', 'action',
-                'authority_decision', 'execution_started', 'execution_completed',
-                'result_status', 'duration_ms', 'started_at', 'ended_at')
-        p = {k: receipt.get(k) for k in keys}
-        if (p['schema_version'] != 'execution-receipt-v1'
-                or p['provenance_class'] != self.scope['provenance']
-                or not isinstance(p['execution_root_id'], str)
-                or not _ROOT.fullmatch(p['execution_root_id'])
-                or p['action'] not in self.scope['actions']
-                or p['authority_decision'] != 'permitted' or p['execution_started'] is not True
-                or p['result_status'] not in {'success', 'runtime_error'}
-                or type(p['execution_completed']) is not bool
-                or p['execution_completed'] != (p['result_status'] == 'success')
-                or type(p['duration_ms']) is not int or not 0 <= p['duration_ms'] <= 86400000
-                or any(type(p[k]) not in (int, float) or not math.isfinite(p[k])
-                       for k in ('started_at', 'ended_at'))
-                or p['ended_at'] < p['started_at']
-                or p['duration_ms'] != int((p['ended_at'] - p['started_at']) * 1000)):
-            raise ValueError('not a scoped completed channel outcome')
-        return p
+        return project_execution(receipt, provenance=self.scope['provenance'], actions=self.scope['actions'])
 
     def _outcome(self, p, at):
         forecast = self.pending[p['execution_root_id']]

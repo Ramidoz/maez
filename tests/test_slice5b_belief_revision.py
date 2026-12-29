@@ -684,10 +684,14 @@ def test_belief_ledger_fault_keeps_legacy_recall_available(tmp_path, monkeypatch
     assert "belief" in caplog.text.lower()
     assert rr is recall_ranker.get_live_recall_ranker()
     assert rr.belief_ledger is None
+    # Reading still works. A damaged or busy ledger cannot turn generic
+    # tool success into verified credit for a particular delivered item.
+    note = row("ok", "test fallback")
+    assert rank(rr, note) == [note]
     assert rr.record_outcome(
         delivered_ids=["ok"], outcome_kind="productive_tool", tool_succeeded=True
-    )["recorded"]
-    assert rr.utility_of("ok") > 0
+    ) == {"recorded": False, "reason": "verified_recall_required"}
+    assert rr.utility_of("ok") == 0 and rr.total_updates == 0
     if fault == "corrupt":
         assert path.read_bytes() == b"damaged database"
     else:

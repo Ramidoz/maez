@@ -548,3 +548,24 @@ def test_preemption_after_generation_respects_retry_floor(probing):
     runner.assert_not_called()
     assert db.get(order)["deferral_count"] == 0
     d._check_proactive_opinion.assert_not_called()
+
+
+def test_live_ranking_never_awards_whole_cycle_credit(body, monkeypatch):
+    from core.plastic import recall_ranker
+
+    d, _, _ = body
+    d.stop = 1
+    ranker = Mock()
+    monkeypatch.setattr(recall_ranker, "get_live_recall_ranker", lambda: ranker)
+    monkeypatch.setattr(recall_ranker, "recall_ranker_live_enabled", lambda: True)
+
+    def reason(*args, **kwargs):
+        d._last_cycle_recalled_ids = ["unrelated"]
+        d._last_cycle_tool_summary = {"tool_total": 1, "tool_succeeded": 1}
+        return "HEARTBEAT_OK"
+
+    d._run_reasoning_turn = Mock(side_effect=reason)
+    d._loop()
+    d._run_reasoning_turn.assert_called_once()
+    ranker.record_outcome.assert_not_called()
+    ranker.record_verified_recall_outcome.assert_not_called()

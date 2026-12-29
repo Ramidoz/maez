@@ -76,7 +76,7 @@ def owner_execution_scope(action,params):
     with request_scope(inspection=scope['inspection'],store=scope['store']):yield
 
 
-def owner_inbound_scope(surface,raw):
+def _owner_inbound_message(surface,raw):
     """Only raw Telegram sender/chat from the authenticated transport descriptor.
     No normalized/fallback username, owner label, prompt or tool argument grants it.
     Host must separately pin BOTH owner IDs. Same-process Python is trusted.
@@ -91,7 +91,28 @@ def owner_inbound_scope(surface,raw):
     sender=value(value(msg,'from_user'),'id');chat=value(value(msg,'chat'),'id')
     if type(sender) not in (str,int) or type(chat) not in (str,int):return None
     if str(sender)!=str(OWNER_TELEGRAM_USER_ID) or str(chat)!=str(OWNER_TELEGRAM_CHAT_ID):return None
-    return web_scope()
+    return msg
+
+
+def owner_inbound_scope(surface, raw):
+    return web_scope() if _owner_inbound_message(surface, raw) is not None else None
+
+
+def workshop_history_owner(daemon, surface, raw, text, chat_id):
+    """Direct original text only. Grants no workspace or notebook authority."""
+    msg = _owner_inbound_message(surface, raw)
+    sender, chat = getattr(msg, "from_user", None), getattr(msg, "chat", None)
+    owner = getattr(getattr(daemon, "telegram", None), "authorized_user", None)
+    return (type(owner) in (int, str) and str(owner) == str(OWNER_TELEGRAM_USER_ID)
+            and type(getattr(sender, "id", None)) is int and getattr(sender, "is_bot", True) is False
+            and getattr(chat, "type", None) == "private" and type(getattr(chat, "id", None)) is int
+            and chat.id == sender.id and str(chat.id) == str(chat_id)
+            and getattr(msg, "text", None) == text
+            and not any(getattr(msg, key, None) for key in (
+                "forward_from_chat", "forward_sender_name", "is_automatic_forward",
+                "sender_chat", "message_thread_id", "reply_to_message", "reply_to_story",
+                "business_connection_id", "via_business_bot",
+            )))
 
 
 def owner_operation(operation,pipeline):

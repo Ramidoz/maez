@@ -52,7 +52,8 @@ class OrdinaryTechnicalTests(unittest.TestCase):
         self.daemon = types.SimpleNamespace(actions=types.SimpleNamespace(technical_experience=None))
 
     def config(self, **changes):
-        wall, mono = time.time(), time.monotonic()
+        # Exact whole-second bounds, even across a clock precision change.
+        wall, mono = int(time.time()), int(time.monotonic())
         value = dict(schema='ordinary_technical_experience.v1', enabled=True,
                      journal_path=str(self.path), issued_at=wall, not_after=wall+300,
                      issued_mono=mono, deadline_mono=mono+300,
@@ -78,7 +79,8 @@ class OrdinaryTechnicalTests(unittest.TestCase):
         result = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ActionResult')
         error = type('ForbiddenActionError', (Exception,), {})
         events = []
-        noop = lambda *a, **k: None
+        def noop(*a, **k):
+            pass
         def persist(row):
             events.append('persist')
             if persisted == 'raise':
@@ -87,7 +89,7 @@ class OrdinaryTechnicalTests(unittest.TestCase):
                 self.assertEqual(observer.organ.count, 0)
                 return identity.record_execution_receipt(row, sink_path=self.root/'native.jsonl')
             return False
-        env = dict(action_witness_globals(tree), inspect=inspect, time=time, _new_root_id=identity.new_root_id,
+        env = dict(action_witness_globals(tree), _line_request=lambda: False, inspect=inspect, time=time, _new_root_id=identity.new_root_id,
                    _body_active=nullcontext, _own_question=lambda action: nullcontext(),
                    _build_execution_receipt=identity.build_execution_receipt,
                    _record_execution_receipt=persist,

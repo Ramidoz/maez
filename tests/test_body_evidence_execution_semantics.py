@@ -17,7 +17,7 @@ each boundary is crossed, and the packet reads that.
 """
 from __future__ import annotations
 
-import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,8 +43,6 @@ from core.cognition.body_evidence import (
     events_from_tool_calls,
 )
 
-# read_file's boundary is /home/rohit/, so probe files must live there.
-PROBE_DIR = Path("/home/rohit/.cache/maez_exec_semantics_probe")
 
 
 def _engine() -> ActionEngine:
@@ -133,17 +131,17 @@ class RealReadFileTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        PROBE_DIR.mkdir(parents=True, exist_ok=True)
-        cls.text = PROBE_DIR / "readable.txt"
+        from core.actions.inspection_scope import InspectionScope
+        from core.actions.workspace_lease import request_scope
+
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.enterClassContext(request_scope(inspection=InspectionScope([cls.root])))
+        cls.text = cls.root / "readable.txt"
         cls.text.write_text("hello from the probe")
-        cls.binary = PROBE_DIR / "binary.db"
+        cls.binary = cls.root / "binary.db"
         # SQLite-shaped bytes: valid header, then a non-UTF-8 byte at 106,
         # exactly like evolution_track.db.
         cls.binary.write_bytes(b"SQLite format 3\x00" + b"\x01" * 90 + b"\xee\xff" * 40)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(PROBE_DIR, ignore_errors=True)
 
     def test_successful_read_returns_observation(self):
         result = _engine()._execute_action(
@@ -153,44 +151,30 @@ class RealReadFileTests(unittest.TestCase):
         self.assertIn("hello from the probe", result.output)
         self.assertTrue(result.execution_completed)
 
-    def test_undecodable_read_reports_that_the_read_occurred(self):
-        """The handler enriches at source: it says the file was opened and
-        read, and where decoding failed. Nothing beyond what it observed."""
-        result = _engine()._execute_action(
-            "read_file", {"path": str(self.binary)}, "probe", tier=0
-        )
+    def test_undecodable_read_has_only_the_scope_refusal(self):
+        # The original runtime-error case is retained in PacketSemanticsTests.
+        self._assert_limited_read(self.binary, "not UTF8 text")
+
+    def test_missing_file_is_not_a_confirmed_absence(self):
+        # InspectionScope deliberately hides why a path was unavailable.
+        self._assert_limited_read(self.root / "absent.txt", "path refused or unavailable")
+
+    def _assert_limited_read(self, path, reason):
+        result = _engine()._execute_action("read_file", {"path": str(path)}, "probe", tier=0)
         self.assertFalse(result.success)
         self.assertTrue(result.execution_started)
         self.assertFalse(result.execution_completed)
-        self.assertEqual(result.result_status, RESULT_RUNTIME_ERROR)
-        self.assertIn("read began and the file was opened", result.error)
-        self.assertIn("byte 106", result.error)
-        # It must NOT smuggle in facts the handler did not establish.
-        self.assertNotIn("SQLite", result.error)
-        self.assertNotIn("MB", result.error)
-
-    def test_missing_file_is_a_completed_execution_with_an_observation(self):
-        """Per the producer's ACTUAL path: `_do_read_file` returns the
-        not-found string normally, so this is a successful execution whose
-        observation is 'the file is not there'. Encoded consistently
-        rather than reinterpreted."""
-        result = _engine()._execute_action(
-            "read_file", {"path": str(PROBE_DIR / "absent.txt")},
-            "probe", tier=0,
-        )
-        self.assertTrue(result.success)
-        self.assertTrue(result.execution_started)
-        self.assertTrue(result.execution_completed)
-        self.assertIn("File not found", result.output)
-
+        self.assertEqual(result.result_status, RESULT_AUTHORITY_REFUSED)
+        self.assertEqual(result.error, reason)
         block = build_body_evidence_block(
-            [_call("read_file", "ok", exec_state=result.exec_state(),
-                   output=result.output)]
+            [_call("read_file", "denied", exec_state=result.exec_state(), error=result.error)]
         )
         self.assertIn("execution_started: yes", block)
-        self.assertIn("execution_completed_successfully: yes", block)
-        self.assertIn("observation_returned: yes", block)
-        self.assertIn("File not found", block)
+        self.assertIn("execution_completed_successfully: no", block)
+        self.assertIn("observation_returned: limited", block)
+        self.assertIn(f"authority_reason: {reason}", block)
+        self.assertNotIn("File not found", block)
+        self.assertNotIn("SQLite", block)
 
 
 class PacketSemanticsTests(unittest.TestCase):

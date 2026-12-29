@@ -21,7 +21,17 @@ import threading
 import time
 from types import MappingProxyType
 
-_DOMAINS = {"personal_testimony", "verifiable_world", "self_observation"}
+_DOMAINS = {"personal_testimony", "verifiable_world", "self_observation", "owner_consent"}
+_NONFACT = {
+    "owner_testimony": "personal_testimony",
+    "owner_consent": "owner_consent",
+    "maez_reflection": "self_observation",
+}
+_OBSERVATIONS = {"independent_observation", "experienced_consequence"}
+_READ = "workshop_forecast"
+_READ_PREDICATE = "workshop_read.completed"
+_READ_WINDOW = 5
+_READ_TTL = 7 * 86400
 _VERIFIERS = {"tool_execution", "workshop_experiment", "empirical_sensor", "external_check"}
 _VERDICTS = {"confirmed", "refuted", "inconclusive"}
 _KIND = re.compile(r"[a-z][a-z0-9_.:-]{0,95}")
@@ -85,8 +95,73 @@ class Claim:
     forecast_open: bool = False
     answer_hash: str | None = None
 
+    @property
+    def evidence_class(self):
+        # A hypothesis alone is not an observation. Historical source labels
+        # cannot mint either kind of receipt on replay.
+        if self.source_kind == "owner" and self.domain == "personal_testimony":
+            return "owner_testimony"
+        if self.source_kind in _NONFACT:
+            if _NONFACT[self.source_kind] != self.domain:
+                return None
+            if self.source_kind == "owner_consent" and not (
+                self.matches("granted") or self.matches("denied")
+            ):
+                return None
+            return self.source_kind
+        if (
+            self.domain == "verifiable_world"
+            and self.source_kind != "external_web"
+            and self.status in ("confirmed", "refuted")
+        ):
+            return "independent_observation"
+        return None
+
     def matches(self, content: str) -> bool:
         return type(content) is str and digest(content) == self.content_hash
+
+
+@dataclass(frozen=True)
+class ReadChoice:
+    """Only opaque action signatures. No paths, owner text or file contents."""
+
+    topics: tuple[str, ...]
+    probabilities: tuple[float, ...]
+    support: tuple[int, ...]
+    selected: int
+    cutoff: int
+    mentions: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class _Sample:
+    at: float
+    completed: bool
+    root: str
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    claims: dict
+    memories: MappingProxyType
+    calibration: dict
+    conflicts: tuple
+    revision: int
+    subjects: dict
+    samples: dict
+    seq: int
+
+    def recent(self, topic, now):
+        samples = self.samples.get(topic, ())
+        # Do not project the latest standing from the future on clock rollback.
+        if not samples or samples[-1].at > now:
+            return ()
+        return tuple(s for s in samples if now - s.at <= _READ_TTL)
+
+
+def _reliability(samples):
+    return Calibration(trials=len(samples), correct=sum(s.completed for s in samples)).accuracy
 
 
 class _Projection:
@@ -107,6 +182,11 @@ class _Projection:
         self.answered = set()
         self.predicted = set()
         self.calibration = {}
+        self.subjects = {}
+        self.read_claims = {}
+        self.read_samples = {}
+        self.read_roots = set()
+        self.pending_reads = {}
 
     def _first_origin_prediction(self, topic, mid, origin):
         """Reserve one forecast per known source, even across retellings."""
@@ -127,8 +207,29 @@ class _Projection:
             topics.add(topic)
         return first
 
+    def _correction(self, claim, confirmed):
+        if claim.status != "refuted":
+            return None
+        if claim.superseded_by in confirmed:
+            return claim.superseded_by
+        if len(set(confirmed.values())) == 1:
+            return next(
+                (
+                    i
+                    for i in reversed(confirmed)
+                    if self.claims[i].content_hash != claim.content_hash
+                ),
+                None,
+            )
+        return None
+
     def apply(self, seq, event):
         self.seq = seq
+        if event["kind"] == "read_forecast":
+            root = event["root"]
+            self.read_roots.add(root)
+            self.pending_reads[root] = (seq, event)
+            return
         if event["kind"] == "claim":
             domain, source = event["domain"], event["source_kind"]
             predicate = event["predicate"]
@@ -157,6 +258,9 @@ class _Projection:
                 eligible,
                 predicate,
             )
+            self.subjects.setdefault(digest(event["topic_key"]), []).append(seq)
+            if source == _READ and predicate == _READ_PREDICATE:
+                self.read_claims[event["topic_key"]] = seq
             if origin:
                 self.origins.add(origin)
                 if not mid:
@@ -165,9 +269,10 @@ class _Projection:
             # the same claim or adding a first claim is not a contradiction.
             if domain == "verifiable_world" and source != "external_web":
                 answers = {
-                    c.answer_hash or c.content_hash
+                    identity
                     for i in self.topics.get(topic, ())
                     if (c := self.claims[i]).source_kind != "external_web" and c.status != "refuted"
+                    for identity in (c.content_hash, c.answer_hash or c.content_hash)
                 }
                 if answers and self.claims[seq].content_hash not in answers:
                     self.revision_seq = seq
@@ -178,9 +283,21 @@ class _Projection:
 
         cid, ref, verdict = event["claim_id"], event["evidence_ref"], event["verdict"]
         old = self.claims[cid]
+        if "consequence" in event:
+            consequence = event["consequence"]
+            _, forecast = self.pending_reads.pop(ref)
+            key = forecast["topics"][forecast["selected"]]
+            samples = self.read_samples.get(key, ())
+            sample = _Sample(
+                consequence["ended_at"], verdict == "confirmed", ref, forecast["fingerprint"]
+            )
+            self.read_samples[key] = (*samples, sample)[-_READ_WINDOW:]
         self.checked.add((cid, ref))
         measurement = _receipt(
-            old.topic, event["verifier_kind"], event["observed_truth"], event.get("self_selected", False)
+            old.topic,
+            event["verifier_kind"],
+            event["observed_truth"],
+            event.get("self_selected", False),
         )
         first_seen, original = self.receipts.setdefault(ref, (seq, measurement))
         if verdict == "inconclusive":
@@ -204,20 +321,45 @@ class _Projection:
             for key in ((old.source_kind, None), (old.source_kind, old.predicate)):
                 self.calibration[key] = self.calibration.get(key, Calibration()).observe(right)
         self.answered.add(old.topic)
-        if (old.domain == "verifiable_world" and old.source_kind != "external_web"
-                and (verdict != old.status or event["superseding_claim_id"] != old.superseded_by)):
-            self.revision_seq = seq
-        self.claims[cid] = replace(
+        # The proposition is fixed. A different description of a confirming
+        # measurement is still the same answer. Keep the first answer identity
+        # across retranscriptions and distinct sources of the same proposition.
+        same = next(
+            (
+                c
+                for i in self.topics[old.topic]
+                if (c := self.claims[i]).source_kind != "external_web"
+                and c.content_hash == old.content_hash
+                and c.status == verdict
+            ),
+            None,
+        )
+        answer = (
+            same.answer_hash
+            if same
+            else (digest(event["observed_truth"]) if event["observed_truth"] else None)
+        )
+        revised = replace(
             old,
             status=verdict,
             confidence=float(right),
             eligible=eligible,
-            answer_hash=digest(event["observed_truth"])
-            if right and event["observed_truth"]
-            else None,
+            answer_hash=answer if right else None,
             verification_seq=seq,
             superseded_by=event["superseding_claim_id"],
         )
+        previous = same if old.status == "unverified" and same else old
+        changed = previous.status != verdict
+        if not changed and previous.superseded_by != revised.superseded_by:
+            confirmed = {
+                i: c.answer_hash or c.content_hash
+                for i in self.topics[old.topic]
+                if (c := self.claims[i]).source_kind != "external_web" and c.status == "confirmed"
+            }
+            changed = self._correction(previous, confirmed) != self._correction(revised, confirmed)
+        if changed and old.domain == "verifiable_world" and old.source_kind != "external_web":
+            self.revision_seq = seq
+        self.claims[cid] = revised
 
     def publish(self):
         claims, conflicts = {}, []
@@ -229,17 +371,16 @@ class _Projection:
             confirmed = {
                 c.claim_id: c.answer_hash or c.content_hash for c in safe if c.status == "confirmed"
             }
-            unique = len(set(confirmed.values())) == 1
-            answers = {c.answer_hash or c.content_hash for c in safe if c.status != "refuted"}
+            by_text = {
+                c.content_hash: confirmed[c.claim_id] for c in safe if c.claim_id in confirmed
+            }
+            answers = {
+                by_text.get(c.content_hash, c.content_hash) for c in safe if c.status != "refuted"
+            }
             if len(answers) > 1 and group[0].domain == "verifiable_world":
                 conflicts.append((topic[:16], len(answers)))
             for c in group:
-                link = c.superseded_by if c.superseded_by in confirmed else None
-                if c.status == "refuted" and link is None and unique:
-                    # The implicit correction must obey the same content
-                    # identity restriction as an explicit supersession.
-                    link = next((i for i in reversed(confirmed)
-                                 if self.claims[i].content_hash != c.content_hash), None)
+                link = self._correction(c, confirmed)
                 p = self.calibration.get((c.source_kind, c.predicate), Calibration()).accuracy
                 if c.domain != "verifiable_world":
                     p = 0.5
@@ -249,12 +390,15 @@ class _Projection:
                     source_accuracy=p,
                     forecast_open=c.eligible and topic not in self.answered,
                 )
-        return (
+        return _Snapshot(
             claims,
             MappingProxyType({k: claims[i] for k, i in self.memories.items()}),
             dict(self.calibration),
             tuple(conflicts),
             self.revision_seq,
+            {key: tuple(ids) for key, ids in self.subjects.items()},
+            dict(self.read_samples),
+            self.seq,
         )
 
 
@@ -292,8 +436,8 @@ class BeliefLedger:
             self._snapshot = self._state.publish()
             self._catch_up(con)
 
-    def _connect(self):
-        db = sqlite3.connect(self.db_path, timeout=5, isolation_level=None)
+    def _connect(self, *, timeout=5):
+        db = sqlite3.connect(self.db_path, timeout=timeout, isolation_level=None)
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
@@ -336,13 +480,21 @@ class BeliefLedger:
             return state.seq
 
     @contextmanager
-    def _writer(self):
-        with self._lock, self._file_lock(), closing(self._connect()) as con:
-            with con:
-                con.execute("BEGIN IMMEDIATE")
-                self._catch_up(con)
-                yield con
-            self._catch_up(con)  # publish only after COMMIT succeeds
+    def _writer(self, *, blocking=True):
+        if not self._lock.acquire(blocking=blocking):
+            raise BlockingIOError("busy belief ledger")
+        try:
+            with (
+                self._file_lock(blocking=blocking),
+                closing(self._connect(timeout=5 if blocking else 0)) as con,
+            ):
+                with con:
+                    con.execute("BEGIN IMMEDIATE")
+                    self._catch_up(con)
+                    yield con
+                self._catch_up(con)  # publish only after COMMIT succeeds
+        finally:
+            self._lock.release()
 
     @staticmethod
     def _append(con, **event):
@@ -372,6 +524,17 @@ class BeliefLedger:
         ):
             raise ValueError("Invalid domain or source")
         if (
+            source_kind in _OBSERVATIONS
+            or source_kind == _READ
+            or predicate == _READ_PREDICATE
+            or _NONFACT.get(source_kind, domain) != domain
+            or (
+                domain == "owner_consent"
+                and (source_kind != "owner_consent" or claim_text not in ("granted", "denied"))
+            )
+        ):
+            raise ValueError("Evidence must come from its own producer")
+        if (
             type(prior_confidence) not in (int, float)
             or not math.isfinite(prior_confidence)
             or not 0 <= prior_confidence <= 1
@@ -384,7 +547,10 @@ class BeliefLedger:
             source_ref = _text(source_ref).strip()
         topic = digest(json.dumps([domain, predicate, topic_key]))
         with self._writer() as con:
-            if source_memory_id in self._state.receipts or source_ref in self._state.receipts:
+            if any(
+                ref in self._state.receipts or ref in self._state.read_roots
+                for ref in (source_memory_id, source_ref)
+            ):
                 raise ValueError("Source already bound to a verification")
             current = self.get_memory_epistemic(source_memory_id)
             if source_memory_id is None and source_ref is not None:
@@ -449,7 +615,10 @@ class BeliefLedger:
             c = self.get_claim(claim_id)
             if (
                 not c
-                or c.domain == "personal_testimony"
+                or c.domain in {"personal_testimony", "owner_consent"}
+                or c.source_kind in _NONFACT
+                or c.source_kind == _READ
+                or evidence_ref in self._state.read_roots
                 or c.source_kind == verifier_kind
                 or evidence_ref in self._state.origins
                 or evidence_ref in self._state.memories
@@ -457,7 +626,9 @@ class BeliefLedger:
             ):
                 return False
             existing = self._state.receipts.get(evidence_ref)
-            if existing and existing[1] != _receipt(c.topic, verifier_kind, observed_truth, self_selected):
+            if existing and existing[1] != _receipt(
+                c.topic, verifier_kind, observed_truth, self_selected
+            ):
                 return False
             if superseding_claim_id is not None:
                 if type(superseding_claim_id) is not int:
@@ -489,22 +660,185 @@ class BeliefLedger:
     @property
     def revision_seq(self) -> int:
         """Last committed world-belief change, including refuted predictions."""
-        return self._snapshot[4]
+        return self._snapshot.revision
 
     def get_claim(self, claim_id):
-        return self._snapshot[0].get(claim_id) if type(claim_id) is int else None
+        return self._snapshot.claims.get(claim_id) if type(claim_id) is int else None
 
     def snapshot_memory_epistemic(self):
-        return self._snapshot[1]
+        return self._snapshot.memories
 
     def get_memory_epistemic(self, memory_id):
-        return self._snapshot[1].get(memory_id)
+        return self._snapshot.memories.get(memory_id)
 
     def source_calibration(self, source_kind, *, predicate=None):
-        return self._snapshot[2].get((source_kind, predicate), Calibration())
+        return self._snapshot.calibration.get((source_kind, predicate), Calibration())
 
     def unresolved_conflicts(self, limit=8):
-        return self._snapshot[3][: max(0, min(32, int(limit)))]
+        return self._snapshot.conflicts[: max(0, min(32, int(limit)))]
+
+    def evidence_for(self, topic_key, *, read_only=False, read_receipt=None):
+        """Content-free, by subject across domains. Consent here is historical only."""
+        snapshot = self._snapshot
+        view = {
+            kind: [] for kind in (*_NONFACT, "independent_observation", "experienced_consequence")
+        }
+        samples = snapshot.recent(topic_key, time.time())
+        if read_receipt is not None and (
+            not samples or (samples[-1].root, samples[-1].fingerprint) != read_receipt
+        ):
+            return view
+        for cid in snapshot.subjects.get(digest(topic_key), ()):
+            c = snapshot.claims[cid]
+            kind = c.evidence_class
+            if not kind:
+                continue
+            if (
+                read_only
+                and kind == "independent_observation"
+                and (c.source_kind != _READ or c.predicate != _READ_PREDICATE or not samples)
+            ):
+                continue
+            item = {"claim_id": cid}
+            if kind == "owner_consent":
+                item["decision"] = "granted" if c.matches("granted") else "denied"
+            elif kind == "independent_observation":
+                item.update(predicate=c.predicate, status=c.status, superseded_by=c.superseded_by)
+            else:
+                item["standing"] = "provisional" if kind == "maez_reflection" else "attributed"
+            view[kind].append(item)
+        if samples:
+            view["experienced_consequence"].append(
+                {
+                    "last_outcome": "completed" if samples[-1].completed else "missing",
+                    "probability": _reliability(samples),
+                    "support": len(samples),
+                }
+            )
+        return view
+
+    def read_choice(self, topics):
+        """Default read, last five acknowledged outcomes within seven days.
+
+        Each path has the same Beta(1,1) prior. A tie preserves nomination
+        order, including a completely unknown set. No passive probes.
+        """
+        snapshot, now = self._snapshot, time.time()
+        windows = [snapshot.recent(topic, now) for topic in topics]
+        probabilities = tuple(map(_reliability, windows))
+        support = tuple(map(len, windows))
+        selected = max(range(len(topics)), key=probabilities.__getitem__)
+        return ReadChoice(tuple(topics), probabilities, support, selected, snapshot.seq)
+
+    def _seal_read(self, root, fingerprint, choice, provenance):
+        """Host only. Reserve the root even if the action never returns."""
+        with self._writer(blocking=False) as con:
+            if (
+                root in self._state.read_roots
+                or root in self._state.receipts
+                or root in self._state.memories
+                or root in self._state.origins
+            ):
+                return None
+            # A named path links back to what the owner actually said in the
+            # ordinary interaction. A mention asserts no opinion or permission.
+            # Keep only the source ID, once per distinct statement and subject.
+            for subject, source_id in choice.mentions:
+                predicate = "workshop_read.mention"
+                key = digest(json.dumps(["personal_testimony", predicate, subject]))
+                if (
+                    subject in choice.topics
+                    and source_id not in self._state.receipts
+                    and (key, "owner_testimony", source_id) not in self._state.by_origin
+                ):
+                    self._append(
+                        con,
+                        kind="claim",
+                        topic_key=subject,
+                        claim_text=source_id,
+                        domain="personal_testimony",
+                        predicate=predicate,
+                        source_kind="owner_testimony",
+                        source_memory_id=None,
+                        source_ref=source_id,
+                        prior_confidence=0.5,
+                    )
+            topic = choice.topics[choice.selected]
+            cid = self._state.read_claims.get(topic)
+            if cid is None:
+                cid = self._append(
+                    con,
+                    kind="claim",
+                    topic_key=topic,
+                    claim_text="default workshop read completed",
+                    domain="verifiable_world",
+                    predicate=_READ_PREDICATE,
+                    source_kind=_READ,
+                    source_memory_id=None,
+                    source_ref=None,
+                    prior_confidence=0.5,
+                )
+            return self._append(
+                con,
+                kind="read_forecast",
+                rule="workshop_read.v1",
+                claim_id=cid,
+                root=root,
+                fingerprint=fingerprint,
+                provenance=provenance,
+                sealed_at=time.time(),
+                topics=choice.topics,
+                selected=choice.selected,
+                cutoff=choice.cutoff,
+                probabilities=choice.probabilities,
+                support=choice.support,
+            )
+
+    def _settle_read(self, forecast_id, receipt, outcome):
+        """One atomic verification and consequence. Only the selected read was observed."""
+        root = receipt["execution_root_id"]
+        with self._writer(blocking=False) as con:
+            pending = self._state.pending_reads.get(root)
+            if not pending or pending[0] != forecast_id:
+                return None
+            _, f = pending
+            index = f["selected"]
+            topic = f["topics"][index]
+            samples = self._state.read_samples.get(topic)
+            if (
+                f["fingerprint"] != receipt["execution_fingerprint"]
+                or f["provenance"] != receipt["provenance_class"]
+                or f["sealed_at"] > receipt["started_at"]
+                or (samples and samples[-1].at > receipt["ended_at"])
+            ):
+                return None
+            p = f["probabilities"][index]
+            ok = outcome == "completed"
+            consequence = dict(
+                evidence_class="experienced_consequence",
+                forecast_id=forecast_id,
+                execution_root_id=root,
+                topic=topic,
+                probability=p,
+                squared_error=(p - int(ok)) ** 2,
+                outcome=outcome,
+                duration_ms=receipt["duration_ms"],
+                ended_at=receipt["ended_at"],
+            )
+            self._append(
+                con,
+                kind="verification",
+                evidence_class="independent_observation",
+                claim_id=f["claim_id"],
+                evidence_ref=root,
+                verifier_kind="tool_execution",
+                observed_truth=outcome,
+                verdict="confirmed" if ok else "refuted",
+                superseding_claim_id=None,
+                self_selected=True,
+                consequence=consequence,
+            )
+            return consequence
 
 
 def get_live_belief_ledger():

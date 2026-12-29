@@ -120,9 +120,15 @@ class Lane0InlineCarriesTheRoot(unittest.TestCase):
         self.renderer = _Renderer()
         self.pipe = DecisionPipeline(action_engine=self.sae.engine, card_store=self.cards,
                                      audit_log=self.audit, renderer=self.renderer)
-        # read_file admits only paths under /home/rohit/; the sandbox lives in /tmp. A real,
-        # read-only file the engine admits: this test's own source.
-        self.readable = Path(__file__).resolve()
+        from core.actions.inspection_scope import InspectionScope
+        from core.actions.workspace_lease import request_scope
+
+        # Bind a real readable scope to just the disposable document.
+        docs = td / "docs"
+        docs.mkdir()
+        self.readable = docs / "example.txt"
+        self.readable.write_text("R1 regression")
+        self.enterContext(request_scope(inspection=InspectionScope([docs])))
 
     def tearDown(self):
         # Cleanups (patches, sandbox, tmp) run after tearDown; the live witness is taken here and
@@ -187,20 +193,19 @@ class Lane0InlineCarriesTheRoot(unittest.TestCase):
         self.assertEqual(self._tool_failure_rows(), [])
 
     def test_a_real_failure_reports_the_real_error_not_a_nameerror(self):
-        # read_file's runtime boundary refuses a path outside /home/rohit/ (the sandbox is in /tmp):
-        # a real execution-time failure whose error text is the engine's own.
+        # A real refusal outside the explicit document scope under the pipeline root.
         outside = self.sae.root / "maez" / "config" / "soul.md"
         r = self._read(outside)
         self.assertEqual(r.status, PipelineStatus.EXECUTED)
         self.assertIs(r.execution_success, False)
-        self.assertIn("Path outside /home/rohit/", r.execution_error or "")
+        self.assertIn("outside explicit readable roots", r.execution_error or "")
         self.assertNotIn("NameError", r.execution_error or "")
         rows = self._receipts()
         self.assertEqual([row["execution_root_id"] for row in rows], [r.execution_root_id],
                          "the failed action must have run under the pipeline root")
         rows = self._tool_failure_rows()
         self.assertEqual(len(rows), 1, f"expected one real tool_failure row, got {rows!r}")
-        self.assertIn("Path outside /home/rohit/", rows[0][1])
+        self.assertIn("outside explicit readable roots", rows[0][1])
         self.assertNotIn("NameError", rows[0][1])
 
     def test_owner_trust_lane_flip_reaches_the_engine_under_the_pipeline_root(self):
