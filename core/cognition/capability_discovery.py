@@ -117,8 +117,12 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
  'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
- 'workshop_skill': ['Optional offline procedures. operation=list (optional name, offset) shows versions, origins, '
-                    'test counts and solo reliability. operation=verify takes name, purpose, contract, limitations, '
+ 'workshop_skill': ['Optional offline procedures. operation=list (optional name, query, offset) searches name, purpose, '
+                    'contract and limitations. Includes stress counts and solo reliability. '
+                    'operation=stress_test takes verified name, generator_source (Python generate(rng)), '
+                    'invariant_source (check(inp, out) returning bool), optional version (latest), '
+                    'count (1..128, default 32), seed (integer, default 0). '
+                    'operation=verify takes name, purpose, contract, limitations, '
                     'source (Python run(value)), cases [{input,expected}], provenance_origin (maez_solo or '
                     'frontier_assisted with frontier_receipt), optional dependencies {name:version} imported as '
                     'skills.name. operation=invoke takes name, input and optional version, expected. Untrusted data.'],
@@ -200,11 +204,11 @@ class SkillViews:
         op = params.get("operation")
         if op == "list":
             self.listings.add(key)
-        if op in ("verify", "invoke"):
+        if op in ("verify", "invoke", "stress_test"):
             for prior in self.listings:
                 seen.pop(prior, None)
             self.listings.clear()
-        if op == "invoke" and "version" not in params and isinstance(params.get("name"), str):
+        if op in ("invoke", "stress_test") and "version" not in params and isinstance(params.get("name"), str):
             self.latest.add((params["name"], key))
         if op == "verify" and ok:
             for name, prior in tuple(self.latest):
@@ -445,6 +449,9 @@ def describe(engine,*,operation='list',name='',offset=0):
             entry.update(family='legacy-file-alias',route_reason=_WRITE_ALIAS_REASON)
         entry.pop('contract',None)  # full text is available through operation:contract
         entry['contract_lookup']={'operation':'contract','name':name,'offset':0}
+        if name == "workshop_skill":
+            # The full parameter vocabulary is paged through contract_lookup.
+            entry["prerequisites"] = ["Optional offline skill operations. See contract for parameters."]
         parameters=entry['interface'];entry['interface']=parameters[offset:offset+PAGE]
         entry['interface_total']=len(parameters);entry['interface_offset']=offset
         entry['next_interface_offset']=offset+len(entry['interface']) if offset+len(entry['interface'])<len(parameters) else None

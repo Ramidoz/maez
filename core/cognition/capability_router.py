@@ -122,7 +122,7 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
     if action in ("workshop_read", "workshop_write", "workshop_list", "workshop_exec"):
         return status.get("ok") is True
     if action == "workshop_skill":
-        return status.get("ok") is True and status.get("operation") in ("list", "verify", "invoke")
+        return status.get("ok") is True and status.get("operation") in ("list", "verify", "invoke", "stress_test")
     if action == "workshop_process":
         return isinstance(status.get("processes"), list) or bool(status.get("process_id"))
     if action == "self_diagnostic":
@@ -378,11 +378,12 @@ def render_result_for_cognition(receipt) -> str:
     if getattr(receipt, "capability", None) == "technical_history":
         raise RoutingRefused("technical history requires typed channel")
     if receipt.capability == "workshop_skill":
-        if not receipt.executed:
-            return f"[OFFLINE SKILL DID NOT COMPLETE: {receipt.failure_reason}]\n"
         from core.routing.web_containment import render_tool_text
 
-        return render_tool_text("workshop_skill", receipt.result_text, path="capability_replay")
+        text = receipt.result_text if receipt.executed else (
+            f"[OFFLINE SKILL DID NOT COMPLETE: {receipt.failure_reason}]"
+        )
+        return render_tool_text("workshop_skill", text, path="capability_replay")
     if not getattr(receipt, "executed", False):
         # A local handler can refuse after entry. The receipt's boolean
         # establishes success only, never which side of entry failed.

@@ -4060,6 +4060,9 @@ def run_brain_loop(
             information_flow.action_result(item)
             transcript.append(item)
             planner_result = msg
+            if action == "workshop_skill":
+                planner_result = web_containment.render_tool_text(action, msg, path="brain_loop")
+                planner_public_views[len(transcript)-1] = planner_result
             if (action in {"read_file","search_files"} and result.authority_decision=="refused"
                     and result.error=="outside explicit readable roots"):
                 planner_result += "\n" + _source_reading_guidance()
@@ -4070,8 +4073,12 @@ def run_brain_loop(
             if not (action == "workshop_read" and getattr(result, "execution_root_id", None) == _call_root
                     and type(getattr(result, "read_consequence_id", None)) is int
                     and result.read_consequence_id > 0):
+                # Guest values belong in the contained percept and skill journal.
+                failure = result.error or "(no error text)"
+                if action == "workshop_skill" and dispatch_params.get("operation") == "stress_test":
+                    failure = "offline skill stress test failed"
                 _record_tool_failure(
-                    action, params, result.error or "(no error text)",
+                    action, params, failure,
                     surface="brain_loop/action",
                     execution_root_id=_call_root,
                 )
@@ -4173,7 +4180,7 @@ def run_brain_loop(
         # 2026-08-30 aperture repair: a slice must say it is a slice. The
         # cap stays 800; the marker carries the counts.
         view = (web_containment.render_tool_text(action, out, path="brain_loop_transcript", cap=800)
-                if ok is True else _bounded_render(out, 800))
+                if ok is True or action == "workshop_skill" else _bounded_render(out, 800))
         lines.append(f"  → {view}")
     if pending_boundary:
         lines.append(pending_boundary)

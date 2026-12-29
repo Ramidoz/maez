@@ -20,11 +20,15 @@ from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
 from core.plastic.belief_ledger import Calibration, digest
 from core.self_dev import workshop_runtime as wr
 from core.self_dev.frontier_allowance import FrontierAllowance
-from core.self_dev.skill_guest import MISSING, canonical, observe
+from core.self_dev.skill_guest import MISSING, canonical, evaluate_batch, generate_inputs, observe
 
 _ROOT = ContextVar("skill_execution_root")
 _FIELDS = {
-    "list": (set(), {"name", "offset"}),
+    "list": (set(), {"name", "offset", "query"}),
+    "stress_test": (
+        {"name", "generator_source", "invariant_source"},
+        {"version", "count", "seed"},
+    ),
     "verify": (
         {"name", "purpose", "contract", "limitations", "source", "cases", "provenance_origin"},
         {"dependencies", "frontier_receipt"},
@@ -62,7 +66,8 @@ def _version(version):
 
 def _validate(operation, p):
     _require(
-        type(operation) is str and operation in _FIELDS, "operation must be list, verify or invoke"
+        type(operation) is str and operation in _FIELDS,
+        "operation must be list, verify, stress_test or invoke",
     )
     required, optional = _FIELDS[operation]
     _require(
@@ -80,14 +85,22 @@ def _validate(operation, p):
         _version(p["version"])
     if "offset" in p:
         _require(type(p["offset"]) is int and 0 <= p["offset"] < 2**63, "invalid offset")
-    if operation != "verify":
-        return
+    if operation == "stress_test":
+        count = p.setdefault("count", 32)
+        seed = p.setdefault("seed", 0)
+        _require(type(count) is int and 1 <= count <= 128, "invalid count (1..128)")
+        _require(type(seed) is int and -(2**63) <= seed < 2**63, "invalid seed (signed 64-bit)")
     for field, limit in (
+        ("query", 512),
         ("purpose", 160),
         ("contract", 512),
         ("limitations", 512),
         ("source", 32768),
+        ("generator_source", 32768),
+        ("invariant_source", 32768),
     ):
+        if field not in p:
+            continue
         text = p[field]
         _require(
             type(text) is str
@@ -96,6 +109,8 @@ def _validate(operation, p):
             and not re.search(r"[\x00\ud800-\udfff]", text),
             f"invalid {field}",
         )
+    if operation != "verify":
+        return
     cases = p["cases"]
     _require(
         type(cases) is list
@@ -150,6 +165,11 @@ def _journal():
             id INTEGER PRIMARY KEY, root TEXT UNIQUE, at REAL, attempt INTEGER,
             ok INTEGER, witness TEXT) STRICT""")
         db.execute("CREATE INDEX IF NOT EXISTS runs_by_attempt ON runs(attempt,ok)")
+        db.execute("""CREATE TABLE IF NOT EXISTS stress_tests(
+            root TEXT PRIMARY KEY, at REAL, attempt INTEGER, seed INTEGER, count INTEGER,
+            passed INTEGER, failed INTEGER, generator_sha256 TEXT, invariant_sha256 TEXT,
+            first_counterexample_input_sha256 TEXT, witness TEXT) STRICT""")
+        db.execute("CREATE INDEX IF NOT EXISTS stress_by_attempt ON stress_tests(attempt)")
         yield db
 
 
@@ -224,22 +244,51 @@ def _track(db, attempt):
     return dict(solo_passed=correct, solo_failed=trials - correct, reliability=calibration.accuracy)
 
 
-def _list(db, name=None, offset=0):
+def _listed_skill(db, row):
+    attempt, _, summary = _checked(row)
+    passed, failed, tainted, seed = db.execute(
+        """SELECT coalesce(sum(passed),0), coalesce(sum(failed),0),
+           max(json_extract(witness, '$.report.web_tainted')),
+           (SELECT seed FROM stress_tests WHERE attempt=? ORDER BY rowid DESC LIMIT 1)
+           FROM stress_tests WHERE attempt=?""",
+        (attempt, attempt),
+    ).fetchone()
+    summary.update(
+        web_tainted=summary["web_tainted"] or bool(tainted),
+        stress_passed=passed,
+        stress_failed=failed,
+        last_stress_seed=seed,
+    )
+    return dict(summary, **_track(db, attempt))
+
+
+def _list(db, name=None, offset=0, query=None):
+    # Filter before pagination. Python case folding also handles non-ASCII metadata.
+    tokens = query.casefold().split() if query else ()
+
+    def matches(raw):
+        summary = json.loads(raw)
+        fields = ("name", "purpose", "contract", "limitations")
+        text = " ".join(summary[k] for k in fields).casefold()
+        return all(token in text for token in tokens)
+
+    db.create_function("matches", 1, matches)
     rows = db.execute(
         """SELECT * FROM attempts
-        WHERE (? IS NULL OR name=?) ORDER BY id LIMIT 13 OFFSET ?""",
-        (name, name, offset),
+        WHERE (? IS NULL OR name=?) AND (? IS NULL OR matches(summary)) ORDER BY id LIMIT 13 OFFSET ?""",
+        (name, name, query, offset),
     ).fetchall()
     page = dict(
         web_tainted=False, operation="list", ok=True, next_offset=None, skills=[], attempts=[]
     )
     for index, row in enumerate(rows[:12]):
-        summary = json.loads(row["summary"])
-        attempt = {k: summary[k] for k in ("name", "version", "passed", "failed", "skipped")}
         skills = page["skills"]
         if row["version"] is not None:
-            _checked(row)
-            skills = [*skills, dict(summary, **_track(db, row["id"]))]
+            summary = _listed_skill(db, row)
+            skills = [*skills, summary]
+        else:
+            summary = json.loads(row["summary"])
+        attempt = {k: summary[k] for k in ("name", "version", "passed", "failed", "skipped")}
         candidate = dict(
             page,
             web_tainted=page["web_tainted"] or summary["web_tainted"],
@@ -306,6 +355,113 @@ def _verify(db, spec, external):
     return dict(operation="verify", ok=True, **summary)
 
 
+class StressFailure(wr.WorkshopError):
+    def __init__(self, report):
+        self.web_tainted = report["web_tainted"]
+        super().__init__(json.dumps(report))
+
+
+def _counterexample(report, index, value, output, verdict):
+    example = dict(index=index, input=value)
+    if output is MISSING:
+        example["error"] = "skill"
+    else:
+        example["output"] = output
+        if verdict is MISSING:
+            example["error"] = "invariant"
+    report["first_counterexample"] = example
+    # Reserve the planner's error prefix. Keep small values exact even if
+    # the other field requires a marked preview of its canonical JSON.
+    for key in sorted(
+        ("input", "output"), key=lambda k: len(json.dumps(example.get(k))), reverse=True
+    ):
+        if len(json.dumps(report)) <= PLANNER_EVIDENCE_BUDGET - 32:
+            break
+        wire = canonical(example[key])
+        example[key] = wire[:220]
+        example[key + "_truncated"] = True
+        example[key + "_sha256"] = digest(wire)
+
+
+def _stress_test(db, params, external):
+    attempt, spec, summary = _load(db, params["name"], params.get("version"))
+    sources, inherited = _closure(db, spec)
+    name, count, seed = spec["name"], params["count"], params["seed"]
+    generator, invariant = params["generator_source"], params["invariant_source"]
+    report = dict(
+        web_tainted=external or inherited or summary["web_tainted"],
+        operation="stress_test",
+        name=name,
+        version=summary["version"],
+        seed=seed,
+        count=count,
+        passed=0,
+        failed=0,
+        skipped=count,
+        ok=False,
+    )
+    stages = []
+    outputs = verdicts = None
+    evidence, inputs = generate_inputs(generator, seed, count)
+    stages.append(dict(stage="generator", **evidence))
+    if evidence["ok"]:
+        evidence, outputs = evaluate_batch(name, sources, inputs)
+        stages.append(dict(stage="skill", **evidence))
+    if evidence["ok"]:
+        # Only the host pairs outputs with the original, unmodified inputs.
+        pairs = [[x] if y is MISSING else [x, y] for x, y in zip(inputs, outputs, strict=True)]
+        evidence, verdicts = evaluate_batch(
+            "invariant", {"invariant": invariant}, pairs, checking=True
+        )
+        stages.append(dict(stage="invariant", **evidence))
+    if not evidence["ok"]:
+        status = "timed_out" if evidence.get("timed_out") else evidence["status"]
+        report.update(error_stage=stages[-1]["stage"], status=status)
+
+    # Skill exceptions remain known failures even if the checker never returns.
+    failures = []
+    if outputs is not None:
+        for i, output in enumerate(outputs):
+            if output is MISSING:
+                failures.append(i)
+            elif verdicts is not None:
+                if verdicts[i] is True:
+                    report["passed"] += 1
+                else:
+                    failures.append(i)
+    report["failed"] = len(failures)
+    report["skipped"] = count - report["passed"] - len(failures)
+    report["ok"] = report["passed"] == count
+    first_hash = None
+    if failures:
+        first = failures[0]
+        first_hash = digest(canonical(inputs[first]))
+        verdict = verdicts[first] if verdicts is not None else MISSING
+        _counterexample(report, first, inputs[first], outputs[first], verdict)
+
+    db.execute(
+        """INSERT INTO stress_tests(root,at,attempt,seed,count,passed,failed,generator_sha256,
+           invariant_sha256,first_counterexample_input_sha256,witness) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            _ROOT.get(),
+            time.time(),
+            attempt,
+            seed,
+            count,
+            report["passed"],
+            report["failed"],
+            digest(generator),
+            digest(invariant),
+            first_hash,
+            canonical(dict(report=report, stages=stages)),
+        ),
+    )
+    db.commit()
+    if not report["ok"]:
+        raise StressFailure(report)
+    return report
+
+
 def _invoke(db, params, external):
     attempt, spec, summary = _load(db, params["name"], params.get("version"))
     sources, inherited = _closure(db, spec)
@@ -358,4 +514,6 @@ def dispatch(operation, params, *, external):
             return _list(db, **params)
         if operation == "verify":
             return _verify(db, params, external)
+        if operation == "stress_test":
+            return _stress_test(db, params, external)
         return _invoke(db, params, external)

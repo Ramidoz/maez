@@ -3161,12 +3161,19 @@ class ActionEngine:
         self, /, *, operation, name=UNSET, version=UNSET, source=UNSET, purpose=UNSET,
         contract=UNSET, limitations=UNSET, cases=UNSET, dependencies=UNSET,
         provenance_origin=UNSET, frontier_receipt=UNSET, input=UNSET, expected=UNSET, offset=UNSET,
+        query=UNSET, generator_source=UNSET, invariant_source=UNSET, count=UNSET, seed=UNSET,
     ) -> str:
-        """List skill metadata, verify an immutable Python revision or invoke it offline."""
+        """Search skill metadata, verify, stress-test or invoke an offline Python revision."""
         params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
-        from core.self_dev.myelinated_skills import dispatch
+        from core.self_dev.myelinated_skills import StressFailure, dispatch
 
-        result = dispatch(operation, params, external=bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)))
+        external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        try:
+            result = dispatch(operation, params, external=external)
+        except StressFailure as failure:
+            if failure.web_tainted:
+                _REMEMBER_TURN_STATE.saw_external_web = True
+            raise
         if result["web_tainted"]:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return json.dumps(result)
