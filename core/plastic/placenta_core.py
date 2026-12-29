@@ -10,6 +10,7 @@ from copy import deepcopy
 import hashlib
 from itertools import pairwise
 import json
+import math
 import operator
 import os
 from pathlib import Path
@@ -283,6 +284,51 @@ class PlacentaMind:
             for step in steps:
                 z = z @ self.T[self._action(step)]
         return {"actions": actions, "predicted_probs": probs}
+
+    def plan_lookahead(self, start_history, target_outcomes, interleaved_actions, *, horizon=3):
+        """Maximize joint target likelihood over a receding window, without feedback.
+
+        Exhaustive within each window. Equal scores prefer higher earlier
+        probabilities, then lower action IDs. Refuse oversized trees up front.
+        """
+        if isinstance(horizon, (bool, np.bool_)) or operator.index(horizon) < 1:
+            raise ValueError("expected a positive integer horizon")
+        z = self._roll(start_history)
+        goals = list(target_outcomes)
+        between = [tuple(map(self._action, steps)) for steps in interleaved_actions]
+        if len(between) == len(goals) - 1:
+            between.append(())
+        if len(between) != len(goals):
+            raise ValueError("interleavings must align with targets")
+        depth = min(operator.index(horizon), len(goals))
+        if depth > 64 or self.n_actions**depth > 100_000:
+            raise ValueError("lookahead exceeds depth or candidate limit")
+
+        def advance(state, action, i):
+            state = state @ self.T[action]
+            for step in between[i]:
+                state = state @ self.T[step]
+            return state
+
+        def best(state, i, end):
+            if i == end:
+                return 0.0, (), ()
+            winner = None
+            for a in range(self.n_actions):
+                p = self._distribution(state, a).get(goals[i], 0.0)
+                score, probs, path = best(advance(state, a, i), i + 1, end)
+                candidate = (score + math.log(p) if p else -math.inf, (p, *probs), (a, *path))
+                if winner is None or candidate[:2] > winner[:2]:
+                    winner = candidate
+            return winner
+
+        actions, probabilities = [], []
+        for i in range(len(goals)):
+            _, probs, path = best(z, i, min(i + depth, len(goals)))
+            actions.append(path[0])
+            probabilities.append(probs[0])
+            z = advance(z, path[0], i)
+        return {"actions": actions, "predicted_probs": probabilities}
 
     def scramble_operators(self, seed: int = 0):
         """An independent negative control, never a change to the learner."""
