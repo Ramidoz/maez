@@ -1,58 +1,32 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
 # See LICENSE for full text.
-"""
-core/dream_state.py — Session 11o.
+"""Pressure-driven, private pattern proposals over provenance-labelled records.
 
-Dream mode: autonomous pattern detection during idle time.
-
-When the owner has been AFK for >30 minutes, the daemon's reasoning loop
-occasionally runs a "dream cycle" instead of (or alongside) its normal
-30-second perception cycle. In a dream cycle, Maez reviews its last ~80
-raw memories, looks for patterns that individual memories didn't name
-(trajectories, rhythms, contradictions, shifts), and synthesizes a short
-paragraph of reflection.
-
-If the reflection is genuinely novel (not a near-duplicate of existing
-soul notes or recent dreams), it's stored as a proposal in a tiny SQLite
-table and sent to the private Telegram bot with an approval id. the owner
-reviews the proposal at his own pace and replies with /apply_dream <id>
-(which calls action_engine.write_soul_note to append the insight to
-soul.md, picked up within 10s by the soul watcher) or /reject_dream <id>.
-
-Design notes
-------------
-* Dream cycles are rate-limited to at most one per 10 minutes, even when
-  the owner has been AFK for hours.
-* Dream cycles run IN-THREAD on the daemon's main reasoning loop. They
-  cost one ollama.chat call (~3-5s with think=False on gemma4:26b).
-  Blocking the main loop briefly during idle time is acceptable —
-  interactive work isn't happening.
-* Soul.md writes go through action_engine.write_soul_note, which is a
-  Tier 0 action with existing safety rails (rejects edits containing
-  HARD CONSTRAINTS or TRUST COVENANT substrings).
-* The novelty check is a cheap Jaccard similarity over word sets (length
-  >= 4) against the last 20 dream proposals + last ~10 soul notes parsed
-  from soul.md. Rejects if max Jaccard > 0.4 with any prior. Good enough
-  for first-pass uniqueness without adding an embedding dependency.
-* Nothing reaches soul.md without the owner's explicit /apply_dream. The
-  approval gate is the safety property that matters.
+The daemon supplies foreground and hardware safety checks, then submits to
+a bounded worker. A dream can suggest an explanation or a test. Its input
+ancestry never makes the proposal an independent observation. Synthesis,
+Telegram tickets and application each have their own gate.
 """
 
 from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import hashlib
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Callable, Optional
 
+from core.cognition.organic_rhythm import INIT_THRESHOLD, OWNER_QUIET_S
 from core.infra.env_flags import strict_env_flag
 
 
@@ -75,7 +49,6 @@ def _dream_telegram_tickets_enabled() -> bool:
     """
     return strict_env_flag("MAEZ_DREAM_TELEGRAM_TICKETS")
 
-from typing import Any, Optional
 
 
 logger = logging.getLogger("maez.dream")
@@ -144,16 +117,26 @@ except Exception:
     SOUL_PATH = _MAEZ_HOME_FALLBACK / "config" / "soul.md"
     QUALITY_DB_PATH = _MAEZ_HOME_FALLBACK / "memory" / "quality.db"
 
-# Idle detection: the owner is AFK if presence says not-present AND absence
-# has been at least this many seconds.
-IDLE_THRESHOLD_S = 1800.0  # 30 minutes
+# Refractory period limits contention. Only explicit legacy mode uses time as motive.
+DREAM_COOLDOWN_S = 300.0
+LEGACY_IDLE_THRESHOLD_S = 1800.0
+LEGACY_DREAM_COOLDOWN_S = 3600.0
 
-# Rate limit: at most one dream cycle per this many seconds of idle time.
-# 11u fix: 10 min was too aggressive — produced 16 near-identical
-# proposals in 7 hours. 3600s (1 hour) bounds to at most 1 dream per
-# hour of AFK time. The raw memories don't change fast enough to
-# justify more frequent pattern detection.
-DREAM_COOLDOWN_S = 3600.0  # 1 hour
+
+def legacy_dream_afk_enabled() -> bool:
+    return strict_env_flag("MAEZ_DREAM_LEGACY_AFK")
+
+
+@dataclass(frozen=True)
+class DreamPressure:
+    debt: float = 0.0
+    conflicts: frozenset[tuple[str, int]] = frozenset()
+    threshold: float = INIT_THRESHOLD
+
+    @property
+    def high(self) -> bool:
+        return 0 < self.threshold <= self.debt <= 1
+
 
 # Dream cycle prompt budget: we read this many recent raw memories.
 # 40 is a deliberate compromise: enough to surface multi-observation
@@ -195,7 +178,7 @@ def dream_may_run(
     active_until_future: bool,
     activity_known: bool,
 ) -> bool:
-    """Return whether a dream may run under the hybrid idle contract.
+    """Check the idle safety boundary only. DreamState decides whether work is due.
 
     Activity is primary: if we cannot prove the no-interaction window,
     the dream does not fire. Camera uncertainty does not block, but a
@@ -207,7 +190,8 @@ def dream_may_run(
         idle_secs = float(no_interaction_secs)
     except (TypeError, ValueError):
         return False
-    if idle_secs < IDLE_THRESHOLD_S:
+    minimum = LEGACY_IDLE_THRESHOLD_S if legacy_dream_afk_enabled() else OWNER_QUIET_S
+    if not math.isfinite(idle_secs) or idle_secs < minimum:
         return False
     if active_until_future:
         return False
@@ -308,10 +292,10 @@ S7_DREAM_APPLY_ENVELOPE_TTL = timedelta(days=30)
 
 
 class DreamState:
-    """Idle-time pattern detection + soul note proposal storage.
+    """Pressure-driven pattern detection and private proposal storage.
 
-    Thread-safety: all SQLite access is guarded by self._lock. Main loop
-    calls run_dream_cycle() from the daemon reasoning thread; Telegram
+    Thread-safety: all SQLite access is guarded by self._lock. The daemon
+    submits run_dream_cycle() to a bounded background worker. Telegram
     handlers call list_pending/apply_proposal/reject_proposal from the
     Telegram bot thread. Two-thread access is fine under the RLock.
     """
@@ -329,6 +313,8 @@ class DreamState:
         self.db_path = db_path
         self.scar_hook = None
         self._last_dream_at: float = 0.0
+        self._handled_conflicts = frozenset()
+        self._handled_debt = False
         self._last_training_eval_at: float = 0.0
         self._lock = threading.RLock()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -455,7 +441,7 @@ class DreamState:
 
     # ── idle + cadence gates ────────────────────────────────────────
     def is_idle(self, presence_snap: Any, absence_secs: float) -> bool:
-        """Return True iff the owner has been AFK for at least IDLE_THRESHOLD_S.
+        """Check that the owner is idle, independent of consolidation debt.
 
         `presence_snap` is the daemon's _last_presence_snap (may be None).
         `absence_secs` is the daemon's computed absence duration in seconds.
@@ -471,39 +457,38 @@ class DreamState:
             activity_known=True,
         )
 
-    def should_run_now(self, now: float) -> bool:
-        """True if the cooldown since the last dream cycle has elapsed."""
-        return (now - self._last_dream_at) >= DREAM_COOLDOWN_S
+    def should_run_now(self, now: float, *, pressure: DreamPressure = DreamPressure()) -> bool:
+        """A sustained high reading or the same conflict is one opportunity."""
+        legacy = legacy_dream_afk_enabled()
+        cooldown = LEGACY_DREAM_COOLDOWN_S if legacy else DREAM_COOLDOWN_S
+        with self._lock:
+            self._handled_conflicts &= pressure.conflicts
+            if not pressure.high:
+                self._handled_debt = False
+            if self._last_dream_at and now - self._last_dream_at < cooldown:
+                return False
+            return (legacy or (pressure.high and not self._handled_debt)
+                    or bool(pressure.conflicts - self._handled_conflicts))
 
-    # ── dream cycle ─────────────────────────────────────────────────
-    def run_dream_cycle(self, force: bool = False) -> Optional[str]:
-        """Execute one dream cycle. Returns the insight text if a novel
-        proposal was stored, or None if the cycle produced nothing
-        actionable (no memories, NOTHING response, novelty check failed).
-
-        `force=True` bypasses the cooldown gate for test hooks. The caller
-        is still responsible for the idle gate (run_dream_cycle doesn't
-        check presence on its own — that's the daemon's job).
-        """
+    def run_dream_cycle(self, force: bool = False, *, pressure: DreamPressure | None = None,
+                        check_ready: Callable[[], None] | None = None) -> Optional[str]:
+        """Review one admitted window. Explicit manual calls may omit pressure."""
         started_mono = time.monotonic()
         now = time.time()
-        # Claim the cooldown slot IMMEDIATELY so should_run_now() starts
-        # returning False the moment this cycle begins — even if we spawn
-        # in a background thread and the main loop's next tick evaluates
-        # the gate before this cycle finishes. Set even on early-return
-        # paths below (NOTHING / too-short / novelty-fail) so failures
-        # don't immediately re-spawn another cycle.
-        #
-        # Slice 1.3 cross-file coupling: the daemon also wraps cycle
-        # spawns in a BoundedSingletonWorker that refuses concurrent
-        # submits. The two guards are intentionally redundant — this
-        # cooldown bound is the cadence (when), the worker is the
-        # concurrency bound (how many at once). If this update ever
-        # moves to the END of the cycle, the bounded worker becomes
-        # load-bearing for re-spawn safety; do NOT remove it from the
-        # daemon spawn site without also restoring start-of-cycle
-        # cooldown semantics here.
-        self._last_dream_at = now
+        # Slice 1.3 cross-file coupling: claim before I/O. The daemon's
+        # BoundedSingletonWorker separately prevents concurrent submissions.
+        with self._lock:
+            if pressure is not None and not force:
+                if not self.should_run_now(now, pressure=pressure):
+                    return None
+            self._last_dream_at = now
+
+        def reviewed():
+            # A preemption, failed call or missing input leaves the work pending.
+            if pressure is not None:
+                with self._lock:
+                    self._handled_conflicts = pressure.conflicts
+                    self._handled_debt = pressure.high
 
         # 1. Fetch recent raw memories (chronological)
         try:
@@ -547,18 +532,14 @@ class DreamState:
 
         joined = render_memory_records(docs, recent.get("metadatas"))
         prompt = (
-            "You are entering a quiet reflective state. the owner is away from his desk.\n\n"
+            "You are entering a quiet reflective state.\n\n"
             "Review these recent memory records. Each line states what kind of record "
             "it is: some are things the owner said, some are your own earlier "
             "inferences or utterances, some are external material, and some carry no "
             "recorded provenance at all.\n\n"
             f"{joined}\n\n"
-            "What's a PATTERN you notice across multiple observations that NONE of\n"
-            "the individual ones named? Not a single event — a trajectory, a rhythm,\n"
-            "a contradiction, a shift.\n\n"
-            'Respond in ONE short paragraph (2-4 sentences). Start with "I notice..."\n'
-            'or "A pattern:" or similar. Be specific — name actual topics from the\n'
-            "observations, not abstract categories.\n\n"
+            "Is there a possible connection, contradiction or explanation across these "
+            "records? Keep hypotheses distinct from the evidence. What could test one?\n\n"
             "If nothing genuinely new emerges — respond with exactly: NOTHING"
         )
 
@@ -577,7 +558,10 @@ class DreamState:
         # Scheduling, cooldown, the memory window, telemetry and input
         # assembly all still run: the park removes the model call, not
         # Dream's life. Selection and content policy are untouched.
+        if check_ready is not None:
+            check_ready()
         if not _dream_synthesis_enabled():
+            reviewed()
             logger.info("dream: synthesis parked (renderer repair in progress)")
             _emit_dream_consolidation_telemetry(
                 started_mono=started_mono,
@@ -595,17 +579,26 @@ class DreamState:
         # think=False for fast synthesis, no scratchpad needed for pattern work.
         try:
             from core import llm_client as _llm_client
-            from core.routing.brain_gateway import with_purpose as _brain_purpose
+            from core.routing.brain_gateway import BrainBusy, BrainPurpose, with_purpose as _brain_purpose
             from core.routing.cancellable_brain_call import BrainPreempted
 
-            with _brain_purpose("daemon_cycle_generation", producer="dream_state.dream_cycle"):
+            with _brain_purpose(BrainPurpose.NEUTRAL, producer="dream_state.dream_cycle"):
                 response = _llm_client.chat(
                     model=MODEL,
                     messages=[{"role": "user", "content": prompt}],
                     think=False,
                     options={"temperature": 0.7, "num_predict": 200},
+                    stream_progress=check_ready, idle_only=True,
                 )
+            if check_ready is not None:
+                check_ready()
+            if getattr(response, "finish_reason", None) not in (None, "stop"):
+                return None
             insight = (response.message.content or "").strip()
+            if insight:
+                reviewed()
+        except BrainBusy:
+            return None
         except BrainPreempted:
             raise
         except Exception as e:
@@ -703,7 +696,6 @@ class DreamState:
 
         # Store as proposal
         prop_id = self._store_proposal(insight)
-        self._last_dream_at = now
         logger.info("dream: proposal #%d stored — %s", prop_id, insight[:120])
 
         # 2026-09-01 input ancestry, INSTRUMENTATION ONLY. #124 could
@@ -759,7 +751,7 @@ class DreamState:
                 prior=_prior,
                 meta={"type": "dream_proposal",
                       "provenance_source": "introspection",
-                      "trust_tier": "lived"},
+                      "trust_tier": "candidate"},
             ))
         except Exception:
             logger.debug("root ancestry skipped", exc_info=True)

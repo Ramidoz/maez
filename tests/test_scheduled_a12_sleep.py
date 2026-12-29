@@ -149,7 +149,7 @@ class ScheduledSleepTests(unittest.TestCase):
         self.rhythm = self.root / "rhythm.json"
         self.enterContext(patch.object(OrganicRhythm.__init__, "__defaults__", (self.rhythm,)))
         self.enterContext(patch.multiple(
-            "core.memory_scoring", get_stats=MagicMock(),
+            "core.memory_scoring", get_stats=MagicMock(return_value=SimpleNamespace(recall_count=0)),
             promotion_score=MagicMock(return_value=0.0), mark_consolidated=MagicMock(),
         ))
         self.mm = _build_mm(
@@ -279,9 +279,11 @@ class ScheduledSleepTests(unittest.TestCase):
 
         def ordinary(**options):
             started = self.time.now
-            result = type(daemon)._run_consolidation_pass(daemon, **options)
-            self.passes.append((started, self.time.now))
-            return result
+            try:
+                return type(daemon)._run_consolidation_pass(daemon, **options)
+            finally:
+                # Include the occupied interval if the owner preempts maintenance.
+                self.passes.append((started, self.time.now))
 
         def model(**request):
             left = request.get("timeout_s") or math.inf
@@ -303,6 +305,9 @@ class ScheduledSleepTests(unittest.TestCase):
             return _response(**request)
 
         class Body:
+            def presence_vitals(body):
+                return {**body._cached_nm_snapshot, "gpu_temp_c": 48, "gpu_headroom_c": 30}
+
             @property
             def _cached_nm_snapshot(_):
                 return {"strain": 0.9 if self.time.now < self.busy_until else strain}
@@ -313,10 +318,15 @@ class ScheduledSleepTests(unittest.TestCase):
 
         shutdown = self.root / "last_shutdown"
         shutdown.write_text((at.astimezone() - offline).isoformat())
+        # The rhythm now persists the last daily artifact ID. Give the two
+        # independent schedules the same sequence of storage identities.
+        artifact_ids = count(1)
+        ids = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=f"{next(artifact_ids):08x}"))
         self.brain.side_effect = model
         self.diary.side_effect = lambda **_: self.time.sleep(900) or "Legacy diary"
         self.outside.side_effect = lambda **_: self.time.sleep(300) or "Outside"
         daemon = self.daemon()
+        daemon._regulation_organ = Body()
         daemon._last_owner_interaction_ts = begin - 3600
         del daemon._next_summary_check
         daemon.actions = daemon.telegram = daemon.public_bot = MagicMock()
@@ -330,7 +340,7 @@ class ScheduledSleepTests(unittest.TestCase):
             patch("time.time", lambda: self.time.now),
             patch("time.monotonic", lambda: self.time.now),
             patch("time.sleep", wait),
-            patch("memory.memory_manager.datetime", Clocked),
+            patch.multiple("memory.memory_manager", datetime=Clocked, uuid=ids),
             patch.multiple(
                 maez_daemon, datetime=Clocked, SHUTDOWN_FILE=shutdown,
                 threading=SimpleNamespace(**{**vars(threading), "Thread": thread}),
@@ -458,6 +468,7 @@ class ScheduledSleepTests(unittest.TestCase):
     def test_the_organic_schedule_keeps_every_check_and_decision_beside_slow_rehearsals(self):
         usual, on = self.both(hours=3 * 24, clock=False, call_s=200, day=self.busy_days)
         self.assertGreaterEqual(len(usual.passes), 4)
+        self.assertGreaterEqual(len(usual.did["daily"]), 4)
         self.assertEqual(json.loads(usual.did["rhythm"])["consecutive_failures"], 0)
         self.assertGreater(len(on.turns), 3 * 80)  # an evening's episode takes more than one call
         self.assertEqual(on.rehearsed, on.turns)
@@ -657,7 +668,7 @@ class ScheduledSleepTests(unittest.TestCase):
                         self.assertEqual(on.rehearsed, on.turns)
 
     def test_a_quiet_night_and_a_busy_host_before_birth_are_the_usual_ones_too(self):
-        for clock, rows, notes in ((True, 0, 1), (False, 0, 0), (False, 260, 1)):
+        for clock, rows, notes in ((True, 0, 1), (False, 0, 0), (False, 260, 0)):
             with self.subTest(clock=clock, rows=rows):
                 usual, _ = self.both(clock=clock, rows=rows, born=False, strain=0.9)
                 self.assertEqual(len(usual.did["daily"]), notes)

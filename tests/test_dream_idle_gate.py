@@ -106,7 +106,7 @@ class DreamIdleGateTest(unittest.TestCase):
 
         self.assertFalse(
             dream_may_run(
-                no_interaction_secs=600,
+                no_interaction_secs=60,
                 camera="absent",
                 active_until_future=False,
                 activity_known=True,

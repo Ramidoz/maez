@@ -29,7 +29,7 @@ class DoormanSignals:
     signal_availability_changed: bool
     scheduled_due: bool
     quiet_skips: int
-    min_floor: int
+    min_floor: int | None
     # Carried for telemetry only. The deterministic wake path must not read it.
     presence: str = "unknown"
     # Internal edge-triggered plastic body shift or sustained surprise wake signal.
@@ -117,7 +117,7 @@ def decide(signals: object) -> DoormanVerdict:
         new_failures = _nonnegative_int(signals.new_failures)
         open_wants = _nonnegative_int(signals.open_wants)
         quiet_skips = _nonnegative_int(signals.quiet_skips)
-        min_floor = _nonnegative_int(signals.min_floor)
+        min_floor = None if signals.min_floor is None else _nonnegative_int(signals.min_floor)
         perception_changed = _bool(signals.perception_changed)
         memory_delta = _bool(signals.memory_delta)
         signal_availability_changed = _bool(signals.signal_availability_changed)
@@ -142,7 +142,7 @@ def decide(signals: object) -> DoormanVerdict:
             present.append("attention_wake")
         if scheduled_due:
             present.append("scheduled_due")
-        if quiet_skips >= min_floor:
+        if min_floor is not None and quiet_skips >= min_floor:
             present.append("min_floor_due")
 
         signals_present = tuple(present)
@@ -174,7 +174,7 @@ def decide(signals: object) -> DoormanVerdict:
             return DoormanVerdict(True, ReasonCode.WAKE_SCHEDULED, signals_present)
         if attention_wake:
             return DoormanVerdict(True, ReasonCode.WAKE_ATTENTION, signals_present)
-        if quiet_skips >= min_floor:
+        if min_floor is not None and quiet_skips >= min_floor:
             return DoormanVerdict(True, ReasonCode.WAKE_MIN_FLOOR, signals_present)
         return DoormanVerdict(False, ReasonCode.SKIP_NOTHING_SALIENT, signals_present)
     except Exception:

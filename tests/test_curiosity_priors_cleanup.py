@@ -81,8 +81,8 @@ class CuriosityPriorsCleanupTests(unittest.TestCase):
                 resolution_marker_utc=datetime(2026, 6, 29, 12, 0, tzinfo=UTC),
             )
 
-        self.assertEqual(result.delta_intent, ddc.BASE_RESOLUTION_DELTA)
-        self.assertEqual(result.delta_applied, ddc.BASE_RESOLUTION_DELTA)
+        self.assertEqual(result.delta_intent, 0.0)
+        self.assertEqual(result.delta_applied, 0.0)
 
     def test_owner_bond_daily_cap_symbols_are_removed(self):
         from core.evolution import drive_driven_curiosity as ddc

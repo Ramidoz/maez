@@ -177,7 +177,6 @@ from core.continuity import (
     CONTINUITY_CHECKPOINT_INTERVAL,
     POST_RESTART_INJECTION_CYCLES,
 )
-from skills.disk_cleanup import scan as disk_scan, format_telegram_message as disk_msg
 from skills.self_analysis import analyze as self_analyze, format_for_telegram as analysis_telegram
 from skills.wake_word import start as wake_word_start, stop as wake_word_stop
 from skills.voice_output import (
@@ -2857,7 +2856,7 @@ def _cycle_doorman_signals(
     current_salient_perception: object | None = None,
     last_salient_perception: object | None = None,
     quiet_skips: int,
-    min_floor: int,
+    min_floor: int | None,
     new_failures: int,
     open_wants: int,
     memory_delta: bool,
@@ -2882,7 +2881,7 @@ def _cycle_doorman_signals(
         signal_availability_changed=bool(signal_availability_changed),
         scheduled_due=bool(scheduled_due),
         quiet_skips=int(quiet_skips),
-        min_floor=int(min_floor),
+        min_floor=min_floor,
         presence=str(presence or "unknown"),
         plastic_shift=bool(plastic_shift),
         attention_wake=bool(attention_wake),
@@ -2895,23 +2894,31 @@ def _cycle_doorman_gate_decision(
     current_signature: str,
     last_thought_signature: str | None,
     quiet_skips: int,
-    min_floor: int,
+    min_floor: int | None,
     signals: object,
 ) -> _CycleDoormanGateDecision:
     from core.cognition.perception_signature import should_skip_reasoning
 
     if not doorman_enabled:
-        legacy_skip = should_skip_reasoning(
+        # Retain the signature gate and let real deltas through even when
+        # their axes are absent from the coarse legacy signature.
+        same = should_skip_reasoning(
             current_signature=current_signature,
             last_thought_signature=last_thought_signature,
             cycles_since_last_thought=quiet_skips,
             min_thought_floor=min_floor,
         )
+        if same and isinstance(signals, DoormanSignals):
+            delta = _decide_cycle_doorman(signals)
+            if delta.wake:
+                return _CycleDoormanGateDecision(
+                    doorman_enabled=False, wake=True, reason_code=delta.reason_code.value,
+                    signals_present=delta.signals_present,
+                )
         return _CycleDoormanGateDecision(
-            doorman_enabled=False,
-            wake=not legacy_skip,
-            reason_code="legacy_perception_unchanged" if legacy_skip else "legacy_wake",
-            legacy_skip=legacy_skip,
+            doorman_enabled=False, wake=not same,
+            reason_code="legacy_perception_unchanged" if same else "legacy_wake",
+            legacy_skip=same,
         )
 
     verdict = _decide_cycle_doorman(signals)
@@ -4438,10 +4445,7 @@ class MaezDaemon:
             daemon=self,
             technical_experience=technical_experience,
         )
-        # Session 11o: dream-state orchestration. Fires during idle time
-        # (the owner AFK >30 min), runs pattern detection over recent raw
-        # memories, stores novel insights as soul-note proposals for
-        # manual approval via private Telegram bot.
+        # Private pattern proposals are offered on new pressure during safe idle.
         from core.dream_state import DreamState
 
         self.dream = DreamState(
@@ -4715,7 +4719,6 @@ class MaezDaemon:
         self._last_cycle_signal_availability_key = None
         self._last_cycle_doorman_salient_perception = None
         self._last_cycle_open_wants_count = None
-        self._pending_cleanup = None
         self._ollama_lock = threading.Lock()
         self.followup_queue = FollowUpQueue()
         # Legacy broad-PAT GitHub reader is dev-test-only. GitHub v1 S2 ingest
@@ -7402,10 +7405,31 @@ class MaezDaemon:
         self._salience_pending = current
         return pulse_id
 
+    def _idle_window(self):
+        return {
+            "time_facts": self._lean_idle_time_facts(),
+            "body_state": self._lean_idle_body_state(),
+            "open_loops": self._lean_idle_open_loops(),
+            "recent_private_thoughts": self._lean_idle_recent_private_thoughts(),
+        }
+
+    def _changed_idle_window(self):
+        """The old idle floor may sample facts. Time alone cannot admit inference."""
+        from core.cognition.salience_broker import fact_signatures, propose_changes
+
+        window = self._idle_window()
+        current = fact_signatures(window)
+        previous = getattr(self, "_idle_signatures", None)
+        self._idle_signatures = current
+        if previous is None and _salience_broker_enabled():
+            self._salience_broker_baseline = current
+        return window if propose_changes(current, previous) else None
+
     def _maybe_run_lean_idle_heartbeat(
         self,
         snap: dict,
         gate_decision: object,
+        *, window: dict | None = None,
     ) -> str | None:
         self._last_cycle_salience_marked = False
         heartbeat_active = _lean_idle_heartbeat_any_enabled()
@@ -7414,12 +7438,8 @@ class MaezDaemon:
             return None
         if not _lean_idle_heartbeat_eligible(gate_decision):
             return None
-        window = {
-            "time_facts": self._lean_idle_time_facts(),
-            "body_state": self._lean_idle_body_state(),
-            "open_loops": self._lean_idle_open_loops(),
-            "recent_private_thoughts": self._lean_idle_recent_private_thoughts(),
-        }
+        if window is None:
+            window = self._idle_window()
         body_state_window: tuple[dict[str, object], ...] = ()
         desktop_attention_shadow: tuple[dict[str, object], ...] = ()
         if _world_window_shadow_enabled():
@@ -13884,6 +13904,7 @@ class MaezDaemon:
         *,
         allow_expand_48h: bool = True,
         emit_owner_digests: bool = True,
+        check_ready=None,
     ) -> str | None:
         """Execute one two-shelf memory consolidation & maintenance pass.
 
@@ -13895,11 +13916,16 @@ class MaezDaemon:
         Returns the Shelf 1 lived summary only so downstream autobiography
         callers never mistake Shelf 2 untrusted digests for lived history.
         """
+        from core.routing.cancellable_brain_call import BrainPreempted
+
         if self._in_standby():
             return None
+        guard = {"check_ready": check_ready} if check_ready is not None else {}
+        interrupted = None
         summary = None
         ext_summary = None
         self._last_consolidation_external_summary = None
+        failed = False
         pre_pass_cutoff = None
         if hasattr(self.memory, "_get_last_consolidation"):
             try:
@@ -13915,10 +13941,13 @@ class MaezDaemon:
                 ext_watermark_existed = False
 
         try:
-            summary = self.memory.consolidate_daily(allow_expand_48h=allow_expand_48h)
+            summary = self.memory.consolidate_daily(allow_expand_48h=allow_expand_48h, **guard)
             if summary:
                 logger.info("Memory consolidation complete: %d chars", len(summary))
+        except BrainPreempted:
+            raise
         except Exception as e:
+            failed = True
             logger.error("Memory consolidation error: %s", e)
 
         was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
@@ -13929,12 +13958,14 @@ class MaezDaemon:
                 f"Stats: {self.memory.memory_stats()}"
             )
 
+        external_handled = False
         if not self._in_standby() and hasattr(self.memory, "consolidate_external_exploration"):
             try:
                 ext_summary = self.memory.consolidate_external_exploration(
                     allow_expand_48h=False,
-                    fallback_since=pre_pass_cutoff,
+                    fallback_since=pre_pass_cutoff, **guard,
                 )
+                external_handled = bool(ext_summary) or getattr(self.memory, "_external_declined", False) is True
                 if ext_summary:
                     self._last_consolidation_external_summary = ext_summary
                     logger.info(
@@ -13946,7 +13977,10 @@ class MaezDaemon:
                             f"Outside exploration notebook digest complete.\n"
                             f"Stats: {self.memory.memory_stats()}"
                         )
+            except BrainPreempted as exc:
+                interrupted = exc
             except Exception as e:
+                failed = True
                 logger.error("External exploration consolidation error: %s", e)
 
         # First-run Shelf 2 failure protection: if Shelf 1 advanced
@@ -13957,8 +13991,8 @@ class MaezDaemon:
         if (
             not ext_watermark_existed
             and pre_pass_cutoff is not None
-            and summary is not None
-            and ext_summary is None
+            and (summary is not None or getattr(self.memory, "_last_consolidation_skip_reason", None) == "nothing")
+            and not external_handled
             and hasattr(self.memory, "_save_last_external_consolidation")
         ):
             try:
@@ -13971,14 +14005,14 @@ class MaezDaemon:
                 )
 
         # If Shelf 1 skipped solely because every raw row in the window was
-        # untrusted AND Shelf 2 digested those untrusted rows, advance Shelf 1's
+        # untrusted AND Shelf 2 reviewed those untrusted rows, advance Shelf 1's
         # watermark ONLY to Shelf 1's pre-scan timestamp so lived Telegram rows
         # arriving during Shelf 2's LLM call are never dropped.
         if (
             summary is None
             and getattr(self.memory, "_last_consolidation_skip_reason", None)
             == "all_untrusted"
-            and ext_summary
+            and external_handled
             and hasattr(self.memory, "_save_last_consolidation")
         ):
             scan_ts = getattr(self.memory, "_last_consolidation_scan_utc", None)
@@ -13991,13 +14025,35 @@ class MaezDaemon:
                 else:
                     self.memory._save_last_consolidation()
                 logger.info(
-                    "Shelf 1 watermark advanced past all-untrusted backlog digested on Shelf 2"
+                    "Shelf 1 watermark advanced past all-untrusted backlog reviewed on Shelf 2"
                 )
             except Exception as e:
                 logger.warning(
                     "Failed to advance Shelf 1 watermark after Shelf 2 digest: %s", e
                 )
 
+        # Record at the storage boundary, before optional post-pass maintenance.
+        # Only the shelf that returned an artifact can supply a fresh link.
+        rhythm = getattr(self, "_organic_rhythm", None)
+        if rhythm is not None:
+            links = []
+            if lived_ok:
+                links.append(getattr(self.memory, "_last_daily_link", None))
+            if ext_summary:
+                links.append(getattr(self.memory, "_last_external_link", None))
+            failed = (failed or getattr(self.memory, "_last_consolidation_skip_reason", None) == "empty_summary"
+                      or getattr(self.memory, "_external_consolidation_failed", False) is True)
+            fruitful = rhythm.record_consolidation_result(
+                links=tuple(links), failed=failed, ledger=getattr(self, "_outreach_ledger", None),
+            )
+            logger.info("Organic consolidation: linked=%s failed=%s", fruitful, failed)
+
+        # The first shelf may have committed before foreground preemption.
+        # Preserve that link and the second cutoff, then yield immediately.
+        if interrupted is not None:
+            raise interrupted
+        if check_ready is not None:
+            check_ready()
         # Finish bookkeeping for admitted work before leaving the backlog intact.
         if self._in_standby():
             return summary
@@ -14157,6 +14213,7 @@ class MaezDaemon:
 
     def _consolidation_loop(self):
         """Run organic pressure-driven memory consolidation (or legacy 03:00 clock if opted in)."""
+        from core.routing.cancellable_brain_call import BrainPreempted
         from core.cognition.organic_rhythm import (
             OrganicRhythm,
             legacy_clock_schedules_enabled,
@@ -14238,26 +14295,15 @@ class MaezDaemon:
         poll_interval_s = 300.0
         while self._autonomy_active():
             try:
+                rhythm.record_consolidation_outcome(getattr(self, "_outreach_ledger", None))
                 raw_since = self.memory.count_unconsolidated_raw()
-                plastic_pressure = 0.0
-                host_strain = 0.0
-                try:
-                    from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
-
-                    if live_plastic_active():
-                        cached_nm = get_live_plastic_organ()._cached_nm_snapshot or {}
-                        plastic_pressure = float(cached_nm.get("consolidation_pressure", 0.0) or 0.0)
-                        host_strain = float(cached_nm.get("strain", 0.0) or 0.0)
-                except Exception:
-                    pass
-                last_owner_ts = float(getattr(self, "_last_owner_interaction_ts", 0.0) or 0.0)
-                owner_idle_s = max(0.0, time.time() - last_owner_ts) if last_owner_ts > 0.0 else 9999.0
-
+                owner_stamp = getattr(self, "_last_owner_interaction_ts", None)
+                vitals = self._consolidation_vitals(owner_stamp) if raw_since else {}
                 dec = rhythm.evaluate_consolidation(
                     raw_since_last=raw_since,
-                    plastic_pressure=plastic_pressure,
-                    host_strain=host_strain,
-                    owner_idle_s=owner_idle_s,
+                    plastic_pressure=float(vitals.get("consolidation_pressure") or 0),
+                    host_strain=vitals.get("strain", 1.0),
+                    owner_idle_s=max(0.0, time.time() - float(owner_stamp)) if owner_stamp else 0,
                 )
                 if dec.should_run and self._autonomy_active():
                     logger.info(
@@ -14272,31 +14318,9 @@ class MaezDaemon:
                     summary = self._run_consolidation_pass(
                         allow_expand_48h=False,
                         emit_owner_digests=emit_digests,
+                        check_ready=lambda stamp=owner_stamp: self._consolidation_vitals(stamp),
                     )
                     was_stub = bool(getattr(self.memory, "_last_consolidation_was_stub", False))
-                    ext_summary = getattr(self, "_last_consolidation_external_summary", None)
-                    lived_ok = bool(summary) and not was_stub
-                    ext_ok = bool(ext_summary)
-                    any_ok = lived_ok or ext_ok
-                    total_chars = (
-                        (len(summary) if lived_ok else 0)
-                        + (len(ext_summary) if ext_ok else 0)
-                    )
-                    fruitful = rhythm.record_consolidation_result(
-                        raw_count=dec.raw_since_last,
-                        produced_summary=bool(any_ok or summary),
-                        summary_chars=total_chars if any_ok else len(summary or ""),
-                        is_quiet_stub=bool(was_stub and not ext_ok),
-                    )
-                    logger.info(
-                        "Organic consolidation adapted: fruitful=%s stub=%s ext_digest=%s fail_streak=%d new_threshold=%.3f new_scale=%.1f",
-                        fruitful,
-                        was_stub,
-                        ext_ok,
-                        rhythm.consecutive_failures,
-                        rhythm.threshold,
-                        rhythm.backlog_scale,
-                    )
                     if emit_digests and self._autonomy_active():
                         try:
                             self._curiosity_checkin()
@@ -14311,6 +14335,8 @@ class MaezDaemon:
                                 rhythm.record_reflection_outcome(written=bool(written))
                         except Exception as e:
                             logger.error("Post-consolidation reflection failed: %s", e)
+            except BrainPreempted:
+                logger.debug("Consolidation yielded to foreground or body")
             except Exception as e:
                 logger.warning("Organic consolidation poll failed: %s", e)
 
@@ -15138,6 +15164,85 @@ class MaezDaemon:
                 return "thermal_limit"
         return None
 
+    def _consolidation_vitals(self, owner_stamp):
+        """One physical gate shared by organic sleep and the dream worker."""
+        from core.cognition.organic_rhythm import OWNER_QUIET_S
+        from core.plastic.attention_controller import MAX_SAFE_GPU_TEMP_C, MAX_SAFE_STRAIN
+        from core.routing.brain_gateway import GATEWAY, priority_of
+        from core.routing.cancellable_brain_call import BrainPreempted
+        from core.sensing.idle_window import idle_window_inputs
+
+        idle = idle_window_inputs(self)
+        active = GATEWAY._in_flight
+        if (not self._autonomy_active() or not idle["activity_known"] or not owner_stamp
+                or not 0 < float(owner_stamp) <= time.time()
+                or owner_stamp != getattr(self, "_last_owner_interaction_ts", None)
+                or idle["no_interaction_secs"] < OWNER_QUIET_S or idle["active_until_future"]
+                or idle["camera"] == "present_fresh" or GATEWAY._ordinary_waiters
+                or getattr(GATEWAY, "_investigation", None) is not None
+                or (active is not None and (getattr(active, "cancel_requested", False)
+                    or getattr(active, "priority", float("inf")) >= priority_of("owner_reply")))):
+            raise BrainPreempted("consolidation yielding to foreground")
+        organ = getattr(self, "_regulation_organ", None)
+        if organ is None:
+            from core.plastic.senses import sense_body
+            from core.plastic.host_body import thermal_headroom_c
+
+            snap = sense_body(include_gpu=True)
+            vitals = dict(gpu_temp_c=snap.gpu_temp_c if snap.gpu_fresh() else None,
+                          gpu_headroom_c=thermal_headroom_c(snap.gpu_temp_c, snap.gpu_temp_limit_c),
+                          strain=snap.strain)
+        else:
+            vitals = organ.presence_vitals()
+        temp, margin, strain = (vitals.get(k) for k in ("gpu_temp_c", "gpu_headroom_c", "strain"))
+        if (temp is None or not 0 < temp < MAX_SAFE_GPU_TEMP_C or margin is None
+                or not margin > 0 or strain is None or not 0 <= strain < MAX_SAFE_STRAIN):
+            raise BrainPreempted("consolidation requires cool, fresh telemetry")
+        return vitals
+
+    def _dream_pressure(self, owner_stamp):
+        from core.cognition.organic_rhythm import INIT_THRESHOLD
+        from core.evolution.dream_state import DreamPressure
+
+        vitals = self._consolidation_vitals(owner_stamp)
+        ledger = getattr(self, "_outreach_ledger", None)
+        return DreamPressure(
+            debt=float(vitals.get("consolidation_pressure") or 0),
+            conflicts=frozenset(ledger.unresolved_conflicts()) if ledger is not None else frozenset(),
+            threshold=getattr(getattr(self, "_organic_rhythm", None), "threshold", INIT_THRESHOLD),
+        )
+
+    def _offer_dream(self, owner_stamp, now):
+        from core.routing.cancellable_brain_call import BrainPreempted
+
+        # With neither pressure source there is no reason to poll the GPU.
+        if (getattr(self, "_regulation_organ", None) is None
+                and getattr(self, "_outreach_ledger", None) is None):
+            from core.evolution.dream_state import legacy_dream_afk_enabled
+
+            if not legacy_dream_afk_enabled():
+                return
+        pressure = self._dream_pressure(owner_stamp)
+        if not self.dream.should_run_now(now, pressure=pressure):
+            return
+
+        def _run_dream_bg():
+            try:
+                # The owner, body or backlog may change while the worker starts.
+                current = self._dream_pressure(owner_stamp)
+                self.dream.run_dream_cycle(
+                    pressure=current, check_ready=lambda: self._consolidation_vitals(owner_stamp),
+                )
+                self._consolidation_vitals(owner_stamp)
+                self.dream.maybe_propose_training()
+            except BrainPreempted:
+                logger.debug("Dream yielded")
+            except Exception:
+                logger.exception("Dream cycle worker failed")
+
+        if not self._dream_worker.submit(_run_dream_bg):
+            logger.debug("Dream worker busy or shutting down")
+
     def _wondering_eligible(self, store, row):
         from core.evolution import want_pursuit_bridge as bridge
         from core.memory import identity
@@ -15570,29 +15675,8 @@ class MaezDaemon:
                     # cycle must be visible without grepping DEBUG.
                     logger.warning("Evolution check failed: %s", e)
 
-            # Disk cleanup check — every 2 hours, if disk > 75%
-            self._mark_cycle_stage("disk_check")
-            if self.cycle_count % 240 == 0 and snap["disk"].get("/", {}).get("percent", 0) > 75:
-                try:
-                    report = disk_scan()
-                    if report["total_bytes"] > 100 * 1024 * 1024:
-                        msg = disk_msg(report)
-                        send_dev(msg)
-                        self._pending_cleanup = report
-                        logger.info(
-                            "Disk cleanup proposed: %.0f MB", report["total_bytes"] / (1024 * 1024)
-                        )
-                except Exception as e:
-                    logger.error("Disk scan failed: %s", e)
-
-            # 2026-04-25 disk-fixation patches. See
-            # core/cognition/perception_signature.py.
-            #   Patch B: skip the LLM when perception axes match the
-            #     last stored thought (with a 5-min floor).
-            #   Patch A: when the LLM does run, strip stale fields
-            #     (axes constant across last 3 thoughts) from the
-            #     prompt so the model can't fixate on what it can't
-            #     see.
+            # Utilization is already in format_snapshot. Only _check_and_alert
+            # interrupts for critical disk pressure. Rollback is housekeeping.
             from core.cognition.perception_signature import (
                 DEFAULT_MIN_THOUGHT_FLOOR,
                 extract_axes,
@@ -15606,11 +15690,9 @@ class MaezDaemon:
                 git_dirty_count=self._last_git_dirty_count,
             )
             current_sig = signature_from_axes(current_axes)
-            last_sig = (
-                signature_from_axes(self._recent_thought_axes[-1])
-                if self._recent_thought_axes
-                else None
-            )
+            last_sig = getattr(self, "_last_reviewed_signature", None)
+            if last_sig is None and self._recent_thought_axes:
+                last_sig = signature_from_axes(self._recent_thought_axes[-1])
             _cycle_signal_key = _cycle_signal_availability_key(
                 screen_obs=self._last_screen_obs,
                 camera_state=self._camera_presence_state,
@@ -15633,13 +15715,6 @@ class MaezDaemon:
                 _cycle_open_wants_delta = max(0, _cycle_open_wants_count - int(_last_open_wants_count))
             self._last_cycle_open_wants_count = _cycle_open_wants_count
 
-            _cycle_scheduled_due = (
-                self.cycle_count % 20 == 0
-                or (
-                    self.cycle_count % 240 == 0
-                    and snap["disk"].get("/", {}).get("percent", 0) > 75
-                )
-            )
             # Pass 4: Poll Maez's persisted self-scheduled wakeups (due owner deliveries
             # send immediately; due internal wakeups wake the doorman via scheduled_due).
             if not hasattr(self, "_pending_internal_wakes"):
@@ -15677,10 +15752,9 @@ class MaezDaemon:
                             logger.error("[WAKE] Owner delivery failed (%s): %s", _w["id"], _we)
                     else:
                         self._pending_internal_wakes.append(_w)
-                if self._pending_internal_wakes:
-                    _cycle_scheduled_due = True
             except Exception as _w_err:
                 logger.debug("WakeScheduleStore poll failed: %s", _w_err)
+            _cycle_scheduled_due = bool(self._pending_internal_wakes)
 
             _plastic_shift_wake = False
             _plastic_snap = None
@@ -15810,10 +15884,12 @@ class MaezDaemon:
                 logger.debug("AttentionController check failed: %s", _att_err)
                 _attention_wake = False
 
-            _effective_min_floor = max(
-                DEFAULT_MIN_THOUGHT_FLOOR,
-                int(round(300.0 / max(10, int(getattr(self, "_last_target_sleep_s", LOOP_INTERVAL))))),
-            )
+            _idle_changes = None
+            if (_cycle_doorman_enabled() and self._cycles_since_last_thought
+                    and self._cycles_since_last_thought % DEFAULT_MIN_THOUGHT_FLOOR == 0
+                    and (_salience_broker_enabled() or _lean_idle_heartbeat_any_enabled())):
+                _idle_changes = self._changed_idle_window()
+            _effective_min_floor = DEFAULT_MIN_THOUGHT_FLOOR if _idle_changes else None
             _cycle_doorman_signals_bundle = _cycle_doorman_signals(
                 current_axes=current_axes,
                 last_thought_axes=(self._recent_thought_axes[-1] if self._recent_thought_axes else None),
@@ -15842,8 +15918,6 @@ class MaezDaemon:
                 min_floor=_effective_min_floor,
                 signals=_cycle_doorman_signals_bundle,
             )
-            if _cycle_doorman_gate.doorman_enabled:
-                self._last_cycle_doorman_salient_perception = _cycle_salient_perception
             if _cycle_doorman_gate.doorman_enabled and _cycle_doorman_gate.verdict is not None:
                 _log_cycle_doorman_verdict(
                     verdict=_cycle_doorman_gate.verdict,
@@ -15923,6 +15997,7 @@ class MaezDaemon:
                         else self._maybe_run_lean_idle_heartbeat(
                             snap,
                             _cycle_doorman_gate,
+                            window=_idle_changes,
                         )
                     )
                 except BrainPreempted:
@@ -16050,6 +16125,11 @@ class MaezDaemon:
             # Attention is priced above. No recall utility is awarded here.
             _cycle_text_origin = _ORIGIN_UNKNOWN
             quiet_read = type(result) is _QuietLocalRead
+            if result is not None and not cycle_preempted:
+                self._last_cycle_doorman_salient_perception = _cycle_salient_perception
+                # A silent review still saw the snapshot. Keep stored-thought
+                # history separate so silence never invents a memory.
+                self._last_reviewed_signature = current_sig
             if result is None:
                 # Either gate skipped, or _reason couldn't run. No-op.
                 _cycle_apply_quiet_counter_result(
@@ -16447,57 +16527,13 @@ class MaezDaemon:
                 except Exception:
                     logger.debug("Outreach admission failed", exc_info=True)
 
-            # Session 11o: dream cycle trigger. Fires when the owner has been
-            # AFK for >30 min, rate-limited to >=10 min between dreams.
-            # Runs in a BACKGROUND thread so the main 30s reasoning loop
-            # never blocks on it — even under daemon/dream GPU contention
-            # where a cycle can take 30-60s. The dream sets its own cooldown
-            # timestamp at the top of run_dream_cycle (pre-work), so the
-            # next loop tick sees should_run_now() == False and won't
-            # re-spawn while an earlier dream is still in flight.
             try:
                 self._mark_cycle_stage("dream_check")
                 _now = time.time()
-                if (
-                    not cycle_preempted
-                    and _dream_idle_gate_open(self, now=_now)
-                    and self.dream.should_run_now(_now)
-                ):
-                    logger.info("Dream cycle triggered — idle gate open")
-
-                    def _run_dream_bg():
-                        try:
-                            if not self._autonomy_active():
-                                return
-                            _insight = self.dream.run_dream_cycle()
-                            if _insight:
-                                logger.info("Dream insight: %s", _insight[:120])
-                            # Session 11u: training self-evaluation
-                            # (rate-limited to 1 per 24h inside the method)
-                            if not self._autonomy_active():
-                                return
-                            _train_id = self.dream.maybe_propose_training()
-                            if _train_id:
-                                logger.info("Training proposal #%d submitted", _train_id)
-                        except Exception as _e:
-                            logger.error("Dream cycle worker failed: %s", _e)
-
-                    # Slice 1.3: bounded singleton — submit() refuses if
-                    # a previous worker is still in flight (cycle longer
-                    # than DREAM_COOLDOWN_S) or if the daemon is shutting
-                    # down. Cooldown gate above (should_run_now) is the
-                    # cadence guard; this is the concurrency guard.
-                    # NOTE on coupling: the cooldown gate's correctness
-                    # depends on dream_state.run_dream_cycle() updating
-                    # _last_dream_at at the START of the cycle (see
-                    # core/evolution/dream_state.py:242). If that ever
-                    # moves to the end of the cycle, this submit-skip
-                    # behavior becomes load-bearing for re-spawn safety.
-                    if not self._dream_worker.submit(_run_dream_bg):
-                        logger.debug(
-                            "Dream cycle skipped — previous worker "
-                            "still running or daemon shutting down"
-                        )
+                if not cycle_preempted and _dream_idle_gate_open(self, now=_now):
+                    self._offer_dream(owner_stamp, _now)
+            except BrainPreempted:
+                pass
             except Exception as e:
                 logger.debug("Dream cycle check failed: %s", e)
 

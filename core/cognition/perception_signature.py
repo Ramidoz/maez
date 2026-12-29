@@ -162,17 +162,17 @@ def should_skip_reasoning(
     current_signature: str,
     last_thought_signature: str | None,
     cycles_since_last_thought: int,
-    min_thought_floor: int = DEFAULT_MIN_THOUGHT_FLOOR,
+    min_thought_floor: int | None = DEFAULT_MIN_THOUGHT_FLOOR,
 ) -> bool:
     """True iff this cycle should skip the LLM call.
 
     Skips when: prior thought exists, current signature matches it,
-    and the floor hasn't been reached. Otherwise runs the cycle.
+    and any explicitly configured floor has not been reached. None disables the floor.
     """
     if last_thought_signature is None:
         return False
     if current_signature != last_thought_signature:
         return False
-    if cycles_since_last_thought >= min_thought_floor:
+    if min_thought_floor is not None and cycles_since_last_thought >= min_thought_floor:
         return False
     return True

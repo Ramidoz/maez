@@ -1,86 +1,21 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
 # See LICENSE for full text.
-r"""
-temperament.py — A-core #6, Track A.
+"""Append-only temperament history (Decisions 12–14, 37, ADR 0042).
 
-The temperament skeleton. Eleven named parameters, stored as an
-append-only event log with history support, no automatic drift and
-no reasoning-loop wiring during Track A. The skeleton exists so the
-future drift algorithm (Track B) and future read surfaces (#9
-private thoughts, acceptance test, later admin commands) can plug
-in without migration.
+The twelve canonical parameters have no designer baseline. An unobserved
+value stays NULL until explicit observation or sufficient bonded experience.
+Values range from 0 to 10. The latest event gives the current value and
+biography_average integrates the history over time.
 
-DESIGN DECISIONS LOCKED BY A-CORE #6 DESIGN PASS
-------------------------------------------------
-1. **Eleven parameters, canonical order, frozen**. Names from
-   docs/governance/BETA_ARCHITECTURE_DECISIONS.md Decision 14. Rename
-   is a data migration, so the list is treated as load-bearing.
-
-       1. curiosity      2. caution        3. proactiveness
-       4. awareness      5. warmth         6. persistence
-       7. directness     8. patience       9. humor
-      10. confidence    11. joy           12. empathy
-
-2. **Value range [0.0, 10.0]**. Readable d&d-stat range. NULL means
-   "not yet observed" — there are no fixed floors, per Decision 14's
-   "no pre-set baselines" rule.
-
-3. **Initial state = NULL / observing**. On first init, no rows exist
-   in the table, so current_value() returns None for all 11
-   parameters. This is deliberate: the baseline is the user's own
-   biography, emerging over lived interaction, NOT a designer-chosen
-   midpoint.
-
-4. **Zero automatic drift in Track A**. The only writer is the
-   explicit `record_event()` API. No production code in Track A calls
-   it; it is reserved for #9 (if #9 needs to write diagnostic state),
-   for future drift modules, and for admin paths that don't exist yet.
-   The writer is the same shape as IdentityLedger.record_event — a
-   tested API contract waiting for its first real caller.
-
-5. **Single append-only table, no current-state cache**. Current
-   value for a parameter is the most recent row for that parameter.
-   This supports Decision 13 (mourning drift via biography averaging)
-   without schema changes — the biography average is a time-integral
-   over the history rows.
-
-6. **Only 'explicit_set' is a valid source in Track A**. The `source`
-   column exists so future drift signals are auditable the moment
-   they land, but the producer-side discipline in Track A is: only
-   explicit set events, no shaping signals.
-
-EXPLICITLY NOT IN SCOPE
------------------------
-- Automatic drift algorithm (what shapes which parameter, how much,
-  how often). Own design pass when the time comes.
-- Wiring into the reasoning loop (temperament biases downstream
-  reasoning). Track B.
-- Gut feeling fast-path (Decision 15 — post-Track-A).
-- Telegram /temperament admin command.
-- Biography averaging computation (supported by the schema; computed
-  by a later caller when mourning drift becomes live).
-- Parameter coupling rules (caution vs curiosity anti-correlation,
-  etc.). Not modeled. If later tracks need it, it's policy on top.
-- Database-level enforcement of "bonded user only" (Decision 14).
-  Stays as producer-side discipline; the `source` column makes
-  violations auditable.
-
-COMPOSITION WITH OTHER A-CORE ITEMS
------------------------------------
-- Adjacent to the identity ledger (#5), not nested. Identity answers
-  "am I still me across a restart"; temperament answers "what are
-  my general reactive tendencies." Different questions, different
-  storage, no cross-reference field.
-- Readable (but not yet read) by #9 private thoughts seed. When #9
-  journals, it may reference current temperament state as read-only
-  context. NULL values are a legitimate "I haven't observed this yet"
-  signal, not an error.
-- Checked (for existence only) by #17 acceptance test.
+drive_driven_curiosity admits corroborated outcomes of bonded encounters.
+Each investigation contributes once, including when there is insufficient
+history to describe a tendency. A resulting scalar event and its sample
+commit together. Neither table issues instructions to the reasoning loop.
 """
 
 from __future__ import annotations
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 
 import json
 import logging
@@ -112,11 +47,7 @@ def _default_temperament_path() -> Path:
 
 DEFAULT_DB_PATH = _default_temperament_path()
 
-# The 11 canonical parameter names in their canonical order. This
-# tuple is frozen. Renaming any entry is a data migration. Adding a
-# 12th parameter is possible without migration (it just becomes a new
-# string value in the `parameter` column) but the names listed here
-# are what the acceptance test and downstream readers can rely on.
+# Stable names in canonical order. Renaming a parameter requires a migration.
 PARAMETER_NAMES: tuple[str, ...] = (
     "curiosity",
     "caution",
@@ -141,10 +72,6 @@ PARAMETER_SET = frozenset(PARAMETER_NAMES)
 VALUE_MIN = 0.0
 VALUE_MAX = 10.0
 
-# Allowed sources for record_event. Track A producers only use
-# 'explicit_set'. Future shaping signals will add their own source
-# names (e.g., 'drift:telegram_tone', 'drift:reply_latency') and
-# those names will be registered here when the shaping module lands.
 ALLOWED_SOURCES = frozenset({
     "explicit_set",
     "drive_driven_curiosity_resolution",
@@ -165,6 +92,16 @@ CREATE TABLE IF NOT EXISTS temperament_events (
     source         TEXT    NOT NULL,
     reason         TEXT    NOT NULL DEFAULT '',
     evidence_json  TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS curiosity_observations (
+    bond_id       TEXT    NOT NULL,
+    encounter_digest TEXT NOT NULL,
+    object_digest TEXT    NOT NULL,
+    ts            REAL    NOT NULL,
+    productive    INTEGER NOT NULL CHECK (productive IN (0, 1)),
+    roots_json    TEXT    NOT NULL,
+    PRIMARY KEY (bond_id, encounter_digest),
+    UNIQUE (bond_id, object_digest)
 );
 """
 
@@ -201,6 +138,28 @@ class Temperament:
     #  Writer                                                         #
     # -------------------------------------------------------------- #
 
+    @contextmanager
+    def curiosity_observation(self, *, bond_id, encounter_digest, object_digest, productive, roots):
+        """Append once, even across restarts. Commit any scalar in the same transaction.
+
+        Keep the first sample even if there is too little biography to
+        report a tendency. Store references only, never probe content.
+        """
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            inserted = conn.execute(
+                "INSERT INTO curiosity_observations VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (bond_id, encounter_digest, object_digest, time.time(), int(productive), json.dumps(roots)),
+            )
+            if not inserted.rowcount:
+                yield None
+                return
+            wins, count = conn.execute(
+                "SELECT SUM(productive), COUNT(*) FROM curiosity_observations WHERE bond_id=?",
+                (bond_id,),
+            ).fetchone()
+            yield conn, wins, count
+
     def record_event(
         self,
         *,
@@ -209,11 +168,12 @@ class Temperament:
         source: str = "explicit_set",
         reason: str = "",
         evidence: dict | None = None,
+        _connection: sqlite3.Connection | None = None,
     ) -> int:
         """Append a temperament event. Returns the new event_id.
 
         Raises ValueError if:
-          - `parameter` is not one of the 11 canonical names
+          - `parameter` is not one of the 12 canonical names
           - `value` is outside [0.0, 10.0]
           - `source` is not in ALLOWED_SOURCES
 
@@ -241,9 +201,15 @@ class Temperament:
                 f"(allowed in Track A: {sorted(ALLOWED_SOURCES)})"
             )
 
-        prior = self.current_value(parameter)
-
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with (nullcontext(_connection) if _connection is not None else
+              closing(sqlite3.connect(self.db_path))) as conn:
+            if _connection is None:
+                conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT value FROM temperament_events WHERE parameter=? ORDER BY event_id DESC LIMIT 1",
+                (parameter,),
+            ).fetchone()
+            prior = row[0] if row else None
             cur = conn.execute(
                 "INSERT INTO temperament_events "
                 "(ts, parameter, value, prior_value, source, reason, evidence_json) "
@@ -259,7 +225,8 @@ class Temperament:
                 ),
             )
             event_id = cur.lastrowid
-            conn.commit()
+            if _connection is None:
+                conn.commit()
 
         logger.info(
             "Temperament: %s %s -> %.3f (source=%s, event_id=%d, reason=%s)",
@@ -285,9 +252,9 @@ class Temperament:
             ).fetchall()
 
     def current(self) -> dict[str, float | None]:
-        """Return a dict mapping each of the 11 parameter names to its
+        """Return a dict mapping each of the 12 parameter names to its
         current value (most recent event), or None if no events exist
-        for that parameter yet. All 11 keys are always present.
+        for that parameter yet. All 12 keys are always present.
 
         This is the primary read surface for #9 (private thoughts) and
         the acceptance test. NULL values are legitimate — they mean
@@ -322,7 +289,7 @@ class Temperament:
 
     def history(self, parameter: str, limit: int = 100) -> list[dict]:
         """History of events for a single parameter, newest first.
-        Raises ValueError on unknown name. Used by the future
+        Raises ValueError on unknown name. Used by the
         biography-averaging computation (Decision 13 / mourning drift)
         and by any debugging surface that wants to trace drift."""
         if parameter not in PARAMETER_SET:
@@ -454,9 +421,9 @@ if __name__ == "__main__":
         T = Temperament(db_path=db)
         cur = T.current()
         _assert(set(cur.keys()) == set(PARAMETER_NAMES),
-                "current() returns all 11 parameter keys")
+                "current() returns all 12 parameter keys")
         _assert(all(v is None for v in cur.values()),
-                "fresh ledger: all 11 parameters are None (observing)")
+                "fresh ledger: all 12 parameters are None (observing)")
         _assert(T.current_value("curiosity") is None,
                 "current_value returns None before any events")
         _assert(len(T.recent(limit=100)) == 0,
@@ -532,7 +499,7 @@ if __name__ == "__main__":
         _assert(T.current_value("humor") == 10.0,
                 "value == VALUE_MAX (10.0) is accepted")
 
-        # -- invalid source raises (Track A only allows 'explicit_set')
+        # -- invalid source raises
         try:
             T.record_event(
                 parameter="warmth",

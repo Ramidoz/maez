@@ -488,25 +488,13 @@ class TestDaemonTwoShelfSleepRecovery(unittest.TestCase):
                 )
                 self.assertFalse(win.web_tainted)
 
-                # Feeding result to OrganicRhythm using the exact _consolidation_loop formula
-                was_stub = bool(getattr(mm, "_last_consolidation_was_stub", False))
-                ext_summary = getattr(daemon, "_last_consolidation_external_summary", None)
-                lived_ok = bool(summary) and not was_stub
-                ext_ok = bool(ext_summary)
-                any_ok = lived_ok or ext_ok
-                total_chars = (
-                    (len(summary) if lived_ok else 0)
-                    + (len(ext_summary) if ext_ok else 0)
-                )
-                fruitful = rhythm.record_consolidation_result(
-                    raw_count=12,
-                    produced_summary=bool(any_ok or summary),
-                    summary_chars=total_chars if any_ok else len(summary or ""),
-                    is_quiet_stub=bool(was_stub and not ext_ok),
-                )
+                # Check the real daemon call once. External processing is work,
+                # but supplies no independent verification for threshold tuning.
+                self.assertTrue(mm._last_external_link.external)
                 self.assertEqual(rhythm.consecutive_failures, 0)
-                self.assertTrue(fruitful)
-                self.assertLess(rhythm.threshold, 0.87)
+                self.assertEqual(rhythm.consolidations_run, 1)
+                self.assertEqual(rhythm.consolidations_fruitful, 1)
+                self.assertEqual(rhythm.threshold, 0.87)
             finally:
                 stream.close()
 

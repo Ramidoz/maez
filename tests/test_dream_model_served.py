@@ -108,31 +108,36 @@ def test_the_chat_return_carries_model_served_from_the_immutable_pass_record():
     tree = ast.parse((ROOT / "core/routing/llm_client.py").read_text())
     chat = next(n for n in ast.walk(tree)
                 if isinstance(n, ast.FunctionDef) and n.name == "chat")
-    returns = [r for r in ast.walk(chat)
-               if isinstance(r, ast.Return) and isinstance(r.value, ast.Call)
-               and isinstance(r.value.func, ast.Name)
-               and r.value.func.id == "_LlmResponse"]
-    assert returns, "chat() must return an _LlmResponse"
-    for r in returns:
-        kw = {k.arg: ast.dump(k.value) for k in r.value.keywords}
-        assert "model_served" in kw, "chat() must carry the served identity"
-        src = kw["model_served"]
-        assert "_rec" in src, "model_served must come from the inference-pass record"
-        for banned in ("MODEL", "config", "alias", "getenv"):
-            assert banned not in src, f"model_served must not be sourced from {banned}"
+    returned = chat.body[-1]
+    assert isinstance(returned, ast.Return) and isinstance(returned.value, ast.Name)
+    assignments = [node for node in ast.walk(chat) if isinstance(node, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == returned.value.id for t in node.targets)]
+    assert len(assignments) == 1
+    constructor = assignments[0].value
+    assert isinstance(constructor, ast.Call) and ast.unparse(constructor.func) == "_LlmResponse"
+    kw = {k.arg: ast.unparse(k.value) for k in constructor.keywords}
+    assert kw["pass_id"] == "_pass_id"
+    assert "getattr(_rec, 'model_served'," in kw["model_served"]
+    src = kw["model_served"]
+    assert "_rec" in src, "model_served must come from the inference-pass record"
+    for banned in ("MODEL", "config", "alias", "getenv"):
+        assert banned not in src, f"model_served must not be sourced from {banned}"
 
 
-def test_no_backfill_of_historical_records():
-    """Old dream records keep their (unknown); the discrepancy is history."""
+def test_no_backfill_of_historical_records(tmp_path, monkeypatch):
+    """Appending an attributed dream must leave the original bytes intact."""
     import json
-    from pathlib import Path
+    from core.evolution import dream_input_ancestry as ancestry
 
-    p = Path("/home/rohit/maez/logs/dream_input_ancestry.jsonl")
-    if not p.exists():
-        return
-    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
-    older = [r for r in rows if r.get("generation_time", "") < "2026-09-04T05:00"]
-    assert all(r.get("model_served", "") == "" for r in older), (
-        "historical records must not be backfilled with a served identity"
-    )
-
+    monkeypatch.setenv("MAEZ_DATA", str(tmp_path))
+    monkeypatch.setenv(ancestry.FLAG, "1")
+    path = ancestry._log_path()
+    assert path.is_relative_to(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = json.dumps(_ancestry().to_dict()) + "\n"
+    path.write_text(old)
+    assert ancestry.record(_ancestry(proposal_id="2", generation_time="2026-09-05T00:00:00+00:00",
+                                     model_served="served-on-this-pass"))
+    saved = path.read_text()
+    assert saved.startswith(old)
+    assert json.loads(saved[len(old):])["model_served"] == "served-on-this-pass"

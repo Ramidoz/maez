@@ -8,6 +8,9 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
+
+from tests.curiosity_outcome_fixture import completed_inquiry
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +19,7 @@ DRIVE = ROOT / "core" / "evolution" / "drive_driven_curiosity.py"
 
 class CuriosityProducerCeremonyTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", {"MAEZ_WONDERING_OUTCOME_INTEGRITY_ENABLED": "1"}))
         self.tmpdir = tempfile.TemporaryDirectory()
         root = Path(self.tmpdir.name)
         self.wonderings_path = root / "wonderings.db"
@@ -83,37 +87,36 @@ class CuriosityProducerCeremonyTests(unittest.TestCase):
         )
         from core.evolution.temperament import Temperament
 
-        obj = self._curiosity_object(salience=1.0)
-        _, temperament, subjective = self._stores()
+        store, temperament, subjective = self._stores()
         temperament.record_event(parameter="curiosity", value=5.0)
-        now = datetime(2026, 5, 25, 12, 0, tzinfo=UTC)
 
-        for offset in range(6):
+        for _ in range(6):
+            obj, desk = completed_inquiry(store, subjective)
             write_curiosity_resolution_seam_call(
-                curiosity_object=obj,
+                curiosity_object=obj, desk=desk, ledger=desk.store.test_ledger,
                 temperament=temperament,
                 subjective_duration=subjective,
-                resolution_marker_type="explicit_owner_resolved",
-                resolution_marker_utc=now + timedelta(minutes=offset),
+                resolution_marker_type="explicit_self_resolved",
+                resolution_marker_utc=datetime.now(UTC),
             )
 
-        self.assertLessEqual(Temperament(db_path=self.temperament_path).current_value("curiosity"), 7.0)
+        self.assertEqual(Temperament(db_path=self.temperament_path).current_value("curiosity"), 7.0)
 
     def test_null_first_write_suppressed_when_daily_budget_exhausted(self):
         from core.evolution.drive_driven_curiosity import (
             write_curiosity_resolution_seam_call,
         )
 
-        obj = self._curiosity_object(salience=1.0)
-        _, temperament, subjective = self._stores()
+        store, temperament, subjective = self._stores()
         events = []
 
+        obj, desk = completed_inquiry(store, subjective)
         result = write_curiosity_resolution_seam_call(
-            curiosity_object=obj,
+            curiosity_object=obj, desk=desk, ledger=desk.store.test_ledger,
             temperament=temperament,
             subjective_duration=subjective,
-            resolution_marker_type="explicit_owner_resolved",
-            resolution_marker_utc=datetime(2026, 5, 25, 12, 0, tzinfo=UTC),
+            resolution_marker_type="explicit_self_resolved",
+            resolution_marker_utc=datetime.now(UTC),
             daily_delta_budget=0.0,
             diagnostic_sink=events.append,
         )
@@ -130,16 +133,16 @@ class CuriosityProducerCeremonyTests(unittest.TestCase):
             write_curiosity_resolution_seam_call,
         )
 
-        obj = self._curiosity_object(salience=1.0)
-        _, temperament, subjective = self._stores()
+        store, temperament, subjective = self._stores()
         temperament.record_event(parameter="curiosity", value=5.0)
 
+        obj, desk = completed_inquiry(store, subjective)
         result = write_curiosity_resolution_seam_call(
-            curiosity_object=obj,
+            curiosity_object=obj, desk=desk, ledger=desk.store.test_ledger,
             temperament=temperament,
             subjective_duration=subjective,
-            resolution_marker_type="explicit_owner_resolved",
-            resolution_marker_utc=datetime(2026, 5, 25, 12, 0, tzinfo=UTC),
+            resolution_marker_type="explicit_self_resolved",
+            resolution_marker_utc=datetime.now(UTC),
         )
 
         record = subjective.lookup_meaningful_salience_event_record(
@@ -296,36 +299,23 @@ class CuriosityProducerCeremonyTests(unittest.TestCase):
         self.assertEqual(second, MeaningfulExchangeEligibility.NOT_ELIGIBLE_LOW_CONFIDENCE)
 
     def test_daily_delta_budget_is_category_neutral_saturation(self):
-        from core.evolution.drive_driven_curiosity import (
-            SubjectKind,
-            write_curiosity_resolution_seam_call,
-        )
+        from core.evolution.drive_driven_curiosity import write_curiosity_resolution_seam_call
 
-        self_model = self._curiosity_object(
-            priority_class="self_growth",
-            salience=1.0,
-            subject_kind=SubjectKind.SELF_MODEL,
-        )
-        _, temperament, subjective = self._stores()
+        store, temperament, subjective = self._stores()
         temperament.record_event(parameter="curiosity", value=5.0)
 
-        first = write_curiosity_resolution_seam_call(
-            curiosity_object=self_model,
-            temperament=temperament,
-            subjective_duration=subjective,
-            resolution_marker_type="explicit_self_resolved",
-            resolution_marker_utc=datetime(2026, 5, 25, 12, 0, tzinfo=UTC),
-            daily_delta_budget=0.5,
-        )
-        second = write_curiosity_resolution_seam_call(
-            curiosity_object=self_model,
-            temperament=temperament,
-            subjective_duration=subjective,
-            resolution_marker_type="explicit_self_resolved",
-            resolution_marker_utc=datetime(2026, 5, 25, 13, 0, tzinfo=UTC),
-            daily_delta_budget=0.5,
-        )
+        def observe():
+            obj, desk = completed_inquiry(store, subjective)
+            return write_curiosity_resolution_seam_call(
+                curiosity_object=obj, desk=desk, ledger=desk.store.test_ledger,
+                temperament=temperament, subjective_duration=subjective,
+                resolution_marker_type="explicit_self_resolved", resolution_marker_utc=datetime.now(UTC),
+                daily_delta_budget=0.5,
+            )
 
+        first = observe()
+        second = observe()
+        self.assertGreater(second.delta_intent, 0)
         self.assertEqual(first.delta_applied, 0.5)
         self.assertEqual(second.delta_applied, 0.0)
 

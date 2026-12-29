@@ -55,6 +55,7 @@ class TestPrivateDreams(unittest.TestCase):
             )
             fake_resp.pass_id = ""
             fake_resp.model_served = "test-model"
+            fake_resp.finish_reason = "stop"
 
             env_patch = {
                 "MAEZ_DREAM_SYNTHESIS_ENABLED": "1",
@@ -108,6 +109,7 @@ class TestPrivateDreams(unittest.TestCase):
             )
             fake_resp.pass_id = ""
             fake_resp.model_served = "test-model"
+            fake_resp.finish_reason = "stop"
 
             env_patch = {
                 "MAEZ_DREAM_SYNTHESIS_ENABLED": "1",

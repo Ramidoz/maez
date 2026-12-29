@@ -320,6 +320,7 @@ class EncounterProducerRegistrationTests(unittest.TestCase):
 
             result = self.curiosity.write_curiosity_resolution_seam_call(
                 curiosity_object=obj,
+                is_canary=True,
                 temperament=temperament,
                 subjective_duration=subjective,
                 resolution_marker_type="explicit_owner_resolved",
@@ -331,6 +332,7 @@ class EncounterProducerRegistrationTests(unittest.TestCase):
             )
 
         self.assertIsNotNone(record)
+        self.assertTrue(record.is_canary)
         self.assertGreater(record.meaningfulness_score, 0.0)
 
     def test_subjective_duration_producer_materializes_from_real_salience_event(self):

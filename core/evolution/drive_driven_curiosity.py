@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -14,7 +15,9 @@ import hashlib
 from typing import Callable, Mapping
 
 from core.evolution.temperament import Temperament
-from core.evolution.wonderings import Wonderings, local_curiosity_citations, outcome_integrity_enabled
+from core.evolution.wonderings import (
+    Wonderings, local_curiosity_citations, outcome_integrity_enabled, validate_learning,
+)
 from core.memory import identity
 from core.policies.exceptions import CrossBondAccessError, SubjectKindRefused
 from core.policies.diagnostics import DriveCuriosityDiagnosticSink
@@ -59,8 +62,7 @@ DRIVE_DRIVEN_CURIOSITY_PRODUCER_REF = "drive_driven_curiosity"
 MANUAL_TEST_PRODUCER_REF = "manual_test_producer"
 DRIVE_RESOLUTION_TEMPERAMENT_SOURCE = "drive_driven_curiosity_resolution"
 MAX_DURATION_DEPTH = 2
-BASE_RESOLUTION_DELTA = 0.5
-NEUTRAL_TEMPERAMENT_VALUE_FOR_FIRST_OBSERVATION = 5.0
+MAX_RESOLUTION_STEP = 0.5
 TEMPERAMENT_VALUE_MIN = 0.0
 TEMPERAMENT_VALUE_MAX = 10.0
 BASE_SATURATION_CAPACITY = 10.0
@@ -1024,7 +1026,7 @@ def _consumed_daily_delta(
     date_utc: str,
 ) -> float:
     consumed = 0.0
-    for event in temperament.history(parameter, limit=500):
+    for event in temperament.history(parameter, limit=-1):
         if event.get("source") != DRIVE_RESOLUTION_TEMPERAMENT_SOURCE:
             continue
         evidence_raw = event.get("evidence")
@@ -1079,6 +1081,86 @@ def _producer_event_id(
     )
 
 
+def investigation_outcome_topic(bond_id, wondering_id, encounter_digest, execution_roots):
+    """Opaque ledger subject for this encounter and this exact probe history, oldest first."""
+    return _digest(json.dumps(["investigation", bond_id, wondering_id, encounter_digest, execution_roots]))
+
+
+def _investigation_outcome(desk, obj, marker_type, ledger):
+    """Admit completed, locally witnessed investigations of bonded encounters.
+
+    Decision 14 excludes standalone tool or web results. No words, topic,
+    salience or self-assessment supply the sign. Require repeated progress
+    or repeated expenditure without progress, otherwise abstain.
+    """
+    owner = EncounterSource.EXPLICIT_OWNER_FLAG.value
+    if (desk is None or ledger is None or not outcome_integrity_enabled() or not desk.current()
+            or obj.bond_id != desk.bond_id or obj.encounter_source != owner
+            or obj.produced_via_subjective_duration_depth
+            or obj.subject_kind in (SubjectKind.UNKNOWN, SubjectKind.NAMED_THIRD_PARTY)):
+        return None
+    store, wid = desk.store, obj.wondering_id
+    with store._lock, store._conn() as db:
+        row = db.execute("""
+            SELECT w.status, w.created_at, w.resolved_at, m.encounter_ref_digest
+              FROM wonderings w JOIN wondering_drive_metadata m
+                ON w.id=m.wondering_id AND w.bond_id=m.bond_id
+             WHERE w.id=? AND w.bond_id=? AND w.source=? AND m.encounter_source=w.source
+               AND w.created_at>=? AND m.created_at>=? AND m.encounter_ref_digest<>''
+               AND w.status IN ('resolved','abandoned')
+        """, (wid, desk.bond_id, owner, desk.born_at, desk.born_at)).fetchone()
+        if (not row or not re.fullmatch(r"hmac-sha256:[0-9a-f]{64}", row["encounter_ref_digest"])
+                or project_curiosity_object(store, wid) != obj):
+            return None
+        probes = store.recent_probes(wid, limit=-1)
+        if len(probes) < 2:
+            return None
+        resolved = row["status"] == "resolved"
+        if resolved:
+            if (marker_type not in {"explicit_self_resolved", "explicit_owner_resolved"}
+                    or obj.resolution_marker_type != marker_type or obj.resolution_marker_utc is None):
+                return None
+            end = row["resolved_at"]
+        elif marker_type == "abandoned" and not obj.resolution_marker_type:
+            end = time.time()  # abandon has no resolved_at, observe the transition now
+        else:
+            return None
+        if end is None or end > time.time():
+            return None
+        roots = []
+        for p in reversed(probes):
+            root = p["execution_root_id"]
+            finished = p["resolved_from_card_at"] if p["resolved_from_card_at"] is not None else p["created_at"]
+            if (not root or not root.strip() or p["deferred"] or not p["evidence_tied"]
+                    or p["returncode"] != 0
+                    or not row["created_at"] <= p["created_at"] <= finished <= end
+                    or not validate_learning(p["learning"], p["stdout"], p["stderr"], p["returncode"])
+                    or db.execute("SELECT COUNT(*) FROM wondering_probes WHERE execution_root_id=?",
+                                  (root,)).fetchone()[0] != 1):
+                return None
+            roots.append(root)
+        progress = [store.probe_added_evidence(wid, p["id"]) for p in reversed(probes)]
+        if resolved and not all(progress):
+            return None
+        if not resolved and (len(progress) < 3 or any(progress[1:])):
+            return None
+
+    # D14. Approval to run a command is not feedback about its utility.
+    # Require one separately attributed owner outcome corroborated by the
+    # probes. A tool, the terminal decision and Maez prose cannot author it.
+    encounter = row["encounter_ref_digest"]
+    topic = investigation_outcome_topic(desk.bond_id, wid, encounter, roots)
+    testimony = ledger.evidence_for(topic)["owner_testimony"]
+    if len(testimony) != 1:
+        return None
+    claim = ledger.get_claim(testimony[0]["claim_id"])
+    if (not claim or claim.source_kind != "owner_testimony" or not claim.memory_id
+            or claim.predicate != "investigation.progress"
+            or not claim.matches("progress" if resolved else "no_progress")):
+        return None
+    return resolved, [_digest(root) for root in roots], encounter, _coerce_datetime(end), claim.claim_id
+
+
 def write_curiosity_resolution_seam_call(
     *,
     curiosity_object: CuriosityObject,
@@ -1091,6 +1173,8 @@ def write_curiosity_resolution_seam_call(
     temperament_parameter: str = "curiosity",
     diagnostic_sink: Callable[[dict], None] | None = None,
     is_canary: bool = False,
+    desk=None,
+    ledger=None,
 ) -> CuriosityResolutionCeremonyResult:
     if salience_event_kind != "meaningful_exchange":
         raise CuriosityAuthorityRefused(
@@ -1101,7 +1185,8 @@ def write_curiosity_resolution_seam_call(
             "drive-driven curiosity may only write the curiosity temperament parameter"
         )
 
-    marker_utc = _coerce_datetime(resolution_marker_utc)
+    outcome = None if is_canary else _investigation_outcome(desk, curiosity_object, resolution_marker_type, ledger)
+    marker_utc = outcome[3] if outcome else _coerce_datetime(resolution_marker_utc)
     producer_event_id = _producer_event_id(
         curiosity_object=curiosity_object,
         resolution_marker_type=resolution_marker_type,
@@ -1113,78 +1198,91 @@ def write_curiosity_resolution_seam_call(
         now_utc=marker_utc,
         diagnostic_sink=diagnostic_sink,
     )
+    def unchanged():
+        return CuriosityResolutionCeremonyResult(
+            eligibility, None, None, producer_event_id, 0.0, 0.0,
+        )
+
     if not eligibility.value.startswith("eligible_"):
-        return CuriosityResolutionCeremonyResult(
-            eligibility=eligibility,
-            temperament_event_id=None,
-            salience_event_id=None,
-            producer_event_id=producer_event_id,
-            delta_intent=0.0,
-            delta_applied=0.0,
-        )
+        return unchanged()
 
-    before_snapshot = temperament.current()
-    current_value = temperament.current_value("curiosity")
-    prior = (
-        NEUTRAL_TEMPERAMENT_VALUE_FOR_FIRST_OBSERVATION
-        if current_value is None
-        else float(current_value)
-    )
-    delta_intent = BASE_RESOLUTION_DELTA * float(curiosity_object.salience)
-    budget_date = marker_utc.date().isoformat()
-    consumed = _consumed_daily_delta(
-        temperament=temperament,
-        bond_id=curiosity_object.bond_id,
-        parameter="curiosity",
-        date_utc=budget_date,
-    )
-    remaining = max(0.0, float(daily_delta_budget) - consumed)
-    delta_applied = min(delta_intent, remaining)
-    if delta_applied < delta_intent:
-        _emit_temperament_write_clamped(
-            diagnostic_sink=diagnostic_sink,
-            bond_id=curiosity_object.bond_id,
-            parameter="curiosity",
-            proposed_delta=delta_intent,
-            delta_applied=delta_applied,
-            first_observation_suppressed=current_value is None and delta_applied == 0.0,
-        )
-    if current_value is None and delta_applied == 0.0:
-        return CuriosityResolutionCeremonyResult(
-            eligibility=eligibility,
-            temperament_event_id=None,
-            salience_event_id=None,
-            producer_event_id=producer_event_id,
-            delta_intent=delta_intent,
-            delta_applied=delta_applied,
-        )
-
-    new_value = _clamp(
-        prior + delta_applied,
-        TEMPERAMENT_VALUE_MIN,
-        TEMPERAMENT_VALUE_MAX,
-    )
     if is_canary:
-        temperament_event_id = None
-        before_snapshot = {**before_snapshot, "curiosity": prior}
-        after_snapshot = {**before_snapshot, "curiosity": new_value}
-    else:
-        temperament_event_id = temperament.record_event(
-            parameter="curiosity",
-            value=new_value,
-            source="drive_driven_curiosity_resolution",
-            reason=f"resolution:{resolution_marker_type}",
-            evidence={
-                "object_id_digest": _digest(curiosity_object.wondering_id),
-                "bond_id": curiosity_object.bond_id,
-                "priority_class": curiosity_object.priority_class,
-                "marker_type": resolution_marker_type,
-                "delta_intent": delta_intent,
-                "delta_applied": delta_applied,
-                "budget_date_utc": budget_date,
-            },
+        # Decision 38 exercises only the excluded duration row. No sample,
+        # no scalar and no daily budget consumption, even on a cold start.
+        before_snapshot = temperament.current()
+        prior = before_snapshot["curiosity"]
+        if prior is None:
+            prior = (TEMPERAMENT_VALUE_MAX + TEMPERAMENT_VALUE_MIN) / 2
+        delta_applied = delta_intent = (
+            MAX_RESOLUTION_STEP if prior <= TEMPERAMENT_VALUE_MAX - MAX_RESOLUTION_STEP
+            else -MAX_RESOLUTION_STEP
         )
-        after_snapshot = temperament.current()
+        before_snapshot["curiosity"] = prior
+        after_snapshot = {**before_snapshot, "curiosity": prior + delta_applied}
+        temperament_event_id = None
+    else:
+        if outcome is None or subjective_duration is not desk.duration:
+            return unchanged()
+        productive, roots, encounter_digest, _, claim_id = outcome
+        bond_id = curiosity_object.bond_id
+        object_digest = _digest(curiosity_object.wondering_id)
+        with temperament.curiosity_observation(
+            bond_id=bond_id, encounter_digest=encounter_digest, object_digest=object_digest,
+            productive=productive, roots=roots,
+        ) as observation:
+            if observation is None:
+                return unchanged()
+            conn, wins, count = observation
+            # Charge the write day under the writer lock, even for delayed evidence.
+            budget_date = _coerce_datetime(time.time()).date().isoformat()
+            before_snapshot = temperament.current()
+            prior = before_snapshot["curiosity"]
+            consumed = _consumed_daily_delta(
+                temperament=temperament, bond_id=bond_id, parameter="curiosity", date_utc=budget_date,
+            )
+            remaining = max(0.0, float(daily_delta_budget) - consumed)
+            if prior is None:
+                # An empirical frequency has no predecessor or meaningful delta.
+                delta_applied = delta_intent = 0.0
+                new_value = TEMPERAMENT_VALUE_MAX * wins / count
+            else:
+                # Bounded incremental mean. A sample has less influence as
+                # biography grows. Neither direction may spend the other's cap.
+                sample = TEMPERAMENT_VALUE_MAX if productive else TEMPERAMENT_VALUE_MIN
+                delta_intent = _clamp((sample - prior) / (count + 1), -MAX_RESOLUTION_STEP, MAX_RESOLUTION_STEP)
+                delta_applied = _clamp(delta_intent, -remaining, remaining)
+                new_value = prior + delta_applied
+            if delta_applied != delta_intent or (prior is None and not remaining):
+                _emit_temperament_write_clamped(
+                    diagnostic_sink=diagnostic_sink, bond_id=bond_id, parameter="curiosity",
+                    proposed_delta=delta_intent, delta_applied=delta_applied,
+                    first_observation_suppressed=prior is None,
+                )
+            if not remaining or (prior is None and (count < 2 or wins * 2 == count)) or new_value == prior:
+                return CuriosityResolutionCeremonyResult(
+                    eligibility, None, None, producer_event_id, delta_intent, 0.0,
+                )
+            temperament_event_id = temperament.record_event(
+                parameter="curiosity",
+                value=new_value,
+                source="drive_driven_curiosity_resolution",
+                reason="productive_investigation" if productive else "abandoned_without_progress",
+                evidence={
+                    "object_id_digest": object_digest, "execution_root_digests": roots,
+                    "outcome_claim_id": claim_id, "encounter_digest": encounter_digest,
+                    "bond_id": bond_id, "priority_class": curiosity_object.priority_class,
+                    "marker_type": resolution_marker_type, "investigations": count,
+                    "productive_count": wins, "delta_intent": delta_intent,
+                    "delta_applied": delta_applied, "budget_date_utc": budget_date,
+                },
+                _connection=conn,
+            )
+        if prior is None or not productive:
+            # Abandonment carries no resolution marker for subjective duration.
+            return CuriosityResolutionCeremonyResult(
+                eligibility, temperament_event_id, None, producer_event_id, delta_intent, delta_applied,
+            )
+        after_snapshot = {**before_snapshot, "curiosity": new_value}
     salience_event_id = subjective_duration.record_salience_event(
         salience_event_kind="meaningful_exchange",
         producer_ref=DRIVE_DRIVEN_CURIOSITY_PRODUCER_REF,

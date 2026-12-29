@@ -286,19 +286,21 @@ def test_legacy_adapter_uses_configured_organ_and_allowance(http, monkeypatch):
     assert TavilyAllowance().status(autonomous=True)["daily_autonomous_used"] == 1
 
 
-def test_resolution_scalar_seen_once_across_quiet_ticks(wake, tmp_path):
+def test_resolution_scalar_seen_once_across_quiet_ticks(wake, tmp_path, monkeypatch):
+    from tests.curiosity_outcome_fixture import completed_inquiry
     from core.evolution.subjective_duration import SubjectiveDuration
     from core.evolution.temperament import Temperament
 
     duration = SubjectiveDuration(db_path=tmp_path / "sd.db")
     assert duration.diagnostic_log_path == tmp_path / "duration.jsonl"
     d = wake[0]
+    monkeypatch.setenv("MAEZ_WONDERING_OUTCOME_INTEGRITY_ENABLED", "1")
+    Temperament(tmp_path / "temperament.db").record_event(parameter="curiosity", value=5.0)
     d.temperament = Temperament(tmp_path / "temperament.db")
     d.watchdog_state = "observing"
+    obj, desk = completed_inquiry(wonderings.Wonderings(tmp_path / "bonded.db"), duration, bond=BOND)
     event = drive.write_curiosity_resolution_seam_call(
-        curiosity_object=drive.CuriosityObject(
-            1, BOND, QUESTION, SOURCE, "world_knowledge", 0.6, PUBLIC,
-            created_at=time.time() - 8 * 86400),
+        curiosity_object=obj, desk=desk, ledger=desk.store.test_ledger,
         temperament=d.temperament, subjective_duration=duration,
         resolution_marker_type="explicit_self_resolved", resolution_marker_utc=time.time())
     diagnostics = [json.loads(line) for line in duration.diagnostic_log_path.read_text().splitlines()]
@@ -308,7 +310,7 @@ def test_resolution_scalar_seen_once_across_quiet_ticks(wake, tmp_path):
         with pytest.raises(_Boundary):
             d._loop()
     assert d._watchdog_temperament_id == event.temperament_event_id
-    assert list(d._metacognitive_watchdog._scalars["curiosity"]) == [5.3]
+    assert list(d._metacognitive_watchdog._scalars["curiosity"]) == [5.5]
     assert d.watchdog_state == "observing"
 
 

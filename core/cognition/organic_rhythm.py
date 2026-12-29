@@ -10,13 +10,13 @@ driven by Maez's actual unconsolidated experience and live plastic-body
 
 Design rules (Fable 5.2 + Opus 5.5 audit):
 - Starting values (`threshold=0.55`, `backlog_scale=20.0`) are NOT permanent
-  human rules: they move with consolidation results (fruitful pass -> go
-  sooner; thin/empty/stub pass -> wait longer).
+  human rules. Only later independent checks of linked forecasts move them.
+  A committed link records processing. Silence has no reward or penalty.
 - Explicit infrastructure/survival boundaries only:
   - `MIN_RAW_FOR_CONSOLIDATION = 10` (matches `consolidate_daily`'s non-widening
     minimum so organic passes never re-summarize already-consolidated rows).
   - `MIN_COOLDOWN_S = 1800` (30m anti-thrash budget, exponentially backed off
-    on consecutive failed/empty passes up to 8h).
+    on consecutive failed passes up to 8h).
   - `MAX_HOST_STRAIN = 0.70` and `OWNER_QUIET_S = 300` (avoid contending with
     active host load or live owner conversation).
   - `STARVATION_RAW_CEILING = 250` (explicit anti-starvation safety valve when
@@ -33,7 +33,9 @@ Design rules (Fable 5.2 + Opus 5.5 audit):
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import math
@@ -113,6 +115,29 @@ class ConsolidationDecision:
     raw_since_last: int
 
 
+@dataclass(frozen=True)
+class ConsolidationLink:
+    """A stored artifact and its source identities. No generated text or claims."""
+    artifact_id: str
+    sources: tuple[tuple[str, str], ...]
+    external: bool = False
+    retained_sources: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_rows(cls, artifact_id, rows, *, external=False, summary=""):
+        # A source can be processed without its prediction being retained.
+        # Require a whole, unchanged statement. No substring, paraphrase or
+        # topic match can transfer the source's subsequent verification.
+        lines = {line.strip() for line in summary.splitlines() if line.strip()}
+        occurrences = Counter(row.get("content") for row in rows)
+        retained = frozenset(row["id"] for row in rows if row.get("id")
+                             and row.get("content") in lines and occurrences[row["content"]] == 1)
+        return cls(artifact_id, tuple(
+            (row["id"], hashlib.sha256(row["content"].encode()).hexdigest())
+            for row in rows if row.get("id") and row.get("content")
+        ), external, retained)
+
+
 class OrganicRhythm:
     """Adaptive, persisted consolidation & reflection rhythm without human clocks."""
 
@@ -127,6 +152,11 @@ class OrganicRhythm:
         self.consecutive_failures: int = 0
         self.consolidations_run: int = 0
         self.consolidations_fruitful: int = 0
+        self.daily_artifacts_recalled = 0
+        self._latest_daily = None
+        self.forecasts_scored = 0
+        self.forecast_gain = 0.0
+        self._pending_forecasts: dict[str, dict] = {}
         self.reflections_offered: int = 0
         self.reflections_written: int = 0
         self.reflections_declined: int = 0
@@ -151,6 +181,19 @@ class OrganicRhythm:
             self.consecutive_failures = max(0, int(data.get("consecutive_failures", 0)))
             self.consolidations_run = max(0, int(data.get("consolidations_run", 0)))
             self.consolidations_fruitful = max(0, int(data.get("consolidations_fruitful", 0)))
+            self.daily_artifacts_recalled = max(0, int(data.get("daily_artifacts_recalled", 0)))
+            latest = data.get("latest_daily")
+            if isinstance(latest, str) and latest:
+                self._latest_daily = latest
+            self.forecasts_scored = max(0, int(data.get("forecasts_scored", 0)))
+            self.forecast_gain = float(data.get("forecast_gain", 0))
+            pending = data.get("pending_forecasts")
+            if isinstance(pending, dict):
+                self._pending_forecasts = {
+                    mid: row for mid, row in pending.items()
+                    if isinstance(row, dict) and {"artifact_id", "topic", "content_hash", "claim_id"} <= row.keys()
+                    and type(row.get("probability")) in (float, int) and 0 <= row["probability"] <= 1
+                }
             self.reflections_offered = max(0, int(data.get("reflections_offered", 0)))
             self.reflections_written = max(0, int(data.get("reflections_written", 0)))
             self.reflections_declined = max(0, int(data.get("reflections_declined", 0)))
@@ -252,16 +295,14 @@ class OrganicRhythm:
                     raw_since_last=raw_n,
                 )
 
-            # Safety valve only bypasses host/owner guard when not already failing.
+            # Backlog may override the adaptive threshold, never owner or host safety.
             starvation_override = (
                 raw_n >= STARVATION_RAW_CEILING and self.consecutive_failures == 0
             )
-            strain_val = float(host_strain) if math.isfinite(float(host_strain)) else 0.0
+            strain_val = float(host_strain) if math.isfinite(float(host_strain)) else 1.0
             idle_val = float(owner_idle_s) if math.isfinite(float(owner_idle_s)) else 0.0
 
-            if not starvation_override and (
-                strain_val >= MAX_HOST_STRAIN or idle_val < OWNER_QUIET_S
-            ):
+            if strain_val >= MAX_HOST_STRAIN or idle_val < OWNER_QUIET_S:
                 return ConsolidationDecision(
                     should_run=False,
                     reason="host_busy_or_owner_active",
@@ -311,37 +352,97 @@ class OrganicRhythm:
     def record_consolidation_result(
         self,
         *,
-        raw_count: int,
-        produced_summary: bool,
-        summary_chars: int,
-        is_quiet_stub: bool = False,
+        links: tuple[ConsolidationLink, ...] = (),
+        ledger=None,
+        failed: bool = False,
         now_ts: float | None = None,
+        # Compatibility with older callers. Prose and pre-scan counts earn no credit.
+        raw_count: int = 0,
+        produced_summary: bool = False,
+        summary_chars: int = 0,
+        is_quiet_stub: bool = False,
     ) -> bool:
-        """Adapt firing threshold, backlog scale, and failure backoff from real outcomes."""
+        """Count actual work and freeze still-open predictions for later checking."""
         with self._lock:
             ts = time.time() if now_ts is None else float(now_ts)
             self.last_consolidation_ts = max(self.last_consolidation_ts, ts)
             self.consolidations_run += 1
-            if produced_summary and not is_quiet_stub:
-                self.consecutive_failures = 0
-            else:
-                self.consecutive_failures += 1
-
-            fruitful = bool(
-                produced_summary
-                and not is_quiet_stub
-                and int(summary_chars) >= 120
-                and int(raw_count) >= MIN_RAW_FOR_CONSOLIDATION
-            )
-            if fruitful:
+            self.consecutive_failures = self.consecutive_failures + 1 if failed else 0
+            committed = [link for link in links if isinstance(link, ConsolidationLink)
+                         and link.artifact_id and link.sources and not is_quiet_stub]
+            if committed:
                 self.consolidations_fruitful += 1
+            for link in committed:
+                if link.external:
+                    continue
+                self._latest_daily = link.artifact_id
+                if ledger is None:
+                    continue
+                for mid, content_hash in link.sources:
+                    if mid not in link.retained_sources:
+                        continue
+                    claim = ledger.get_memory_epistemic(mid)
+                    if (claim and claim.forecast_open and claim.status == "unverified"
+                            and claim.source_kind != "external_web" and claim.content_hash == content_hash):
+                        self._pending_forecasts.setdefault(mid, {
+                            "artifact_id": link.artifact_id, "claim_id": claim.claim_id,
+                            "topic": claim.topic, "content_hash": content_hash,
+                            "probability": claim.prior_confidence,
+                        })
+            self._save_locked()
+            return bool(committed)
+
+    def record_consolidation_outcome(self, ledger) -> int:
+        """Score linked predictions once, against a later independent observation.
+
+        Brier gain over even odds measures the forecast in the source material.
+        It does not establish that the summary caused the subsequent result.
+        """
+        with self._lock:
+            # Measure retrieval before the next daily pass. It is a separate
+            # exposure counter, never proof of use or an adaptation signal.
+            if self._latest_daily:
+                from core.memory.memory_scoring import get_stats
+
+                try:
+                    stats = get_stats(self._latest_daily)
+                    recalled = stats.recall_count and stats.last_recalled_at > self.last_consolidation_ts
+                except (AttributeError, OSError, TypeError, ValueError):
+                    logger.debug("Recall statistics unavailable")
+                    recalled = False
+                if recalled:
+                    self.daily_artifacts_recalled += 1
+                    self._latest_daily = None
+                    self._save_locked()
+            if ledger is None:
+                return 0
+            gains = []
+            settled = []
+            for mid, forecast in self._pending_forecasts.items():
+                claim = ledger.get_memory_epistemic(mid)
+                if (not claim or claim.claim_id != forecast["claim_id"]
+                        or claim.topic != forecast["topic"] or claim.content_hash != forecast["content_hash"]
+                        or claim.status not in ("confirmed", "refuted")):
+                    continue
+                settled.append(mid)
+                if claim.eligible and claim.evidence_class == "independent_observation":
+                    truth = int(claim.status == "confirmed")
+                    gains.append(0.25 - (forecast["probability"] - truth) ** 2)
+            if not settled:
+                return 0
+            for mid in settled:
+                del self._pending_forecasts[mid]
+            gain = math.fsum(gains)
+            self.forecasts_scored += len(gains)
+            self.forecast_gain += gain
+            if gain > 0:
                 self.threshold = max(MIN_THRESHOLD, round(self.threshold - 0.04, 4))
                 self.backlog_scale = max(MIN_BACKLOG_SCALE, round(self.backlog_scale * 0.90, 2))
-            else:
+            elif gain < 0:
                 self.threshold = min(MAX_THRESHOLD, round(self.threshold + 0.05, 4))
                 self.backlog_scale = min(MAX_BACKLOG_SCALE, round(self.backlog_scale * 1.15, 2))
             self._save_locked()
-            return fruitful
+            return len(gains)
 
     def record_reflection_outcome(
         self,
@@ -377,6 +478,11 @@ class OrganicRhythm:
                 "consecutive_failures": self.consecutive_failures,
                 "consolidations_run": self.consolidations_run,
                 "consolidations_fruitful": self.consolidations_fruitful,
+                "latest_daily": self._latest_daily,
+                "daily_artifacts_recalled": self.daily_artifacts_recalled,
+                "forecasts_scored": self.forecasts_scored,
+                "forecast_gain": self.forecast_gain,
+                "pending_forecasts": {k: dict(v) for k, v in self._pending_forecasts.items()},
                 "reflections_offered": self.reflections_offered,
                 "reflections_written": self.reflections_written,
                 "reflections_declined": self.reflections_declined,

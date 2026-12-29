@@ -90,6 +90,7 @@ def main() -> int:
         raise RuntimeError("curiosity object did not carry resolution marker")
     result = write_curiosity_resolution_seam_call(
         curiosity_object=curiosity_object,
+        is_canary=True,
         temperament=temperament,
         subjective_duration=subjective_duration,
         resolution_marker_type=curiosity_object.resolution_marker_type,

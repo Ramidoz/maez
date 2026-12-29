@@ -3,13 +3,11 @@
 Verifies:
 1. Adaptive `OrganicRhythm` consolidation trigger:
    - Never consolidates when `raw_since_last == 0` or inside the 30m anti-thrash cooldown.
-   - Respects host strain / owner-active contention guard, WITH an explicit
-     anti-starvation safety valve when unconsolidated backlog grows past ceiling.
+   - The backlog override respects host strain and foreground activity.
    - Fires on unified `max(raw_pressure, plastic_pressure) >= adaptive_threshold`
      with ZERO wall-clock hour dependence.
-   - Adapts `threshold` and `backlog_scale` dynamically from consolidation results
-     (fruitful run -> consolidate sooner; thin/empty run -> wait longer), persisted
-     atomically across restarts.
+   - Counts committed work separately from subsequently verified utility.
+     Quiet passes stay neutral and actual failures back off across restarts.
 2. Open reflection invitation & `NOTHING_NOTABLE` handling:
    - Exact sentinel parsing (`NOTHING_NOTABLE`, whitespace/punctuation tolerant,
      never falsely swallows real reflections containing the words in prose).
@@ -90,13 +88,18 @@ class TestOrganicRhythmCore(unittest.TestCase):
             self.assertFalse(d_owner.should_run)
             self.assertEqual(d_owner.reason, "host_busy_or_owner_active")
 
-            # Explicit anti-starvation safety valve overrides busy/active once ceiling hits
+            # Even a saturated backlog must yield to an active owner or busy host.
             d_valve = r.evaluate_consolidation(
                 raw_since_last=STARVATION_RAW_CEILING,
                 plastic_pressure=0.2,
                 elapsed_since_last_s=3600.0,
                 host_strain=0.90,
                 owner_idle_s=10.0,
+            )
+            self.assertFalse(d_valve.should_run)
+            d_valve = r.evaluate_consolidation(
+                raw_since_last=STARVATION_RAW_CEILING, plastic_pressure=0.2,
+                elapsed_since_last_s=3600, host_strain=0.1, owner_idle_s=900,
             )
             self.assertTrue(d_valve.should_run)
             self.assertEqual(d_valve.reason, "starvation_safety_valve")
@@ -132,25 +135,18 @@ class TestOrganicRhythmCore(unittest.TestCase):
             self.assertTrue(d_plastic.should_run)
             self.assertEqual(d_plastic.reason, "organic_pressure")
 
-            # Fruitful consolidation lowers threshold & backlog_scale (consolidate sooner)
-            r.record_consolidation_result(raw_count=30, produced_summary=True, summary_chars=400, now_ts=1000.0)
-            self.assertLess(r.threshold, t0)
-            self.assertLess(r.backlog_scale, s0)
+            from core.cognition.organic_rhythm import ConsolidationLink
 
-            t_after_good = r.threshold
-            s_after_good = r.backlog_scale
-
-            # Quiet-day stub (even 300+ chars with >=10 rows) MUST NOT count as fruitful!
-            was_fruitful = r.record_consolidation_result(
-                raw_count=15, produced_summary=True, summary_chars=350, is_quiet_stub=True, now_ts=5000.0
-            )
-            self.assertFalse(was_fruitful)
-            self.assertGreater(r.threshold, t_after_good)
-            self.assertGreater(r.backlog_scale, s_after_good)
-
-            # Empty / failed pass raises threshold & increments consecutive_failures
-            r.record_consolidation_result(raw_count=12, produced_summary=False, summary_chars=0, now_ts=9000.0)
-            self.assertEqual(r.consecutive_failures, 2)
+            linked = ConsolidationLink.from_rows("daily", [{"id": "raw-1", "content": "observation"}])
+            self.assertTrue(r.record_consolidation_result(links=(linked,), now_ts=1000.0))
+            self.assertEqual((r.threshold, r.backlog_scale), (t0, s0))
+            self.assertFalse(r.record_consolidation_result(
+                raw_count=15, produced_summary=True, summary_chars=350, is_quiet_stub=True, now_ts=5000.0,
+            ))
+            self.assertEqual((r.threshold, r.backlog_scale), (t0, s0))
+            self.assertEqual(r.consecutive_failures, 0)
+            r.record_consolidation_result(failed=True, now_ts=9000.0)
+            self.assertEqual(r.consecutive_failures, 1)
 
             # Persistence across restarts
             r2 = OrganicRhythm(state_path=p)
@@ -158,7 +154,7 @@ class TestOrganicRhythmCore(unittest.TestCase):
             self.assertAlmostEqual(r2.backlog_scale, r.backlog_scale, places=3)
             self.assertEqual(r2.consolidations_run, 3)
             self.assertEqual(r2.consolidations_fruitful, 1)
-            self.assertEqual(r2.consecutive_failures, 2)
+            self.assertEqual(r2.consecutive_failures, 1)
 
     def test_failed_pass_exponential_backoff_and_digest_rate_limit(self) -> None:
         from core.cognition.organic_rhythm import (
@@ -176,8 +172,8 @@ class TestOrganicRhythmCore(unittest.TestCase):
             self.assertFalse(r.should_emit_digest_notice(now_ts=1000.0 + 3600.0))
             self.assertTrue(r.should_emit_digest_notice(now_ts=1000.0 + DIGEST_NOTICE_MIN_INTERVAL_S))
 
-            # Failed consolidation backs off exponentially AND disables starvation override during owner chat
-            r.record_consolidation_result(raw_count=300, produced_summary=False, summary_chars=0, now_ts=1000.0)
+            # Failed consolidation backs off exponentially. Owner activity always wins.
+            r.record_consolidation_result(failed=True, now_ts=1000.0)
             self.assertEqual(r.consecutive_failures, 1)
             self.assertEqual(r.effective_cooldown_s(), MIN_COOLDOWN_S * 2)
 

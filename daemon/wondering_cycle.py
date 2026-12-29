@@ -357,6 +357,27 @@ def advance_one(daemon, deadline: Optional[float] = None, *, eligible=None, read
     )
 
 
+def _observe_investigation(daemon, store, wondering, action):
+    """Observe the terminal transition without changing its disposition."""
+    if wondering.get("source") != "explicit_owner_flag":
+        return
+    desk = getattr(daemon, "_curiosity", None)
+    if desk is None or desk.store is not store:
+        return
+    try:
+        from core.evolution import drive_driven_curiosity as drive
+
+        drive.write_curiosity_resolution_seam_call(
+            curiosity_object=drive.project_curiosity_object(store, wondering["id"]),
+            temperament=daemon.temperament, subjective_duration=desk.duration, desk=desk,
+            ledger=getattr(daemon, "_outreach_ledger", None),
+            resolution_marker_type=action, resolution_marker_utc=time.time(),
+            diagnostic_sink=drive.DriveCuriosityDiagnosticSink(),
+        )
+    except Exception:
+        logger.warning("Could not observe investigation #%s", wondering["id"], exc_info=True)
+
+
 def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=None):
     """Body of advance_one, run with the ollama lock held. Split out so
     the lock try/finally stays narrow and the normal code path reads
@@ -404,13 +425,24 @@ def _advance_one_locked(daemon, store, wondering, effective_deadline, *, ready=N
     kind, payload = _parse_decision(reply)
 
     if kind == "resolve":
-        store.resolve(wid, payload or "(no conclusion text)")
+        conclusion = payload or "(no conclusion text)"
+        if wondering.get("source") == "explicit_owner_flag" and _wonderings.outcome_integrity_enabled():
+            from core.evolution.drive_driven_curiosity import resolve_curiosity_object
+
+            resolve_curiosity_object(
+                store, wondering_id=wid, conclusion=conclusion,
+                resolution_marker_type="explicit_self_resolved", resolution_marker_utc=time.time(),
+            )
+            _observe_investigation(daemon, store, wondering, "explicit_self_resolved")
+        else:
+            store.resolve(wid, conclusion)
         _emit_outcome(wondering=wondering, action="resolved")
         logger.info("wondering #%d resolved by daemon", wid)
         return {"wondering_id": wid, "action": "resolved",
                 "text": payload}
     if kind == "abandon":
         store.abandon(wid, payload or "(no reason text)")
+        _observe_investigation(daemon, store, wondering, "abandoned")
         _emit_outcome(wondering=wondering, action="abandoned")
         logger.info("wondering #%d abandoned by daemon", wid)
         return {"wondering_id": wid, "action": "abandoned",
