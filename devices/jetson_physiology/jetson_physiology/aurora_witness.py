@@ -43,7 +43,7 @@ def _unique(pairs):
 
 
 class Probe:
-    def __init__(self, url, *, timeout=2.0):
+    def __init__(self, url, *, timeout=5.0):
         dest = urlsplit(url)
         host = dest.hostname
         ip = ipaddress.ip_address("127.0.0.1" if host == "localhost" else host)

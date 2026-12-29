@@ -518,3 +518,43 @@ def test_service_loop_witness_and_signal_checkpoint(stage, tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def test_witness_probe_timeout_and_cli_options(stage, tmp_path):
+    w = limb("aurora_witness")
+    probe = w.Probe("http://127.0.0.1:21435/health")
+    assert probe.timeout == 5.0
+
+    # Verify daemon accepts --health-timeout and --health-interval and rejects invalid values.
+    sysfs, proc = tmp_path / "sys", tmp_path / "proc"
+    sysfs.mkdir()
+    proc.mkdir()
+    state_dir = tmp_path / "state"
+    base = [
+        sys.executable,
+        "-m",
+        "jetson_physiology.daemon",
+        "--state-dir",
+        str(state_dir),
+        "--sysfs-root",
+        str(sysfs),
+        "--proc-root",
+        str(proc),
+        "--interval",
+        "0.01",
+    ]
+    out = json.loads(
+        subprocess.check_output(
+            base + ["--once", "--health-timeout", "5.0", "--health-interval", "10.0"],
+            cwd=stage,
+            timeout=6,
+        )
+    )
+    assert out["seq"] == 1
+    for bad in (
+        ["--once", "--health-timeout", "0"],
+        ["--once", "--health-timeout", "11"],
+        ["--once", "--health-interval", "0"],
+    ):
+        res = subprocess.run(base + bad, cwd=stage, capture_output=True, text=True, timeout=6)
+        assert res.returncode != 0
