@@ -20,6 +20,7 @@ from .aurora_witness import (
     AdaptiveWitness,
     Probe,
 )
+from .publisher import Publisher, load_key
 from .sensors import Sensors
 from .store import Journal, diagnostics
 from .wire import Reading, SCHEMA_VERSION, effective_witness_state, sign_envelope
@@ -43,7 +44,11 @@ def status(tick, key, *, stale_after=None):
     return dict(**tick, witness_state=state, envelope=envelope)
 
 
-async def run(args, path):
+async def run(args, path, *, publisher=None):
+    if getattr(args, "publish_url", None) and publisher is None:
+        publisher = Publisher(args.publish_url, load_key(args.key_file))
+    first_tick = asyncio.Event()
+    sends = set()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -62,7 +67,16 @@ async def run(args, path):
 
     async def watch():
         while True:
-            await sample()
+            if args.health_url:
+                await sample()
+            if publisher:
+                # Send on the same cycle as every transition and unchanged probe.
+                # Without probes the first tick is our first actual observation.
+                if not args.health_url:
+                    await first_tick.wait()
+                send = asyncio.create_task(publisher.publish(journal, publication_s=args.interval))
+                sends.add(send)
+                send.add_done_callback(sends.discard)
             await asyncio.sleep(model.next_interval())
 
     with Journal(path, max_rows=args.max_rows) as journal:
@@ -71,7 +85,11 @@ async def run(args, path):
             model.timeout_cap = args.health_timeout
         if args.health_interval is not None:
             model.interval_cap = args.health_interval
-        task = asyncio.create_task(watch()) if args.health_url and not args.once else None
+        task = (
+            asyncio.create_task(watch())
+            if (args.health_url or publisher) and not args.once
+            else None
+        )
         try:
             start = monotonic()
             if args.health_url and args.once:
@@ -97,7 +115,10 @@ async def run(args, path):
                     initial_dt=mono - start,
                     publication_s=args.interval,
                 )
+                first_tick.set()
                 if args.once:
+                    if publisher:
+                        await publisher.publish(journal, publication_s=args.interval)
                     break
                 deadline += args.interval
                 if deadline <= monotonic():
@@ -107,7 +128,9 @@ async def run(args, path):
         finally:
             if task:
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                for send in sends:
+                    send.cancel()
+                await asyncio.gather(task, *sends, return_exceptions=True)
 
 
 def main():
@@ -118,6 +141,7 @@ def main():
     p.add_argument("--sysfs-root", type=Path, default=Path("/sys"))
     p.add_argument("--proc-root", type=Path, default=Path("/proc"))
     p.add_argument("--key-file", type=Path, help="local dedicated binary HMAC key for signed JSON")
+    p.add_argument("--publish-url", help="authenticated loopback forward to Aurora intake")
     p.add_argument("--interval", type=float, default=DEFAULT_TICK_S)
     p.add_argument("--max-rows", type=int, default=86400)
     p.add_argument(
@@ -151,7 +175,17 @@ def main():
             f"health interval {MIN_INTERVAL}..{MAX_INTERVAL}s"
         )
     path = args.state_dir / "physiology.db"
-    key = args.key_file.read_bytes() if args.key_file else None
+    publisher = None
+    if args.publish_url is not None:
+        if not args.key_file:
+            p.error("--publish-url requires --key-file")
+        try:
+            key = load_key(args.key_file)
+            publisher = Publisher(args.publish_url, key)
+        except (OSError, ValueError):
+            p.error("expected loopback publication URL and private binary key (0600, >=32 bytes)")
+    else:
+        key = args.key_file.read_bytes() if args.key_file else None
     if key is not None and len(key) < 32:
         p.error("key too short")
     if args.status:
@@ -159,7 +193,7 @@ def main():
             tick = diagnostics(db)
     else:
         args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tick = asyncio.run(run(args, path))
+        tick = asyncio.run(run(args, path, publisher=publisher))
     if args.once or args.status:
         print(json.dumps(status(tick, key), allow_nan=False))
 

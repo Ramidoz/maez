@@ -1,13 +1,116 @@
-# Jetson physiology v0
+# Jetson physiology and authenticated continuity
 
 This is an independent sensor and witness under Decisions 24, 27, 29 and
-32 (ADRs 0029, 0032, 0034 and 0037). Local observations have no route to
-autobiography, voice, identity, continuity authority or action selection.
-The package never posts to Aurora. The host shadow flag defaults off.
-Phase 1 includes no host receiver or Body Bus registration.
+32 (ADRs 0029, 0032, 0034 and 0037). Aurora retains sole continuity authority.
+The optional v1 report carries structured limb observations only. The
+default configuration has no publisher and the host shadow flag is off.
+Local v0 signed status remains available.
 
-## After merge
+## Activate Phase 2 after merge on an existing Phase 1 installation
 
+Keep the existing authenticated SSH forward running. Verify the Jetson SSH
+host key independently before provisioning. The forward must bind only the
+Jetson loopback address and reach Aurora's local daemon. No LAN listener
+is required. The directions below assume both services run as the same
+named user on their respective hosts and use their existing user units.
+
+### 1. Stage the merged package and provision a new dedicated key
+
+Run this once in Bash on Aurora from the merged checkout. The commands
+refuse to overwrite existing keys. If already provisioned, keep the same
+matching files on both machines and run only the deployment command.
+Keep the binary key out of the checkout, unit environment and command line.
+
+```sh
+set -e
+umask 077
+export MAEZ_JETSON_SSH=rohit@192.168.1.113
+devices/jetson_physiology/deploy.sh
+key="$HOME/.config/maez-jetson-physiology/witness.key"
+mkdir -p "$(dirname "$key")"
+python3 -c 'import secrets, sys
+with open(sys.argv[1], "xb") as f:
+    f.write(secrets.token_bytes(32))' "$key"
+chmod 0600 "$key"
+ssh -T -o StrictHostKeyChecking=yes "$MAEZ_JETSON_SSH" '
+  set -eC
+  umask 077
+  mkdir -p "$HOME/.config/maez-jetson-physiology"
+  key="$HOME/.config/maez-jetson-physiology/witness.key"
+  cat > "$key"
+  chmod 0600 "$key"
+  test "$(wc -c < "$key")" -eq 32
+' < "$key"
+```
+
+### 2. Enable Aurora intake
+
+Run on Aurora after merge. Only the file path is configured. Missing,
+symlinked, non-regular, short or group/world-accessible files fail closed.
+
+```sh
+dir="$HOME/.config/systemd/user/maez.service.d"
+mkdir -p "$dir"
+cat > "$dir/jetson-physiology.conf" <<'UNIT'
+[Service]
+Environment=MAEZ_JETSON_PHYSIOLOGY_SHADOW=1
+Environment=MAEZ_JETSON_PHYSIOLOGY_KEY_FILE=%h/.config/maez-jetson-physiology/witness.key
+UNIT
+systemctl --user daemon-reload
+systemctl --user restart maez.service
+```
+
+### 3. Enable Jetson publication
+
+Run on the Jetson. This drop-in replaces the complete `WITNESS_ARGS`
+value. Preserve any site-specific arguments and check for later overrides
+with `systemctl --user cat maez-jetson-physiology.service`.
+
+```sh
+unit=maez-jetson-physiology.service
+dir="$HOME/.config/systemd/user/$unit.d"
+mkdir -p "$dir"
+cat > "$dir/zz-publish.conf" <<'UNIT'
+[Service]
+Environment="WITNESS_ARGS=--health-url http://127.0.0.1:21435/health --publish-url http://127.0.0.1:21435/body/jetson_physiology --key-file %h/.config/maez-jetson-physiology/witness.key"
+UNIT
+systemctl --user daemon-reload
+systemctl --user restart "$unit"
+systemctl --user status --no-pager "$unit"
+```
+
+### 4. Check delivery on Aurora
+
+```sh
+curl -fsS http://127.0.0.1:11435/health |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["jetson_physiology"])'
+```
+
+During normal operation, look for `fresh` and advancing `last_seq` across
+probe cycles. Before the first verified delivery the state is `unavailable`.
+Standby keeps its minimal health response. Report age uses Aurora receipt
+time. Probe age is separate. A stale delivery suppresses current vitals in
+runtime presence. The latest completed recovery in the rolling 24 hours
+can remain visible with explicit limb provenance. These facts do not alter
+the runtime lifecycle journal or autobiographical memory.
+
+The Jetson reserves a publication sequence in the checkpoint before POST.
+A failed attempt leaves a sequence gap. The learned probe timeout also
+bounds the POST, and each completed probe triggers publication without
+waiting for the network before scheduling the next probe. Before its first sensor
+tick a new process reports probe facts with null sensor values. The wire horizon uses the learned summary
+with a physical limit of 300 seconds. Each report repeats the latest eight
+transitions. Longer delivery gaps can leave earlier transitions only in
+the Jetson append-only log. Aurora retains the latest 256 received events
+per key in `<memory_dir>/jetson_physiology_witness.db`. Retain this database
+and the Jetson checkpoint across restarts. If either counter is lost or
+rolled back, provision a new dedicated key on both machines before resuming.
+
+To disable, remove only the two Phase 2 drop-ins above, reload both user
+managers and restart the corresponding units. Keep the Phase 1 forward,
+witness configuration, keys and databases intact.
+
+## First install and Phase 1 tunnel
 From the merged checkout on Aurora, with the Jetson SSH host key verified,
 run the following. The second command holds a reverse forward open. Keep it
 running for the witness. Only use this on a trusted Jetson where exposing

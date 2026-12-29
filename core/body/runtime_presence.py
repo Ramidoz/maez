@@ -959,6 +959,20 @@ def describe_message_arrival(fact: dict | None) -> str:
     return line
 
 
+def _external_jetson_witness() -> tuple[str, dict]:
+    """Independent observation only. Never change the runtime's own gap accounting."""
+    try:
+        from core.body.jetson_physiology import jetson_physiology_shadow_enabled
+
+        if jetson_physiology_shadow_enabled():
+            from core.body.jetson_physiology_store import JetsonPhysiologyStore
+
+            return JetsonPhysiologyStore().external_witness()
+    except Exception:
+        logger.debug("external Jetson observation unavailable")
+    return "", {}
+
+
 def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple[str, dict]:
     """The one turn-scoped temporal artifact: now, plus own continuity.
 
@@ -1004,6 +1018,10 @@ def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple
             receipt["message_arrival"] = dict(message_arrival)
     except Exception:  # pragma: no cover
         logger.debug("temporal packet: message arrival unavailable", exc_info=True)
+    external, metadata = _external_jetson_witness()
+    if external:
+        parts.append(external)
+        receipt["external_jetson_witness"] = metadata
     if len(parts) == 1:
         return "", receipt
     text = "\n\n".join(parts)
@@ -1013,6 +1031,12 @@ def temporal_packet(since=None, *, message_arrival: dict | None = None) -> tuple
 
 
 def current_block(since=None) -> str:
+    """The two sources are independently gated. Neither can stand in for the other."""
+    external, _ = _external_jetson_witness()
+    return "\n\n".join(filter(None, (_own_block(since), external)))
+
+
+def _own_block(since=None) -> str:
     """The model-visible block for this runtime. Empty when disabled.
 
     `since` is the previous owner turn's timestamp. Given one, the block

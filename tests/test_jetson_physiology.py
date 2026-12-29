@@ -304,6 +304,7 @@ def test_source_closure_and_310(tmp_path):
                 "sensors",
                 "store",
                 "aurora_witness",
+                "publisher",
                 "learner",
                 "wire",
                 "placenta_lifelong_core",
@@ -821,3 +822,547 @@ def test_watch_uses_updated_budgets(stage, tmp_path, monkeypatch):
         assert delay == model.next_interval()
     assert timeouts[2] > timeouts[1]
     assert sleeps[1] > sleeps[0] == sleeps[2]
+
+
+SHADOW = "MAEZ_JETSON_PHYSIOLOGY_SHADOW"
+KEY_FILE = "MAEZ_JETSON_PHYSIOLOGY_KEY_FILE"
+ROUTE = "/body/jetson_physiology"
+TAG = "[EXTERNAL JETSON WITNESS — quarantined limb observation, not lived memory]"
+
+
+def recovery(**changes):
+    return (
+        dict(
+            seq=3,
+            state="aurora_alive",
+            observed_at=100,
+            boot_id="jetson.1",
+            last_boot=BOOT,
+            boot_changed=True,
+            outage_start=90,
+            outage_end=100,
+            observed_seconds=9.8,
+            crossed_session=False,
+        )
+        | changes
+    )
+
+
+def report(**changes):
+    from core.body.jetson_physiology import CHANNELS
+
+    return (
+        dict(
+            schema_version="jetson_physiology.v1",
+            seq=1,
+            ts=100,
+            uptime_s=45,
+            boot_id="jetson.1",
+            stale_after_s=7.5,
+            witness=observation(1),
+            physiology=dict.fromkeys(CHANNELS) | {"VDD_IN_mw": 4500, "cpu_c": 40},
+            witness_model=None,
+            recent_transitions=[recovery()],
+        )
+        | changes
+    )
+
+
+def test_report_contract():
+    from core.body import jetson_physiology as c
+
+    signed = c.sign_report(report(), KEY)
+    parsed = c.parse_report(signed, KEY, last_seq=0)
+    assert parsed.recent_transitions == [recovery()]
+    assert c.parse_report(signed, KEY, last_seq=1) is None
+    assert c.parse_report(signed | {"ts": 101}, KEY, last_seq=0) is None
+    assert c.parse_report(signed, KEY, last_seq=False) is None
+    assert c.effective_report_freshness(parsed, received_at=155, now=162.5) == "fresh"
+    assert c.effective_report_freshness(parsed, received_at=155, now=162.51) == "stale"
+    assert c.effective_report_freshness(parsed, received_at=155, now=154) == "unknown"
+    assert c.effective_report_freshness(None, received_at=None, now=0) == "unknown"
+    for changes in (
+        dict(text="raw"),
+        dict(seq=True),
+        dict(seq=2**63),
+        dict(boot_id="not valid"),
+        dict(boot_id="é"),
+        dict(boot_id="X" * 65),
+        dict(boot_id=""),
+        dict(ts=-1),
+        dict(uptime_s=float("inf")),
+        dict(physiology={}),
+        dict(witness={}),
+        dict(stale_after_s=0),
+        dict(stale_after_s=300.01),
+        dict(witness_model={}),
+        dict(recent_transitions=[recovery()] * 9),
+        *(
+            dict(recent_transitions=[recovery(**bad)])
+            for bad in (
+                dict(seq=0),
+                dict(state="other"),
+                dict(boot_changed=1),
+                dict(crossed_session=0),
+                dict(raw="text"),
+                dict(last_boot="yesterday"),
+                dict(observed_at=True),
+                dict(observed_seconds=-1),
+                dict(outage_start=None),
+                dict(boot_id="x y"),
+            )
+        ),
+    ):
+        with pytest.raises(ValueError):
+            c.sign_report(report(**changes), KEY)
+        assert c.parse_report(signed | changes, KEY, last_seq=0) is None
+
+
+@pytest.fixture
+def configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAEZ_DATA", str(tmp_path))
+    monkeypatch.setenv(SHADOW, "1")
+    monkeypatch.setenv("MAEZ_OWNER_TIMEZONE", "America/Chicago")
+    path = tmp_path / "key"
+    path.write_bytes(KEY)
+    path.chmod(0o600)
+    monkeypatch.setenv(KEY_FILE, str(path))
+    return path
+
+
+def test_quarantine_key_scope_and_freshness(configured, tmp_path, monkeypatch):
+    from core.body.jetson_physiology_store import JetsonPhysiologyStore
+    from core.body.jetson_physiology import sign_report
+
+    path = tmp_path / "custom.db"
+    host = JetsonPhysiologyStore(db_path=path)
+    signed = sign_report(report(), KEY)
+    assert host.health_snapshot(now=100)["state"] == "unavailable"
+    assert host.describe_external_witness(now=100) == ""
+    assert not path.exists()
+    link = tmp_path / "link"
+    link.symlink_to(configured)
+    for bad in (link, tmp_path / "missing"):
+        monkeypatch.setenv(KEY_FILE, str(bad))
+        assert host.ingest(signed, received_at=100).status == "misconfigured"
+    monkeypatch.setenv(KEY_FILE, str(configured))
+    configured.chmod(0o644)
+    assert host.ingest(signed, received_at=100).status == "misconfigured"
+    configured.chmod(0o600)
+    configured.write_bytes(KEY[:-1])
+    assert host.ingest(signed, received_at=100).status == "misconfigured"
+    configured.write_bytes(KEY)
+    assert host.ingest(signed, received_at=100).status == "accepted"
+    host = JetsonPhysiologyStore(db_path=path)
+    assert host.ingest(signed, received_at=110).status == "replay"
+    assert host.health_snapshot(now=110)["state"] == "stale"
+    assert host.health_snapshot(now=110)["age_seconds"] == 10
+    fresh = host.describe_external_witness(now=105)
+    assert TAG in fresh and "4.5 W" in fresh and "40 °C" in fresh
+    assert "1970-01-01T00:01:30" in fresh and "-06:00" in fresh
+    assert "boot_time changed" in fresh and "10 s" in fresh
+    stale = host.describe_external_witness(now=110)
+    assert "stale" in stale and "4.5 W" not in stale
+    assert "1970-01-01" not in host.describe_external_witness(now=86501)
+    assert host.ingest(sign_report(report(seq=2), KEY), received_at=111).status == "accepted"
+    assert host.health_snapshot(now=111)["verified_transition_count"] == 1
+    configured.write_bytes(KEY[::-1])
+    assert host.describe_external_witness(now=112) == ""
+    assert host.ingest(sign_report(report(), KEY[::-1]), received_at=112).status == "accepted"
+    configured.write_bytes(KEY)
+    assert host.ingest(signed, received_at=113).status == "replay"
+    monkeypatch.setenv(SHADOW, "0")
+    assert host.describe_external_witness(now=113) == ""
+    assert host.ingest(signed, received_at=113).status == "disabled"
+
+
+@pytest.fixture
+def aurora(tmp_path, monkeypatch, configured):
+    from unittest.mock import Mock
+    import werkzeug.serving
+
+    # Keep import-time action loggers and trust DB inside the fixture.
+    monkeypatch.setenv("MAEZ_HOME", str(tmp_path))
+    (tmp_path / "memory").mkdir()
+    from daemon import maez_daemon as md
+
+    d = md.MaezDaemon.__new__(md.MaezDaemon)
+    d.boot_time, d.last_cycle_time, d.cycle_count = BOOT, BOOT, 1
+    d.memory = Mock()
+    d.memory.memory_stats.return_value = {}
+    for name in (
+        "_cycle_heartbeat_health",
+        "_watchdog_health",
+        "_camera_presence_health",
+        "_desktop_presence_health",
+        "_m1_staleness_health",
+        "_m1_status_health",
+        "_calendar_health",
+        "_github_health",
+        "_voice_continuity_health",
+        "_body_health",
+    ):
+        setattr(d, name, Mock(return_value={}))
+    d._health_status_from_reasoning_loop = Mock(return_value="alive")
+    for name in (
+        "_credential_health",
+        "temporal_spine_health",
+        "clinical_boundary_health",
+        "successor_governance_health",
+    ):
+        monkeypatch.setattr(md, name, Mock(return_value={}))
+    monkeypatch.setattr(
+        md, "perception_snapshot", lambda: dict(cpu=dict(percent=0), ram=dict(percent=0))
+    )
+    capture = Mock(side_effect=RuntimeError("captured app"))
+    with monkeypatch.context() as ctx:
+        ctx.setattr(werkzeug.serving, "make_server", capture)
+        with pytest.raises(RuntimeError, match="captured app"):
+            d._run_health_server()
+    return capture.call_args.args[2], d
+
+
+def test_jetson_route_and_health(aurora, monkeypatch, configured):
+    import time
+    from core.body import jetson_physiology as c
+
+    client = aurora[0].test_client()
+    monkeypatch.setenv(SHADOW, "0")
+    assert client.post(ROUTE).json == {"ok": False, "error": "disabled"}
+    assert client.post(ROUTE).status_code == 404
+    assert client.get("/health").json["jetson_physiology"]["state"] == "disabled"
+    monkeypatch.setenv(SHADOW, "1")
+    assert client.post(ROUTE, environ_base={"REMOTE_ADDR": "10.0.0.2"}).status_code == 403
+    assert client.post(ROUTE, data=b"x" * 65537).status_code == 413
+    for raw in (b"x" * 65536, b'{"a":1,"a":2}', b"[", b"null"):
+        assert client.post(ROUTE, data=raw, content_type="application/json").status_code == 400
+    signed = c.sign_report(report(), KEY)
+    configured.chmod(0o644)
+    assert client.post(ROUTE, json=signed).status_code == 503
+    configured.chmod(0o600)
+    assert client.post(ROUTE, json=signed | {"seq": 2}).status_code == 401
+    reply = client.post(ROUTE, json=signed)
+    assert reply.status_code == 200 and reply.json == {"ok": True, "seq": 1}
+    assert client.post(ROUTE, json=signed).status_code == 409
+    snap = client.get("/health").json["jetson_physiology"]
+    assert snap["state"] == "fresh" and snap["last_seq"] == 1
+    assert snap["latest_outage"]["observed_seconds"] == 9.8
+    assert str(configured) not in str(snap) and "signature" not in snap
+    later = time.time() + 8
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert client.get("/health").json["jetson_physiology"]["state"] == "stale"
+
+
+def test_publisher_target_and_key(stage, configured, monkeypatch):
+    daemon = limb("daemon")
+    url = "http://127.0.0.1:21435" + ROUTE
+    configured.chmod(0o644)
+    for extra in ([], ["--key-file", str(configured)]):
+        monkeypatch.setattr(sys, "argv", ["daemon", "--publish-url", url, *extra])
+        with pytest.raises(SystemExit):
+            daemon.main()
+    publisher = limb("publisher").Publisher
+    publisher(url, KEY)
+    publisher("http://[::1]:1234" + ROUTE, KEY)
+    for target in (
+        "http://192.168.1.1:1234",
+        "http://user@127.0.0.1:1",
+        "https://127.0.0.1:3",
+        "http://localhost:1",
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+    ):
+        with pytest.raises(ValueError):
+            publisher(target + ROUTE, KEY)
+    for suffix in ("?", "?x=1", "#abc", "/", "\n"):
+        with pytest.raises(ValueError):
+            publisher(url + suffix, KEY)
+
+
+def test_publish_checkpoint_legacy_and_crash(stage, tmp_path):
+    import hashlib
+
+    store = limb("store")
+    path = tmp_path / "physiology.db"
+    with store.Journal(path) as j:
+        j.record(report()["physiology"], [0], 100, 45, "j", initial_dt=1)
+        j.checkpoint()
+        meta, data = j.db.execute("SELECT meta,data FROM checkpoint").fetchone()
+        old = json.loads(meta)
+        old.pop("publish_seq", None)
+        meta = store.encode(old)
+        with j.db:
+            j.db.execute(
+                "UPDATE checkpoint SET meta=?,digest=?",
+                (meta, hashlib.sha256(meta + data).digest()),
+            )
+    with store.Journal(path) as j:
+        assert j.publish_seq == 0 and j.last["seq"] == 1
+        assert j.reserve_publish_seq() == 1
+    with store.Journal(path) as j:
+        assert j.reserve_publish_seq() == 2 and j.learner.core.ticks == 1
+
+
+def test_loopback_continuity(stage, aurora, tmp_path, monkeypatch):
+    import time
+    from threading import Thread
+    from werkzeug.serving import make_server
+    from core.body import runtime_presence as rp
+
+    app, daemon = aurora
+    probe = limb("aurora_witness")
+    publisher = limb("publisher")
+    journal = limb("store").Journal(tmp_path / "physiology.db")
+    server = make_server("127.0.0.1", 0, app)
+    port = server.server_port
+    base = f"http://127.0.0.1:{port}"
+    sender = publisher.Publisher(base + ROUTE, KEY)
+
+    async def cycle(mono, state, accepted):
+        model = journal.witness_model
+        w = await probe.Probe(base + "/health", timeout=model.next_timeout()).sample()
+        assert w["state"] == state
+        journal.probed(w, mono, "jetson")
+        journal.record(report()["physiology"], [0], time.time(), mono, "jetson", initial_dt=1)
+        assert await sender.publish(journal, publication_s=1) is accepted
+
+    def served(mono):
+        with make_server("127.0.0.1", port, app) as srv:
+            thread = Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            try:
+                asyncio.run(cycle(mono, "aurora_alive", True))
+            finally:
+                srv.shutdown()
+                thread.join()
+
+    server.server_close()
+    with journal:
+        served(1)
+        asyncio.run(cycle(3, "unreachable_uncertain", False))
+        daemon.boot_time = "2026-12-29T01:00:00+00:00"
+        served(13)
+        assert journal.event["boot_changed"] and journal.event["observed_seconds"] == 10
+    snapshot = app.test_client().get("/health").json["jetson_physiology"]
+    assert snapshot["last_seq"] == 3 and snapshot["verified_transition_count"] == 3
+    assert snapshot["latest_outage"]["boot_changed"]
+    assert snapshot["stale_after_s"] == journal.witness_model.summary()["stale_after_s"]
+    assert (tmp_path / "memory/jetson_physiology_witness.db").exists()
+    monkeypatch.setattr(rp, "_CURRENT", None)
+    packet, receipt = rp.temporal_packet()
+    assert receipt["external_jetson_witness"]["last_seq"] == 3
+    for text in (rp.current_block(), packet):
+        assert TAG in text and "boot_time changed" in text and "10 s" in text
+        assert "power failed" not in text and "kernel crashed" not in text
+    monkeypatch.setenv(SHADOW, "0")
+    assert rp.current_block() == ""
+    packet, receipt = rp.temporal_packet()
+    assert TAG not in packet and "external_jetson_witness" not in receipt
+
+
+def test_daemon_publishes_each_probe_without_blocking_ticks(
+    stage, tmp_path, monkeypatch, configured
+):
+    from types import SimpleNamespace
+
+    daemon = limb("daemon")
+    publisher = limb("publisher")
+    probes, sends = [], []
+    ready = asyncio.Event()
+    stop = None
+
+    async def sample(self):
+        probes.append(self.timeout)
+        return observation(0.15, seen=100 + len(probes))
+
+    async def post(self, signed):
+        sends.append(signed)
+        if len(sends) == 2:
+            ready.set()
+        await asyncio.Event().wait()  # A stuck POST must not block probing or ticks.
+
+    async def sleep(delay):
+        assert delay == 2
+        if len(probes) == 1:
+            while not sends:
+                await original_sleep(0)
+        else:
+            await ready.wait()
+            await original_sleep(0.06)
+            stop()
+            await asyncio.Event().wait()
+
+    async def exercise():
+        def register(sig, callback):
+            nonlocal stop
+            stop = callback
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", register)
+        monkeypatch.setattr(daemon.Probe, "sample", sample)
+        monkeypatch.setattr(publisher.Publisher, "_post", post)
+        monkeypatch.setattr(daemon.asyncio, "sleep", sleep)
+        args = SimpleNamespace(
+            sysfs_root=tmp_path,
+            proc_root=tmp_path,
+            health_url="http://127.0.0.1:7/health",
+            health_timeout=None,
+            health_interval=None,
+            max_rows=20,
+            once=False,
+            interval=0.01,
+            publish_url="http://127.0.0.1:7" + ROUTE,
+            key_file=configured,
+        )
+        return await asyncio.wait_for(daemon.run(args, tmp_path / "body.db"), 4)
+
+    original_sleep = asyncio.sleep
+    tick = asyncio.run(exercise())
+    assert tick["seq"] >= 2 and [s["seq"] for s in sends] == [1, 2]
+    assert [s["witness_model"]["samples"] for s in sends] == [1, 2]
+    assert sends[0]["recent_transitions"] == sends[1]["recent_transitions"]
+
+
+def test_clock_correction_and_crossed_session(configured):
+    from core.body.jetson_physiology_store import JetsonPhysiologyStore
+    from core.body.jetson_physiology import sign_report
+
+    host = JetsonPhysiologyStore()
+    crossed = recovery(crossed_session=True, observed_seconds=None)
+    future = recovery(seq=5, observed_at=999, outage_end=999)
+    data = report(recent_transitions=[crossed, future])
+    assert host.ingest(sign_report(data, KEY), received_at=101).status == "accepted"
+    assert host.health_snapshot(now=102)["latest_outage"] == future
+    text, receipt = host.external_witness(now=102)
+    assert "bounded" in text and "duration unknown" in text
+    assert receipt["latest_outage"] == crossed
+    assert host.describe_external_witness(now=102, window_hours=0).count("bounded") == 0
+
+
+def test_publish_projection_and_physical_bound(stage, tmp_path):
+    from core.body.jetson_physiology import parse_report
+
+    publisher = limb("publisher").Publisher("http://127.0.0.1:21435" + ROUTE, KEY)
+    with limb("store").Journal(tmp_path / "jetson.db") as journal:
+        for i in range(11):
+            state = "unreachable_uncertain" if i % 2 else "aurora_alive"
+            journal.probed(observation(0.1, state, seen=100 + i), i, "jetson")
+        journal.record(report()["physiology"], [0], 111, 11, "jetson", initial_dt=1)
+        signed = publisher._report(journal, publication_s=300)
+        parsed = parse_report(signed, KEY, last_seq=0)
+        assert parsed.stale_after_s == parsed.witness_model["stale_after_s"] == 300
+        assert [e["seq"] for e in parsed.recent_transitions] == list(range(4, 12))
+        assert journal.db.execute("SELECT count(*) FROM events").fetchone() == (11,)
+
+
+def test_atomic_rollback_and_history_bound(configured, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from core.body.jetson_physiology import sign_report
+    from core.body.jetson_physiology_store import JetsonPhysiologyStore
+
+    path = tmp_path / "history.db"
+    host = JetsonPhysiologyStore(path)
+
+    def send(seq):
+        events = [recovery(seq=8 * (seq - 1) + k) for k in range(1, 9)]
+        return host.ingest(
+            sign_report(report(seq=seq, recent_transitions=events), KEY), received_at=100
+        ).status
+
+    assert send(1) == "accepted"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("""CREATE TRIGGER fail BEFORE INSERT ON transitions
+                      BEGIN SELECT RAISE(ABORT, 'injected'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="injected"):
+            send(2)
+        assert host.health_snapshot(now=101)["last_seq"] == 1
+        db.execute("DROP TRIGGER fail")
+        for i in range(2, 34):
+            assert send(i) == "accepted"
+        assert db.execute("SELECT count(*),min(event_seq) FROM transitions").fetchone() == (256, 9)
+    assert send(33) == "replay"
+
+
+def test_model_rejection_and_stale_witness(stage, configured):
+    from core.body.jetson_physiology import sign_report
+    from core.body.jetson_physiology_store import JetsonPhysiologyStore
+
+    summary = limb("aurora_witness").AdaptiveWitness().summary()
+    summary.pop("sample_count")
+    data = report(witness_model=summary, stale_after_s=summary["stale_after_s"])
+    for change in (
+        dict(phi=True),
+        dict(timeout_s=0),
+        dict(stale_after_s=1),
+        dict(samples=0.5),
+        dict(p95_ms="0"),
+        dict(sample_count=0),
+    ):
+        with pytest.raises(ValueError):
+            sign_report(data | {"witness_model": summary | change}, KEY)
+    # Newly delivered physiology must not renew an old probe observation.
+    host = JetsonPhysiologyStore()
+    signed = sign_report(data | {"ts": 200}, KEY)
+    assert host.ingest(signed, received_at=200).status == "accepted"
+    snap = host.health_snapshot(now=201)
+    assert snap["state"] == "fresh" and snap["witness_state"] == "stale"
+
+
+def test_recovery_before_first_tick_never_republishes_previous_boot(stage, tmp_path):
+    publisher = limb("publisher").Publisher("http://127.0.0.1:21435" + ROUTE, KEY)
+    store = limb("store")
+    db = tmp_path / "jetson.db"
+    with store.Journal(db) as journal:
+        journal.probed(observation(0.1, "unreachable_uncertain", seen=10), 55, "old")
+        journal.record(report()["physiology"], [0], 10, 55, "old", initial_dt=1)
+    with store.Journal(db) as journal:
+        journal.probed(observation(0.1, seen=40), 2, "new")
+        signed = publisher._report(journal, publication_s=1)
+        assert signed["boot_id"] == "new" and signed["uptime_s"] == 2 and signed["ts"] == 40
+        assert set(signed["physiology"].values()) == {None}
+        assert signed["recent_transitions"][-1]["crossed_session"]
+        assert signed["recent_transitions"][-1]["observed_seconds"] is None
+
+
+def test_staged_cli_restarts_publish_over_loopback(stage, aurora, configured, tmp_path):
+    from threading import Thread
+    from werkzeug.serving import make_server
+
+    app, _ = aurora
+    put(tmp_path / "sys/kernel/random/boot_id", "fixture-boot")
+    with make_server("127.0.0.1", 0, app) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            cmd = [
+                sys.executable,
+                "-B",
+                "-m",
+                "jetson_physiology.daemon",
+                "--once",
+                "--state-dir",
+                str(tmp_path),
+                "--interval",
+                "0.01",
+                "--sysfs-root",
+                str(tmp_path),
+                "--proc-root",
+                str(tmp_path),
+                "--health-url",
+                base + "/health",
+                "--publish-url",
+                base + ROUTE,
+                "--key-file",
+                str(configured),
+            ]
+            for seq in (1, 2):
+                status = json.loads(subprocess.check_output(cmd, cwd=stage, timeout=6))
+                assert status["envelope"]["schema_version"] == "jetson_physiology.v0"
+                snap = app.test_client().get("/health").json["jetson_physiology"]
+                assert snap["last_seq"] == seq and snap["jetson_boot_id"] == "fixture-boot"
+                assert snap["verified_transition_count"] == 1
+                assert snap["witness_state"] == "aurora_alive"
+        finally:
+            server.shutdown()
+            thread.join()

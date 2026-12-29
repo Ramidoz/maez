@@ -108,7 +108,8 @@ class Journal:
             self.db.execute(f"PRAGMA max_page_count={512 * 1024**2 // page}")
             self.db.executescript(_SCHEMA)
             self.session = uuid.uuid4().hex
-            self.witness = self.probe_mono = None
+            self.witness = self.probe_mono = self.probe_boot_id = None
+            self.session_tick = None
             self._restore()
             return self
         except BaseException:
@@ -126,6 +127,7 @@ class Journal:
         self.pending_probes = []
         self.last = None
         self.saved = 0
+        self.publish_seq = 0
         event = self.db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 1").fetchone()
         self.event = unpack(event) if event else None
         snapshot = _snapshot(self.db)
@@ -134,6 +136,9 @@ class Journal:
             self.learner = Learner(LifelongBodyCore.from_state_bytes(data))
             self.witness_model = AdaptiveWitness(info.get("witness_model"))
             self.saved = info["seq"]
+            self.publish_seq = info.get("publish_seq", 0)
+            if type(self.publish_seq) is not int or not 0 <= self.publish_seq < 2**63:
+                raise ValueError("invalid publish sequence")
             self.learner.previous = info["previous"]
             self.learner.totals = info["totals"]
         seq = self.saved
@@ -161,6 +166,7 @@ class Journal:
         meta = encode(
             dict(
                 seq=seq,
+                publish_seq=self.publish_seq,
                 previous=self.learner.previous,
                 witness_model=self.witness_model.snapshot(),
                 totals=self.learner.totals,
@@ -173,6 +179,16 @@ class Journal:
             (meta, data, hashlib.sha256(meta + data).digest()),
         )
         self.saved = seq
+
+    def reserve_publish_seq(self):
+        """Commit before sending. A crash may skip a number but cannot reuse it."""
+        if self.publish_seq >= 2**63 - 1:
+            raise ValueError("publish sequence exhausted")
+        self.publish_seq += 1
+        with self.db:
+            self._save()
+        self.pending_probes.clear()
+        return self.publish_seq
 
     def checkpoint(self):
         if self.pending_probes or (self.last and self.saved != self.last["seq"]):
@@ -196,7 +212,7 @@ class Journal:
             with self.db:
                 self.db.execute("INSERT INTO events VALUES(?,?,?)", (event["seq"], *packed(event)))
             self.event = event
-        self.witness, self.probe_mono = witness, mono
+        self.witness, self.probe_mono, self.probe_boot_id = witness, mono, boot_id
         self.witness_model.observe(witness)
         # Replay only actual probe completions since the preceding tick.
         # Repeated witness fields on faster sensor ticks are not new samples.
@@ -240,4 +256,5 @@ class Journal:
                 self._save()
             self.db.execute("DELETE FROM ticks WHERE seq<=?", (seq - self.max_rows,))
         self.pending_probes = []
+        self.session_tick = tick
         return tick

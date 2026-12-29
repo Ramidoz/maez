@@ -17238,6 +17238,11 @@ class MaezDaemon:
             logging.shutdown()
             os._exit(0)
 
+    def _jetson_physiology_health(self):
+        from core.body.jetson_physiology_store import JetsonPhysiologyStore
+
+        return JetsonPhysiologyStore().health_snapshot()
+
     def _run_health_server(self):
         """Minimal Flask health check endpoint."""
         app = Flask("maez-health")
@@ -17252,6 +17257,49 @@ class MaezDaemon:
 
         # Suppress Flask request logging — we have our own
         logging.getLogger("werkzeug").setLevel(logging.WARNING)
+
+        @app.post("/body/jetson_physiology")
+        def jetson_physiology():
+            from core.body.jetson_physiology import jetson_physiology_shadow_enabled
+            from core.body.jetson_physiology_store import JetsonPhysiologyStore
+
+            def error(name, status):
+                return jsonify(ok=False, error=name), status
+
+            if not jetson_physiology_shadow_enabled():
+                return error("disabled", 404)
+            if request.remote_addr not in ("127.0.0.1", "::1"):
+                return error("forbidden", 403)
+            limit = 65536
+            if (request.content_length or 0) > limit:
+                return error("too_large", 413)
+            body = request.stream.read(limit + 1)
+            if len(body) > limit:
+                return error("too_large", 413)
+
+            def unique(pairs):
+                obj = dict(pairs)
+                if len(obj) != len(pairs):
+                    raise ValueError("duplicate field")
+                return obj
+
+            try:
+                payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+            except (ValueError, RecursionError):
+                return error("invalid_report", 400)
+            try:
+                result = JetsonPhysiologyStore().ingest(payload, received_at=time.time())
+            except (OSError, sqlite3.Error):
+                return error("store_unavailable", 503)
+            if result.status == "accepted":
+                return jsonify(ok=True, seq=result.seq)
+            return error(*{
+                "disabled": ("disabled", 404),
+                "unauthorized": ("unauthorized", 401),
+                "replay": ("replay", 409),
+                "misconfigured": ("key_unavailable", 503),
+                "invalid": ("invalid_report", 400),
+            }[result.status])
 
         @app.route("/health")
         def health():
@@ -17301,6 +17349,7 @@ class MaezDaemon:
                     "voice_continuity": self._voice_continuity_health(),
                     "successor_governance": successor_governance_health(),
                     "system": _system,
+                    "jetson_physiology": self._jetson_physiology_health(),
                     "body": self._body_health(
                         camera_presence=_camera_presence,
                         desktop_presence=_desktop_presence,

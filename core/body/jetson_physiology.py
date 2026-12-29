@@ -129,3 +129,166 @@ def jetson_physiology_shadow_enabled() -> bool:
     from core.infra.env_flags import strict_env_flag
 
     return strict_env_flag("MAEZ_JETSON_PHYSIOLOGY_SHADOW")
+
+
+REPORT_SCHEMA_VERSION = "jetson_physiology.v1"
+REPORT_FIELDS = _FIELDS | {
+    "boot_id",
+    "uptime_s",
+    "stale_after_s",
+    "witness_model",
+    "recent_transitions",
+}
+MODEL_FIELDS = ("timeout_s", "interval_s", "stale_after_s", "samples", "p50_ms", "p95_ms", "phi")
+TRANSITION_FIELDS = (
+    "seq",
+    "state",
+    "observed_at",
+    "boot_id",
+    "last_boot",
+    "boot_changed",
+    "outage_start",
+    "outage_end",
+    "observed_seconds",
+    "crossed_session",
+)
+MAX_TRANSITIONS = 8
+MAX_STALE_AFTER_S = 300.0
+
+
+@dataclass(frozen=True)
+class ContinuityReport(Reading):
+    boot_id: str
+    uptime_s: float
+    stale_after_s: float
+    witness_model: dict | None
+    recent_transitions: list[dict]
+
+
+def _boot_id(value):
+    return type(value) is str and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value) is not None
+
+
+def _seq(value):
+    return type(value) is int and 0 < value < 2**63
+
+
+def _nonnegative(value):
+    return number(value) and value >= 0
+
+
+def _horizon(value):
+    return number(value) and 0 < value <= MAX_STALE_AFTER_S
+
+
+def _valid_model(model, horizon):
+    if model is None:
+        return True
+    if type(model) is not dict or model.keys() != set(MODEL_FIELDS):
+        return False
+    return (
+        all(number(model[k]) and model[k] > 0 for k in ("timeout_s", "interval_s", "stale_after_s"))
+        and model["stale_after_s"] == horizon
+        and type(model["samples"]) is int
+        and 0 <= model["samples"] < 2**63
+        and all(model[k] is None or _nonnegative(model[k]) for k in ("p50_ms", "p95_ms", "phi"))
+    )
+
+
+def valid_transition(event):
+    if type(event) is not dict or event.keys() != set(TRANSITION_FIELDS):
+        return False
+    if not (
+        _seq(event["seq"])
+        and event["state"] in (ALIVE, DOWN, UNCERTAIN)
+        and _boot_id(event["boot_id"])
+        and (event["last_boot"] is None or instant(event["last_boot"]) is not None)
+        and type(event["boot_changed"]) is bool
+        and type(event["crossed_session"]) is bool
+        and _nonnegative(event["observed_at"])
+        and all(
+            event[k] is None or _nonnegative(event[k])
+            for k in ("outage_start", "outage_end", "observed_seconds")
+        )
+    ):
+        return False
+    # A wall-clock correction can reverse the endpoints. Only BOOTTIME measures a span.
+    start, end = event["outage_start"], event["outage_end"]
+    if event["state"] != ALIVE:
+        return (
+            not event["boot_changed"]
+            and start is not None
+            and end is None
+            and event["observed_seconds"] is None
+        )
+    if event["last_boot"] is None:
+        return False
+    if start is None:
+        return end is None and event["observed_seconds"] is None
+    return end == event["observed_at"]
+
+
+def sign_report(data, key: bytes):
+    if not isinstance(key, bytes) or len(key) < 32:
+        raise ValueError("dedicated key of at least 32 bytes required")
+    if not (
+        type(data) is dict
+        and data.keys() == REPORT_FIELDS
+        and data["schema_version"] == REPORT_SCHEMA_VERSION
+        and _seq(data["seq"])
+        and _nonnegative(data["ts"])
+        and _boot_id(data["boot_id"])
+        and _nonnegative(data["uptime_s"])
+        and _horizon(data["stale_after_s"])
+        and type(data["physiology"]) is dict
+        and data["physiology"].keys() == set(CHANNELS)
+        and all(x is None or number(x) for x in data["physiology"].values())
+        and (data["witness"] is None or valid_witness(data["witness"]))
+        and _valid_model(data["witness_model"], data["stale_after_s"])
+        and type(data["recent_transitions"]) is list
+        and len(data["recent_transitions"]) <= MAX_TRANSITIONS
+        and all(valid_transition(e) for e in data["recent_transitions"])
+        and len({e["seq"] for e in data["recent_transitions"]}) == len(data["recent_transitions"])
+    ):
+        raise ValueError("invalid continuity report")
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return json.loads(raw) | {"signature": hmac.digest(key, raw, "sha256").hex()}
+
+
+def verify_report(raw: object, key: bytes, *, last_seq: int) -> tuple[str, ContinuityReport | None]:
+    """Keep authentication failures distinct from authenticated replays."""
+    if type(raw) is not dict or type(last_seq) is not int or last_seq < 0:
+        return "invalid", None
+    data = raw.copy()
+    sig = data.pop("signature", None)
+    try:
+        verified = sign_report(data, key)
+    except ValueError:
+        return "invalid", None
+    if (
+        type(sig) is not str
+        or not sig.isascii()
+        or not hmac.compare_digest(sig, verified.pop("signature"))
+    ):
+        return "unauthorized", None
+    if verified["seq"] <= last_seq:
+        return "replay", None
+    verified.pop("schema_version")
+    return "accepted", ContinuityReport(**verified)
+
+
+def parse_report(raw: object, key: bytes, *, last_seq: int) -> ContinuityReport | None:
+    return verify_report(raw, key, last_seq=last_seq)[1]
+
+
+def effective_report_freshness(report: ContinuityReport | None, *, received_at, now) -> str:
+    """Age the delivery on the host clock, independently of the limb clock."""
+    if not (
+        report
+        and _horizon(report.stale_after_s)
+        and _nonnegative(received_at)
+        and _nonnegative(now)
+        and now >= received_at
+    ):
+        return "unknown"
+    return "fresh" if now - received_at <= report.stale_after_s else "stale"
