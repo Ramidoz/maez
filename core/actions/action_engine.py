@@ -394,6 +394,7 @@ ACTION_TIERS = {
     'workshop_list': 0,
     'workshop_exec': 0,
     'workshop_process': 0,
+    'workshop_skill': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0, 'self_diagnostic': 0,
@@ -1690,7 +1691,11 @@ class ActionEngine:
                         _plastic_organ_slots_before = get_live_plastic_organ().organ_forge.sample_active_slots(slots=8)
                 except Exception:
                     pass
-            with _own_question(action):
+            skill_scope = nullcontext()
+            if action == "workshop_skill":
+                from core.self_dev.myelinated_skills import execution
+                skill_scope = execution(action_id)
+            with _own_question(action), skill_scope:
                 with _body_active(), file_witness_scope() as issued:
                     output = method(**params)
             duration = time.time() - start
@@ -3108,6 +3113,27 @@ class ActionEngine:
             json.dumps({"web_tainted": tainted, **res.to_dict()}),
             channel=getattr(res, "witness", None),
         )
+
+    def workshop_skill(self, **params) -> ActionResult:
+        """Access the offline procedure journal through the usual gates."""
+        return self._execute_action("workshop_skill", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="workshop",
+                      prerequisites=discovery.PARAMETER_FACTS["workshop_skill"])
+    @discovery.inspection("operation", "name")
+    def _do_workshop_skill(
+        self, /, *, operation, name=UNSET, version=UNSET, source=UNSET, purpose=UNSET,
+        contract=UNSET, limitations=UNSET, cases=UNSET, dependencies=UNSET,
+        provenance_origin=UNSET, frontier_receipt=UNSET, input=UNSET, expected=UNSET, offset=UNSET,
+    ) -> str:
+        """List skill metadata, verify an immutable Python revision or invoke it offline."""
+        params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
+        from core.self_dev.myelinated_skills import dispatch
+
+        result = dispatch(operation, params, external=bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)))
+        if result["web_tainted"]:
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return json.dumps(result)
 
     def workshop_process(
         self, action: str, argv: list[str] | None = None, process_id: str = "", reasoning: str = ""

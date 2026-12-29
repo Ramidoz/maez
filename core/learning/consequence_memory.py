@@ -225,6 +225,12 @@ def _mirror_read(consequence):
                    "", "action_engine", (), consequence)
 
 
+def _mirror_skill(consequence):
+    """Searchable projection of the host's scored offline execution. No guest text."""
+    return _insert(CLASS_EXPERIENCED_CONSEQUENCE, "workshop_skill", consequence["outcome"],
+                   "", "action_engine", (), consequence)
+
+
 def record_read_failure(root, *, surface, error=None):
     """Fallback only. Keep the failure visible without teaching from a path or error string."""
     from core.actions.execution_identity import provenance_class

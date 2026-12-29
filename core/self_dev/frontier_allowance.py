@@ -172,6 +172,14 @@ class FrontierAllowance:
             """, (provider, request_id, payload_sha256, self.today().isoformat())).rowcount)
         return False
 
+    def dispatched_provider(self, request_id):
+        """Read-only provenance. A proxy claim does not establish response or use."""
+        with self._transaction(readonly=True) as db:
+            row = db.execute(
+                "SELECT provider FROM consultations WHERE id=? AND dispatched=2", (request_id,)
+            ).fetchone()
+            return row[0] if row else None
+
     def release_failed_connect(self, request_id):
         """Only for proven pre-HTTP connection refusal. Never refund timeouts."""
         with self._transaction() as db:

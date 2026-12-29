@@ -2077,7 +2077,7 @@ def _planner_experience_scope(surface, user_text, temporal_packet, transcript, h
             continue
         if action == "runtime_observe" and isinstance(params, dict) and params.get("operation") == information_flow.INSPECT:
             continue
-        kind = "consult_frontier" if action == "consult_frontier" else "action"
+        kind = action if action in ("consult_frontier", "workshop_skill") else "action"
         sources[f"{kind}_result_{index}"] = delivered
     # Positions come only from this planner's successful native result appends.
     service_results = {
@@ -3125,6 +3125,7 @@ def run_brain_loop(
     # suppression message point at an earlier result only when one was
     # actually appended to the transcript.
     seen_requests: dict[str, dict] = {}
+    skill_views = discovery.SkillViews()
     rejected_inspections: dict[str, dict] = {}
 
     def _emit_tool_trace(action, params, output, ok, step):
@@ -3925,6 +3926,7 @@ def run_brain_loop(
                     "workshop_exec",
                     "workshop_list",
                     "workshop_process",
+                    "workshop_skill",
                 }
                 else nullcontext()
             )
@@ -3970,6 +3972,8 @@ def run_brain_loop(
                                  execution_root_id=_call_root)
             continue
 
+        if action == "workshop_skill":
+            skill_views.record(_seen_keys, _fingerprint, dispatch_params, ok=result.success)
         _exec_state = (
             result.exec_state() if hasattr(result, "exec_state") else None
         )
@@ -4040,6 +4044,8 @@ def run_brain_loop(
             if (action in web_containment.WEB_TOOLS and experience_owner is True and surface == "telegram_surface"
                     and _trial is None and recovery_seed is None):
                 label = _public_return_label(action, result, _call_root, _fingerprint)
+                planner_public_views[len(transcript)-1] = label + out
+            if action == "workshop_skill":
                 planner_public_views[len(transcript)-1] = label + out
             history.append(f"TOOL_CALL: {_json.dumps(call)}\n{label}{out}")
             if inspection_marker is not None:

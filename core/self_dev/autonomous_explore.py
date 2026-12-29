@@ -118,7 +118,7 @@ def _parse_visible_call(cleaned):
 
 
 def _call_fingerprint(action: str, params: dict) -> str:
-    if action == "consult_frontier":
+    if action in ("consult_frontier", "workshop_skill"):
         from core.actions.action_identity import execution_fingerprint
 
         return execution_fingerprint(action, params)
@@ -282,6 +282,7 @@ def run_autonomous_session(
     started = time.monotonic()
     res = AutonomousSessionResult(stop_reason="", saw_external_web=initial_web_tainted)
     seen: dict[str, int | None] = {}
+    skill_views = discovery.SkillViews()
     failures: set[str] = set()
     page_note = ""
     minimum = None
@@ -348,6 +349,9 @@ def run_autonomous_session(
         res.saw_external_web |= action in external_actions or action in _WEB_TAINT_ACTIONS or result_is_web_tainted(
             action, output
         )
+        if action == "workshop_skill":
+            res.failed_request |= not ok
+            skill_views.record(seen, _call_fingerprint(action, params), params, ok=ok)
         if action == "workshop_write":
             seen.clear()
         private = discovery.private_inspection(action, ok)
@@ -379,7 +383,8 @@ def run_autonomous_session(
         prefix = f"RESULT ({action}, ok={ok}). Continue with TOOL_CALL or finish with DONE.\n"
         from core.routing import web_containment
 
-        nonce = web_containment.new_nonce() if action in web_containment.WEB_TOOLS else None
+        contained = action in web_containment.WEB_TOOLS or action == "workshop_skill"
+        nonce = web_containment.new_nonce() if contained else None
         messages.append({"role": "user", "content": ""})
 
         def show(text, *, final=False):

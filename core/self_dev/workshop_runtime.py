@@ -24,7 +24,7 @@ physical survival boundaries:
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import fcntl
 import hashlib
@@ -83,7 +83,7 @@ _TAINT_LOCK = threading.RLock()
 
 def result_is_web_tainted(action: str, output: str) -> bool:
     """The host puts provenance before potentially truncated guest text."""
-    return action in ("schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
+    return action in ("workshop_skill", "schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
         '"web_tainted": true' in str(output)
     )
 
@@ -833,6 +833,7 @@ def _build_bwrap_argv(
     body,
     bwrap_bin: str = "/usr/bin/bwrap",
     workspace_read_only: bool = False,
+    skill_guest: bool = False,
 ) -> list[str]:
     bwrap_path = shutil.which(bwrap_bin) if "/" not in bwrap_bin else bwrap_bin
     if not bwrap_path or not os.access(bwrap_path, os.X_OK):
@@ -848,21 +849,36 @@ def _build_bwrap_argv(
     ]
 
     # Strict allowlisted minimal read-only runtime mounts ONLY (never `--ro-bind / /`!)
-    for sys_path in ("/usr", "/lib", "/lib64", "/bin", "/sbin"):
+    runtime = ("/usr", "/lib", "/lib64", "/bin", "/sbin")
+    if skill_guest:
+        # Dedicated disposable mount. No site packages, host tools, proc,
+        # devices or persistent workshop. Only /tmp can be written.
+        if not workspace_read_only or timeout_s is None:
+            raise WorkshopError("skill requires read-only one-shot sandbox")
+        stdlib = "/usr/lib/" + Path("/usr/bin/python3").resolve().name
+        # Use the system interpreter's stdlib and platform shared libraries.
+        import sysconfig
+        multiarch = sysconfig.get_config_var("MULTIARCH")
+        if not multiarch:
+            raise WorkshopError("platform libraries unavailable")
+        runtime = ("/usr/bin/python3", "/usr/bin/prlimit", stdlib, f"/lib/{multiarch}", "/lib64")
+        cmd.append("--unshare-net")
+    for sys_path in runtime:
         if os.path.exists(sys_path):
             cmd.extend(["--ro-bind", sys_path, sys_path])
-    for etc_path in (
+    runtime_config = (
         "/etc/alternatives",
         "/etc/ld.so.cache",
         "/etc/ld.so.conf",
         "/etc/ld.so.conf.d",
         "/etc/localtime",
         "/etc/timezone",
-    ):
+    )
+    for etc_path in (() if skill_guest else runtime_config):
         if os.path.exists(etc_path):
             cmd.extend(["--ro-bind", etc_path, etc_path])
 
-    venv_dir = _detect_venv_dir()
+    venv_dir = None if skill_guest else _detect_venv_dir()
     cmd.extend(["--unshare-user", "--disable-userns"])
     if timeout_s is None:
         if venv_dir is None or not os.access("/usr/bin/nice", os.X_OK):
@@ -879,10 +895,7 @@ def _build_bwrap_argv(
             str(body.ram_bytes),
             "--tmpfs",
             "/tmp",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
+            *(["--remount-ro", "/"] if skill_guest else ["--proc", "/proc", "--dev", "/dev"]),
             "--chdir",
             "/workspace",
             "--clearenv",
@@ -955,10 +968,16 @@ def workshop_exec(
     quota_files: int | None = None,
     web_tainted: bool = False,
     workspace_read_only: bool = False,
+    skill_guest: bool = False,
 ) -> ExecResult:
     """Execute a program or script strictly inside Maez's offline allowlisted bwrap sandbox."""
     root_p = _ensure_root(root)
     body = _execution_budget(root_p)
+    if skill_guest:
+        body = replace(body, cpu_pct=100, tasks=min(body.tasks, 16),
+                       ram_bytes=min(body.ram_bytes, 256 << 20),
+                       address_bytes=min(body.address_bytes, 256 << 20),
+                       open_files=min(body.open_files, 64))
     if quota_files is not None or quota_bytes is not None:
         _disk_budget(root_p, quota_files=quota_files, quota_bytes=quota_bytes)
 
@@ -980,6 +999,7 @@ def workshop_exec(
         bwrap_bin=bwrap_bin,
         body=body,
         workspace_read_only=workspace_read_only,
+        skill_guest=skill_guest,
     )
     full_cmd = workshop_scope.scope_command(
         "proc-" + uuid.uuid4().hex[:16], full_cmd, root=root_p, body=body

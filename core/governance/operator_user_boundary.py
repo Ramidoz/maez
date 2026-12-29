@@ -172,6 +172,7 @@ _NON_GUARDED_DIRECT_ACTIONS = frozenset({
     "workshop_list",
     "workshop_exec",
     "workshop_process",
+    "workshop_skill",
     "schedule_wake",
     "promote_to_core_memory",
     "update_baseline",

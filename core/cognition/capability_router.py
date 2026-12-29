@@ -121,6 +121,8 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
         return False
     if action in ("workshop_read", "workshop_write", "workshop_list", "workshop_exec"):
         return status.get("ok") is True
+    if action == "workshop_skill":
+        return status.get("ok") is True and status.get("operation") in ("list", "verify", "invoke")
     if action == "workshop_process":
         return isinstance(status.get("processes"), list) or bool(status.get("process_id"))
     if action == "self_diagnostic":
@@ -193,6 +195,8 @@ def route_nomination(*, nomination, engine, manifest_capabilities, now=None):
         source = 'external_provider' if family == 'public-provider' else 'native_action_result'
         trust = 'returned_observation_not_verified_truth'
         ancestry = {'result_of_pass_id': str(getattr(nomination, 'producer_pass_id', ''))}
+        if capability == "workshop_skill":
+            source, trust = "workshop_skill", TRUST_UNTRUSTED
         if frontier:
             source, trust = 'frontier_consult', TRUST_UNTRUSTED
             ancestry.update(getattr(result, 'frontier_receipt', {}))
@@ -368,6 +372,12 @@ def render_result_for_cognition(receipt) -> str:
     """
     if getattr(receipt, "capability", None) == "technical_history":
         raise RoutingRefused("technical history requires typed channel")
+    if receipt.capability == "workshop_skill":
+        if not receipt.executed:
+            return f"[OFFLINE SKILL DID NOT COMPLETE: {receipt.failure_reason}]\n"
+        from core.routing.web_containment import render_tool_text
+
+        return render_tool_text("workshop_skill", receipt.result_text, path="capability_replay")
     if not getattr(receipt, "executed", False):
         # A local handler can refuse after entry. The receipt's boolean
         # establishes success only, never which side of entry failed.

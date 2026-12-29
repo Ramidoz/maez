@@ -8,7 +8,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("suite", ["test_frontier_wake.py", "test_frontier_advisor.py"])
+@pytest.mark.parametrize("suite", ["test_frontier_wake.py", "test_frontier_advisor.py", "test_move5_skills.py"])
 def test_frontier_suite_leaves_runtime_dirs_untouched(tmp_path, suite):
     # Model a pristine checkout's writable runtime directories in a fresh
     # interpreter. Keep them separate from pytest's per-test tmp_path roots.

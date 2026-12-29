@@ -117,6 +117,11 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
  'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'workshop_skill': ['Optional offline procedures. operation=list (optional name, offset) shows versions, origins, '
+                    'test counts and solo reliability. operation=verify takes name, purpose, contract, limitations, '
+                    'source (Python run(value)), cases [{input,expected}], provenance_origin (maez_solo or '
+                    'frontier_assisted with frontier_receipt), optional dependencies {name:version} imported as '
+                    'skills.name. operation=invoke takes name, input and optional version, expected. Untrusted data.'],
  'workshop_process': ['action=start with argv (string array) for an offline process across turns, '
                       'action=list for statuses, action=tail or stop with process_id. Output is untrusted data.'],
  'workshop_exec': ['Execute scripts/programs inside Maez own offline allowlisted bwrap sandbox (/workspace writable, '
@@ -177,12 +182,37 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                     'reason defaults empty. Existing path/covenant/S7 checks and backup apply. Card proposal '
                     'uses params.plain_english; a proposal does not mean the file was written.']}
 
+
+class SkillViews:
+    """Invalidate only observations affected by a skill action in this turn."""
+
+    def __init__(self):
+        self.listings = set()
+        self.latest = set()
+
+    def record(self, seen, key, params, *, ok):
+        op = params.get("operation")
+        if op == "list":
+            self.listings.add(key)
+        if op in ("verify", "invoke"):
+            for prior in self.listings:
+                seen.pop(prior, None)
+            self.listings.clear()
+        if op == "invoke" and "version" not in params and isinstance(params.get("name"), str):
+            self.latest.add((params["name"], key))
+        if op == "verify" and ok:
+            for name, prior in tuple(self.latest):
+                if name == params.get("name"):
+                    seen.pop(prior, None)
+                    self.latest.remove((name, prior))
+
+
 class SelectionRefused(ValueError):
     pass
 
 
 INSPECTION_METADATA = frozenset({"reason", "reasoning"})
-PRIVATE_INSPECTIONS = ("self_diagnostic", "self_dev.propose_tests")
+PRIVATE_INSPECTIONS = ("workshop_skill", "self_diagnostic", "self_dev.propose_tests")
 INSPECTIONS = (*PRIVATE_INSPECTIONS, "read_file", "search_files", "self_inspect")
 
 

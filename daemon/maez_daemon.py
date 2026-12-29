@@ -9043,7 +9043,7 @@ class MaezDaemon:
                     _credit(receipt.capability, _cr.nomination_ok(receipt))
                     failure = getattr(receipt, "failure_reason", "")
                     params = dict(getattr(receipt, "params", None) or {})
-                    if receipt.capability == "consult_frontier":
+                    if receipt.capability in ("consult_frontier", "workshop_skill"):
                         # The durable receipt omits all arguments. Recover them
                         # only in this session for duplicate-spend suppression.
                         from core.cognition.capability_nomination import _candidates

@@ -20,7 +20,7 @@ DIRECT_CALLER_INVENTORY = {
     # the native handler, capability imports, formatting, and scheduled RSS.
     ("cli.py", 242),
     ("gui.py", 213),
-    ("core/actions/action_engine.py", 3338),
+    ("core/actions/action_engine.py", 3364),
     ("core/cognition/capability_card.py", 74),
     ("core/infra/runtime_services.py", 317),
     ("core/cognition/capability_manifest.py", 152),

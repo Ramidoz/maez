@@ -91,7 +91,7 @@ def _web_step(tool: dict) -> bool:
 def _record(row: sqlite3.Row) -> str:
     tools = json.loads(row["tools"])
     for tool in tools:
-        if _web_step(tool) or (row["web_tainted"] and "web_tainted" not in tool):
+        if tool["action"] == "workshop_skill" or _web_step(tool) or (row["web_tainted"] and "web_tainted" not in tool):
             # Keep the durable receipt link. Only the contained capability
             # replay may deliver its external text into another prompt.
             # Older rows may have a turn stamp without per-tool stamps.
