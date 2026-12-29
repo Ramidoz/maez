@@ -40,7 +40,6 @@ install -m 644 "$unit" "$dir/$unit"
 printf '%s\n' '[Service]' 'Environment="WITNESS_ARGS=--health-url http://127.0.0.1:21435/health"' > "$dir/$unit.d/witness.conf"
 systemctl --user daemon-reload
 systemctl --user enable --now "$unit"
-sleep 7
 systemctl --user status --no-pager "$unit"
 python3 -m jetson_physiology.daemon --status
 ```
@@ -54,11 +53,53 @@ supply the durable per-key sequence high-water mark as `last_seq` to
 `parse_envelope`. Atomically advance that mark before use. A second read of
 the same tick is a replay. Never reset the mark for an existing key.
 
+## Adaptive Aurora witness
+
+Omit both timing flags for normal operation. The daemon waits for a probe to
+finish before scheduling another. On a cold start the first request gets the
+full socket budget. Status can stay `unknown` until the first result reaches
+a sensor tick.
+
+* The last 128 completed HTTP replies supply a rolling RTT distribution.
+  Both alive and non-alive replies count. The window bounds memory and lets
+  old extremes expire. The timeout uses the larger of the window maximum
+  plus one median RTT and the Jacobson estimate `SRTT + 4 × RTTVAR`
+  ([RFC 6298 §2](https://www.rfc-editor.org/rfc/rfc6298#section-2)).
+  The empirical margin still works when a quiet run drives deviation to zero.
+* The idle interval is four smoothed RTTs, targeting roughly one fifth of
+  the cycle in flight under steady load. An uncertain result doubles both
+  budgets without treating the wait as a completed RTT. The next HTTP reply
+  clears backoff. Sudden slowdowns can still cause misses before recovery.
+* Liveness bounds keep a black hole from blocking forever and fast loopback
+  from spinning. The daemon permits 1–30 seconds for the socket and 2–60
+  seconds for sleep. Explicit `--health-timeout` and `--health-interval` now
+  set lower **ceilings** within those ranges. An old explicit 5-second cap
+  will still censor slow replies. The independent sensor `--interval` also
+  provides one tick of publication allowance in the freshness horizon.
+* Local `--status` shows `timeout_s`, `interval_s`, their sum plus that
+  allowance as `stale_after_s`, window occupancy (`samples` / `sample_count`),
+  `p50_ms`, `p95_ms` and `phi` under `witness_model`. Following Hayashibara
+  et al., *The φ Accrual Failure Detector* (2004), surprise is negative log
+  base ten of tail probability. Here it scores the last elapsed probe time
+  against **prior** RTTs using `(1 + count(RTT >= elapsed)) / (1 + samples)`,
+  with null before history exists. It measures empirical delay surprise,
+  so a fast refusal can have low surprise and still be uncertain.
+* Checkpoint metadata stores the window, smoothed estimates, backoff and
+  surprise as JSON. Each tick retains its own timing summary and any new
+  probe measurements for replay. Repeated ticks never multiply one probe.
+  A full window of probes between ticks triggers an early checkpoint.
+  Clean shutdown checkpoints even between ticks. After an unclean stop a
+  probe since the last tick may survive only as a transition. A legacy
+  checkpoint loads without rewriting old rows. Learning starts empty and
+  legacy readings have unknown freshness. The local summary stays outside
+  the signed `jetson_physiology.v0` envelope.
+
 ## Reading evidence
 
 * `aurora_alive` requires a complete valid alive reply. A reply with unavailable
   or non-alive health, including standby, maps to `host_reachable_daemon_down`.
-  A missing tunnel, local refusal, timeout or truncated transfer maps to
+  A missing tunnel, local refusal, timeout or malformed, truncated or
+  oversized transfer maps to
   `unreachable_uncertain`. Neither class identifies a power failure.
 * The transition log measures first failed probe to first recovered probe
   using Jetson boot time. Sampling bounds the endpoints. An interruption

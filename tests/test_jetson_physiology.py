@@ -171,6 +171,15 @@ def test_witness_transport(stage):
             assert a["watchdog_state"] == "observing" and a["boot_time"] == a["last_cycle"] == BOOT
             assert a["rtt_ms"] >= 0 and "secret" not in json.dumps(a)
             for response in (
+                b"HTTP/1.0 200 OK\r\ninvalid\r\n\r\n" + json.dumps(HEALTH).encode(),
+                b"HTTP/1.0 200 OK\r\nContent-Length : 9999\r\n\r\n" + json.dumps(HEALTH).encode(),
+                b"HTTP/1.0 200 OK\r\nContent-Length: 524289\r\n\r\n",
+                b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 524289,
+                b"HTTP/1.1 503 Error\r\nContent-Length: 10\r\n\r\noops",
+            ):
+                assert (await probe.sample())["state"] == "unreachable_uncertain"
+            for response in (
+                b"HTTP/1.0 200 OK\r\n\r\nnot JSON",
                 b"HTTP/1.0 200 OK\r\n\r\n" + json.dumps(HEALTH | {"junk": float("nan")}).encode(),
                 b"HTTP/1.0 503 Error\r\n\r\n",
                 b"HTTP/1.0 200 OK\r\n\r\n{}",
@@ -466,7 +475,7 @@ def test_service_loop_witness_and_signal_checkpoint(stage, tmp_path):
         thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         try:
-            for sig in (signal.SIGTERM, signal.SIGINT):
+            for count, sig in enumerate((signal.SIGTERM, signal.SIGINT), 1):
                 cmd = [
                     sys.executable,
                     "-B",
@@ -514,6 +523,10 @@ def test_service_loop_witness_and_signal_checkpoint(stage, tmp_path):
                 with limb("store").Journal(path) as j:
                     assert j.saved == j.last["seq"] == j.learner.core.ticks
                     assert j.event["state"] == "aurora_alive"
+                    summary = limb("store").diagnostics(j.db)["witness_model"]
+                    assert summary["samples"] == count
+                    assert j.witness_model.next_timeout() == summary["timeout_s"]
+                    assert j.witness_model.next_interval() == summary["interval_s"]
                     prior = j.saved
         finally:
             server.shutdown()
@@ -523,7 +536,10 @@ def test_service_loop_witness_and_signal_checkpoint(stage, tmp_path):
 def test_witness_probe_timeout_and_cli_options(stage, tmp_path):
     w = limb("aurora_witness")
     probe = w.Probe("http://127.0.0.1:21435/health")
-    assert probe.timeout == 5.0
+    assert probe.timeout == w.AdaptiveWitness().next_timeout()
+    assert w.Probe("http://localhost/health", timeout=30).timeout == 30
+    with pytest.raises(ValueError):
+        w.Probe("http://localhost/health", timeout=31)
 
     # Verify daemon accepts --health-timeout and --health-interval and rejects invalid values.
     sysfs, proc = tmp_path / "sys", tmp_path / "proc"
@@ -551,10 +567,257 @@ def test_witness_probe_timeout_and_cli_options(stage, tmp_path):
         )
     )
     assert out["seq"] == 1
+    subprocess.run(base + ["--once", "--health-timeout", "11"], cwd=stage, check=True, timeout=6)
     for bad in (
         ["--once", "--health-timeout", "0"],
-        ["--once", "--health-timeout", "11"],
+        ["--once", "--health-timeout", "31"],
         ["--once", "--health-interval", "0"],
     ):
         res = subprocess.run(base + bad, cwd=stage, capture_output=True, text=True, timeout=6)
         assert res.returncode != 0
+
+
+def observation(seconds, state="aurora_alive", seen=100):
+    alive = state == "aurora_alive"
+    return dict(
+        state=state,
+        rtt_ms=seconds * 1000,
+        observed_at=seen,
+        boot_time=BOOT if alive else None,
+        last_cycle=None,
+        cycle_count=7 if alive else None,
+        watchdog_state=None,
+        gpu_temp_c=None,
+    )
+
+
+def skewed_replay():
+    # Interpolate the supplied live quantiles. The raw trace was not available.
+    import random
+
+    anchors = [(0, 1.16), (50, 2.43), (95, 4.74), (99, 4.95), (100, 4.99)]
+    values = [
+        lo + (hi - lo) * i / (b - a)
+        for (a, lo), (b, hi) in zip(anchors[:-1], anchors[1:], strict=True)
+        for i in range(b - a)
+    ] + [4.99]
+    random.Random(24).shuffle(values)
+    return values
+
+
+def test_skewed_replay_with_censoring_and_contraction(stage):
+    w = limb("aurora_witness")
+    model = w.AdaptiveWitness()
+    # Never train on a response that would have missed the current deadline.
+    for seconds in skewed_replay():
+        assert seconds < model.next_timeout()
+        model.observe(observation(seconds))
+    assert model.summary()["p50_ms"] == pytest.approx(2430)
+    assert model.summary()["p95_ms"] == pytest.approx(4740)
+    for seconds in (skewed_replay() + [5.5]) * 8:
+        assert model.next_timeout() > 5.5
+        model.observe(observation(seconds))
+    summary = model.summary()
+    assert summary["samples"] == summary["sample_count"] == model.WINDOW
+    assert 2000 < summary["p50_ms"] < 3000
+    assert 4500 < summary["p95_ms"] < 5500
+    assert summary["phi"] > 0
+    assert summary["stale_after_s"] > summary["interval_s"] + summary["timeout_s"]
+    for seconds in [4, 5] * 128:
+        model.observe(observation(seconds))
+    slow = model.summary()
+    assert slow["timeout_s"] > 5.5
+    for _ in range(256):
+        model.observe(observation(0.15))
+    fast = model.summary()
+    assert fast["p50_ms"] == fast["p95_ms"] == 150
+    assert 0.5 <= fast["timeout_s"] < slow["timeout_s"] / 3
+    assert 2 <= fast["interval_s"] < slow["interval_s"] / 3
+    assert fast["stale_after_s"] < slow["stale_after_s"]
+
+
+def test_abrupt_slowdown_only_learns_from_replies_within_budget(stage):
+    w = limb("aurora_witness")
+    model = w.AdaptiveWitness()
+    for _ in range(model.WINDOW):
+        model.observe(observation(1.1))
+    initial = model.summary()
+    assert initial["timeout_s"] < 4.9
+    for _ in range(3):
+        budget = model.next_timeout()
+        if budget >= 4.9:
+            model.observe(observation(4.9))
+            break
+        model.observe(observation(budget, w.UNCERTAIN))
+    assert model.next_interval() > initial["interval_s"]
+    for seconds in ([4.9] * 10 + [5.5]) * 20:
+        assert seconds < model.next_timeout()
+        model.observe(observation(seconds))
+    assert model.summary()["p50_ms"] == pytest.approx(4900)
+
+
+def test_outage_backoff_and_recovery(stage, tmp_path):
+    w = limb("aurora_witness")
+    with limb("store").Journal(tmp_path / "body.db") as j:
+        model = j.witness_model
+        for i in range(20):
+            j.probed(observation(1.1), i, "a")
+        before = model.summary()
+        for i in range(100):
+            timeout, interval = model.next_timeout(), model.next_interval()
+            j.probed(observation(timeout, w.UNCERTAIN), 20 + i, "a")
+            assert j.event["state"] == w.UNCERTAIN
+            assert model.next_timeout() == min(30, 2 * timeout)
+            assert model.next_interval() == min(60, 2 * interval)
+        assert model.summary()["samples"] == before["samples"]
+        assert model.summary()["phi"] > before["phi"]
+        j.checkpoint()  # no sensor tick yet
+    with limb("store").Journal(tmp_path / "body.db") as j:
+        assert j.witness_model.summary() == model.summary()
+        status = limb("daemon").status(limb("store").diagnostics(j.db), KEY)
+        assert status["witness_state"] == "unknown"
+        assert status["witness_model"] == model.summary()
+        j.probed(observation(1.1), 120, "a")
+        assert j.event["state"] == w.ALIVE
+        assert j.witness_model.next_timeout() == pytest.approx(before["timeout_s"])
+        assert j.witness_model.next_interval() == pytest.approx(before["interval_s"])
+        j.probed(observation(4.9, w.DOWN), 121, "a")
+        assert j.witness_model.summary()["samples"] == 22
+        assert j.witness_model.next_timeout() > 4.9
+
+
+def test_sparse_ticks_bound_probe_replay_without_losing_history(stage, tmp_path):
+    store = limb("store")
+    path = tmp_path / "physiology.db"
+    with store.Journal(path) as j:
+        window = j.witness_model.WINDOW
+        for i in range(window + 3):
+            j.probed(observation(1 + i / window), i, "a")
+        expected = j.witness_model.summary()
+        tick = j.record(dict.fromkeys(store.CHANNELS), [0], 250, 150, "a", initial_dt=150)
+        assert len(tick["witness_updates"]) <= window
+    with store.Journal(path) as j:
+        assert j.witness_model.summary() == expected
+
+
+def test_legacy_checkpoint_upgrade_and_freshness(stage, tmp_path, monkeypatch):
+    import hashlib
+
+    store, daemon = limb("store"), limb("daemon")
+    path = tmp_path / "physiology.db"
+    y = dict.fromkeys(store.CHANNELS)
+    with store.Journal(path) as j:
+        j.record(y, [0], 98, 1, "a", initial_dt=1)
+        j.checkpoint()
+        # Recreate the old metadata format and its actual checksum, plus a tail.
+        meta, data = j.db.execute("SELECT meta,data FROM checkpoint").fetchone()
+        old = json.loads(meta)
+        meta = store.encode(
+            {k: old[k] for k in ("seq", "previous", "totals", "channels", "schema")}
+        )
+        with j.db:
+            j.db.execute(
+                "UPDATE checkpoint SET meta=?,digest=?",
+                (meta, hashlib.sha256(meta + data).digest()),
+            )
+        j.record(y, [0], 99, 2, "a", initial_dt=1)
+        state = j.learner.core.state_bytes()
+        with j.db:
+            for row in list(j.db.execute("SELECT * FROM ticks")):
+                legacy = store.unpack(row)
+                legacy.pop("witness_model", None)
+                legacy.pop("witness_updates", None)
+                legacy["witness"] = observation(2.43, seen=98)
+                legacy["probe_mono"] = 1
+                j.db.execute(
+                    "UPDATE ticks SET data=?,digest=? WHERE seq=?", (*store.packed(legacy), row[0])
+                )
+        rows = list(j.db.execute("SELECT * FROM ticks ORDER BY seq"))
+    with store.Journal(path) as j:
+        with monkeypatch.context() as patch:
+            patch.setattr(daemon.time, "time", lambda: 123)
+            for tick in (store.last_tick(j.db), store.diagnostics(j.db)):
+                status = daemon.status(tick, KEY)
+                assert status["witness_state"] == "unknown"
+                assert status["envelope"]["witness"]["state"] == "aurora_alive"
+        assert j.learner.core.state_bytes() == state
+        assert j.witness_model.summary()["samples"] == 0
+        j.probed(observation(0.15), 3, "a")
+        for i in range(3):
+            j.record(y, [0], 100 + i, 3 + i, "a", initial_dt=1)
+        tick = store.diagnostics(j.db)  # before periodic checkpoint
+        assert tick["witness_model"]["samples"] == 1
+        assert list(j.db.execute("SELECT * FROM ticks ORDER BY seq LIMIT 2")) == rows
+    with store.Journal(path) as j:
+        assert j.witness_model.summary()["samples"] == 1  # replay once per probe
+        j.checkpoint()
+        j.probed(observation(4.9, seen=103), 6, "a")
+        j.checkpoint()  # no new tick since checkpoint
+        expected = j.witness_model.summary()
+        assert expected["samples"] == 2
+    with store.Journal(path) as j:
+        assert j.witness_model.summary() == expected
+        tick = store.diagnostics(j.db)
+        assert tick["seq"] == j.learner.core.ticks == 5
+        horizon = tick["witness_model"]["stale_after_s"]
+        assert horizon < expected["stale_after_s"]
+        for delta, state in [(-0.01, "aurora_alive"), (0.01, "stale")]:
+            monkeypatch.setattr(daemon.time, "time", lambda delta=delta: 100 + horizon + delta)
+            status = daemon.status(tick, KEY)
+            assert status["witness_state"] == state
+            assert "witness_model" not in status["envelope"]
+
+
+def test_watch_uses_updated_budgets(stage, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    daemon = limb("daemon")
+    w = limb("aurora_witness")
+    timeouts, sleeps = [], []
+    replies = [observation(4.5), observation(13.5, w.UNCERTAIN), observation(4.5)]
+
+    class Probe:
+        def __init__(self, url, *, timeout):
+            timeouts.append(timeout)
+
+        async def sample(self):
+            return replies[len(timeouts) - 1]
+
+    async def sleep(delay):
+        sleeps.append(delay)
+        if len(sleeps) == len(replies):
+            stop()
+            await asyncio.Event().wait()
+
+    async def exercise():
+        nonlocal stop
+        loop = asyncio.get_running_loop()
+
+        def register(sig, callback):
+            nonlocal stop
+            stop = callback
+
+        monkeypatch.setattr(loop, "add_signal_handler", register)
+        monkeypatch.setattr(daemon, "Probe", Probe)
+        monkeypatch.setattr(daemon.asyncio, "sleep", sleep)
+        args = SimpleNamespace(
+            sysfs_root=tmp_path,
+            proc_root=tmp_path,
+            health_url="http://localhost/health",
+            health_timeout=None,
+            health_interval=None,
+            max_rows=20,
+            once=False,
+            interval=1,
+        )
+        await daemon.run(args, tmp_path / "body.db")
+
+    stop = None
+    asyncio.run(exercise())
+    model = w.AdaptiveWitness()
+    for reply, timeout, delay in zip(replies, timeouts, sleeps, strict=True):
+        assert timeout == model.next_timeout()
+        model.observe(reply)
+        assert delay == model.next_interval()
+    assert timeouts[2] > timeouts[1]
+    assert sleeps[1] > sleeps[0] == sleeps[2]

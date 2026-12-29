@@ -11,7 +11,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from .aurora_witness import transition
+from .aurora_witness import DEFAULT_TICK_S, AdaptiveWitness, transition
 from .learner import Learner, LifelongBodyCore
 from .wire import ALIVE, CHANNELS, SCHEMA_VERSION
 
@@ -68,10 +68,11 @@ def diagnostics(db):
 
 def _diagnostics(db):
     tick = last_tick(db)
-    if tick is None:
-        return None
-    aggregate = Learner()
     snapshot = _snapshot(db)
+    if tick is None:
+        state = snapshot[0].get("witness_model") if snapshot else None
+        return {"witness_model": AdaptiveWitness(state).summary()}
+    aggregate = Learner()
     seq = 0
     if snapshot:
         info, _ = snapshot
@@ -79,6 +80,11 @@ def _diagnostics(db):
         aggregate.totals = info["totals"]
     for row in db.execute("SELECT * FROM ticks WHERE seq>? ORDER BY seq", (seq,)):
         aggregate.accumulate(unpack(row)["scores"])
+    # The horizon belongs to the observation on this tick. A later outage
+    # between ticks must not extend the validity of an older alive reading.
+    if "witness_model" not in tick:
+        tick["witness_model"] = AdaptiveWitness().summary() | {"stale_after_s": None}
+    tick.pop("witness_updates", None)
     return tick | {"paired_errors": aggregate.summary()}
 
 
@@ -116,6 +122,8 @@ class Journal:
 
     def _restore(self):
         self.learner = Learner()
+        self.witness_model = AdaptiveWitness()
+        self.pending_probes = []
         self.last = None
         self.saved = 0
         event = self.db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 1").fetchone()
@@ -124,6 +132,7 @@ class Journal:
         if snapshot:
             info, data = snapshot
             self.learner = Learner(LifelongBodyCore.from_state_bytes(data))
+            self.witness_model = AdaptiveWitness(info.get("witness_model"))
             self.saved = info["seq"]
             self.learner.previous = info["previous"]
             self.learner.totals = info["totals"]
@@ -133,6 +142,8 @@ class Journal:
             if tick["seq"] != seq + 1:
                 raise ValueError("incomplete checkpoint tail")
             seq += 1
+            for update in tick.get("witness_updates", ()):
+                self.witness_model.observe(update)
             if tick["clock"] == "reset":
                 self._reset()
             self.learner.step(tick["physiology"], tick["u"], tick["dt"])
@@ -146,11 +157,12 @@ class Journal:
 
     def _save(self):
         data = self.learner.core.state_bytes()
-        seq = self.last["seq"]
+        seq = self.last["seq"] if self.last else 0
         meta = encode(
             dict(
                 seq=seq,
                 previous=self.learner.previous,
+                witness_model=self.witness_model.snapshot(),
                 totals=self.learner.totals,
                 channels=CHANNELS,
                 schema=SCHEMA_VERSION,
@@ -163,9 +175,10 @@ class Journal:
         self.saved = seq
 
     def checkpoint(self):
-        if self.last and self.saved != self.last["seq"]:
+        if self.pending_probes or (self.last and self.saved != self.last["seq"]):
             with self.db:
                 self._save()
+            self.pending_probes.clear()
 
     def probed(self, witness, mono, boot_id):
         """Commit transitions at probe completion, even between slow sensor ticks."""
@@ -184,8 +197,14 @@ class Journal:
                 self.db.execute("INSERT INTO events VALUES(?,?,?)", (event["seq"], *packed(event)))
             self.event = event
         self.witness, self.probe_mono = witness, mono
+        self.witness_model.observe(witness)
+        # Replay only actual probe completions since the preceding tick.
+        # Repeated witness fields on faster sensor ticks are not new samples.
+        self.pending_probes.append(dict(state=witness["state"], rtt_ms=witness.get("rtt_ms")))
+        if len(self.pending_probes) >= self.witness_model.WINDOW:
+            self.checkpoint()  # Bound replay storage even for very sparse sensor ticks.
 
-    def record(self, values, u, ts, mono, boot_id, *, initial_dt):
+    def record(self, values, u, ts, mono, boot_id, *, initial_dt, publication_s=DEFAULT_TICK_S):
         prev = self.last or {}
         seq = prev.get("seq", 0) + 1
         dt, clock = initial_dt, "initial"
@@ -211,6 +230,8 @@ class Journal:
             scores=scores,
             witness=self.witness,
             probe_mono=self.probe_mono,
+            witness_model=self.witness_model.summary(publication_s),
+            witness_updates=self.pending_probes,
         )
         with self.db:
             self.db.execute("INSERT INTO ticks VALUES(?,?,?)", (seq, *packed(tick)))
@@ -218,4 +239,5 @@ class Journal:
             if seq - self.saved >= min(300, self.max_rows):
                 self._save()
             self.db.execute("DELETE FROM ticks WHERE seq<=?", (seq - self.max_rows,))
+        self.pending_probes = []
         return tick

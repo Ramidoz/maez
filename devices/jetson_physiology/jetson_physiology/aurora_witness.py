@@ -6,12 +6,98 @@ then 'down' means health unavailable/non-alive, never a proven power loss.
 """
 
 import asyncio
+from collections import deque
 import ipaddress
 import json
+import math
+import re
+from statistics import median
 import time
 from urllib.parse import urlsplit
 
-from .wire import ALIVE, DOWN, UNCERTAIN, instant, valid_witness
+from .wire import ALIVE, DOWN, UNCERTAIN, instant, number, valid_witness
+
+
+# Socket and scheduler liveness bounds in seconds. A cold start can use the
+# whole socket budget so our first observation is not censored by a guess.
+MIN_TIMEOUT, MAX_TIMEOUT = 1.0, 30.0
+MIN_INTERVAL, MAX_INTERVAL = 2.0, 60.0
+MAX_BACKOFF = max(MAX_TIMEOUT / MIN_TIMEOUT, MAX_INTERVAL / MIN_INTERVAL)
+DEFAULT_TICK_S = 1.0  # Independent sensor publication cadence, overridden by --interval.
+
+
+class AdaptiveWitness:
+    """Local, per-probe timing. Never feed a censored wait into the RTT window."""
+
+    WINDOW = 128
+
+    def __init__(self, state=None):
+        state = state or {}
+        self.rtts = deque(state.get("rtts", ()), maxlen=self.WINDOW)
+        self.srtt = state.get("srtt", 0.0)
+        self.rttvar = state.get("rttvar", 0.0)
+        self.backoff = state.get("backoff", 1)
+        self.phi = state.get("phi")
+        self.timeout_cap = MAX_TIMEOUT
+        self.interval_cap = MAX_INTERVAL
+
+    def snapshot(self):
+        return dict(
+            rtts=list(self.rtts),
+            srtt=self.srtt,
+            rttvar=self.rttvar,
+            backoff=self.backoff,
+            phi=self.phi,
+        )
+
+    def observe(self, witness):
+        ms = witness.get("rtt_ms")
+        if not number(ms) or ms < 0:
+            return  # Historical transition-only observations have no timing.
+        rtt = ms / 1000
+        # Hayashibara et al. (2004), applied to RTT. Score against the prior
+        # empirical survival function with one pseudocount for unseen tails.
+        tail = sum(t >= rtt for t in self.rtts)
+        self.phi = math.log10((len(self.rtts) + 1) / (tail + 1)) if self.rtts else None
+        if witness["state"] == UNCERTAIN:
+            self.backoff = min(2 * self.backoff, MAX_BACKOFF)
+            return
+        # RFC 6298 §2. Measure deviation from the *previous* smoothed RTT.
+        self.backoff = 1
+        if self.rtts:
+            self.rttvar += (abs(self.srtt - rtt) - self.rttvar) / 4
+            self.srtt += (rtt - self.srtt) / 8
+        else:
+            self.srtt, self.rttvar = rtt, rtt / 2
+        self.rtts.append(rtt)
+
+    def next_timeout(self):
+        if not self.rtts:
+            return self.timeout_cap
+        # Reserve one typical RTT beyond the observed tail, even after a
+        # quiet run drives the Jacobson deviation estimate toward zero.
+        tail = max(self.rtts) + median(self.rtts)
+        base = max(MIN_TIMEOUT, self.srtt + 4 * self.rttvar, tail)
+        return min(self.timeout_cap, base * self.backoff)
+
+    def next_interval(self):
+        # Sleep after completion. Four smoothed RTTs idle per RTT in flight.
+        return min(self.interval_cap, max(MIN_INTERVAL, 4 * self.srtt) * self.backoff)
+
+    def summary(self, publication_s=DEFAULT_TICK_S):
+        timeout, interval = self.next_timeout(), self.next_interval()
+        ms = sorted(t * 1000 for t in self.rtts)
+        n = len(ms)
+        return dict(
+            timeout_s=timeout,
+            interval_s=interval,
+            stale_after_s=interval + timeout + publication_s,
+            samples=n,
+            sample_count=n,
+            phi=self.phi,
+            p50_ms=median(ms) if n else None,
+            p95_ms=ms[math.ceil(0.95 * n) - 1] if n else None,
+        )
 
 
 def _projection(data):
@@ -43,7 +129,7 @@ def _unique(pairs):
 
 
 class Probe:
-    def __init__(self, url, *, timeout=5.0):
+    def __init__(self, url, *, timeout=MAX_TIMEOUT):
         dest = urlsplit(url)
         host = dest.hostname
         ip = ipaddress.ip_address("127.0.0.1" if host == "localhost" else host)
@@ -54,7 +140,8 @@ class Probe:
             and not dest.fragment
             and dest.username is None
             and "%" not in str(ip)
-            and 0 < timeout <= 10
+            and number(timeout)
+            and 0 < timeout <= MAX_TIMEOUT
             and ip.is_loopback
         ):
             raise ValueError("expected /health via authenticated loopback tunnel")
@@ -69,32 +156,37 @@ class Probe:
             writer.write(b"GET /health HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             await writer.drain()
             headers = await reader.readuntil(b"\r\n\r\n")
-            line = headers.split(b"\r\n", 1)[0].split()
-            if len(line) < 2 or line[0] not in (b"HTTP/1.0", b"HTTP/1.1") or not line[1].isdigit():
+            line, *fields = headers[:-4].split(b"\r\n")
+            status = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [^\r\n]*", line)
+            if not status:
                 return UNCERTAIN, {}
-            if line[1] != b"200":
-                return DOWN, {}
             limit = 512 * 1024
             lengths = []
-            for header in headers.split(b"\r\n")[1:]:
-                name, _, value = header.partition(b":")
+            for header in fields:
+                name, separator, value = header.partition(b":")
+                if not separator or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9a-zA-Z-]+", name):
+                    return UNCERTAIN, {}
+                if re.search(rb"[\x00-\x08\x0a-\x1f\x7f]", value):
+                    return UNCERTAIN, {}
                 if name.lower() == b"transfer-encoding":
-                    return DOWN, {}  # Unsupported framing for HTTP/1.0
+                    return UNCERTAIN, {}  # Unsupported framing for HTTP/1.0
                 if name.lower() == b"content-length":
                     lengths.append(value.strip())
             if lengths:
                 if len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0]) > 8:
-                    return DOWN, {}
+                    return UNCERTAIN, {}
                 size = int(lengths[0])
                 if size > limit:
-                    return DOWN, {}
+                    return UNCERTAIN, {}
                 body = await reader.readexactly(size)
             else:
                 body = bytearray()
                 while chunk := await reader.read(16384):
                     body.extend(chunk)
                     if len(body) > limit:
-                        return DOWN, {}
+                        return UNCERTAIN, {}
+            if status[1] != b"200":
+                return DOWN, {}
             try:
                 data = json.loads(body, object_pairs_hook=_unique, parse_constant=_invalid_constant)
             except (ValueError, RecursionError):

@@ -11,7 +11,15 @@ import sqlite3
 import time
 import uuid
 
-from .aurora_witness import Probe
+from .aurora_witness import (
+    DEFAULT_TICK_S,
+    MAX_INTERVAL,
+    MAX_TIMEOUT,
+    MIN_INTERVAL,
+    MIN_TIMEOUT,
+    AdaptiveWitness,
+    Probe,
+)
 from .sensors import Sensors
 from .store import Journal, diagnostics
 from .wire import Reading, SCHEMA_VERSION, effective_witness_state, sign_envelope
@@ -21,9 +29,11 @@ def monotonic():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def status(tick, key, *, stale_after=30.0):
-    if not tick:
-        return dict(witness_state="unknown")
+def status(tick, key, *, stale_after=None):
+    if not tick or "seq" not in tick:
+        return dict(tick or {"witness_model": AdaptiveWitness().summary()}, witness_state="unknown")
+    if stale_after is None:
+        stale_after = tick.get("witness_model", {}).get("stale_after_s")
     data = {k: tick[k] for k in ("seq", "ts", "physiology", "witness")}
     now = time.time()
     state = effective_witness_state(
@@ -45,19 +55,27 @@ async def run(args, path):
         ).read_text().strip() or uuid.uuid4().hex
     except OSError:
         boot = uuid.uuid4().hex
-    probe = Probe(args.health_url, timeout=args.health_timeout) if args.health_url else None
+
+    async def sample():
+        probe = Probe(args.health_url, timeout=model.next_timeout())
+        journal.probed(await probe.sample(), monotonic(), boot)
 
     async def watch():
         while True:
-            journal.probed(await probe.sample(), monotonic(), boot)
-            await asyncio.sleep(args.health_interval)
+            await sample()
+            await asyncio.sleep(model.next_interval())
 
     with Journal(path, max_rows=args.max_rows) as journal:
-        task = asyncio.create_task(watch()) if probe and not args.once else None
+        model = journal.witness_model
+        if args.health_timeout is not None:
+            model.timeout_cap = args.health_timeout
+        if args.health_interval is not None:
+            model.interval_cap = args.health_interval
+        task = asyncio.create_task(watch()) if args.health_url and not args.once else None
         try:
             start = monotonic()
-            if probe and args.once:
-                journal.probed(await probe.sample(), monotonic(), boot)
+            if args.health_url and args.once:
+                await sample()
             deadline = start + args.interval
             while not stop.is_set():
                 try:
@@ -77,6 +95,7 @@ async def run(args, path):
                     mono,
                     boot,
                     initial_dt=mono - start,
+                    publication_s=args.interval,
                 )
                 if args.once:
                     break
@@ -99,13 +118,17 @@ def main():
     p.add_argument("--sysfs-root", type=Path, default=Path("/sys"))
     p.add_argument("--proc-root", type=Path, default=Path("/proc"))
     p.add_argument("--key-file", type=Path, help="local dedicated binary HMAC key for signed JSON")
-    p.add_argument("--interval", type=float, default=1)
+    p.add_argument("--interval", type=float, default=DEFAULT_TICK_S)
     p.add_argument("--max-rows", type=int, default=86400)
     p.add_argument(
         "--health-url", help="operator-attested authenticated loopback forward to Aurora /health"
     )
-    p.add_argument("--health-timeout", type=float, default=5.0)
-    p.add_argument("--health-interval", type=float, default=10.0)
+    p.add_argument(
+        "--health-timeout", type=float, help="optional ceiling on learned patience (seconds)"
+    )
+    p.add_argument(
+        "--health-interval", type=float, help="optional ceiling on learned probe sleep (seconds)"
+    )
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--once", action="store_true")
     modes.add_argument("--status", action="store_true")
@@ -114,12 +137,19 @@ def main():
         not math.isfinite(args.interval)
         or args.interval <= 0
         or args.max_rows < 1
-        or not math.isfinite(args.health_timeout)
-        or not (0 < args.health_timeout <= 10)
-        or not math.isfinite(args.health_interval)
-        or args.health_interval <= 0
+        or (
+            args.health_timeout is not None
+            and not MIN_TIMEOUT <= args.health_timeout <= MAX_TIMEOUT
+        )
+        or (
+            args.health_interval is not None
+            and not MIN_INTERVAL <= args.health_interval <= MAX_INTERVAL
+        )
     ):
-        p.error("interval, retention, health timeout (0..10s) and health interval must be valid")
+        p.error(
+            f"positive interval and retention required, health timeout {MIN_TIMEOUT}..{MAX_TIMEOUT}s, "
+            f"health interval {MIN_INTERVAL}..{MAX_INTERVAL}s"
+        )
     path = args.state_dir / "physiology.db"
     key = args.key_file.read_bytes() if args.key_file else None
     if key is not None and len(key) < 32:
@@ -131,8 +161,7 @@ def main():
         args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         tick = asyncio.run(run(args, path))
     if args.once or args.status:
-        stale_after = max(15.0, args.health_interval + args.health_timeout + 5.0)
-        print(json.dumps(status(tick, key, stale_after=stale_after), allow_nan=False))
+        print(json.dumps(status(tick, key), allow_nan=False))
 
 
 if __name__ == "__main__":
