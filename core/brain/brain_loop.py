@@ -596,13 +596,18 @@ def _dispatcher_recall_adapters(
 
     _override_continuity_for_date = absolute_recall_cue(user_text).override_continuity
 
-    def _bounded_text(text: str, *, limit: int = MAX_RECALL_CHARS_PER_SOURCE) -> str:
+    def _bounded_prefix(text: str, *, limit: int = MAX_RECALL_CHARS_PER_SOURCE) -> tuple[str, int]:
+        """Return the rendered text and the exact length retained from its input."""
         if len(text) <= limit:
-            return text
+            return text, len(text)
         marker = "\n[truncated for dispatcher recall budget]"
         if limit <= len(marker):
-            return marker[:limit]
-        return text[: limit - len(marker)].rstrip() + marker
+            return marker[:limit], 0
+        prefix = text[: limit - len(marker)].rstrip()
+        return prefix + marker, len(prefix)
+
+    def _bounded_text(text: str, *, limit: int = MAX_RECALL_CHARS_PER_SOURCE) -> str:
+        return _bounded_prefix(text, limit=limit)[0]
 
     def _reddit_source_adapter(source: SubstrateSource):
         memory = _dispatcher_memory_manager()
@@ -709,30 +714,34 @@ def _dispatcher_recall_adapters(
             else memory.recall_for_telegram_living(user_text, record_recalls=False)
         )
 
-        def _rendered_partition(rendered_text: str, partition: dict) -> dict:
-            rendered_ids = set(_re.findall(r'id="([^"]+)"', rendered_text or ""))
-            if not rendered_ids:
-                return partition
+        def _render(partition: dict, method: str, budget: int):
+            renderer = getattr(memory, method + "_with_receipt", None)
+            if callable(renderer):
+                text, receipt = renderer(partition, max_chars=budget)
+            else:
+                text = getattr(memory, method)(partition, max_chars=budget)
+                receipt = {}
+            bounded, retained = _bounded_prefix(text, limit=budget)
+            if _memory_prompt_without_items(bounded):
+                return "", []
+            return bounded, [
+                (tier, mid, end) for tier, mid, end in receipt.get("row_ends", ())
+                if 0 < end <= retained
+            ]
 
-            filtered = {}
-            for tier, rows in (partition or {}).items():
-                filtered[tier] = [
-                    row for row in (rows or [])
-                    if str(row.get("id", ""))[:16] in rendered_ids
-                ]
-            return filtered
-
-        def _record_rendered(*rendered_pairs):
+        def _record_rendered(*parts):
             recorder = getattr(memory, "_record_living_recall", None)
-            if callable(recorder):
-                recorder(
-                    user_text,
-                    *[
-                        _rendered_partition(rendered_text, partition)
-                        for rendered_text, partition in rendered_pairs
-                        if rendered_text
-                    ],
-                )
+            if not callable(recorder):
+                return
+            rendered = []
+            for partition, ends, limit in parts:
+                visible = {(tier, mid) for tier, mid, end in ends if end <= limit}
+                rendered.append({
+                    tier: [row for row in partition.get(tier, []) or []
+                           if (tier, str(row.get("id"))) in visible]
+                    for tier in ("daily", "raw")
+                })
+            recorder(user_text, *rendered)
 
         def _items_for(partition: dict, role_source_type: str) -> tuple[RecallItem, ...]:
             return recall_partitions_to_items(
@@ -766,19 +775,11 @@ def _dispatcher_recall_adapters(
             evidence_budget = int(MAX_RECALL_CHARS_PER_SOURCE * 0.75)
             context_budget = MAX_RECALL_CHARS_PER_SOURCE - evidence_budget
         blocks = []
-        memory_ev_text = _bounded_text(
-            memory.format_for_prompt(evidence, max_chars=evidence_budget),
-            limit=evidence_budget,
-        )
-        if _memory_prompt_without_items(memory_ev_text):
-            memory_ev_text = ""
+        memory_ev_text, ev_ends = _render(evidence, "format_for_prompt", evidence_budget)
         context_for_prompt = context
-        ctx_text = _bounded_text(
-            memory.format_living_context(context_for_prompt, max_chars=context_budget),
-            limit=context_budget,
-        )
-        if _memory_prompt_without_items(ctx_text):
-            ctx_text = ""
+        ctx_text, ctx_ends = _render(context_for_prompt, "format_living_context", context_budget)
+        ctx_limit = len(ctx_text)
+        ctx_offset = 0
         ev_text = memory_ev_text
         anchor_active = False
         # Date-address override: assemble_working_set handles precedence; here
@@ -791,21 +792,27 @@ def _dispatcher_recall_adapters(
                     f"Recent dialogue anchor:\n{anchor}",
                     limit=evidence_budget,
                 )
-                ctx_text = _bounded_text(
+                ctx_offset = len(memory_ev_text) + 1 if memory_ev_text else 0
+                ctx_text, ctx_limit = _bounded_prefix(
                     "\n".join(
                         part for part in (memory_ev_text, ctx_text) if part
                     ),
                     limit=context_budget,
                 )
+
+        def _record_both(context_limit):
+            # With an anchor, memory evidence moves to the front of context.
+            _record_rendered(
+                (evidence, ev_ends, context_limit if anchor_active else len(memory_ev_text)),
+                (context, ctx_ends, context_limit - ctx_offset),
+            )
+
         if allowed_roles == {SourceRole.SUBSTRATE_CONTEXT}:
             combined = "\n".join(part for part in (ev_text, ctx_text) if part)
             if not combined:
                 return []
-            text = _bounded_text(combined)
-            if anchor_active:
-                _record_rendered((ctx_text, evidence), (ctx_text, context_for_prompt))
-            else:
-                _record_rendered((ev_text, evidence), (ctx_text, context_for_prompt))
+            text, retained = _bounded_prefix(combined)
+            _record_both(min(ctx_limit, retained - (len(ev_text) + 1 if ev_text else 0)))
             return [
                 RecallBlock(
                     source=source,
@@ -823,7 +830,7 @@ def _dispatcher_recall_adapters(
                 return []
             text = _bounded_text(ev_text)
             if not anchor_active:
-                _record_rendered((memory_ev_text, evidence))
+                _record_rendered((evidence, ev_ends, len(memory_ev_text)))
             return [
                 RecallBlock(
                     source=source,
@@ -866,10 +873,7 @@ def _dispatcher_recall_adapters(
                     ),
                 )
             )
-        if anchor_active:
-            _record_rendered((ctx_text, evidence), (ctx_text, context_for_prompt))
-        else:
-            _record_rendered((memory_ev_text, evidence), (ctx_text, context_for_prompt))
+        _record_both(ctx_limit)
         return blocks
 
     return {

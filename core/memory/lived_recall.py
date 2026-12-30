@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from core.egress.provenance import ProvenancedText
     from core.memory.entity_index import EntityIndex
     from core.memory.episodes import EpisodeStore
     from core.memory.relationship_graph import RelationshipGraph
@@ -227,6 +228,7 @@ def _get_default_entity_ix():
 
 def _format_entity_expansion_section(
     expansion, ix: "EntityIndex",
+    *, rendered_ids: list[str] | None = None,
 ) -> str:
     """Render the ENTITY EXPANSION section. Caller has already
     confirmed the expansion has matched entities. Caps are applied
@@ -258,6 +260,7 @@ def _format_entity_expansion_section(
     enriched = enriched[:_ENTITY_EXPANSION_TOP_ENTITIES]
 
     lines: list[str] = ["=== ENTITY EXPANSION ==="]
+    episode_ids_by_line: list[list[str]] = []
     any_session_emitted = False
     for m, _count in enriched:
         try:
@@ -275,15 +278,21 @@ def _format_entity_expansion_section(
         # list_mentions returns ORDER BY observed_at DESC; take
         # distinct session_ids preserving order, capped at 5.
         seen: list[str] = []
+        episode_ids: list[str] = []
         for row in mentions:
             sid = row.get("session_id")
             if sid and sid not in seen:
                 seen.append(sid)
+                # Only the entity_backfill identity contract witnesses
+                # an episode. Other session references are not evidence.
+                if row.get("source_kind") == "episode" and row.get("source_id") == sid:
+                    episode_ids.append(sid)
                 if len(seen) >= _ENTITY_EXPANSION_TOP_SESSIONS_PER_ENTITY:
                     break
         if seen:
             any_session_emitted = True
         sessions_str = ", ".join(seen) if seen else "(no sessions)"
+        episode_ids_by_line.append(episode_ids)
         lines.append(
             f"- {m.canonical_name} [conf {m.confidence:.1f}]: "
             f"{sessions_str}"
@@ -315,15 +324,18 @@ def _format_entity_expansion_section(
     lines.append(explanation)
 
     section = "\n".join(lines)
-    if len(section) > _ENTITY_EXPANSION_SECTION_BYTE_CAP:
+    if len(section.encode("utf-8")) > _ENTITY_EXPANSION_SECTION_BYTE_CAP:
         # Truncate at the cap on a line boundary, append an
         # honest-truncation marker. Cheap safety belt for a
         # runaway index; well-bounded data never trips it.
-        truncated = section[: _ENTITY_EXPANSION_SECTION_BYTE_CAP]
-        last_nl = truncated.rfind("\n")
-        if last_nl > 0:
-            truncated = truncated[:last_nl]
-        section = truncated + "\n…(truncated)"
+        marker = "\n…(truncated)"
+        while len((section + marker).encode("utf-8")) > _ENTITY_EXPANSION_SECTION_BYTE_CAP:
+            lines.pop()
+            section = "\n".join(lines)
+        section += marker
+    if rendered_ids is not None:
+        for ids in episode_ids_by_line[:len(lines) - 1]:
+            rendered_ids.extend(ids)
     return section
 
 
@@ -439,6 +451,7 @@ def _maybe_entity_expansion(
     ix: "EntityIndex | None",
     *,
     semantic_mappings=None,
+    rendered_ids: list[str] | None = None,
 ) -> str:
     """Compute the ENTITY EXPANSION section when the flag is on
     and matches exist. Returns the empty string when disabled, no
@@ -498,7 +511,7 @@ def _maybe_entity_expansion(
             merged = _MergedExpansion()
             merged.matched_entities = merged_entities
             merged.explanation = ""
-            section = _format_entity_expansion_section(merged, ix)
+            section = _format_entity_expansion_section(merged, ix, rendered_ids=rendered_ids)
             if section:
                 _log_expansion_fired(
                     query=query,
@@ -510,7 +523,7 @@ def _maybe_entity_expansion(
 
         if not expansion.matched_entities:
             return ""
-        section = _format_entity_expansion_section(expansion, ix)
+        section = _format_entity_expansion_section(expansion, ix, rendered_ids=rendered_ids)
         if section:
             _log_expansion_fired(
                 query=query,
@@ -1135,6 +1148,39 @@ def _format_graph_belief(edge: dict, subject_label: str, object_label: str, *, a
 # ── public entry point ───────────────────────────────────────────────
 
 
+def lived_delivery_receipt(selected: list[str], delivered: set[str]) -> dict[str, list[str]]:
+    """Project one final renderer onto the selected lived identities, in selection order."""
+    return {
+        "delivered_ids": [eid for eid in selected if eid in delivered],
+        "trimmed_ids": [eid for eid in selected if eid not in delivered],
+    }
+
+
+def legacy_lived_receipt(
+    selected: list[str],
+    parts: list[tuple[ProvenancedText, tuple[str, ...]]],
+    messages: list[dict],
+) -> dict[str, list[str]]:
+    """Consolidation retains immutable span objects, even across concatenation.
+
+    Check identity, never equality or presence of a substring. This observes
+    the final prompt before flattening, not inference or subsequent use.
+    """
+    if not parts:
+        return {}
+    spans = {
+        id(span)
+        for message in messages if message.get("role") == "system"
+        for span in getattr(message.get("content"), "spans", ())
+    }
+    delivered = {
+        eid for part, ids in parts
+        if part.spans and all(id(span) in spans for span in part.spans)
+        for eid in ids
+    }
+    return lived_delivery_receipt(selected, delivered)
+
+
 def build_lived_recall_brief(
     query: str,
     *,
@@ -1146,9 +1192,13 @@ def build_lived_recall_brief(
     ix: "EntityIndex | None" = None,
     semantic_mappings: "list | None" = None,
     core_rows: list[dict] | tuple[dict, ...] = (),
+    rendered_ids: list[str] | None = None,
 ) -> str:
     """Return a compact, evidence-backed lived recall brief, or an
     empty string when nothing matches.
+
+    When supplied, rendered_ids receives the full evidence identities of
+    emitted rows only. The caller still has to witness final prompt delivery.
 
     Scoring is keyword-overlap with the query (lowercased, stopwords
     removed). Top-N items by score are formatted into the brief, with
@@ -1178,10 +1228,13 @@ def build_lived_recall_brief(
         # Step-5i: keyword recall has no shot, but entity expansion
         # might still have a match (the substrate is exactly for
         # short queries the tokenizer drops). Try expansion alone.
+        expansion_ids: list[str] = []
         expansion_only = _maybe_entity_expansion(
-            query, ix, semantic_mappings=semantic_mappings,
+            query, ix, semantic_mappings=semantic_mappings, rendered_ids=expansion_ids,
         )
         if expansion_only:
+            if rendered_ids is not None:
+                rendered_ids.extend(dict.fromkeys(expansion_ids))
             return "\n".join([
                 "=== LIVED RECALL — EVIDENCE-BACKED ===",
                 expansion_only,
@@ -1441,13 +1494,17 @@ def build_lived_recall_brief(
         return annotate_recall_item(line, ev, _ref_time)
 
     sections: list[str] = []
+    evidence: list[str] = []
     for s in selected_open_loops:
+        evidence.extend(_episode_evidence_ids(s.episode))
         line = _format_open_loop(s.episode)
         sections.append(_maybe_annotate_episode_line(line, s.episode))
     for s in selected_past_episodes:
+        evidence.extend(_episode_evidence_ids(s.episode))
         line = _format_past_episode(s.episode)
         sections.append(_maybe_annotate_episode_line(line, s.episode))
     for s in selected_graph_beliefs:
+        evidence.extend(_edge_evidence_ids(s.edge))
         sections.append(_format_graph_belief(
             s.edge, s.subject_label, s.object_label, as_of=grounding.as_of if grounding else None,
         ))
@@ -1470,6 +1527,7 @@ def build_lived_recall_brief(
         if echoes:
             sections.append("Temporal echoes:")
             for echo in echoes:
+                evidence.extend(echo.evidence_ids)
                 if grounding:
                     # The echo finder splits by recording order, not by day.
                     sections.append(f"- Shared features: {', '.join(echo.shared_features)}")
@@ -1523,6 +1581,8 @@ def build_lived_recall_brief(
                     replace(p, supporting_edges=[], supporting_episodes=[]) for p in predictions
                 ]
             sections.extend(format_predictions_section(predictions))
+            for prediction in predictions:
+                evidence.extend(prediction.evidence_ids)
 
     # Empty-result short-circuit. The live-state guard below is
     # additive context only — it must never surface alone, otherwise
@@ -1537,8 +1597,9 @@ def build_lived_recall_brief(
     # query (no keyword overlap with stored episodes) can still
     # produce a brief from the expansion alone — that is exactly
     # the case the substrate is meant to rescue.
+    expansion_ids = []
     expansion_section = _maybe_entity_expansion(
-        query, ix, semantic_mappings=semantic_mappings,
+        query, ix, semantic_mappings=semantic_mappings, rendered_ids=expansion_ids,
     )
 
     if not sections and not expansion_section:
@@ -1552,5 +1613,9 @@ def build_lived_recall_brief(
 
     if expansion_section:
         sections.append(expansion_section)
+        evidence.extend(expansion_ids)
 
-    return "\n".join(["=== LIVED RECALL — EVIDENCE-BACKED ===", *sections])
+    brief = "\n".join(["=== LIVED RECALL — EVIDENCE-BACKED ===", *sections])
+    if rendered_ids is not None:
+        rendered_ids.extend(dict.fromkeys(evidence))
+    return brief

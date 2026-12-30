@@ -25,8 +25,8 @@ DIRECT_CALLER_INVENTORY = {
     ("core/infra/runtime_services.py", 317),
     ("core/cognition/capability_manifest.py", 152),
     ("core/egress/fetch_for_curiosity.py", 102),
-    ("daemon/maez_daemon.py", 10590),
-    ("daemon/maez_daemon.py", 13495),
+    ("daemon/maez_daemon.py", 10594),
+    ("daemon/maez_daemon.py", 13511),
     ("skills/surface/maez_adapter.py", 1480),
 }
 

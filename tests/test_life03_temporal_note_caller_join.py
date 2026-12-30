@@ -169,7 +169,8 @@ def test_handle_message_reaches_both_builders_with_only_shaped_rows(revised, tmp
             assert [r["id"] for r in spy.call_args.kwargs["core_rows"]] == [r["id"] for r in selected]
         else:
             assert spy.call_args.kwargs.get("core_rows") is selected
-    messages = [m["content"] for m in stop.call_args.args[0] if m["role"] == "system"]
+    plain = daemon._plain_llm_messages(stop.call_args.args[0])
+    messages = [m["content"] for m in plain if m["role"] == "system"]
     supported = [text for text in messages if new["id"] in text]
     if mode in ("on", "bad_time"):
         assert len(supported) == 2

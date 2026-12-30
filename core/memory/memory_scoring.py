@@ -17,9 +17,9 @@ What this module provides:
 
   RecallStats dataclass + record_recall() + get_stats()
       Per-memory recall tracking in a SQLite sidecar. Tracks how often
-      a memory is actually used, how many distinct queries surfaced it,
+      a memory is surfaced, how many distinct queries surfaced it,
       and across how many days — signals the current Chroma distance
-      can't express. Diversity and frequency signals feed promotion.
+      can't express. Exposure does not establish utility.
 
   promotion_score(stats, weights=DEFAULT, now=None)
       6-factor weighted score in [0, 1]:
@@ -30,11 +30,8 @@ What this module provides:
         consolidation 0.10  (already-consolidated flag)
         conceptual    0.06  (concept-tag count, saturating)
 
-  This module is OBSERVATIONAL in this commit: it records data and
-  exposes the scorer. Dream-state does NOT yet call promotion_score()
-  to gate consolidation; that integration lands separately once the
-  recall distribution is observed. The current consolidation path is
-  unchanged.
+  The promotion score is observational baseline telemetry only. It
+  grants no recall credit and cannot authorize consolidation or promotion.
 
 Fail-SAFE: every public entry point is wrapped so DB errors never
 propagate into the recall/store path. If the sidecar DB is missing,
@@ -351,8 +348,9 @@ def promotion_score(
     weights: PromotionWeights = DEFAULT_WEIGHTS,
     now: Optional[float] = None,
 ) -> float:
-    """6-factor weighted score in [0, 1]. Higher = stronger promotion
-    candidate. Deterministic; never raises."""
+    """Observational 6-factor baseline in [0, 1]. Never auto-promote
+    or rank live recall using this exposure-dependent telemetry.
+    """
     # Frequency: combines recall_count (saturating) with distinct days.
     # Saturates at 20 recalls or 16 days — beyond that, more noise than signal.
     freq_from_count = min(1.0, stats.recall_count / 20.0)

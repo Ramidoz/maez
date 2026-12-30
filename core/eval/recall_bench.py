@@ -12,7 +12,7 @@ stores are never opened.
 Determinism: the clock is frozen per question (question_date + 1 day)
 by patching memory.memory_manager._now_seconds — recency decay
 (90-day half-life) makes scores wall-clock-dependent otherwise. The
-six recall flags are pinned explicitly per profile; the shell env is
+five recall flags are pinned explicitly per profile; the shell env is
 never inherited for them.
 """
 
@@ -47,20 +47,18 @@ _RECALL_FLAGS = (
     "MAEZ_RECALL_CONTEXT_FLOOR_SHADOW",
     "MAEZ_RECALL_CONTEXT_FLOOR_ENABLED",
     "MAEZ_RECALL_PROMOTION_SHADOW",
-    "MAEZ_RECALL_PROMOTION_ENABLED",
 )
 
 PROFILES: dict[str, dict[str, str]] = {
     # Production today: every gate off.
     "flags_off": {flag: "0" for flag in _RECALL_FLAGS},
-    # The intended future: floors + promotion enforcing.
+    # Enforce floors and log promotion comparisons as telemetry only.
     "floors_on": {
         "MAEZ_RECALL_FLOOR_SHADOW": "1",
         "MAEZ_RECALL_FLOOR_ENABLED": "1",
         "MAEZ_RECALL_CONTEXT_FLOOR_SHADOW": "1",
         "MAEZ_RECALL_CONTEXT_FLOOR_ENABLED": "1",
         "MAEZ_RECALL_PROMOTION_SHADOW": "1",
-        "MAEZ_RECALL_PROMOTION_ENABLED": "1",
     },
 }
 

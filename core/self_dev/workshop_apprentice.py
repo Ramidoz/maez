@@ -293,7 +293,7 @@ def _list(db, external, offset, name=None, query=""):
     page = dict(web_tainted=external, operation="list", ok=True, apprentices=[], next_offset=None)
     for i, row in enumerate(rows[:12]):
         report = _checked(row)
-        item = dict(report, **_track(db, row["id"]))
+        item = dict(report, id=row["id"], at=row["at"], **_track(db, row["id"]))
         item["web_tainted"] |= report["web_tainted"]
         for key in ("train_ms", "train_trajectories"):
             item.pop(key)

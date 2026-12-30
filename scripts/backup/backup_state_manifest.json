@@ -113,6 +113,24 @@
       "comment": "Evolution engine state"
     },
     {
+      "type": "file",
+      "path": "logs/candidate_delivery.jsonl",
+      "required": false,
+      "class": "required_continuity"
+    },
+    {
+      "type": "file",
+      "path": "logs/revision_ancestry.jsonl",
+      "required": false,
+      "class": "required_continuity"
+    },
+    {
+      "type": "file",
+      "path": "logs/speaker_atomic_turns.jsonl",
+      "required": false,
+      "class": "required_continuity"
+    },
+    {
       "type": "glob",
       "path": "logs/continuity/*.jsonl",
       "required": false,

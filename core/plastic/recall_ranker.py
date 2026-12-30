@@ -140,7 +140,11 @@ def compute_recall_reward(
     outcome_kind: str,
     tool_succeeded: bool = False,
 ) -> float | None:
-    """Consequence-only recall utility update signal (ADR 0024 compliant)."""
+    """Legacy offline fixture only. These hand-written weights are not evidence.
+
+    Only record_outcome on isolated stores may use this helper. Live credit
+    requires a prospective forecast and record_verified_recall_outcome.
+    """
     kind = str(outcome_kind or "").strip().lower()
     if kind in {"preempted", "owner_reply", "skipped", "invalid"}:
         return None
@@ -315,13 +319,26 @@ class ConsequenceRecallRanker:
             finally:
                 con.close()
 
+    def _verified_only(self) -> bool:
+        return (
+            self is _LIVE_RANKER
+            or self.db_path.resolve() == DEFAULT_RECALL_DB.resolve()
+            or self.checkpoint_path.resolve() == DEFAULT_RECALL_CKPT.resolve()
+        )
+
     def _load_or_rebuild_locked(self, *, save_if_caught_up: bool = False) -> None:
         with self._file_lock():
             if self.checkpoint_path.exists():
                 try:
                     data = torch.load(str(self.checkpoint_path), map_location="cpu", weights_only=True)
                     version = int(data.get("schema_version", 0))
-                    if version == RECALL_RANKER_SCHEMA_VERSION:
+                    # Legacy v3 caches can contain fixture credit. Preserve their
+                    # bytes and rebuild protected stores from verified rows only.
+                    compatible = (
+                        version == RECALL_RANKER_SCHEMA_VERSION
+                        and data.get("verified_only", False) is self._verified_only()
+                    )
+                    if compatible:
                         self.net.load_state_dict(data["net"])
                         self.optimizer.load_state_dict(data["opt"])
                         self.total_updates = int(data.get("total_updates", 0))
@@ -337,7 +354,7 @@ class ConsequenceRecallRanker:
                         self.checkpoint_path.with_suffix(f".corrupt.{uuid.uuid4().hex}.pt")
                     )
                 else:
-                    if version == RECALL_RANKER_SCHEMA_VERSION:
+                    if compatible:
                         self._catch_up_from_ledger_locked(save_ckpt=save_if_caught_up)
                         return
                     # Preserve the previous epoch before any new writer can
@@ -350,6 +367,7 @@ class ConsequenceRecallRanker:
     def _save_checkpoint_locked(self) -> None:
         payload = {
             "schema_version": RECALL_RANKER_SCHEMA_VERSION,
+            "verified_only": self._verified_only(),
             "net": self.net.state_dict(),
             "opt": self.optimizer.state_dict(),
             "total_updates": self.total_updates,
@@ -402,7 +420,10 @@ class ConsequenceRecallRanker:
                 and len(real_feats) == RECALL_FEATURE_DIM
                 and mid not in untrusted_ids
             ):
-                feats_batch.append([float(v) for v in real_feats])
+                # Project historical samples too, without rewriting the ledger.
+                sample = [float(v) for v in real_feats]
+                sample[4] = 0.0
+                feats_batch.append(sample)
                 # Learn only what the previous empirical utility missed.
                 # This prevents a whole outcome getting counted twice.
                 residuals.append(eff_reward - prev_u)
@@ -426,8 +447,9 @@ class ConsequenceRecallRanker:
         try:
             rows = con.execute(
                 """
-                SELECT seq, schema_version, reward, delivered_ids_json, features_json, untrusted_ids_json
-                FROM recall_outcomes
+                SELECT seq, schema_version, reward, delivered_ids_json, features_json,
+                       untrusted_ids_json, verified_recall.memory_id
+                FROM recall_outcomes LEFT JOIN verified_recall ON outcome_seq = seq
                 WHERE seq > ? AND schema_version BETWEEN 1 AND ?
                 ORDER BY seq ASC
                 """,
@@ -435,8 +457,13 @@ class ConsequenceRecallRanker:
             ).fetchall()
         finally:
             con.close()
-        for seq, version, reward, ids_json, feats_json, untrusted_json in rows:
+        verified_only = self._verified_only()
+        for seq, version, reward, ids_json, feats_json, untrusted_json, verified_id in rows:
             ids = json.loads(ids_json or "[]")
+            if verified_only and (not verified_id or ids != [verified_id]):
+                # An outcome label alone never establishes an independent check.
+                self.last_seq = int(seq)
+                continue
             feats_map = json.loads(feats_json or "{}")
             if version < 3:
                 # v2 used these positions for a trust tier and self-authorship.
@@ -563,8 +590,7 @@ class ConsequenceRecallRanker:
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         """Legacy offline training only. Live credit requires a verified forecast."""
-        if (self is _LIVE_RANKER or self.db_path.resolve() == DEFAULT_RECALL_DB.resolve()
-                or self.checkpoint_path.resolve() == DEFAULT_RECALL_CKPT.resolve()):
+        if self._verified_only():
             return {"recorded": False, "reason": "verified_recall_required"}
         reward = compute_recall_reward(
             outcome_kind=outcome_kind,
@@ -818,11 +844,10 @@ class ConsequenceRecallRanker:
             # Even external text can be refuted. This list orders evidence,
             # while the separate external bit forbids forecasts and credit.
             claims.append(c if world else None)
-            u_ema, exposures = (0.0, 0) if mismatch else util_snap.get(mid, (0.0, 0))
+            u_ema = 0.0 if mismatch else util_snap.get(mid, (0.0, 0))[0]
             if unt:
                 u_ema = min(0.0, u_ema)
             u_norm = _clip((math.tanh(u_ema) + 1.0) * 0.5)
-            exp_norm = _clip(math.log1p(exposures) / 4.0)
             hipp_w = _clip(hipp_map.get(mid, 0.0))
             clen_norm = _clip(len(str(mem.get("content", ""))) / 1000.0)
 
@@ -831,7 +856,7 @@ class ConsequenceRecallRanker:
                 age_norm,
                 accuracy,
                 u_norm,
-                exp_norm,
+                0.0,  # Reserved exposure slot. Keep 8-D checkpoint compatibility.
                 hipp_w,
                 clen_norm,
                 float(world),

@@ -294,7 +294,7 @@ from core.memory.m1_lived_episode_promotion import (
     m1_observability_health,
 )
 from core.memory.relationship_graph import RelationshipGraph
-from core.memory.lived_recall import build_lived_recall_brief
+from core.memory.lived_recall import build_lived_recall_brief, legacy_lived_receipt
 from core.memory.temporal_anchor_recall import build_temporal_anchor_recall_brief
 from core.memory.working_self import GOAL_SOURCE_OWNER_MSG, GoalHierarchy, assemble_goals
 from core.safety.temporal_fragment_guard import (
@@ -320,7 +320,7 @@ from core.turn_traces import (
     default_writer,
 )
 from core.turn_traces.trace_schema import (
-    extract_evidence_ids as _trace_extract_evidence_ids,
+    extract_evidence_ids as _trace_extract_evidence_ids,  # noqa: F401 - legacy test seam only
     hash_text as _trace_hash_text,
 )
 from core.infra.http_security import (
@@ -10393,6 +10393,10 @@ class MaezDaemon:
         except Exception as _trace_goals_exc:
             logger.debug("trace working_self_goals capture skipped: %s", _trace_goals_exc)
         _lived_brief = ""
+        _lived_ids: list[str] = []
+        _lived_parts: list[tuple[ProvenancedText, tuple[str, ...]]] = []
+        _lived_legacy_messages = None
+        _lived_focused_receipts = ()
         _temporal_anchor_result = None
         # Restrict these two builders to the post-shaping selection. A bad
         # ingestion clock must withhold its own ID without losing other rows.
@@ -10405,7 +10409,7 @@ class MaezDaemon:
             try:
                 _lived_brief = build_lived_recall_brief(
                     text, episode_store=self.lived_episodes, graph=self.lived_graph,
-                    max_items=6, goals=_goals,
+                    max_items=6, goals=_goals, rendered_ids=_lived_ids,
                     **({"core_rows": (recalled or {}).get("core") or ()}
                        if strict_env_flag("MAEZ_TEMPORAL_RECALL_GROUNDING") else {}),
                 )
@@ -10413,7 +10417,11 @@ class MaezDaemon:
                 logger.debug("lived recall brief build failed: %s", _lived_exc)
                 _lived_brief = ""
         if _lived_brief:
-            messages.append({"role": "system", "content": _lived_brief})
+            _lived_brief_span = ProvenancedText.system_bounded_query(
+                _lived_brief, source_ref=f"daemon:system:{len(messages)}",
+            )
+            messages.append({"role": "system", "content": _lived_brief_span})
+            _lived_parts.append((_lived_brief_span, tuple(_lived_ids)))
             system_part_capture.append(("lived_brief", _lived_brief))
         try:
             _temporal_anchor_result = build_temporal_anchor_recall_brief(
@@ -10434,10 +10442,14 @@ class MaezDaemon:
                     "temporal_anchor_recall.v1",
                 )
             if getattr(_temporal_anchor_result, "brief_text", ""):
+                _anchor_span = ProvenancedText.system_bounded_query(
+                    _temporal_anchor_result.brief_text, source_ref=f"daemon:system:{len(messages)}",
+                )
+                _lived_parts.append((_anchor_span, getattr(_temporal_anchor_result, "rendered_ids", ())))
                 messages.append(
                     {
                         "role": "system",
-                        "content": _temporal_anchor_result.brief_text,
+                        "content": _anchor_span,
                     }
                 )
                 system_part_capture.append(
@@ -10522,20 +10534,12 @@ class MaezDaemon:
             )
             system_part_capture.append(("ambient_block", _combined_context_block))
 
-        # Trace: capture the evidence ids the lived brief surfaced.
-        # An empty brief yields an empty list — silence is honest.
+        # Producer identities only. Titles, source prose and canary text
+        # cannot nominate an ID. The final renderer is joined below.
         try:
-            _trace.lived_recall_ids = _trace_extract_evidence_ids(_lived_brief)
-            if _temporal_anchor_result is not None and getattr(
-                _temporal_anchor_result, "evidence_ids", None
-            ):
-                _trace.lived_recall_ids.extend(
-                    [
-                        str(eid)
-                        for eid in getattr(_temporal_anchor_result, "evidence_ids", ())
-                        if str(eid) not in _trace.lived_recall_ids
-                    ]
-                )
+            _anchor_ids = (getattr(_temporal_anchor_result, "selected_ids", None)
+                           or getattr(_temporal_anchor_result, "evidence_ids", ()) or ())
+            _trace.lived_recall_ids = list(dict.fromkeys([*_lived_ids, *_anchor_ids]))
         except Exception as _trace_exc:
             logger.debug("trace lived_recall_ids capture skipped: %s", _trace_exc)
         # Inject the premise-audit flag (if any) as a system note
@@ -11583,6 +11587,7 @@ class MaezDaemon:
                             routing_observation_id=None,
                         )
                         if _focused_reply or _quiet_choice:
+                            _lived_focused_receipts = getattr(_focused_result, "prompt_delivery_receipts", ()) or ()
                             reply = _focused_reply
                             if _felt_measurements:
                                 # Body evidence starts with associations, then measurements.
@@ -11739,6 +11744,7 @@ class MaezDaemon:
                         except Exception:
                             logger.debug("Owner timing receipt unavailable")
                     reply = (response.message.content or "").strip() or "(no response)"
+                    _lived_legacy_messages = messages
                     if _felt_measurements:
                         from core.routing.focused_cognition import delivered_block_chars
 
@@ -12003,6 +12009,8 @@ class MaezDaemon:
             surface=source,
         )
         if _claim_receipt_outcome.needs_redo:
+            _lived_legacy_messages = None
+            _lived_focused_receipts = ()
             _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
             _replace_credit = bool(_felt_measurements) and os.environ.get("MAEZ_BODY_INTERVAL_COVERAGE") == "1"
             if _replace_credit:
@@ -12071,6 +12079,7 @@ class MaezDaemon:
                     )
                 else:
                     reply = _redo_outcome.text
+                    _lived_legacy_messages = _redo_messages
                     _reply_finish = getattr(_redo_response, "finish_reason", None)
                     if _replace_credit:
                         _felt_delivered = _felt_measurements[:_redo_count]
@@ -12918,6 +12927,16 @@ class MaezDaemon:
                     build_turn_ancestry,
                 )
 
+                _selected_lived = list(getattr(_trace, "lived_recall_ids", []) or [])
+                _lived_receipt = {}
+                if _lived_legacy_messages is not None:
+                    _lived_receipt = legacy_lived_receipt(
+                        _selected_lived, _lived_parts, _lived_legacy_messages,
+                    )
+                elif _lived_focused_receipts:
+                    from core.routing.focused_cognition import focused_lived_receipt
+
+                    _lived_receipt = focused_lived_receipt(_selected_lived, _lived_focused_receipts)
                 _anc = build_turn_ancestry(
                     trace_id=str(getattr(_trace, "trace_id", "") or ""),
                     surface=str(source or ""),
@@ -12925,15 +12944,12 @@ class MaezDaemon:
                         SURFACE_CHROMA_RECALL: list(
                             getattr(_trace, "memory_ids", []) or []
                         ),
-                        SURFACE_LIVED_RECALL: list(
-                            getattr(_trace, "lived_recall_ids", []) or []
-                        ),
+                        SURFACE_LIVED_RECALL: _selected_lived,
                     },
                     # Identity comes from the renderer, which knew the
-                    # full id before it shortened it for display. Lived
-                    # recall has no receipt producer yet, so its items
-                    # are recorded as unresolved rather than assumed.
+                    # full id before it shortened it for display.
                     receipts={
+                        SURFACE_LIVED_RECALL: _lived_receipt,
                         SURFACE_CHROMA_RECALL: dict(
                             locals().get("_recall_receipt") or {}
                         ),
@@ -12955,7 +12971,7 @@ class MaezDaemon:
                         if _recall_outcome_rec is not None else None
                     ),
                 )
-                _trace.evidence_ancestry = _anc.to_dict()
+                _trace.evidence_ancestry = dict(_anc.to_dict(), source_finalized_at=_source_finalized_at)
                 logger.info(
                     "evidence_ancestry trace_id=%s exposures=%d delivered=%d "
                     "not_delivered=%d outcome=%s",

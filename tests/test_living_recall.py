@@ -636,7 +636,7 @@ class PromotionShadowCompareTests(unittest.TestCase):
         )
         self.assertNotIn("raw-cand-006", shadow_log)
 
-    def test_enabled_promotion_reorders_but_reflection_damp_fires(self):
+    def test_legacy_promotion_flag_only_observes_reflection_damp(self):
         reflection = _row(
             "reflection",
             content="reflection about owner dinner",
@@ -680,10 +680,11 @@ class PromotionShadowCompareTests(unittest.TestCase):
             evidence, context = mm.recall_for_telegram_living("owner dinner")
 
         served_order = _partition_ids(evidence, "raw") + _partition_ids(context, "raw")
-        self.assertEqual(served_order[:2], ["relational", "reflection"])
+        self.assertEqual(served_order[:2], ["reflection", "relational"])
         log_text = "\n".join(logs.output)
         self.assertIn("kind=reflection type_weight=0.25", log_text)
-        self.assertIn("applied=True", log_text)
+        self.assertIn("raw_after=relational,reflection", log_text)
+        self.assertIn("applied=False", log_text)
 
     def test_enabled_promotion_keeps_exact_zero_distance_first(self):
         exact = _row(
@@ -937,7 +938,16 @@ class AdapterRoleHintTests(unittest.TestCase):
         def format_living_context(self, recalled, max_chars=None):
             return self.format_for_prompt(recalled, max_chars=max_chars)
 
+        def format_for_prompt_with_receipt(self, recalled, max_chars=None):
+            text = self.format_for_prompt(recalled, max_chars=max_chars)
+            ends = [("raw", "ev", len(text))] if recalled.get("raw") == [{"id": "ev"}] else []
+            return text, {"row_ends": ends}
+
     class _BudgetDroppingMemory(_FakeMemory):
+        def format_for_prompt_with_receipt(self, recalled, max_chars=None):
+            text = self.format_for_prompt(recalled, max_chars=max_chars)
+            return text, {"row_ends": [("raw", "ev-visible", len(text))]}
+
         def recall_for_telegram_living(self, query, *, record_recalls=True):
             self.calls.append(f"living:{query}")
             evidence = {

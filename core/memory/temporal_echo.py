@@ -41,7 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from core.memory.lived_recall import _tokenize
+from core.memory.lived_recall import _episode_evidence_ids, _tokenize
 
 if TYPE_CHECKING:
     from core.memory.episodes import EpisodeStore
@@ -79,6 +79,7 @@ class TemporalEcho:
     shared_features: list[str]
     explanation: str
     score: int
+    evidence_ids: tuple[str, ...] = ()
 
 
 # ── feature extraction ───────────────────────────────────────────────
@@ -269,6 +270,7 @@ def find_echoes(
                     shared_features=sorted(shared),
                     explanation=explanation,
                     score=score,
+                    evidence_ids=_episode_evidence_ids(r) + _episode_evidence_ids(o),
                 )
             )
 

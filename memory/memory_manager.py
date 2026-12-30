@@ -845,11 +845,10 @@ def recall_context_floor_enabled(*, env=None) -> bool:
 
 
 def recall_promotion_shadow_enabled(*, env=None) -> bool:
-    return _truthy_env_flag("MAEZ_RECALL_PROMOTION_SHADOW", env=env)
-
-
-def recall_promotion_enabled(*, env=None) -> bool:
-    return _truthy_env_flag("MAEZ_RECALL_PROMOTION_ENABLED", env=env)
+    # The former actuation flag can only request a telemetry comparison.
+    return _truthy_env_flag("MAEZ_RECALL_PROMOTION_SHADOW", env=env) or _truthy_env_flag(
+        "MAEZ_RECALL_PROMOTION_ENABLED", env=env
+    )
 
 
 def _finite_distance(mem: dict) -> float | None:
@@ -3504,7 +3503,9 @@ class MemoryManager:
 
         for mem in results:
             content_lower = mem.get("content", "").lower()
-            dist = mem.get("distance") or 1.0
+            dist = _finite_distance(mem)
+            if dist is None:
+                dist = 1.0
 
             # Boost: multiply distance by 0.7 if content matches wing keywords
             if any(kw in content_lower for kw in wing_keywords):
@@ -3514,7 +3515,7 @@ class MemoryManager:
 
             mem["distance"] = dist
 
-        results.sort(key=lambda m: m.get("distance") or 1.0)
+        results.sort(key=lambda m: m["distance"])
 
         # Stage 3: MMR diversity over the top-2n survivors, returning n.
         # Running on a candidate pool larger than n gives MMR room to
@@ -3811,6 +3812,7 @@ class MemoryManager:
         label: str,
         confirmed: bool,
         window: AbsoluteRecallWindow | None = None,
+        archive_event: bool = False,
     ) -> list[dict]:
         """Attach temporal-match metadata to returned row copies only."""
         tagged: list[dict] = []
@@ -3819,6 +3821,10 @@ class MemoryManager:
             meta["temporal_match_method"] = method
             meta["temporal_match_label"] = label
             meta["date_confirmed"] = confirmed
+            if archive_event:
+                # Decision 25 / ADR 0030: confirming a date confers no M1 authority.
+                meta["promoted_biography"] = False
+                meta["authority_tier"] = "archive_event"
             if window is not None:
                 meta["temporal_window_start_utc"] = window.start_utc.isoformat()
                 meta["temporal_window_end_utc"] = window.end_utc.isoformat()
@@ -3893,6 +3899,7 @@ class MemoryManager:
                 "core": core,
                 "daily": self._tag_temporal_rows(
                     daily_in[:3],
+                    archive_event=True,
                     method=window.method,
                     label=window.label,
                     confirmed=True,
@@ -3900,6 +3907,7 @@ class MemoryManager:
                 ),
                 "raw": self._tag_temporal_rows(
                     raw_in[:10],
+                    archive_event=True,
                     method=window.method,
                     label=window.label,
                     confirmed=True,
@@ -3926,6 +3934,7 @@ class MemoryManager:
                     n=2,
                     record_recalls=False,
                 ),
+                archive_event=True,
                 method="semantic_fallback",
                 label="semantic match, timing uncertain (not date-confirmed)",
                 confirmed=False,
@@ -4038,7 +4047,10 @@ class MemoryManager:
         query_norm = _normalize_for_echo(query)
         absolute_window = _absolute_date_window(query)
         if absolute_window is not None:
-            return self._absolute_date_recall(query, absolute_window)
+            partitions = self._absolute_date_recall(query, absolute_window)
+            if record_recalls:
+                self._record_living_recall(query, *partitions)
+            return partitions
 
         core = self._query_collection(self.core, query, n=3, record_recalls=False)
         daily = self._query_collection(self.daily, query, n=12, record_recalls=False)
@@ -4190,22 +4202,17 @@ class MemoryManager:
                 effective_distance=effective_by_id.get(mem_id, _distance_sort_key(mem)),
             )
 
-        if recall_promotion_shadow_enabled() or recall_promotion_enabled():
+        if recall_promotion_shadow_enabled():
             raw_shadow = sorted(raw, key=_promotion_rank_key)
             daily_shadow = sorted(daily, key=_promotion_rank_key)
-            promotion_applied = recall_promotion_enabled()
             logger.info(
                 "recall_promotion_shadow raw_before=%s raw_after=%s "
-                "daily_before=%s daily_after=%s applied=%s",
+                "daily_before=%s daily_after=%s applied=False",
                 _ids_joined(raw, limit=5),
                 _ids_joined(raw_shadow, limit=5),
                 _ids_joined(daily, limit=3),
                 _ids_joined(daily_shadow, limit=3),
-                promotion_applied,
             )
-            if promotion_applied:
-                raw = raw_shadow
-                daily = daily_shadow
 
         cutoff_h = max(0.0, float(evidence_recency_days)) * 24.0
 
@@ -4319,11 +4326,13 @@ class MemoryManager:
                 anchor.window_start,
                 anchor.window_end,
             )
-            return self._relative_temporal_address_recall(query, window)
+            selected = self._relative_temporal_address_recall(query, window)
+            self._record_living_recall(query, selected)
+            return selected
 
         core = self._select_core_for_prompt(query)
-        daily = self._query_collection(self.daily, query, n=3)
-        raw = self._query_collection(self.raw, query, n=20)
+        daily = self._query_collection(self.daily, query, n=3, record_recalls=False)
+        raw = self._query_collection(self.raw, query, n=20, record_recalls=False)
         raw = self._merge_recall_candidates(
             raw,
             self._recent_reddit_source_rows(self.raw, query),
@@ -4333,8 +4342,9 @@ class MemoryManager:
             self._recent_telegram_exchange_rows(self.raw, query),
         )
         raw = self._topic_rerank(query, raw, n=10)
-
-        return {"core": core, "daily": daily, "raw": raw}
+        selected = {"core": core, "daily": daily, "raw": raw}
+        self._record_living_recall(query, selected)
+        return selected
 
     def recent_raw(self, n: int = 80) -> dict:
         """Fetch the last N raw memories in chronological order.
@@ -4568,6 +4578,7 @@ class MemoryManager:
                 "surface": "chroma_recall",
                 "delivered_ids": [],
                 "trimmed_ids": [],
+                "row_ends": [],
                 "display_id_chars": 16,
                 "artifact_sha256": _hashlib.sha256(b"").hexdigest(),
             }
@@ -4620,6 +4631,7 @@ class MemoryManager:
 
         # Full identities, in render order, so the receipt never has to
         # be reconstructed from the shortened display ids below.
+        first_block = len(lines)
         core_full_ids: list[str] = []
         daily_full_ids: list[str] = []
         raw_full_ids: list[str] = []
@@ -4760,6 +4772,7 @@ class MemoryManager:
             while core_block_starts:
                 if check_warning and not self._any_untrusted(core[:len(core_block_starts)]):
                     del lines[warning_line]
+                    first_block -= 1
                     core_block_starts = [index - 1 for index in core_block_starts]
                     check_warning = False
                 if len(core_block_starts) == 1:
@@ -4799,6 +4812,7 @@ class MemoryManager:
                 if check_warning:
                     # The last note was the only remaining external source.
                     del lines[warning_line]
+                    first_block -= 1
                 text = "\n".join(lines) if len(daily) > len(dropped_ext_daily_ids) or temporal_status else ""
 
         # Raw and core blocks are dropped from the TAIL, so the survivors are
@@ -4810,10 +4824,22 @@ class MemoryManager:
         trimmed_core = core_full_ids[len(core_full_ids) - dropped_core:] if dropped_core else []
         kept_raw = raw_full_ids[: len(raw_full_ids) - dropped] if dropped else list(raw_full_ids)
         trimmed_raw = raw_full_ids[len(raw_full_ids) - dropped:] if dropped else []
+        # End-exclusive character offsets through each complete closing tag.
+        # Consumers may impose a second, tighter prefix budget.
+        row_ends = []
+        end = sum(len(line) + 1 for line in lines[:first_block])
+        index = first_block
+        for tier, ids in (("core", kept_core), ("daily", kept_daily), ("raw", kept_raw)):
+            for mid in ids:
+                end += sum(len(line) + 1 for line in lines[index:index + 3])
+                row_ends.append((tier, mid, end - 1))
+                end += 1  # Blank separator after each closing tag.
+                index += 4
         receipt = {
             "schema_version": "recall_delivery_receipt.v1",
             "surface": "chroma_recall",
             "delivered_ids": [*kept_core, *kept_daily, *kept_raw],
+            "row_ends": row_ends,
             "trimmed_ids": [*trimmed_core, *trimmed_daily, *trimmed_raw],
             "display_id_chars": 16,
             "artifact_sha256": _hashlib.sha256(text.encode("utf-8")).hexdigest(),
@@ -4907,6 +4933,11 @@ class MemoryManager:
         return ProvenancedText.from_spans(spans)
 
     def format_living_context(self, recalled: dict, max_chars: "int | None" = None) -> str:
+        return self.format_living_context_with_receipt(recalled, max_chars)[0]
+
+    def format_living_context_with_receipt(
+        self, recalled: dict, max_chars: "int | None" = None,
+    ) -> tuple[str, dict]:
         """Compact renderer for role-hinted living ``[memory context]``.
 
         ``format_for_prompt`` is intentionally verbose for the legacy
@@ -4924,7 +4955,7 @@ class MemoryManager:
         raw = recalled.get("raw", []) or []
 
         if not (core or daily or raw):
-            return ""
+            return "", {"row_ends": []}
 
         now = datetime.now(timezone.utc)
         _raw_context_cap = 3
@@ -4978,6 +5009,7 @@ class MemoryManager:
         ]
 
         trusted_lines: list[str] = []
+        trusted_rows = []
         for tier, rows in (
             ("core", core),
             ("daily", trusted_daily),
@@ -4985,6 +5017,7 @@ class MemoryManager:
         ):
             for i, mem in enumerate(rows, 1):
                 trusted_lines.extend(_render_block(tier, i, mem))
+                trusted_rows.append((tier, mem))
 
         ext_blocks: list[tuple[dict, list[str]]] = [
             (mem, _render_block("daily", i, mem))
@@ -4998,7 +5031,7 @@ class MemoryManager:
 
         context_header = "Past memory context, not current state."
 
-        def _whole_note_prefix(text: str, limit: int) -> str | None:
+        def _whole_note_prefix(text: str, limit: int) -> tuple[str, int] | None:
             # Each core consists of three list entries, even for multiline prose.
             end = len(text) - sum(len(line) + 1 for line in trusted_lines)
             for i, mem in enumerate(core):
@@ -5011,13 +5044,13 @@ class MemoryManager:
                 # to a later external row that no longer fits.
                 for count in (i + 1, i):
                     if not count:
-                        return ""
+                        return "", 0
                     header = [context_header]
                     if self._any_untrusted(core[:count]):
                         header.append(untrusted_header)
                     prefix = "\n".join(header + trusted_lines[:3 * count])
                     if len(prefix) <= limit:
-                        return prefix
+                        return prefix, count
             return None
 
         def _assemble(kept_ext: list[tuple[dict, list[str]]]) -> str:
@@ -5037,6 +5070,7 @@ class MemoryManager:
 
         kept_ext = list(ext_blocks)
         rendered = _assemble(kept_ext)
+        kept_rows = trusted_rows
         if max_chars is not None:
             while kept_ext and len(rendered) > max_chars:
                 kept_ext.pop()
@@ -5045,9 +5079,24 @@ class MemoryManager:
                 if grounded and core:
                     prefix = _whole_note_prefix(rendered, max_chars)
                     if prefix is not None:
-                        return prefix
-                return rendered[:max_chars]
-        return rendered
+                        rendered, count = prefix
+                        kept_rows = trusted_rows[:count]
+        # Measure on the full assembly, before the compact renderer's
+        # character slice. A partial reference is never an exposure.
+        body = trusted_lines[:3 * len(kept_rows)]
+        for _, block_lines in kept_ext:
+            body.extend(block_lines)
+        rows = kept_rows + [("daily", mem) for mem, _ in kept_ext]
+        end = len(rendered) - sum(len(line) + 1 for line in body)
+        text = rendered[:max_chars]
+        row_ends = []
+        for i, (tier, mem) in enumerate(rows):
+            end += sum(len(line) + 1 for line in body[3 * i:3 * i + 3])
+            if end > len(text):
+                break
+            if mem.get("id"):
+                row_ends.append((tier, str(mem["id"]), end))
+        return text, {"row_ends": row_ends}
 
     # ------------------------------------------------------------------ #
     #  Stats                                                               #

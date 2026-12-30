@@ -930,6 +930,32 @@ def _pdr_module():
     return _pdr
 
 
+def focused_lived_receipt(selected: list[str], receipts: tuple) -> dict[str, list[str]]:
+    """The focused path rebuilds the prompt and never appends the legacy brief.
+
+    A selected lived identity can still cross via structured memory or the
+    matching canonical dialogue anchor. Only the used renderer after final
+    allocation witnesses that overlap. A missing witness stays unresolved.
+    """
+    from core.memory.lived_recall import lived_delivery_receipt
+
+    used = [r for r in receipts if r.disposition == _pdr_module().DISPOSITION_USED]
+    if len(used) != 1 or not used[0].attempted:
+        return {}
+    delivered = set()
+    for item in used[0].items:
+        if not item.delivered:
+            continue
+        if item.source_type not in ("memory_context", "memory_evidence", "dialogue_anchor"):
+            continue
+        if item.canonical_id:
+            delivered.add(item.canonical_id)
+        elif (item.source_type != "dialogue_anchor" and item.id_basis == "durable_id"
+              and not item.item_id.startswith("ch_")):
+            delivered.add(item.item_id)
+    return lived_delivery_receipt(selected, delivered)
+
+
 def _lean_anchor_items(working_set: WorkingSet):
     """Producer-side truth: what the lean renderer emits, and what it drops.
 

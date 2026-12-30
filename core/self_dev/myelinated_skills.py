@@ -292,6 +292,7 @@ def _list(db, name=None, offset=0, query=None):
         else:
             summary = json.loads(row["summary"])
         attempt = {k: summary[k] for k in ("name", "version", "passed", "failed", "skipped")}
+        attempt.update(id=row["id"], at=row["at"])
         candidate = dict(
             page,
             web_tainted=page["web_tainted"] or summary["web_tainted"],

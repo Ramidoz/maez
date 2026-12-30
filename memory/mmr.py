@@ -29,6 +29,7 @@ Why this helps Maez:
 """
 from __future__ import annotations
 
+import math
 import re
 
 # CJK unicode ranges — Maez is English-primary but the OpenClaw
@@ -112,9 +113,16 @@ def mmr_rerank(
     """
     if k <= 0 or not items:
         return []
+
+    def distance(item: dict) -> float:
+        value = item.get(distance_key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 1.0
+        return value if math.isfinite(value) else 1.0
+
     if lambda_ >= 1.0:
         # Pure relevance: just sort by distance and take top-k.
-        return sorted(items, key=lambda m: m.get(distance_key) or 1.0)[:k]
+        return sorted(items, key=distance)[:k]
 
     # Pre-tokenize all candidates once; this is the hot path.
     tokenized: list[set[str]] = [
@@ -123,10 +131,7 @@ def mmr_rerank(
     # Relevance = 1 - clamped_distance (so 0-distance items are most relevant).
     relevance: list[float] = []
     for m in items:
-        d = m.get(distance_key)
-        if d is None:
-            d = 1.0
-        d = max(0.0, min(1.0, float(d)))
+        d = max(0.0, min(1.0, distance(m)))
         relevance.append(1.0 - d)
 
     selected_indices: list[int] = []

@@ -110,6 +110,7 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
         screen_obs=None,
         owner_auth: bool = True,
         text: str = "hey",
+        trace=None,
     ):
         import daemon.maez_daemon as maez_daemon
         from core.evolution.subjective_duration import SubjectiveDurationOwnerAuth
@@ -171,7 +172,7 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
                     maez_daemon,
                     "Trace",
                     types.SimpleNamespace(
-                        start=lambda **kwargs: types.SimpleNamespace(audit=types.SimpleNamespace())
+                        start=lambda **kwargs: trace or types.SimpleNamespace(audit=types.SimpleNamespace())
                     ),
                 )
             )
