@@ -747,10 +747,12 @@ def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
     root_p = _ensure_root(root)
     parts = _validate_rel_parts(path, allow_root=True)
     norm_rel = "/".join(parts)
-    entries: list[dict[str, object]] = []
-    with _TAINT_LOCK, _open_dir_chain(root_p, parts, create=False) as dir_fd:
-        taint_set = tainted_names(root_p)
+    with _TAINT_LOCK:
+        taint_set = _load_taint_set(root_p)
         shared = shared_taint(root_p)
+
+    entries: list[dict[str, object]] = []
+    with _open_dir_chain(root_p, parts, create=False) as dir_fd:
         with os.scandir(dir_fd) as children:
             names = sorted(entry.name for entry in islice(children, _LIST_PAGE + 1))
         for name in names:
@@ -784,9 +786,6 @@ def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
     return {
         "ok": True,
         "path": norm_rel,
-        "path_web_tainted": bool(parts) and (
-            shared or any("/".join(parts[:i]) in taint_set for i in range(1, len(parts) + 1))
-        ),
         "entries": entries[:_LIST_PAGE],
         "total_entries": len(entries) if len(names) <= _LIST_PAGE else None,
         "entries_truncated": len(names) > _LIST_PAGE,

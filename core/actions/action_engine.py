@@ -3078,36 +3078,24 @@ class ActionEngine:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return wr.WorkshopReadOutput(json.dumps({"web_tainted": rec["web_tainted"], **rec}))
 
-    def workshop_list(self, path: str = "", reasoning: str = "", *, include_untrusted_names: bool = False) -> ActionResult:
+    def workshop_list(self, path: str = "", reasoning: str = "") -> ActionResult:
         """Tier 0: list files/projects inside Maez's workshop."""
         return self._execute_action(
             "workshop_list",
-            {"path": path, "include_untrusted_names": include_untrusted_names},
+            {"path": path},
             reasoning or f"List workshop directory {path or '/'}",
             tier=0,
         )
 
     @discovery.expose(owner='direct', ambient=True, family='workshop')
-    def _do_workshop_list(self, path: str = "", include_untrusted_names: bool = False) -> str:
+    def _do_workshop_list(self, path: str = "") -> str:
         """List files and projects inside Maez's workshop."""
         from core.self_dev import workshop_runtime as wr
 
         rec = wr.workshop_list(wr.DEFAULT_WORKSHOP_DIR, path=str(path or ""))
-        # Names are guest-controlled text. Preserve sizes and times without
-        # replaying instructions, including on a shared-tainted mount.
-        disclose = include_untrusted_names is True
-        untrusted = rec.pop("path_web_tainted")
-        if untrusted and not disclose:
-            rec["path"] = None
-        for entry in rec["entries"]:
-            if entry.pop("web_tainted"):
-                untrusted = True
-                entry["source_web_tainted"] = True
-                if not disclose:
-                    entry["name"] = None
-        tainted = untrusted and disclose
-        if untrusted and not disclose:
-            rec["names_withheld"] = "include_untrusted_names=true returns untrusted names"
+        tainted = wr.shared_taint(wr.DEFAULT_WORKSHOP_DIR) or any(
+            entry["web_tainted"] for entry in rec["entries"]
+        )
         if tainted:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return json.dumps({"web_tainted": tainted, **rec})

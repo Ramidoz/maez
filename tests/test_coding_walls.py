@@ -148,7 +148,7 @@ def test_clean_metadata_list_then_stop_across_autonomous_receipt(job):
     assert process.stop.is_set() and not session.saw_external_web
 
 
-def test_directory_metadata_does_not_expose_guest_instructions(job):
+def test_directory_lists_names_and_preserves_per_file_taint(job):
     from core.actions import action_engine as ae
     from core.self_dev import workshop_runtime as wr
 
@@ -158,12 +158,10 @@ def test_directory_metadata_does_not_expose_guest_instructions(job):
     wr.workshop_write(wr.DEFAULT_WORKSHOP_DIR, "safe.py", "ok")
     with ae.remember_turn_context():
         listing = engine._do_workshop_list()
-        assert "safe.py" in listing and name not in listing and "secret" not in listing
-        assert not wr.result_is_web_tainted("workshop_list", listing)
-        engine._do_workshop_process("stop", process_id=process.key)
-    with ae.remember_turn_context():
-        raw = engine._do_workshop_list(include_untrusted_names=True)
-        assert name in raw and wr.result_is_web_tainted("workshop_list", raw)
+        rows = json.loads(listing)["entries"]
+        assert {row["name"]: row["web_tainted"] for row in rows} == {name: True, "safe.py": False}
+        assert "secret" not in listing
+        assert wr.result_is_web_tainted("workshop_list", listing)
         with pytest.raises(wr.WorkshopError, match="web-tainted"):
             engine._do_workshop_process("stop", process_id=process.key)
 
@@ -278,13 +276,18 @@ def test_names_from_tainted_writes_do_not_reach_autonomous_desk(job):
     assert not desk._read_workshop_files(root, now=0)
 
 
-def test_failed_tainted_write_cannot_publish_parent_name(job):
+def test_failed_tainted_write_keeps_parent_name_tainted(job):
+    from core.actions.action_engine import remember_turn_context
     from core.self_dev import workshop_runtime as wr
 
     engine, _ = job
     with pytest.raises((OSError, wr.WorkshopError)):
         wr.workshop_write(wr.DEFAULT_WORKSHOP_DIR, "stop_job/" + "x" * 256, "", web_tainted=True)
-    assert "stop_job" not in engine._do_workshop_list()
+    with remember_turn_context():
+        listing = json.loads(engine._do_workshop_list())
+        assert listing["web_tainted"]
+        assert listing["entries"][0]["name"] == "stop_job"
+        assert listing["entries"][0]["web_tainted"]
 
 
 def test_notebook_provenance_without_optional_wake_frame(monkeypatch):
@@ -305,21 +308,25 @@ def test_notebook_provenance_without_optional_wake_frame(monkeypatch):
     assert daemon._last_reason_web_tainted
 
 
-def test_shared_listing_never_echoes_untrusted_directory_even_when_empty(job):
+def test_shared_listing_returns_names_and_empty_subdirectory_on_first_request(job):
     from core.actions import action_engine as ae
     from core.self_dev import workshop_runtime as wr
 
     engine, _ = job
     root = wr.DEFAULT_WORKSHOP_DIR
     wr.taint_before_execution(root, True)
-    (root / "untrusted").mkdir()
+    (root / "notes").mkdir()
+    (root / "GARDEN.md").touch()
+    (root / "garden.py").touch()
     with ae.remember_turn_context():
-        out = engine._do_workshop_list("untrusted")
-        assert json.loads(out).get("path") is None
-        assert not ae._REMEMBER_TURN_STATE.saw_external_web
-        raw = engine._do_workshop_list("untrusted", include_untrusted_names=True)
-        assert json.loads(raw)["path"] == "untrusted"
-        assert ae._REMEMBER_TURN_STATE.saw_external_web
+        listing = json.loads(engine._do_workshop_list())
+        assert {row["name"] for row in listing["entries"]} == {"notes", "GARDEN.md", "garden.py"}
+        assert all(row["web_tainted"] for row in listing["entries"])
+        assert listing["web_tainted"] and ae._REMEMBER_TURN_STATE.saw_external_web
+    with ae.remember_turn_context():
+        subdir = json.loads(engine._do_workshop_list("notes"))
+        assert subdir["path"] == "notes" and subdir["entries"] == []
+        assert subdir["web_tainted"] and ae._REMEMBER_TURN_STATE.saw_external_web
 
 
 @pytest.mark.parametrize("first", ["list", "tail", "list_after_public"])
