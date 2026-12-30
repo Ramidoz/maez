@@ -268,7 +268,8 @@ class LivingWorkshop:
         root = wr._ensure_root(root)
         if action == "list":
             rows = self.snapshot(root)
-            return {"web_tainted": any(row["web_tainted"] for row in rows), "processes": rows}
+            # Per-job flags describe a future tail. No output is returned here.
+            return {"web_tainted": False, "processes": rows}
         if action == "start":
             if (
                 process_id

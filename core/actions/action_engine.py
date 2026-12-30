@@ -1014,13 +1014,17 @@ _REMEMBER_TURN_STATE = threading.local()
 
 @contextmanager
 def remember_turn_context(*, saw_external_web: bool = False):
-    """Host-scoped turn provenance context for remember_fact (never model-controlled)."""
-    prev = getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)
-    _REMEMBER_TURN_STATE.saw_external_web = bool(prev or saw_external_web)
+    """Only nested dispatches inherit thread-local provenance. Callers replay receipts."""
+    state = _REMEMBER_TURN_STATE
+    nested = getattr(state, "active", False)
+    state.saw_external_web = bool(saw_external_web or (nested and state.saw_external_web))
+    state.active = True
     try:
         yield
     finally:
-        _REMEMBER_TURN_STATE.saw_external_web = prev
+        state.active = nested
+        if not nested:
+            state.saw_external_web = False
 
 
 class ActionEngine:
@@ -3074,24 +3078,36 @@ class ActionEngine:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return wr.WorkshopReadOutput(json.dumps({"web_tainted": rec["web_tainted"], **rec}))
 
-    def workshop_list(self, path: str = "", reasoning: str = "") -> ActionResult:
+    def workshop_list(self, path: str = "", reasoning: str = "", *, include_untrusted_names: bool = False) -> ActionResult:
         """Tier 0: list files/projects inside Maez's workshop."""
         return self._execute_action(
             "workshop_list",
-            {"path": path},
+            {"path": path, "include_untrusted_names": include_untrusted_names},
             reasoning or f"List workshop directory {path or '/'}",
             tier=0,
         )
 
     @discovery.expose(owner='direct', ambient=True, family='workshop')
-    def _do_workshop_list(self, path: str = "") -> str:
+    def _do_workshop_list(self, path: str = "", include_untrusted_names: bool = False) -> str:
         """List files and projects inside Maez's workshop."""
         from core.self_dev import workshop_runtime as wr
 
         rec = wr.workshop_list(wr.DEFAULT_WORKSHOP_DIR, path=str(path or ""))
-        tainted = wr.shared_taint(wr.DEFAULT_WORKSHOP_DIR) or any(
-            entry["web_tainted"] for entry in rec["entries"]
-        )
+        # Names are guest-controlled text. Preserve sizes and times without
+        # replaying instructions, including on a shared-tainted mount.
+        disclose = include_untrusted_names is True
+        untrusted = rec.pop("path_web_tainted")
+        if untrusted and not disclose:
+            rec["path"] = None
+        for entry in rec["entries"]:
+            if entry.pop("web_tainted"):
+                untrusted = True
+                entry["source_web_tainted"] = True
+                if not disclose:
+                    entry["name"] = None
+        tainted = untrusted and disclose
+        if untrusted and not disclose:
+            rec["names_withheld"] = "include_untrusted_names=true returns untrusted names"
         if tainted:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return json.dumps({"web_tainted": tainted, **rec})
@@ -3200,6 +3216,14 @@ class ActionEngine:
             wr.DEFAULT_WORKSHOP_DIR, action, argv=argv, process_id=process_id,
             web_tainted=bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False)),
         )
+        # The supervisor records output provenance even on a status-only view.
+        # Keep it distinct from the exposure marker consumed by receipt replay.
+        if action == "list":
+            for row in result["processes"]:
+                row["output_web_tainted"] = row.pop("web_tainted")
+        elif action != "tail":
+            result["output_web_tainted"] = result.pop("web_tainted")
+            result["web_tainted"] = False
         if result.get("web_tainted"):
             _REMEMBER_TURN_STATE.saw_external_web = True
         return json.dumps(result)

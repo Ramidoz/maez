@@ -3349,6 +3349,8 @@ def run_brain_loop(
 
                 _plan_think = (experience_owner is True and _trial is None and recovery_seed is None
                                and planner_thinking(_planner_messages, _nm_organ))
+                # Keep the gateway's buffered response. For this producer llama.cpp
+                # streams internally and the read timeout measures token silence.
                 resp = _llm_client.chat(
                     model=model,
                     messages=_planner_messages,

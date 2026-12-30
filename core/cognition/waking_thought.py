@@ -1,7 +1,7 @@
 """One wake, one forward history, one observation per eligible effort decision.
 
 Only the daemon owns the stream. Never put a leased prompt, an owner turn, or
-a response object in it. The planner reads the same policy without feedback.
+a response object in it. Foreground calls read the same policy without feedback.
 """
 
 from __future__ import annotations
@@ -84,6 +84,10 @@ def _thermal_limit(vitals):
 
 
 def planner_thinking(messages, organ):
+    return _foreground_thinking("tool_planner", messages, organ)
+
+
+def _foreground_thinking(surface, messages, organ):
     from core.plastic.reasoning_posture import get_live_reasoning_posture
 
     policy = get_live_reasoning_posture()
@@ -100,10 +104,38 @@ def planner_thinking(messages, organ):
             and time.monotonic() - density[1] < boundary.prompt_budget._PROPS_TTL_S
         ):
             estimate = min(1.0, _size(messages) * density[2])
-        return policy.choose(surface="tool_planner", prompt_fraction=estimate).think
+        return policy.choose(surface=surface, prompt_fraction=estimate).think
     except Exception as exc:
-        log.warning("Planner posture unavailable (%s)", type(exc).__name__)
+        log.warning("%s posture unavailable (%s)", surface, type(exc).__name__)
     return False
+
+
+def owner_reply_chat(chat_fn, *, owner, organ, messages, options, single_use=False, **kwargs):
+    """Choose effort on the final owner frame. Never feed private tokens back."""
+    think = False
+    if owner is True:
+        from core.learning import attended_workbench_trial, technical_trial
+
+        if attended_workbench_trial.current() is None and technical_trial.current() is None:
+            think = _foreground_thinking("owner_reply", messages, organ)
+
+    if think:
+        response = chat_fn(messages=messages, think=True, options={**options, "num_predict": None}, **kwargs)
+        if (getattr(response, "finish_reason", None) != "length"
+                or (response.message.content or "").strip()
+                or getattr(response, "experience_step", None) is not None
+                or getattr(response, "experience_quiet", False)
+                or getattr(response, "experience_control_removed", False)):
+            return response
+        if single_use:
+            raise llm_client.OwnerReplyTruncated("one-use reply exhausted context")
+        # The context itself can still fill before the answer begins.
+        # Give the same prompt one ordinary visible pass without the draft.
+        log.info("Owner reasoning exhausted context before visible output")
+    response = chat_fn(messages=messages, think=False, options=options, **kwargs)
+    if think and not (response.message.content or "").strip() and getattr(response, "finish_reason", None) == "length":
+        raise llm_client.OwnerReplyTruncated("owner reply exhausted context on retry")
+    return response
 
 
 def _vitals(daemon):
@@ -258,7 +290,7 @@ class WakingThought:
             return None
         from core.cognition.continuous_stream import get_live_continuous_stream
         from core.plastic.reasoning_posture import get_live_reasoning_posture
-        from core.learning.ordinary_experience import DENIED_RETENTION, EXTERNAL_CLAIMS
+        from core.learning.ordinary_experience import DENIED_RETENTION
 
         policy = get_live_reasoning_posture()
         stream = get_live_continuous_stream()
@@ -267,11 +299,7 @@ class WakingThought:
         # An input with no retention grant cannot be copied into durable continuity.
         if DENIED_RETENTION.keys() & sources.keys():
             stream = None
-            tainted = True
-        external = (EXTERNAL_CLAIMS & sources.keys()) or getattr(
-            daemon, "_last_cycle_untrusted_recalled_ids", ()
-        )
-        return cls(daemon, policy, stream, desk, bool(tainted or external))
+        return cls(daemon, policy, stream, desk, bool(tainted))
 
     def __init__(self, daemon, policy, stream, desk, tainted):
         self.daemon, self.policy, self.stream = daemon, policy, stream

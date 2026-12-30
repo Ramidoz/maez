@@ -2581,6 +2581,9 @@ def focused_synthesize(
     temporal_packet: str = "",
     experience=None,
     correction_span_context: dict | None = None,
+    experience_owner: bool = False,
+    regulation_organ=None,
+    single_use=False,
 ) -> FocusedResult:
     import time as _time
 
@@ -2914,15 +2917,24 @@ def focused_synthesize(
         except Exception:
             logger.debug("earlier_exploration_binding_skipped", exc_info=False)
     _t1 = _time.monotonic()
-    call = dict(model=model, messages=messages, think=False,
+    call = dict(model=model, messages=messages,
                 options={"temperature":0.7,"num_predict":_FOCUSED_NUM_PREDICT})
     if experience is not None:
         call["experience"] = experience
     prefix = (working_set.owner_question or "") + "\n\n"
 
-    def synthesize():
+    def initial_chat(**kwargs):
+        from core.cognition.waking_thought import owner_reply_chat
+
+        return owner_reply_chat(
+            chat_fn, owner=experience_owner, organ=regulation_organ, single_use=single_use, **kwargs,
+        )
+
+    def synthesize(*, followup=False):
+        # Investigation steps have their own admitted budget and no prefill probe.
         return _body_synthesis(
-            chat_fn, call, index=1, role="user", prefix=prefix, block=expected_felt_block,
+            chat_fn if followup else initial_chat, {**call, "think": False} if followup else call,
+            index=1, role="user", prefix=prefix, block=expected_felt_block,
         )
 
     try:
@@ -2939,7 +2951,7 @@ def focused_synthesize(
             investigation.step = response.experience_step
             try:
                 investigation.check()
-                response, revised_retained = synthesize()
+                response, revised_retained = synthesize(followup=True)
             except (BackendError, BrainPreempted, OSError, ValueError, RuntimeError):
                 investigation_interrupted = True
                 break  # Optional work never discards a usable ordinary reply.

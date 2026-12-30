@@ -111,6 +111,7 @@ def native_function(trial, case, *, overrides=None, imports=None, events=None):
         'length_feedback': lambda response: '',
         '_source_reading_guidance': lambda: '',
         'discovery': types.SimpleNamespace(
+            SkillViews=lambda: types.SimpleNamespace(record=noop),
             PRIVATE_INSPECTIONS=(), INSPECTIONS=(), inspection_keys=lambda *a: (), inspection_error=noop,
             bootstrap=lambda *a, **k: 'TEST_ONLY read_file manifest',
             selectable_names=lambda *a, **k: {'read_file'},

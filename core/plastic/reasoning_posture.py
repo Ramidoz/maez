@@ -250,7 +250,7 @@ class ReasoningPostureController:
         )
         if background and features:
             self._issued[d.episode_id] = d
-        if surface != "tool_planner":
+        if surface not in ("tool_planner", "owner_reply"):
             self._last = d
         return d
 

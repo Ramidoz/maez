@@ -274,6 +274,7 @@ def _validate_rel_parts(rel_path: str, *, allow_root: bool = False) -> tuple[str
 @contextmanager
 def _open_dir_chain(
     root: Path, dir_parts: tuple[str, ...], *, create: bool = False, free_entries: int = 0,
+    web_tainted: bool = False,
 ):
     """Open `root / dir_parts` strictly via dir_fd + O_NOFOLLOW (zero TOCTOU symlink escape)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -288,6 +289,11 @@ def _open_dir_chain(
                 # The missing subtree needs every remaining parent plus the file.
                 if len(dir_parts) - index + 1 > free_entries:
                     raise WorkshopError("workshop entry limit exceeded")
+                if web_tainted:
+                    # The directory can survive even if the file write fails.
+                    _set_path_taint(root, "/".join(dir_parts[:index + 1]), True)
+                    if _guest_can_read(root):
+                        _mark_shared(root)
                 try:
                     os.mkdir(part, 0o700, dir_fd=cur_fd)
                 except FileExistsError:
@@ -489,7 +495,9 @@ def workshop_write(
         if len(data) > budget.bytes_left:
             raise WorkshopError("workshop disk quota exceeded")
         free_entries = budget.entries_left if budget.entries_left is not None else len(parts)
-        with _open_dir_chain(root_p, parts[:-1], create=True, free_entries=free_entries) as parent_fd:
+        with _open_dir_chain(
+            root_p, parts[:-1], create=True, free_entries=free_entries, web_tainted=web_tainted,
+        ) as parent_fd:
             existed = False
             try:
                 st = os.lstat(filename, dir_fd=parent_fd)
@@ -727,17 +735,22 @@ def workshop_read(
     }
 
 
+def tainted_names(root: Path) -> set[str]:
+    """Include parents of older tainted writes that only recorded the leaf."""
+    with _TAINT_LOCK:
+        paths = _load_taint_set(root)
+        return paths | {str(parent) for item in paths for parent in Path(item).parents}
+
+
 def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
     """List files and subdirectories strictly inside Maez's workshop via dir_fd + O_NOFOLLOW."""
     root_p = _ensure_root(root)
     parts = _validate_rel_parts(path, allow_root=True)
     norm_rel = "/".join(parts)
-    with _TAINT_LOCK:
-        taint_set = _load_taint_set(root_p)
-        shared = shared_taint(root_p)
-
     entries: list[dict[str, object]] = []
-    with _open_dir_chain(root_p, parts, create=False) as dir_fd:
+    with _TAINT_LOCK, _open_dir_chain(root_p, parts, create=False) as dir_fd:
+        taint_set = tainted_names(root_p)
+        shared = shared_taint(root_p)
         with os.scandir(dir_fd) as children:
             names = sorted(entry.name for entry in islice(children, _LIST_PAGE + 1))
         for name in names:
@@ -771,6 +784,9 @@ def workshop_list(root: Path | str, path: str = "") -> dict[str, object]:
     return {
         "ok": True,
         "path": norm_rel,
+        "path_web_tainted": bool(parts) and (
+            shared or any("/".join(parts[:i]) in taint_set for i in range(1, len(parts) + 1))
+        ),
         "entries": entries[:_LIST_PAGE],
         "total_entries": len(entries) if len(names) <= _LIST_PAGE else None,
         "entries_truncated": len(names) > _LIST_PAGE,

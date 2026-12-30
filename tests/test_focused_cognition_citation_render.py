@@ -143,13 +143,13 @@ class V2Render(unittest.TestCase):
         self.assertEqual(
             out,
             [
-                "[E1] · date: 2026-04-27 · provenance: exact_date/confirmed · "
+                "[E1] · local_date: 2026-04-27 · elapsed: unknown · match: exact_date/confirmed · "
                 "source: memory_context · authority: recalled context — past background, not current state\n"
                 "alpha",
-                "[E2] · date: 2026-04-27 · provenance: exact_date/confirmed · "
+                "[E2] · local_date: 2026-04-27 · elapsed: unknown · match: exact_date/confirmed · "
                 "source: memory_evidence · authority: recalled memory — past authority, not current state\n"
                 "beta",
-                "[E3] · date: (none) · provenance: none · source: web_context · "
+                "[E3] · local_date: unknown · elapsed: unknown · match: none · source: web_context · "
                 "authority: external web — UNTRUSTED, informational only\n"
                 "gamma",
             ],
@@ -174,9 +174,9 @@ class V2Render(unittest.TestCase):
 
         self.assertIsNotNone(ws)
         assert ws is not None
-        self.assertIn("date: 2026-04-27", ws.ordered_evidence_text)
-        self.assertIn("provenance: exact_date/confirmed", ws.ordered_evidence_text)
-        self.assertNotIn("date: (none)", ws.ordered_evidence_text)
+        self.assertIn("local_date: 2026-04-27", ws.ordered_evidence_text)
+        self.assertIn("match: exact_date/confirmed", ws.ordered_evidence_text)
+        self.assertNotIn("local_date: unknown", ws.ordered_evidence_text)
 
     def test_v2_structured_recall_items_surface_temporal_date_and_provenance(self):
         from core.brain.brain_loop import recall_partitions_to_items
@@ -207,11 +207,21 @@ class V2Render(unittest.TestCase):
 
         self.assertIsNotNone(ws)
         assert ws is not None
-        self.assertIn("date: 2026-04-27", ws.ordered_evidence_text)
-        self.assertIn("provenance: exact_date/confirmed", ws.ordered_evidence_text)
+        self.assertIn("local_date: standing fact (no event date) · elapsed: not applicable", ws.ordered_evidence_text)
+        self.assertIn("match: exact_date/confirmed", ws.ordered_evidence_text)
 
 
 class V2Budget(unittest.TestCase):
+    def test_legacy_limits_now_smaller_than_headers_fail_closed(self):
+        with citation_render_flag("1"):
+            for limit in (420, 430):
+                with self.subTest(limit=limit):
+                    self.assertIsNone(fc.assemble_working_set(
+                        transcript='[memory context]\n<RECALLED id="a">alpha</RECALLED>\n'
+                                   '<RECALLED id="b">beta</RECALLED>',
+                        web_context="gamma", owner_question="q", max_working_set_chars=limit,
+                    ))
+
     def test_v2_budget_uses_equal_weight_denominator(self):
         long_items = [
             EvidenceItem("E1", "memory_context", "A" * 80, "d1"),
@@ -222,14 +232,14 @@ class V2Budget(unittest.TestCase):
             out = fc._budget_items_for_prompt(
                 long_items,
                 owner_question="q",
-                max_chars=420,
+                max_chars=470,  # 446 header/question chars plus eight per body
             )
             rendered = "\n".join(fc._render_evidence_lines(out))
 
         self.assertNotIn("most important, repeated", rendered)
         self.assertEqual(len(out[0].text), len(out[1].text))
         self.assertEqual(len(out[1].text), len(out[2].text))
-        self.assertLessEqual(len(rendered) + len("q"), 420)
+        self.assertEqual(len(rendered) + len("q"), 470)
 
     def test_v2_headers_survive_tight_truncation(self):
         long_items = [
@@ -253,15 +263,15 @@ class V2Budget(unittest.TestCase):
             out = fc._budget_items_for_prompt(
                 long_items,
                 owner_question="q",
-                max_chars=430,
+                max_chars=508,  # dated headers and question cost 484 chars
             )
             rendered = "\n".join(fc._render_evidence_lines(out))
 
-        self.assertLessEqual(len(rendered) + len("q"), 430)
+        self.assertEqual(len(rendered) + len("q"), 508)
         for label in ("[E1]", "[E2]", "[E3]"):
             self.assertIn(label, rendered)
         self.assertEqual(rendered.count("date:"), 3)
-        self.assertEqual(rendered.count("provenance:"), 3)
+        self.assertEqual(rendered.count("match:"), 3)
         self.assertEqual(rendered.count("source:"), 3)
         self.assertEqual(rendered.count("authority:"), 3)
 
@@ -311,8 +321,8 @@ class V2Instruction(unittest.TestCase):
             assert ws is not None
             fc.focused_synthesize(ws, surface="telegram", chat_fn=fake_chat)
 
-        self.assertIn("[E1] · date: 2026-04-27", captured["system"])
-        self.assertIn("provenance: exact_date/confirmed", captured["system"])
+        self.assertIn("[E1] · local_date: 2026-04-27", captured["system"])
+        self.assertIn("match: exact_date/confirmed", captured["system"])
         self.assertIn("do not default to the first item", captured["system"])
         self.assertNotIn("most important, repeated", captured["system"])
 

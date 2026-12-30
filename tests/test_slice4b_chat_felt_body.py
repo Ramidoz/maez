@@ -306,6 +306,9 @@ def chat(
     captured = {}
 
     def synth(**kwargs):
+        captured.setdefault("calls", []).append(kwargs)
+        if callable(response):
+            return response(**kwargs)
         captured["messages"] = kwargs["messages"]
         if isinstance(response, list):
             return response.pop(0)

@@ -190,6 +190,10 @@ class BackendError(Exception):
     the same way they already handle ollama exceptions."""
 
 
+class OwnerReplyTruncated(BackendError):
+    """Generation ended at length without an answer or an eligible retry."""
+
+
 class LlamaCppContextRejected(BackendError):
     """Capacity reported by the local server before a completion began."""
 
@@ -444,7 +448,7 @@ class _StreamActivity:
 
     def token(self):
         now = self.last_token = _time.monotonic()
-        if now - self.last_notice >= 15.0:
+        if self.notify is not None and now - self.last_notice >= 15.0:
             self.last_notice = now
             self.notify()
 
@@ -672,6 +676,8 @@ class _LlamaCppStreamParser:
                             else:
                                 self.terminal_reasons.append(marker if valid else "unknown")
                     content, reasoning = _openai_stream_parts(data)
+                    if not isinstance(content, str) or not isinstance(reasoning, str):
+                        raise BackendError("llamacpp malformed SSE text")
                     visible = self.reasoning.feed(content, reasoning)
                 except BackendError:
                     raise
@@ -1232,6 +1238,7 @@ def _start_llamacpp_stream(
     wake_frame=None,
     stream_progress=None,
     request_deadline=None,
+    token_idle_s=None,
 ):
     if max_tokens is not None and max_tokens <= 0:
         max_tokens = None
@@ -1368,10 +1375,17 @@ def _start_llamacpp_stream(
         from core.routing.generation_boundary import thinking_prefilled
 
         prefilled = thinking_prefilled(json.loads(body), roles_only=not ordinary_ticket or book is not None)
+    packet_tainted = False
+    if wake_frame is None and delivered_plan is not None:
+        from core.routing.brain_gateway import current_producer
+        if current_producer() in ("daemon.cycle_reasoning", "daemon.cycle_reasoning_retry"):
+            from core.cognition.waking_thought import _packet_taint
+
+            packet_tainted = _packet_taint(delivered_plan)
     if wake_frame is not None:
         wake_frame.check()
     information_wire = information_flow.prepare_wire(target_url, body, inspection_token=inspection_token)
-    idle_s = timeout_s if timeout_s is not None else 90
+    idle_s = token_idle_s if token_idle_s is not None else (timeout_s if timeout_s is not None else 90)
     sock = _connect_llamacpp_socket(
         target_url,
         body,
@@ -1382,12 +1396,15 @@ def _start_llamacpp_stream(
     )
     if history_ticket is not None:
         history_ticket.after_wire()
-    deadline = request_deadline
+    # Admission, connect and send remain bounded. Once submitted, the planner
+    # can keep its slot while model text arrives, including private reasoning.
+    deadline = request_deadline if token_idle_s is None else None
     if followup:
         deadline = investigation.deadline if deadline is None else min(deadline, investigation.deadline)
     stream = _LlamaCppSocketStream(
         sock=sock, deadline=deadline,
-        activity=_StreamActivity(stream_progress, idle_s) if stream_progress is not None else None,
+        activity=(_StreamActivity(stream_progress, idle_s)
+                  if stream_progress is not None or token_idle_s is not None else None),
         # A lease-free observer can accompany an ordinary result.
         # Recognize capacity without opening outcome custody to it.
         project_rejection=project_rejection or feedback_included,
@@ -1397,6 +1414,7 @@ def _start_llamacpp_stream(
         stream.information_wire = information_wire
     # Ancestry: the exact bytes the server was handed, and the sampling
     # that was actually sent. Hash only — the body is not retained.
+    stream.packet_tainted = packet_tainted
     stream.wire_input_sha256 = hashlib.sha256(body).hexdigest()
     stream.actual_messages = json.loads(body).get('messages')
     measurement = _BODY_DELIVERY.get()
@@ -1566,6 +1584,7 @@ def start_cancellable_chat(
     wake_frame=None,
     stream_progress=None,
     request_deadline=None,
+    token_idle_s=None,
 ):
     """Start a cancellable streaming call for gateway-owned buffered chat."""
     from core.routing.cancellable_brain_call import CancellableBrainCall
@@ -1628,6 +1647,7 @@ def start_cancellable_chat(
                and _trial_current() is None else {}),
             stream_progress=stream_progress,
             request_deadline=request_deadline,
+            **({"token_idle_s": token_idle_s} if token_idle_s is not None else {}),
             timeout_s=max(0.001, _workbench_ticket['deadline'] - _workbench.clock())
                 if _workbench_ticket is not None else None,
         )
@@ -1914,6 +1934,7 @@ def chat(
             **({"wake_frame":wake_frame} if wake_frame is not None else {}),
             **({"stream_progress":stream_progress} if stream_progress is not None else {}),
             **({"request_deadline":deadline} if deadline is not None else {}),
+            **({"token_idle_s": timeout_s} if renew_on_tokens else {}),
             **({"ambient_feedback": ambient_feedback} if ambient_feedback is not None
                and _producer_id in ("daemon.cycle_reasoning", "daemon.cycle_reasoning_retry") else {}),
             **({"experience":experience} if experience is not None else {}),
@@ -1929,6 +1950,10 @@ def chat(
         _producer_id = str(brain_gateway.current_producer() or "")
     except Exception:
         _producer_id = ""
+    renew_on_tokens = (
+        timeout_s is not None and _producer_id == "brain_loop.tool_planner"
+        and _workbench is None and _trial_current() is None and not idle_only
+    )
     _t_wall0 = _dt.datetime.now(_dt.timezone.utc).isoformat()
     _t_mono0 = _time.monotonic()
     allowed = (_workbench is None and _trial_current() is None and history_ticket is None
@@ -2130,6 +2155,8 @@ def chat(
             and _ordinary_terminal(raw_stream) and not raw_stream._parser.content_after_finish
             and not _call.cancelled and response.finish_reason == "stop"):
         response._body_delivery = raw_stream._body_delivery
+    if getattr(raw_stream, "packet_tainted", False) is True:
+        response._packet_tainted = True
     if quiet_archived:
         # Only a complete, unchanged response can supply an explicit quiet
         # pair. In particular, removing a notebook control cannot create one.

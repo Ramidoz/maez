@@ -236,7 +236,7 @@ def _read_open_wonderings(wonderings_db_path: Path, *, now: float, curiosity=Non
 def _read_workshop_files(workshop_dir: Path, *, now: float, limit: int = 5) -> list[OpenThread]:
     if not workshop_dir.exists() or not workshop_dir.is_dir():
         return []
-    from core.self_dev.workshop_runtime import WorkshopError, iter_workspace_entries
+    from core.self_dev.workshop_runtime import WorkshopError, iter_workspace_entries, tainted_names
 
     entries: list[tuple[float, str]] = []
     try:
@@ -249,6 +249,12 @@ def _read_workshop_files(workshop_dir: Path, *, now: float, limit: int = 5) -> l
             rel = "/".join(parts)
             if _SAFE_WORKSHOP_RELPATH_RE.fullmatch(rel):
                 entries.append((float(st.st_mtime), rel))
+        # The desk displays complete paths without opening the files. Filter
+        # tainted names here just as the default Workshop listing does.
+        hidden = tainted_names(workshop_dir)
+        if hidden:
+            entries = [(mtime, rel) for mtime, rel in entries
+                       if rel not in hidden and not any(str(p) in hidden for p in Path(rel).parents if p.parts)]
     except (OSError, WorkshopError):
         return []
     entries.sort(key=lambda item: item[0], reverse=True)

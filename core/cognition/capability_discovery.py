@@ -116,7 +116,8 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                     'mode=append adds content verbatim at the end, creating the file if absent.'],
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
- 'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota. '
+                   'include_untrusted_names=true also reads withheld guest names and carries their web provenance.'],
  'workshop_skill': ['Optional offline procedures. operation=list (optional name, query, offset) searches name, purpose, '
                     'contract and limitations. Includes stress counts and solo reliability. '
                     'operation=stress_test takes verified name, generator_source (Python generate(rng)), '

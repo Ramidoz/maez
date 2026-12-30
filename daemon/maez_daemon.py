@@ -2066,6 +2066,9 @@ def _owner_focused_reply(synthesize, working_set, source, *, experience_owner, b
     try:
         experience = None
         if experience_owner is True:
+            synthesis_kwargs["experience_owner"] = True
+            if measurement:
+                synthesis_kwargs["single_use"] = True
             experience = _owner_reply_experience(
                 working_set, source, body_block, between_block, temporal, screen, photo, frontier_feedback,
                 body_events=body_events, checkpoint_outcome=checkpoint_outcome, external_measurement=measurement,
@@ -7880,6 +7883,10 @@ class MaezDaemon:
             "cycle_builder_event", "cycle_evidence_envelope", "own_program_operation",
         }
 
+        # Direct input provenance is independent of the optional notebook and
+        # posture. Track candidate families until the final selection is known.
+        _external_inputs = set()
+
         def _extend_cycle_candidates(
             source_type: str,
             text: str,
@@ -7889,6 +7896,10 @@ class MaezDaemon:
             provenance_source: str = "",
             trust_tier: str = "",
         ) -> None:
+            if (source_type == "web_context" or trust_tier == "untrusted"
+                    or durable_prefix in {"cycle_github_context", "cycle_public_context"}
+                    or (durable_prefix == "cycle_recalled_memory" and self._last_cycle_untrusted_recalled_ids)):
+                _external_inputs.add(durable_prefix)
             if durable_prefix in _experience_live_sources:
                 _experience_sources[durable_prefix] = text
             _cycle_candidates.extend(
@@ -8020,7 +8031,7 @@ class MaezDaemon:
         # carrying the provenance it was fetched under, because an unlabelled
         # block of fetched text is indistinguishable, in a prompt, from
         # something Maez knows.
-        _replayed_web_taint = bool(self._capability_result_context)
+        _replayed_web_taint = False
         if self._capability_result_context:
             prompt += f"\n{self._capability_result_context}\n"
             _extend_cycle_candidates(
@@ -8542,6 +8553,12 @@ class MaezDaemon:
 
         from core.cognition.waking_thought import WakingThought
 
+        if _cycle_working_set is not None and _external_inputs:
+            # candidates_from_text binds each chunk to prefix:index:hash.
+            _external_inputs.intersection_update(
+                item.durable_id.partition(":")[0] for item in _cycle_working_set.items
+            )
+        _wake_web_tainted |= bool(_external_inputs)
         _thought = WakingThought.begin(self, _history_lease, _experience_sources, _ot_snap, _wake_web_tainted)
         if _thought is not None:
             system_content = _thought.system(system_content, lambda: self._exploration_boundary(owner_stamp))
@@ -8853,6 +8870,7 @@ class MaezDaemon:
         if _thought is not None:
             _thought.received(response)
             _wake_web_tainted |= _thought.tainted
+        _wake_web_tainted |= getattr(response, "_packet_tainted", False) is True
         _partial = length_feedback(response)
         _truncations = int(bool(_partial))
         self._generation_feedback = _partial
@@ -11484,6 +11502,7 @@ class MaezDaemon:
                         try:
                             _focused_result = _owner_focused_reply(
                                 _focused_synthesize, _focused_working_set, source,
+                                regulation_organ=getattr(self, "_regulation_organ", None),
                                 experience_owner=experience_owner, body_block=_body_evidence_block,
                                 felt_block=_felt_block,
                                 between_block=_between_turn_block, temporal=_temporal_packet,
@@ -11577,7 +11596,7 @@ class MaezDaemon:
                             _focused_answer_used = bool(_focused_reply)
                             _hn_holder["final_reply_path"] = "focused"
                 except Exception as _focused_exc:
-                    from core.routing.llm_client import LlamaCppContextRejected
+                    from core.routing.llm_client import LlamaCppContextRejected, OwnerReplyTruncated
 
                     if isinstance(_focused_exc, LlamaCppContextRejected):
                         from core.learning.ordinary_experience import record_reasoning_failure
@@ -11597,10 +11616,10 @@ class MaezDaemon:
                             "deterministic dated honesty: %s",
                             _focused_exc,
                         )
-                    elif isinstance(_focused_exc, LlamaCppContextRejected):
+                    elif isinstance(_focused_exc, (LlamaCppContextRejected, OwnerReplyTruncated)):
                         _focused_capacity_rejection = _focused_exc
                         logger.warning(
-                            "focused cognition received a context rejection; skipping legacy submission"
+                            "focused cognition exhausted capacity, skipping legacy submission"
                         )
                     else:
                         logger.warning(
@@ -11696,10 +11715,13 @@ class MaezDaemon:
                               prefix=_legacy_felt_prefix if _felt_measurements else None,
                           ) as _legacy_credit):
                         _legacy_messages = _plain_llm_messages(messages)
-                        response = _llm_client.chat(
+                        from core.cognition.waking_thought import owner_reply_chat
+
+                        response = owner_reply_chat(
+                            _llm_client.chat, owner=experience_owner,
+                            organ=getattr(self, "_regulation_organ", None),
                             model=MODEL,
                             messages=_legacy_messages,
-                            think=False,
                             options={"temperature": 0.7, "num_predict": 4096},
                             **({"experience": _checkpoint_experience} if _checkpoint_experience is not None else {}),
                         )
