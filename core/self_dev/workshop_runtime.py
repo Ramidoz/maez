@@ -83,7 +83,7 @@ _TAINT_LOCK = threading.RLock()
 
 def result_is_web_tainted(action: str, output: str) -> bool:
     """The host puts provenance before potentially truncated guest text."""
-    return action in ("workshop_skill", "schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
+    return action in ("workshop_skill", "workshop_apprentice", "schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
         '"web_tainted": true' in str(output)
     )
 

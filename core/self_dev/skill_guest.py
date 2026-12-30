@@ -182,6 +182,32 @@ def generate_inputs(source, seed, count):
 def evaluate_batch(name, sources, values, *, checking=False):
     """Bind each return to the host-held input at that position before use."""
     evidence, rows = observe(name, sources, values, driver=_CHECK if checking else _SKILL)
+    return _bound_rows(evidence, rows, values, checking)
+
+
+_STEPS = (
+    _BATCH
+    + """
+def evaluate(step):
+    name, value = step
+    return importlib.import_module('skills.' + name).run(value)
+"""
+    + _EVALUATE
+)
+
+
+def evaluate_skill_steps(sources, steps):
+    """Execute [module, input] pairs from one host-resolved, conflict-free closure.
+
+    Include the selected module in the binding so equal inputs for different
+    procedures cannot be exchanged. No goal or verdict goes into the guest.
+    """
+    _check_batch_depth(steps)
+    evidence, rows = observe("steps", sources, steps, driver=_STEPS)
+    return _bound_rows(evidence, rows, steps, False)
+
+
+def _bound_rows(evidence, rows, values, checking):
     if not evidence["ok"]:
         return evidence, None
     if (

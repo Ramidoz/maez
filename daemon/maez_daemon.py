@@ -8943,7 +8943,7 @@ class MaezDaemon:
                 if (str(receipt.capability) in {"web_search", "fetch_url", "consult_frontier"}
                         or getattr(receipt, "provenance_source", None) == "external_provider"):
                     self._last_reason_web_tainted = True
-                elif result_is_web_tainted(receipt.capability, receipt.result_text):
+                elif result_is_web_tainted(receipt.capability, receipt.result_text or getattr(receipt, "failure_reason", "")):
                     self._last_reason_web_tainted = True
             if (quiet_reads and _explicit_quiet_read(response, receipt)
                     and receipt.capability in cycle_offers):
@@ -9023,7 +9023,7 @@ class MaezDaemon:
                     nonlocal _nm_tool_ok, _failed_request
                     if observed:
                         _nm_tool_ok += 1
-                    elif action in ("web_search", "fetch_url", "consult_frontier"):
+                    elif action in ("web_search", "fetch_url", "consult_frontier", "workshop_apprentice"):
                         _failed_request = True
 
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str, tuple | None]:
@@ -9061,7 +9061,7 @@ class MaezDaemon:
                     _credit(receipt.capability, _cr.nomination_ok(receipt))
                     failure = getattr(receipt, "failure_reason", "")
                     params = dict(getattr(receipt, "params", None) or {})
-                    if receipt.capability in ("consult_frontier", "workshop_skill"):
+                    if receipt.capability in ("consult_frontier", "workshop_skill", "workshop_apprentice"):
                         # The durable receipt omits all arguments. Recover them
                         # only in this session for duplicate-spend suppression.
                         from core.cognition.capability_nomination import _candidates

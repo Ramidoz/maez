@@ -396,6 +396,7 @@ ACTION_TIERS = {
     'workshop_exec': 0,
     'workshop_process': 0,
     'workshop_skill': 0,
+    'workshop_apprentice': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0, 'self_diagnostic': 0,
@@ -1707,6 +1708,9 @@ class ActionEngine:
             skill_scope = nullcontext()
             if action == "workshop_skill":
                 from core.self_dev.myelinated_skills import execution
+                skill_scope = execution(action_id)
+            elif action == "workshop_apprentice":
+                from core.self_dev.workshop_apprentice import execution
                 skill_scope = execution(action_id)
             with _own_question(action), skill_scope:
                 with _body_active(), file_witness_scope() as issued:
@@ -3181,6 +3185,36 @@ class ActionEngine:
         if result["web_tainted"]:
             _REMEMBER_TURN_STATE.saw_external_web = True
         return json.dumps(result)
+
+    def workshop_apprentice(self, **params) -> ActionResult:
+        """Access a private CPU composer through the usual Workshop gates."""
+        return self._execute_action("workshop_apprentice", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="workshop",
+                      prerequisites=discovery.PARAMETER_FACTS["workshop_apprentice"])
+    @discovery.inspection("operation", "name")
+    def _do_workshop_apprentice(
+        self, /, *, operation, name=UNSET, version=UNSET, purpose=UNSET, skills=UNSET,
+        generator_source=UNSET, sample_inputs=UNSET, max_depth=UNSET, train_episodes=UNSET,
+        heldout_tasks=UNSET, epochs=UNSET, seed=UNSET, examples=UNSET, budget=UNSET,
+        query=UNSET, offset=UNSET,
+    ) -> str:
+        """List, train or solve with an offline composer over verified skill versions."""
+        params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
+        from core.self_dev.workshop_apprentice import dispatch, render
+        from core.self_dev.workshop_runtime import WorkshopError
+
+        external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
+        try:
+            result = dispatch(operation, params, external=external)
+        except WorkshopError as failure:
+            if getattr(failure, "web_tainted", False):
+                _REMEMBER_TURN_STATE.saw_external_web = True
+                raise WorkshopError(f'"web_tainted": true {failure}') from failure
+            raise
+        if result["web_tainted"]:
+            _REMEMBER_TURN_STATE.saw_external_web = True
+        return render(result)
 
     def workshop_process(
         self, action: str, argv: list[str] | None = None, process_id: str = "", reasoning: str = ""

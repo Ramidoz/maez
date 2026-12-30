@@ -117,6 +117,15 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
  'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'workshop_apprentice': ['Optional offline CPU composers. operation=list searches by optional name, query and offset. '
+                         'operation=train takes name ([a-z][a-z0-9_]{0,47}, no Python keywords), purpose (1..160 chars), '
+                         'skills (2..16 verified workshop_skill pins {name:version}) and exactly one of generator_source '
+                         '(Python generate(rng)) or sample_inputs (8..64 finite JSON values). Optional max_depth '
+                         '(2..4, default 3), train_episodes (24..256, default 96), heldout_tasks (6..32, default 12), '
+                         'epochs (8..32, default 18), seed (signed 64-bit, default 0). '
+                         'operation=solve takes name, examples (1..8 finite JSON pairs [{input,output}]), optional '
+                         'version (latest), budget (4..64, default 32), max_depth (1..trained depth). '
+                         'A match applies only to the supplied examples. Untrusted data.'],
  'workshop_skill': ['Optional offline procedures. operation=list (optional name, query, offset) searches name, purpose, '
                     'contract and limitations. Includes stress counts and solo reliability. '
                     'operation=stress_test takes verified name, generator_source (Python generate(rng)), '
@@ -193,6 +202,9 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                     'uses params.plain_english; a proposal does not mean the file was written.']}
 
 
+WORKSHOP_PROCEDURES = ("workshop_skill", "workshop_apprentice")
+
+
 class SkillViews:
     """Invalidate only observations affected by a skill action in this turn."""
 
@@ -204,13 +216,13 @@ class SkillViews:
         op = params.get("operation")
         if op == "list":
             self.listings.add(key)
-        if op in ("verify", "invoke", "stress_test"):
+        if op in ("verify", "invoke", "stress_test", "train", "solve"):
             for prior in self.listings:
                 seen.pop(prior, None)
             self.listings.clear()
-        if op in ("invoke", "stress_test") and "version" not in params and isinstance(params.get("name"), str):
+        if op in ("invoke", "stress_test", "solve") and "version" not in params and isinstance(params.get("name"), str):
             self.latest.add((params["name"], key))
-        if op == "verify" and ok:
+        if op in ("verify", "train") and ok:
             for name, prior in tuple(self.latest):
                 if name == params.get("name"):
                     seen.pop(prior, None)
@@ -223,7 +235,7 @@ class SelectionRefused(ValueError):
 
 FORGE_FIELDS = ("operation", "name", "path", "parser", "pattern", "field_index", "scale", "reason")
 INSPECTION_METADATA = frozenset({"reason", "reasoning"})
-PRIVATE_INSPECTIONS = ("organ_forge", "workshop_skill", "self_diagnostic", "self_dev.propose_tests")
+PRIVATE_INSPECTIONS = ("organ_forge", *WORKSHOP_PROCEDURES, "self_diagnostic", "self_dev.propose_tests")
 INSPECTIONS = (*PRIVATE_INSPECTIONS, "read_file", "search_files", "self_inspect")
 
 
@@ -452,6 +464,8 @@ def describe(engine,*,operation='list',name='',offset=0):
         if name == "workshop_skill":
             # The full parameter vocabulary is paged through contract_lookup.
             entry["prerequisites"] = ["Optional offline skill operations. See contract for parameters."]
+        elif name == "workshop_apprentice":
+            entry["prerequisites"] = ["Optional offline skill composition. See contract for parameters."]
         parameters=entry['interface'];entry['interface']=parameters[offset:offset+PAGE]
         entry['interface_total']=len(parameters);entry['interface_offset']=offset
         entry['next_interface_offset']=offset+len(entry['interface']) if offset+len(entry['interface'])<len(parameters) else None

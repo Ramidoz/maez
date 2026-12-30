@@ -214,8 +214,8 @@ def _checked(row):
     return row["id"], spec, summary
 
 
-def _closure(db, spec):
-    """Pin the entire import graph. Refuse incompatible versions in a diamond."""
+def _closure(db, spec, *, shared_versions=None):
+    """Pin each import graph separately, checking diamonds across roots too."""
     sources = {spec["name"]: spec["source"]}
     pinned = {}
     tainted = False
@@ -224,6 +224,9 @@ def _closure(db, spec):
         name, version = pending.pop()
         _name(name)
         _version(version)
+        if shared_versions is not None:
+            _require(shared_versions.setdefault(name, version) == version,
+                     "conflicting skill dependency")
         if name in sources:
             _require(pinned.get(name) == version, "conflicting skill dependency")
             continue

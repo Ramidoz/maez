@@ -218,6 +218,6 @@ def parse_nomination(text: str, *, manifest_capabilities,
             capability=action,
             params=dict(params or {}),
             producer_pass_id=str(producer_pass_id),
-            raw_span="" if action in ("consult_frontier", "workshop_skill") else span,
+            raw_span="" if action in ("consult_frontier", "workshop_skill", "workshop_apprentice") else span,
         )
     return None

@@ -123,7 +123,7 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
             text = render(size, cap=cap)
         else:
             text = bounded(text, cap)
-    if action not in WEB_TOOLS and action != "workshop_skill":
+    if action not in WEB_TOOLS and action not in ("workshop_skill", "workshop_apprentice"):
         return text
     from hashlib import sha256
 

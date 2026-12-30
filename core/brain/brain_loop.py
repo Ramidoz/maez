@@ -2077,7 +2077,7 @@ def _planner_experience_scope(surface, user_text, temporal_packet, transcript, h
             continue
         if action == "runtime_observe" and isinstance(params, dict) and params.get("operation") == information_flow.INSPECT:
             continue
-        kind = action if action in ("consult_frontier", "workshop_skill") else "action"
+        kind = action if action in ("consult_frontier", "workshop_skill", "workshop_apprentice") else "action"
         sources[f"{kind}_result_{index}"] = delivered
     # Positions come only from this planner's successful native result appends.
     service_results = {
@@ -3125,7 +3125,7 @@ def run_brain_loop(
     # suppression message point at an earlier result only when one was
     # actually appended to the transcript.
     seen_requests: dict[str, dict] = {}
-    skill_views = discovery.SkillViews()
+    skill_views = {name: discovery.SkillViews() for name in discovery.WORKSHOP_PROCEDURES}
     rejected_inspections: dict[str, dict] = {}
 
     def _emit_tool_trace(action, params, output, ok, step):
@@ -3928,7 +3928,7 @@ def run_brain_loop(
                     "workshop_exec",
                     "workshop_list",
                     "workshop_process",
-                    "workshop_skill",
+                    *discovery.WORKSHOP_PROCEDURES,
                 }
                 else nullcontext()
             )
@@ -3974,8 +3974,8 @@ def run_brain_loop(
                                  execution_root_id=_call_root)
             continue
 
-        if action == "workshop_skill":
-            skill_views.record(_seen_keys, _fingerprint, dispatch_params, ok=result.success)
+        if action in skill_views:
+            skill_views[action].record(_seen_keys, _fingerprint, dispatch_params, ok=result.success)
         _exec_state = (
             result.exec_state() if hasattr(result, "exec_state") else None
         )
@@ -4047,7 +4047,7 @@ def run_brain_loop(
                     and _trial is None and recovery_seed is None):
                 label = _public_return_label(action, result, _call_root, _fingerprint)
                 planner_public_views[len(transcript)-1] = label + out
-            if action == "workshop_skill":
+            if action in skill_views:
                 planner_public_views[len(transcript)-1] = label + out
             history.append(f"TOOL_CALL: {_json.dumps(call)}\n{label}{out}")
             if inspection_marker is not None:
@@ -4062,7 +4062,7 @@ def run_brain_loop(
             information_flow.action_result(item)
             transcript.append(item)
             planner_result = msg
-            if action == "workshop_skill":
+            if action in skill_views:
                 planner_result = web_containment.render_tool_text(action, msg, path="brain_loop")
                 planner_public_views[len(transcript)-1] = planner_result
             if (action in {"read_file","search_files"} and result.authority_decision=="refused"
@@ -4079,6 +4079,8 @@ def run_brain_loop(
                 failure = result.error or "(no error text)"
                 if action == "workshop_skill" and dispatch_params.get("operation") == "stress_test":
                     failure = "offline skill stress test failed"
+                elif action == "workshop_apprentice":
+                    failure = "offline apprentice operation failed"
                 _record_tool_failure(
                     action, params, failure,
                     surface="brain_loop/action",
@@ -4182,7 +4184,7 @@ def run_brain_loop(
         # 2026-08-30 aperture repair: a slice must say it is a slice. The
         # cap stays 800; the marker carries the counts.
         view = (web_containment.render_tool_text(action, out, path="brain_loop_transcript", cap=800)
-                if ok is True or action == "workshop_skill" else _bounded_render(out, 800))
+                if ok is True or action in skill_views else _bounded_render(out, 800))
         lines.append(f"  → {view}")
     if pending_boundary:
         lines.append(pending_boundary)

@@ -62,7 +62,7 @@ def execution_params(action: str, params: dict | None) -> dict:
     """The parameters that determine what would actually happen."""
     if action == "organ_forge":
         return dict(params or {})
-    if action == "workshop_skill":
+    if action in ("workshop_skill", "workshop_apprentice"):
         return {k: v for k, v in (params or {}).items() if k not in ("reason", "reasoning")}
     if action == "consult_frontier":
         if "receipt_id" in (params or {}) or "offset" in (params or {}):
@@ -110,7 +110,7 @@ def execution_fingerprint(action: str, params: dict | None) -> str:
 
 def fingerprint_summary(action: str, params: dict | None, cap: int = 120) -> str:
     """Short human/log-readable form of what made this request distinct."""
-    if action in ("consult_frontier", "workshop_skill", "organ_forge"):
+    if action in ("consult_frontier", "workshop_skill", "workshop_apprentice", "organ_forge"):
         return f"{action}(arguments omitted)"[:cap]
     items = execution_params(action, params)
     rendered = ",".join(f"{k}={items[k]}" for k in sorted(items))

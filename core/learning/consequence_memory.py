@@ -225,9 +225,10 @@ def _mirror_read(consequence):
                    "", "action_engine", (), consequence)
 
 
-def _mirror_skill(consequence):
+def _mirror_skill(consequence, *, apprentice=False):
     """Searchable projection of the host's scored offline execution. No guest text."""
-    return _insert(CLASS_EXPERIENCED_CONSEQUENCE, "workshop_skill", consequence["outcome"],
+    context = "workshop_apprentice" if apprentice else "workshop_skill"
+    return _insert(CLASS_EXPERIENCED_CONSEQUENCE, context, consequence["outcome"],
                    "", "action_engine", (), consequence)
 
 
