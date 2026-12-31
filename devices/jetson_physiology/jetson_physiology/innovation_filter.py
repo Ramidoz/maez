@@ -19,20 +19,18 @@ from typing import Literal, TypedDict
 
 
 SCHEMA_VERSION = "jetson_innovation.v0"
-_STATE_VERSION = "jetson_innovation_state.v0"
+_STATE_VERSION = "jetson_innovation_state.v1"
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
-_HORIZON = 256  # Effective observations for slow moments, independent of sample cadence.
-_FAST = math.sqrt(_HORIZON)
-_BURST = 4.0  # Maximum stored transmission credit, including after an idle period.
-_CAPACITY = 64
+_ENVELOPE_CHANNEL_LIMIT = 64  # Protocol bound, independent of a filter's smaller local budget.
 # Saturate only the reported energy for numerically singular channels.
 # Decisions always use the original signed errors in native units.
-_FINITE_COMPONENT = math.sqrt(sys.float_info.max / (2 * _CAPACITY))
+_FINITE_COMPONENT = math.sqrt(sys.float_info.max / (2 * _ENVELOPE_CHANNEL_LIMIT))
 
 
 class InnovationEnvelope(TypedDict):
     schema_version: str
     provenance: Literal["SENSED"]
+    boot_id: str
     seq: int
     ts_boottime: float
     channel_residuals: dict[str, float]
@@ -55,10 +53,15 @@ def _number(value, bound=1e100):
     return type(value) in (int, float) and -bound < value < bound
 
 
+def _valid_boot_id(value):
+    # Match wire._boot_id without importing the deployed package.
+    return type(value) is str and _NAME.fullmatch(value) is not None
+
+
 def _deltas(data):
     return (
         type(data) is dict
-        and len(data) <= _CAPACITY
+        and len(data) <= _ENVELOPE_CHANNEL_LIMIT
         and all(
             type(k) is str and _NAME.fullmatch(k) and _number(v, 1e101) for k, v in data.items()
         )
@@ -74,6 +77,7 @@ def sign_innovation(event: InnovationEnvelope, key: bytes) -> str:
         or event.keys() != InnovationEnvelope.__annotations__.keys()
         or event["schema_version"] != SCHEMA_VERSION
         or event["provenance"] != "SENSED"
+        or not _valid_boot_id(event["boot_id"])
         or type(event["seq"]) is not int
         or not 0 < event["seq"] < 2**63
         or not _number(event["ts_boottime"])
@@ -91,6 +95,35 @@ def sign_innovation(event: InnovationEnvelope, key: bytes) -> str:
     ):
         raise ValueError("invalid innovation envelope")
     return hmac.digest(key, _canonical(event), "sha256").hex()
+
+
+def verify_innovation(
+    envelope: InnovationEnvelope,
+    signature: str,
+    key: bytes,
+    *,
+    expected_boot_id: str | None = None,
+    last_seq: int | None = None,
+) -> bool:
+    """Authenticate a cue. For replay protection supply both trusted receiver values.
+
+    The receiver must atomically advance its sequence before consuming the cue.
+    Omitting both checks authenticates the envelope without establishing freshness.
+    """
+    if type(signature) is not str or len(signature) != 64 or not signature.isascii():
+        return False
+    try:
+        expected = sign_innovation(envelope, key)
+    except ValueError:
+        return False
+    if not hmac.compare_digest(signature, expected):
+        return False
+    if expected_boot_id is not None and (
+        not _valid_boot_id(expected_boot_id)
+        or not hmac.compare_digest(envelope["boot_id"], expected_boot_id)
+    ):
+        return False
+    return last_seq is None or (type(last_seq) is int and 0 <= last_seq < envelope["seq"])
 
 
 @dataclass
@@ -117,15 +150,15 @@ class _Channel:
         self.up = self.down = 0.0
         self.pending = None
 
-    def _learn(self, value, error, scale):
+    def _learn(self, value, error, scale, horizon):
         self.pairs += 1
-        gain = 1 / min(self.pairs, _HORIZON)
+        gain = 1 / min(self.pairs, horizon)
         lag, delta = self.previous - self.level, value - self.level
         # Symmetric lag-one correlation. |lag * delta| <= mean squared amplitude.
         self.power += gain * ((lag * lag + delta * delta) / 2 - self.power)
         self.cross += gain * (lag * delta - self.cross)
         self.rho = self.cross / self.power if self.power else 0.0
-        self.support = min(self.support + 1, _HORIZON)
+        self.support = min(self.support + 1, horizon)
         self.level += delta / self.support
         self.previous = value
         self._noise(error, scale, gain)
@@ -161,24 +194,24 @@ class _Channel:
         self.reset_lag(value)
         return ("recovery" if returning else "regime_shift"), self.level - old
 
-    def observe(self, value, width):
+    def observe(self, value, width, horizon, warmup_pairs):
         prediction = self.level + self.rho * (self.previous - self.level)
         error = value - prediction
         scale = max(math.sqrt(self.variance), math.ulp(self.level))
         z = min(abs(error) / scale, _FINITE_COMPONENT)
-        if self.pairs >= _HORIZON // 4:
+        if self.pairs >= warmup_pairs:
             # Estimate the upper quantile from an exponential fit to excesses
             # above the prior RMS. Target one exceedance per horizon across
             # active coordinates. Both the frequency and excess are learned.
             mass = self.tail_mass
             # Shrink sparse excess estimates toward zero until sqrt(horizon)
             # tail observations. A lone spike cannot calibrate the entire tail.
-            excess = self.tail_excess / max(mass, 1 / _FAST)
-            limit = scale + excess * math.log1p(mass * _HORIZON * width)
+            excess = self.tail_excess / max(mass, 1 / math.sqrt(horizon))
+            limit = scale + excess * math.log1p(mass * horizon * width)
             shock = abs(error) > limit
             if self.pending is not None:
                 onset = self.pending - self.level
-                gain = 1 / min(self.pairs, _HORIZON)
+                gain = 1 / min(self.pairs, horizon)
                 if shock and (onset > 0) == (error > 0):
                     # Differencing removes the common step from the noise estimate.
                     self._noise((value - self.pending) / math.sqrt(2), scale, gain)
@@ -199,11 +232,11 @@ class _Channel:
             self.down = max(0.0, self.down - error - scale)
             if max(self.up, self.down) > limit + scale:
                 return (error, z * z, *self._shift(value, limit))
-        self._learn(value, error, scale)
+        self._learn(value, error, scale, horizon)
         return error, z * z, None, None
 
     @classmethod
-    def restore(cls, row, ticks):
+    def restore(cls, row, ticks, horizon):
         if (
             type(row) is not dict
             or row.keys() != cls.__annotations__.keys()
@@ -212,7 +245,7 @@ class _Channel:
             or type(row["pairs"]) is not int
             or not 0 <= row["pairs"] < row["seen"]
             or type(row["support"]) is not int
-            or not 1 <= row["support"] <= min(row["seen"], _HORIZON)
+            or not 1 <= row["support"] <= min(row["seen"], horizon)
         ):
             raise ValueError("invalid channel")
         for key, value in row.items():
@@ -245,34 +278,62 @@ class EdgeInnovationFilter:
     native units. Joint innovation is the sum of squared prior standardized
     residuals (diagonal Mahalanobis energy). Sequence counts emitted cues.
 
-    Each new channel calibrates on 64 adjacent pairs. Missing values break
-    adjacency without erasing the learned fit. Sign returned cues separately
-    with sign_innovation. Checkpoint explicitly using save and restore with load.
+    Calibration defaults to a quarter horizon of adjacent pairs. Missing values
+    break adjacency without erasing the learned fit. Supply a distinct boot_id
+    for each boot when crossing boots. The default is for single-boot use only.
+    Sign cues separately with sign_innovation. Checkpoint with save and load.
     """
 
-    MAX_CHANNELS = _CAPACITY
+    MAX_CHANNELS = _ENVELOPE_CHANNEL_LIMIT
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        horizon: int = 256,
+        warmup_pairs: int | None = None,
+        burst: float = 4.0,
+        max_channels: int = MAX_CHANNELS,
+        boot_id: str = "single-boot",
+    ):
+        if type(horizon) is not int or not 4 <= horizon < 2**63:
+            raise ValueError("horizon must support at least one warmup pair per quarter")
+        if warmup_pairs is None:
+            warmup_pairs = horizon // 4
+        if type(warmup_pairs) is not int or not 1 <= warmup_pairs <= horizon:
+            raise ValueError("warmup_pairs must be between one and the horizon")
+        # A token must be spendable and subtracting one must change the balance.
+        if not _number(burst) or not 1 <= burst <= 2**53:
+            raise ValueError("invalid burst capacity")
+        if type(max_channels) is not int or not 1 <= max_channels <= self.MAX_CHANNELS:
+            raise ValueError("invalid channel capacity")
+        if not _valid_boot_id(boot_id):
+            raise ValueError("invalid boot_id")
+        self.horizon = horizon
+        self.warmup_pairs = warmup_pairs
+        self.burst = float(burst)
+        self.max_channels = max_channels
+        self.boot_id = boot_id
         self.channels = {}
         self.ticks = self.seq = self.suppressed = 0
-        self.tokens = _BURST
+        self.tokens = self.burst
         self.pressure = self.interval = 0.0
         self.last_time = None
 
     def _admit(self, now, candidate):
         # Learn the source cadence and *offered* load, including drops.
         # A time jump never buys a burst. A clock reset earns no credit.
+        fast = math.sqrt(self.horizon)
         if self.last_time is not None and now > self.last_time:
             dt = now - self.last_time
             if not self.interval:
                 self.interval = dt
             elapsed = min(1.0, dt / self.interval)
             # Bound relative influence so a long sleep cannot starve later ticks.
-            self.interval += (dt - self.interval) * min(1.0, self.interval / dt) / _FAST
-            cost = _FAST + _HORIZON * self.pressure
-            self.tokens = min(_BURST, self.tokens + elapsed / cost)
+            self.interval += (dt - self.interval) * min(1.0, self.interval / dt) / fast
+            cost = fast + self.horizon * self.pressure
+            self.tokens = min(self.burst, self.tokens + elapsed / cost)
         self.last_time = now
-        self.pressure += (candidate - self.pressure) / _FAST
+        self.pressure += (candidate - self.pressure) / fast
         if not candidate:
             return False
         if self.tokens < 1:
@@ -282,20 +343,28 @@ class EdgeInnovationFilter:
         self.seq += 1
         return True
 
-    def step(self, values: dict, ts_boottime: float) -> InnovationEnvelope | None:
-        """Ignore duplicate ticks. A BOOTTIME rollback breaks adjacency across boots."""
+    def step(
+        self, values: dict, ts_boottime: float, *, boot_id: str | None = None
+    ) -> InnovationEnvelope | None:
+        """Ignore duplicates within a boot. A new boot or clock rollback breaks adjacency."""
         if not _number(ts_boottime) or ts_boottime < 0:
             raise ValueError("expected nonnegative BOOTTIME")
+        if boot_id is not None and not _valid_boot_id(boot_id):
+            raise ValueError("invalid boot_id")
+        new_boot = boot_id is not None and boot_id != self.boot_id
+        if new_boot:
+            self.boot_id = boot_id
+            self.last_time = None  # No refill across incomparable BOOTTIME clocks.
         if ts_boottime == self.last_time:
             return None
-        reset = self.last_time is not None and ts_boottime < self.last_time
+        reset = new_boot or (self.last_time is not None and ts_boottime < self.last_time)
         names = sorted(
             k for k, v in values.items() if type(k) is str and _NAME.fullmatch(k) and _number(v)
         )
-        if len(names) > self.MAX_CHANNELS:
+        if len(names) > self.max_channels:
             # Existing coordinates win over new discoveries, with lexical ties.
             names.sort(key=lambda name: name not in self.channels)
-            del names[self.MAX_CHANNELS :]
+            del names[self.max_channels :]
         self.ticks += 1
         if not names:
             # Record this gap once, without granting credit or training on silence.
@@ -315,7 +384,9 @@ class EdgeInnovationFilter:
             if reset or not adjacent:
                 channel.reset_lag(value)
                 continue
-            error, squared, kind, delta = channel.observe(value, len(names))
+            error, squared, kind, delta = channel.observe(
+                value, len(names), self.horizon, self.warmup_pairs
+            )
             residuals[name] = error
             energy += squared
             if kind:
@@ -324,9 +395,9 @@ class EdgeInnovationFilter:
                 shifts[name] = delta
 
         # Retain intermittent sensors. Reclaim oldest inactive slots on churn.
-        if len(self.channels) > self.MAX_CHANNELS:
+        if len(self.channels) > self.max_channels:
             ordered = sorted(self.channels, key=lambda k: (self.channels[k].seen, k))
-            for name in ordered[: -self.MAX_CHANNELS]:
+            for name in ordered[: -self.max_channels]:
                 del self.channels[name]
         if not self._admit(float(ts_boottime), bool(kinds)):
             return None
@@ -335,6 +406,7 @@ class EdgeInnovationFilter:
         return InnovationEnvelope(
             schema_version=SCHEMA_VERSION,
             provenance="SENSED",
+            boot_id=self.boot_id,
             seq=self.seq,
             ts_boottime=float(ts_boottime),
             channel_residuals=residuals,
@@ -347,6 +419,11 @@ class EdgeInnovationFilter:
     def to_state_dict(self):
         return dict(
             schema_version=_STATE_VERSION,
+            horizon=self.horizon,
+            warmup_pairs=self.warmup_pairs,
+            burst=self.burst,
+            max_channels=self.max_channels,
+            boot_id=self.boot_id,
             ticks=self.ticks,
             seq=self.seq,
             suppressed=self.suppressed,
@@ -359,13 +436,23 @@ class EdgeInnovationFilter:
 
     @classmethod
     def from_state_dict(cls, state):
-        model = cls()
         if (
             type(state) is not dict
-            or state.keys() != model.to_state_dict().keys()
-            or state["schema_version"] != _STATE_VERSION
+            or state.get("schema_version") != _STATE_VERSION
+            or state.get("warmup_pairs") is None
+        ):
+            raise ValueError("invalid innovation state")
+        model = cls(
+            horizon=state.get("horizon"),
+            warmup_pairs=state["warmup_pairs"],
+            burst=state.get("burst"),
+            max_channels=state.get("max_channels"),
+            boot_id=state.get("boot_id"),
+        )
+        if (
+            state.keys() != model.to_state_dict().keys()
             or type(state["channels"]) is not dict
-            or len(state["channels"]) > cls.MAX_CHANNELS
+            or len(state["channels"]) > model.max_channels
         ):
             raise ValueError("invalid innovation state")
         for key in ("ticks", "seq", "suppressed"):
@@ -374,7 +461,7 @@ class EdgeInnovationFilter:
             setattr(model, key, state[key])
         if model.seq + model.suppressed > model.ticks:
             raise ValueError("too many events")
-        for key, bound in (("tokens", _BURST), ("pressure", 1), ("interval", 1e100)):
+        for key, bound in (("tokens", model.burst), ("pressure", 1), ("interval", 1e100)):
             if not _number(state[key]) or not 0 <= state[key] <= bound:
                 raise ValueError("invalid budget")
             setattr(model, key, state[key])
@@ -384,7 +471,7 @@ class EdgeInnovationFilter:
         for name, row in state["channels"].items():
             if type(name) is not str or not _NAME.fullmatch(name):
                 raise ValueError("invalid channel name")
-            model.channels[name] = _Channel.restore(row, model.ticks)
+            model.channels[name] = _Channel.restore(row, model.ticks, model.horizon)
         return model
 
     def save(self, path):

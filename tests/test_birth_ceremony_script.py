@@ -15,7 +15,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -165,6 +164,7 @@ class BirthTransactionDryRun(unittest.TestCase):
                             "--s7-store-path", str(kwargs["s7_store_path"]),
                             "--manifest-path", str(kwargs["manifest_path"]),
                             "--run-id", kwargs["run_id"],
+                            "--owner-witness", kwargs["owner_witness"],
                         ]
                     ),
                     2,
@@ -239,6 +239,7 @@ class BirthTransactionDryRun(unittest.TestCase):
                             "--s7-store-path", str(kwargs["s7_store_path"]),
                             "--manifest-path", str(kwargs["manifest_path"]),
                             "--run-id", kwargs["run_id"],
+                            "--owner-witness", kwargs["owner_witness"],
                         ]
                     ),
                     0,
@@ -575,7 +576,10 @@ class ForRealChoreographyTests(unittest.TestCase):
         ), mock.patch(
             "scripts.birth_ceremony._latch_is_held", return_value=True
         ):
-            rc = main(argv or ["--for-real"], runner=runner)
+            rc = main(
+                argv or ["--for-real", "--owner-witness", kwargs["owner_witness"]],
+                runner=runner,
+            )
         return rc, canonical
 
     def _receipt(self, db: Path) -> dict:
@@ -892,7 +896,10 @@ class ValidationRoundFixesTests(unittest.TestCase):
                 "scripts.birth_ceremony.run_transaction",
                 side_effect=RuntimeError("transaction failed on purpose"),
             ):
-                rc = main(["--for-real"], runner=runner)
+                rc = main(
+                    ["--for-real", "--owner-witness", kwargs["owner_witness"]],
+                    runner=runner,
+                )
             self.assertEqual(rc, 1)
             web_starts = [
                 c for c in runner.calls

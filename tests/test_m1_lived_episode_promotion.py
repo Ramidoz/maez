@@ -18,12 +18,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from core.memory.episodes import EpisodeStore
 from core.memory.m1_lived_episode_promotion import (
     M1Config,
     M1LivedEpisodePromoter,
     M1PromotionStore,
     PendingWindow,
+    _THIRD_PARTY_MARKER_REPORT,
+    _eligibility_reasons,
     biography_staleness_health,
     build_structural_summary,
     marker_is_owner_authored,
@@ -64,6 +68,79 @@ class MarkerDetectionTests(unittest.TestCase):
         self.assertFalse(marker_is_owner_authored("I'm quoting 'save this'"))
 
 
+@pytest.mark.parametrize("text", [
+    "He said 'hi' and remember this — also 'bye'",
+    "He said ‘hi’ and remember this — also ‘bye’",
+    "They said 'yes' and remember this — also 'no'",
+    'He said "remember this" and remember this',
+    '“Do not remember this” was the label. Remember this.',
+    '"Quoting" is the topic. Save this.',
+    "Don’t forget this",
+])
+def test_unquoted_owner_instruction_survives_other_quotes(text):
+    assert marker_is_owner_authored(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Don’t remember this",
+    "Don’t save this",
+    "They said don’t forget this",
+    'They told me to "please" remember this',
+    "The label reads 'James' reminder: remember this'.",
+    "The label reads ‘James’ reminder: remember this’.",
+    "'don't forget this'",
+    "‘don’t forget this’",
+])
+def test_negation_and_reported_markers_remain_excluded(text):
+    assert not marker_is_owner_authored(text)
+
+
+def test_reports_use_the_same_name_pattern_for_any_speaker():
+    for name in ("Claude", "Codex", "Gemini", "Sasha"):
+        assert not marker_is_owner_authored(f"{name} said remember this")
+        assert name.lower() not in _THIRD_PARTY_MARKER_REPORT.pattern
+
+
+@pytest.mark.parametrize("text", [
+    "He said 'hi' and I'll visit my parents' place",
+    "He said ‘hi’ and I’ll visit my parents’ place",
+    "They said 'yes' and I'll visit my parents' place",
+    "They said 'yes' and I'll stay at my parents'.",
+    "They said ‘yes’ and I’ll stay at my parents’.",
+    "He said 'hi' and I'll visit, then 'bye'",
+    "He said ‘hi’ and I’ll visit, then ‘bye’",
+])
+def test_quoted_speech_does_not_swallow_owner_commitment(text):
+    assert _eligibility_reasons(text, explicit_marker=False) == ["commitment"]
+
+
+@pytest.mark.parametrize("text", [
+    'He said "I promise"',
+    'He said "I will"',
+    "They said ‘we will commit to it’",
+    "The note said 'we need to revisit this, still pending'",
+    'She said “Actually, I was wrong”',
+    'He said "I feel better"',
+    "He said 'I'll go'",
+    "They said ‘I’ll go’",
+    "The label reads ‘James’ reminder: I’ll call’",
+    "The label reads 'James' reminder: I'll call'",
+])
+def test_quoted_speech_is_ineligible_across_all_reasons(text):
+    assert _eligibility_reasons(text, explicit_marker=False) == []
+
+
+def test_owner_affect_normalizes_curly_apostrophe():
+    assert _eligibility_reasons("I’m feeling better", explicit_marker=False) == ["owner_affect"]
+
+
+def test_explicit_reason_still_requires_an_unquoted_owner_marker():
+    assert _eligibility_reasons('He said "remember this"', explicit_marker=True) == []
+    assert _eligibility_reasons('He said "hi" and remember this', explicit_marker=True) == [
+        "explicit_marker"
+    ]
+
+
 class StructuralSummaryTests(unittest.TestCase):
     def test_structural_summary_contains_no_raw_transcript_text(self):
         summary = build_structural_summary(
@@ -72,13 +149,14 @@ class StructuralSummaryTests(unittest.TestCase):
             end_at="2026-05-14T18:12:00+00:00",
             trigger="explicit_marker",
             reason="explicit_marker",
+            owner_display_name="Sam",
         )
 
         self.assertIn("Bonded Telegram exchange.", summary)
         self.assertIn("2 audited owner/Maez pairs", summary)
-        self.assertIn("Participants: Rohit, Maez.", summary)
+        self.assertIn("Participants: Sam, Maez.", summary)
         self.assertNotIn("remember this", summary)
-        self.assertNotIn("Rohit said", summary)
+        self.assertNotIn("Sam said", summary)
         self.assertNotIn("Maez replied", summary)
 
     def test_structural_summary_resolves_owner_name_from_identity(self):
@@ -103,6 +181,19 @@ class PromotionBehaviorTests(M1PromotionTestCase):
     def test_default_config_is_disabled(self):
         self.assertFalse(M1Config().enabled)
 
+    def test_quoted_promise_cannot_promote_a_window_at_silence(self):
+        self.promoter.consider_audited_exchange(
+            owner_text='He said "I promise" and left.',
+            maez_reply="Okay.",
+            raw_memory_id="quoted",
+            occurred_at=self.now.isoformat(),
+        )
+        self.now += timedelta(seconds=901)
+        (outcome,) = self.promoter.flush_due_windows()
+        self.assertEqual(outcome.skipped_reason, "not_eligible")
+        self.assertEqual(self.episodes.list_active(), [])
+
+    @patch.dict(os.environ, {"MAEZ_OWNER_NAME": "Sam"})
     def test_explicit_marker_promotes_structural_episode(self):
         outcome = self.promoter.consider_audited_exchange(
             owner_text="Remember this: today we proved M1 safely.",
@@ -115,7 +206,7 @@ class PromotionBehaviorTests(M1PromotionTestCase):
         self.assertIsNotNone(outcome.episode_id)
         ep = self.episodes.get(outcome.episode_id or "")
         self.assertEqual(ep["source_kind"], "telegram_exchange")
-        self.assertEqual(ep["participants"], ["Rohit", "Maez"])
+        self.assertEqual(ep["participants"], ["Sam", "Maez"])
         self.assertEqual(ep["source_memory_ids"], ["raw-1"])
         self.assertEqual(ep["authorship"], "bonded_dialogue")
         self.assertEqual(ep["memory_voice"], "mixed_owner_maez")

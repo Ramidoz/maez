@@ -42,8 +42,16 @@ _MARKERS = (
 _QUOTED_TEXT = (
     re.compile(r'"[^"]*"'),
     re.compile(r"“[^”]*”"),
-    re.compile(r"(?<!\w)'.*'(?!\w)", re.DOTALL),
-    re.compile(r"‘.*’(?!\w)", re.DOTALL),
+    # Allow a possessive inside a single-quoted sentence ("James' reminder")
+    # only with a distinct terminal delimiter before the next opening quote.
+    # A conjunction after the first closer starts a separate clause.
+    re.compile(
+        r"(?<!\w)['‘](?:[^'‘’]|(?<=\w)['’](?=\w)|(?<=s)['’](?=\s+(?!(?:and|but|or)\b)\w))*?"
+        r"['’](?=[.,!?;:]|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<!\w)'(?:[^']|(?<=\w)'(?=\w))*?'(?!\w)", re.DOTALL),
+    re.compile(r"(?<!\w)‘(?:[^’]|(?<=\w)’(?=\w))*?’(?!\w)", re.DOTALL),
 )
 
 _NEGATED_MARKERS = (
@@ -91,9 +99,9 @@ _OBSERVABILITY_COUNTERS = {
 _THIRD_PARTY_MARKER_REPORT = re.compile(
     r"\b("
     r"he|she|they|someone|somebody|"
-    r"my\s+\w+|[a-z][a-z]+|"
-    r"claude|codex|gemini"
+    r"my\s+\w+|[a-z][a-z]+"
     r")\s+(said|told\s+me|asked\s+me|wanted\s+me\s+to)\b.*"
+    r"(?:\n[ \t]*)?"  # A quoted modifier can directly precede the reported marker.
     r"(remember\s+this|save\s+this|mark\s+this|don't\s+forget\s+this|"
     r"do\s+not\s+forget\s+this|this\s+matters)",
     re.IGNORECASE,
@@ -253,42 +261,42 @@ def _validate_s4_skip_reasons(reasons: Sequence[str]) -> list[str]:
     return [_validate_s4_skip_reason(str(reason)) for reason in reasons]
 
 
+def _unquoted(text: str) -> str:
+    # Preserve quote boundaries so a report cannot consume a later clause.
+    for pattern in _QUOTED_TEXT:
+        text = pattern.sub("\n", text)
+    return text.replace("’", "'").lower()
+
+
+def _has_owner_marker(unquoted: str) -> bool:
+    if any(phrase in unquoted for phrase in _NEGATED_MARKERS):
+        return False
+    if _THIRD_PARTY_MARKER_REPORT.search(unquoted):
+        return False
+    if "quoting" in unquoted:
+        return False
+    return any(marker in unquoted for marker in _MARKERS)
+
 
 def marker_is_owner_authored(text: str) -> bool:
     """Return true for direct owner-authored marker phrases only."""
-
-    lowered = (text or "").strip().lower()
-    if not lowered:
-        return False
-    if any(phrase in lowered for phrase in _NEGATED_MARKERS):
-        return False
-    if _THIRD_PARTY_MARKER_REPORT.search(lowered):
-        return False
-    if "quoting" in lowered:
-        return False
-    for pattern in _QUOTED_TEXT:
-        if any(marker in quote[0] for quote in pattern.finditer(lowered) for marker in _MARKERS):
-            return False
-    return any(marker in lowered for marker in _MARKERS)
+    return _has_owner_marker(_unquoted(text or ""))
 
 
 def _eligibility_reasons(owner_text: str, *, explicit_marker: bool) -> list[str]:
-    lowered = (owner_text or "").lower()
+    unquoted = _unquoted(owner_text or "")
     reasons: list[str] = []
-    if explicit_marker:
+    if explicit_marker and _has_owner_marker(unquoted):
         reasons.append("explicit_marker")
-    if any(p in lowered for p in ("we need to revisit", "still pending", "we have not finished")):
+    if any(p in unquoted for p in ("we need to revisit", "still pending", "we have not finished")):
         reasons.append("open_loop")
-    if any(p in lowered for p in ("correction:", "actually,", "i was wrong")):
+    if any(p in unquoted for p in ("correction:", "actually,", "i was wrong")):
         reasons.append("correction")
-    unquoted = lowered
-    for pattern in _QUOTED_TEXT:
-        unquoted = pattern.sub(" ", unquoted)
-    if any(p in lowered for p in ("i promise", "i will", "we will", "commit to")) or re.search(
-        r"\bi['’]ll\b", unquoted
+    if any(p in unquoted for p in ("i promise", "i will", "we will", "commit to")) or re.search(
+        r"\bi'll\b", unquoted
     ):
         reasons.append("commitment")
-    if re.search(r"\b(i feel|i'm feeling|i am feeling|i felt)\b", lowered):
+    if re.search(r"\b(i feel|i'm feeling|i am feeling|i felt)\b", unquoted):
         reasons.append("owner_affect")
     return list(dict.fromkeys(reasons))
 

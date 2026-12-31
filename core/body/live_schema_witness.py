@@ -99,14 +99,18 @@ def _flag(name: str) -> Predicate:
     return lambda env: env.get(name, "").strip().lower() in TRUTHY
 
 
+def _main_file() -> str:
+    main = sys.modules.get("__main__")
+    return str(vars(main).get("__file__") or "") if main is not None else ""
+
+
 def _process_flag(name: str, *entrypoints: str) -> Predicate:
     # Mirror bridge.live_plastic_active and transition_learner's narrower
     # daemon default without importing either tensor-backed module.
     def enabled(env: Env) -> bool:
         if name in env:
             return env[name].strip().lower() in TRUTHY
-        main = sys.modules.get("__main__")
-        path = str(vars(main).get("__file__", "")) if main is not None else ""
+        path = _main_file()
         if env.get("PYTEST_CURRENT_TEST") or any(
             "pytest" in arg or "unittest" in arg for arg in (path, *sys.argv[:2])
         ):
@@ -149,6 +153,18 @@ def _bridge_child(name: str) -> Probe:
         return ProbeEvidence(registered=organ is not None and _field(organ, name) is not None)
 
     return probe
+
+
+def _ledger_writer() -> ProbeEvidence:
+    # LedgerWriter.close() releases both even if the singleton is still published.
+    writer = _singleton("core.ledger.owner", "_writer")
+    return ProbeEvidence(
+        registered=(
+            writer is not None
+            and _field(writer, "_conn") is not None
+            and _field(writer, "_owner_latch_fd") is not None
+        )
+    )
 
 
 def _ranker() -> ProbeEvidence:
@@ -209,6 +225,7 @@ def _curiosity() -> ProbeEvidence:
     entry = _singleton(module, "ProducerEntry")
     deferred = _singleton(module, "ProducerSourceDeferred")
     # ADR 0042. The same table holds deferred sources and canaries.
+    found = False
     for producer in producers.values():
         if type(producer) is deferred:
             continue
@@ -218,8 +235,8 @@ def _curiosity() -> ProbeEvidence:
         if type(canary) is not bool:
             return ProbeEvidence()
         if not canary:
-            return ProbeEvidence(registered=True)
-    return ProbeEvidence(registered=False)
+            found = True
+    return ProbeEvidence(registered=found)
 
 
 def _lookahead() -> ProbeEvidence:
@@ -242,9 +259,15 @@ _prompt_priors = _flag("MAEZ_LIVED_PRIORS_IN_PROMPT")
 
 
 def _modulation_allowed(env: Env) -> bool:
-    return (
-        env.get("MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE", "1").strip() == "1"
-        or env.get("MAEZ_NEUROMOD_PLANNER_ACTIVE", "").strip() == "1"
+    if env.get("MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE", "1").strip() == "1":
+        return True
+    # Mirror neuromodulator._is_writer_process for the live shared state directory.
+    writer = (
+        env.get("MAEZ_NEUROMOD_ALLOW_WRITER", "").strip() == "1"
+        or "maez_daemon.py" in _main_file()
+    )
+    return writer and (
+        env.get("MAEZ_NEUROMOD_PLANNER_ACTIVE", "").strip() == "1"
         or env.get("MAEZ_NEUROMOD_BACKGROUND_ACTIVE", "").strip() == "1"
     )
 
@@ -293,7 +316,7 @@ DEFAULT_SPECS = (
     # core.ledger.writes_flag has narrower truth values and opposite junk polarities.
     OrganProbeSpec(
         "ledger_writes",
-        _registration("core.ledger.owner", "_writer"),
+        _ledger_writer,
         enabled=lambda env: env.get("MAEZ_LEDGER_WRITES", "").strip().lower() in {"1", "true"},
         paused=lambda env: (
             env.get("MAEZ_LEDGER_COMMITS_PAUSED", "").strip().lower()
@@ -303,11 +326,12 @@ DEFAULT_SPECS = (
     # dormancy_gate.clause_b vetoes an armed ceremony. Clause A needs a
     # supplied observation. Neither flag establishes birth or authorization.
     OrganProbeSpec("dormancy_gate", paused=_s7_armed),
-    OrganProbeSpec("s7_ceremony", paused=lambda env: not _s7_armed(env)),
+    OrganProbeSpec("s7_ceremony", enabled=_s7_armed),
     OrganProbeSpec(
         "drive_driven_curiosity",
         _curiosity,
         enabled=lambda env: env.get("MAEZ_S1_PHASE_TRUTH") == "1",
+        live_allowed=_flag("MAEZ_WONDERING_OUTCOME_INTEGRITY_ENABLED"),
     ),
     OrganProbeSpec("placenta_lookahead", _lookahead),
 )

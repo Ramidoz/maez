@@ -74,6 +74,104 @@ def test_stdlib_physical_limb_and_py310():
             assert node.attr not in {"UTC", "Self", "TaskGroup", "fma", "sumprod", "cbrt"}
 
 
+def test_config_controls_warmup_channel_retention_and_emission_budget(tmp_path):
+    options = dict(horizon=16, warmup_pairs=2, burst=1.5, max_channels=2, boot_id="boot.3")
+    model = limb.EdgeInnovationFilter(**options)
+    slower = limb.EdgeInnovationFilter(horizon=16)
+    assert slower.to_state_dict()["warmup_pairs"] == 4
+    for tick in range(3):
+        for detector in (model, slower):
+            assert detector.step({"z": 0, "a": 0, "b": 0}, tick) is None
+    assert set(model.channels) == {"a", "b"}
+    assert slower.step({"a": 5}, 3) is None
+    assert model.step({"a": 5}, 3)["event_kind"] == "impulse"
+    assert model.tokens == 0.5
+    path = tmp_path / "configured.json"
+    model.save(path)
+    restored = limb.EdgeInnovationFilter.load(path)
+    state = restored.to_state_dict()
+    assert {k: state[k] for k in options} == options
+    assert state == model.to_state_dict()
+    assert restored.step({"a": 5}, 4) is None
+    assert restored.suppressed == 1
+    for tick in range(5, 50):
+        assert restored.step({"a": 5}, tick) is None
+    assert restored.channels["a"].support == 16
+    assert restored.tokens == 1.5
+
+
+@pytest.mark.parametrize("bad", [
+    {"horizon": 0}, {"horizon": True}, {"horizon": 4.5},
+    {"warmup_pairs": 0}, {"warmup_pairs": True}, {"warmup_pairs": 257},
+    {"burst": 0.5}, {"burst": math.inf}, {"burst": math.nan}, {"burst": True},
+    {"max_channels": 0}, {"max_channels": False}, {"max_channels": 1.5},
+    {"max_channels": 65},
+    {"boot_id": ""}, {"boot_id": "two words"}, {"boot_id": "x" * 65},
+])
+def test_invalid_configuration_rejected_on_construction_and_restore(bad):
+    with pytest.raises(ValueError):
+        limb.EdgeInnovationFilter(**bad)
+    state = limb.EdgeInnovationFilter().to_state_dict()
+    with pytest.raises(ValueError):
+        limb.EdgeInnovationFilter.from_state_dict(state | bad)
+
+
+def test_checkpoint_checks_moments_and_budget_against_its_own_limits():
+    state = warm({"a": 1, "b": 2}).to_state_dict()
+    assert state["horizon"] == 256 and state["warmup_pairs"] == 64
+    assert state["max_channels"] == 64 and state["burst"] == 4.0
+    for patch in ({"warmup_pairs": None}, {"max_channels": 1}, {"burst": 2},
+                  {"horizon": 16, "warmup_pairs": 4}):
+        with pytest.raises(ValueError):
+            limb.EdgeInnovationFilter.from_state_dict(state | patch)
+
+
+def test_signature_binds_boot_and_checks_receiver_sequence(monkeypatch):
+    key = bytes(range(32))
+    model = limb.EdgeInnovationFilter(boot_id="boot-A")
+    for tick in range(65):
+        assert model.step({"cpu_c": 45}, tick) is None
+    event = model.step({"cpu_c": 60}, 65)
+    assert event["boot_id"] == "boot-A"
+    signature = limb.sign_innovation(event, key)
+    comparisons = []
+    compare = hmac.compare_digest
+
+    def checked(left, right):
+        comparisons.append((left, right))
+        return compare(left, right)
+
+    monkeypatch.setattr(hmac, "compare_digest", checked)
+    verify = limb.verify_innovation
+    assert verify(event, signature, key, expected_boot_id="boot-A", last_seq=0)
+    assert (signature, signature) in comparisons
+    assert not verify(event, signature, key, expected_boot_id="boot-B", last_seq=0)
+    assert not verify(event | {"boot_id": "boot-B"}, signature, key, expected_boot_id="boot-B")
+    assert not verify(event | {"seq": 2}, signature, key, last_seq=1)
+    for seq in (1, 2, -1, False, 0.5):
+        assert not verify(event, signature, key, last_seq=seq)
+    for bad in (None, "é" * 64, "f" * 64, signature[:-1]):
+        assert not verify(event, bad, key)
+    assert not verify(event, signature, key[::-1])
+    assert not verify(event, signature, b"short")
+    assert not verify({}, signature, key)
+    with pytest.raises(ValueError):
+        limb.sign_innovation(event | {"boot_id": "bad id"}, key)
+
+
+def test_new_boot_after_restore_breaks_adjacency_even_at_same_boottime():
+    model = warm({"load1": 2})
+    first = model.step({"load1": 7}, 256)
+    restored = limb.EdgeInnovationFilter.from_state_dict(model.to_state_dict())
+    assert restored.step({"load1": 7}, 256, boot_id="next") is None
+    assert restored.channels["load1"].pending is None
+    assert restored.tokens == model.tokens
+    event = restored.step({"load1": 7}, 257)
+    assert event["event_kind"] == "impulse"
+    assert event["boot_id"] == "next" != first["boot_id"]
+    assert event["seq"] > first["seq"]
+
+
 @pytest.mark.parametrize("rho", [0.0, 0.75, 0.95])
 def test_stationary_negative_control(rho):
     model = limb.EdgeInnovationFilter()
@@ -242,6 +340,7 @@ def test_preupdate_residuals_energy_digest_and_detached_signature():
     assert set(event) == {
         "schema_version",
         "provenance",
+        "boot_id",
         "seq",
         "ts_boottime",
         "channel_residuals",
@@ -264,6 +363,8 @@ def test_preupdate_residuals_energy_digest_and_detached_signature():
     # No key in the estimator or checkpoint, no change to the Phase 1/2 contract.
     key = bytes(range(32))
     assert limb.sign_innovation(event, key) == hmac.digest(key, canonical(event), "sha256").hex()
+    assert event["boot_id"] == prior["boot_id"]
+    assert limb.verify_innovation(event, limb.sign_innovation(event, key), key)
     with pytest.raises(ValueError):
         limb.sign_innovation(event, b"short")
     with pytest.raises(ValueError):

@@ -314,6 +314,70 @@ def test_curiosity_counts_only_real_producer_registrations(monkeypatch):
     row = witness.snapshot().organs[key]
     assert row.evidence.registered is True
     assert row.state is state.UNKNOWN_UNOBSERVED
+    # A valid first entry cannot vouch for the rest of the table.
+    entries[2] = SimpleNamespace(canary=0)
+    row = witness.snapshot().organs[key]
+    assert row.evidence.registered is None
+    assert row.state is state.UNKNOWN_UNOBSERVED
+
+
+def test_curiosity_steering_requires_outcome_integrity():
+    api = _api()
+    key = "drive_driven_curiosity"
+    env = {"MAEZ_S1_PHASE_TRUTH": "1"}
+    witness = api.LiveBodySchemaWitness(
+        env=env, probes={key: lambda: api.ProbeEvidence(registered=True, steering=True)}
+    )
+    assert witness.snapshot().states[key] is api.OrganWiringState.UNKNOWN_UNOBSERVED
+    env["MAEZ_WONDERING_OUTCOME_INTEGRITY_ENABLED"] = " YES "
+    assert witness.snapshot().states[key] is api.OrganWiringState.ACTIVE_CLOSED_LOOP
+
+
+@pytest.mark.parametrize("path", ["PLANNER", "BACKGROUND"])
+def test_modulation_requires_a_writer_except_for_organ_gains(monkeypatch, path):
+    api = _api()
+    main = sys.modules["__main__"]
+    monkeypatch.setattr(main, "__file__", "web_interface.py")
+    env = {
+        PLASTIC: "1",
+        "MAEZ_TRANSITION_LEARNER_ENABLED": "1",
+        "MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE": "0",
+        f"MAEZ_NEUROMOD_{path}_ACTIVE": "1",
+        "MAEZ_NEUROMOD_ALLOW_WRITER": "true",  # Only literal 1 opts in.
+    }
+    witness = api.LiveBodySchemaWitness(env=env)
+
+    def allowed():
+        rows = witness.snapshot().organs
+        return rows["neuromodulator"].live_allowed, rows["transition_learner"].live_allowed
+
+    assert allowed() == (False, False)
+    env["MAEZ_NEUROMOD_ALLOW_WRITER"] = " 1 "
+    assert allowed() == (True, True)
+    del env["MAEZ_NEUROMOD_ALLOW_WRITER"]
+    main.__file__ = "/fixture/daemon/maez_daemon.py"
+    assert allowed() == (True, True)
+    main.__file__ = "web_interface.py"
+    env["MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE"] = "1"
+    assert allowed() == (True, True)
+
+
+def test_ledger_registration_ends_at_close_even_if_the_writer_remains(monkeypatch, tmp_path):
+    from core.ledger.writer import LedgerWriter
+
+    api = _api()
+    monkeypatch.setenv(WRITES, "1")
+    writer = LedgerWriter(str(tmp_path / "ledger.db"))
+    owner = _module(monkeypatch, "core.ledger.owner", _writer=writer)
+    witness = api.LiveBodySchemaWitness(env={WRITES: "1"})
+    try:
+        assert witness.snapshot().organs["ledger_writes"].evidence.registered is True
+    finally:
+        writer.close()
+    assert witness.snapshot().states["ledger_writes"] is api.OrganWiringState.RUNTIME_UNWIRED
+    for conn, fd in ((None, 0), (object(), None)):
+        owner._writer = SimpleNamespace(_conn=conn, _owner_latch_fd=fd)
+        assert witness.snapshot().organs["ledger_writes"].evidence.registered is False
 
 
 def test_posture_requires_current_noncontrol_decision_joined_to_applied_feedback(monkeypatch):
@@ -363,14 +427,15 @@ def test_ledger_pause_s7_and_dormancy_stay_distinct(monkeypatch):
     api = _api()
     state = api.OrganWiringState
     _module(monkeypatch, "core.governance.dormancy_gate", two_clause=_broken, clause_a=_broken)
-    env = {WRITES: "yes", PAUSE: "1"}
+    env = {WRITES: "yes", PAUSE: "1", S7: "0"}
     witness = api.LiveBodySchemaWitness(
         env=env, probes={"ledger_writes": lambda: api.ProbeEvidence(registered=True, steering=True)}
     )
     first = witness.snapshot()
     assert first.states["ledger_writes"] is state.FLAG_PARKED
     assert first.states["dormancy_gate"] is state.UNKNOWN_UNOBSERVED
-    assert first.states["s7_ceremony"] is state.S7_PAUSED
+    assert first.states["s7_ceremony"] is state.FLAG_PARKED
+    assert not first.organs["s7_ceremony"].evidence.paused
     env.update({WRITES: " TrUe ", PAUSE: "junk", S7: "On"})
     paused = witness.snapshot()
     assert paused.states["ledger_writes"] is state.S7_PAUSED
@@ -437,14 +502,14 @@ def test_snapshot_is_immutable_and_canonical_across_spec_order():
 
 
 def test_offline_process():
-    """Fresh serial pytest child, with the same interpreter, CPU mask and thread limits."""
+    """Inherit affinity and thread limits unless a test CPU mask is requested."""
     marker = "LIVE_SCHEMA_WITNESS_CHILD"
     if marker not in os.environ:
+        mask = os.environ.get("MAEZ_TEST_CPU_MASK")
+        prefix = ["taskset", "-c", mask] if mask else []
         result = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *prefix,
                 sys.executable,
                 "-m",
                 "pytest",
@@ -536,6 +601,7 @@ def test_offline_process():
             PLASTIC: "1",
             LIVE: "0",
             WRITES: "1",
+            S7: "1",  # Dormancy veto supplies the S7_PAUSED observation.
             "MAEZ_TRANSITION_LEARNER_ENABLED": "1",
             "MAEZ_S1_PHASE_TRUTH": "1",
         }

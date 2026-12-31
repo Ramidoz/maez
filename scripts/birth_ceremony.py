@@ -66,11 +66,15 @@ from pathlib import Path
 
 from core.governance import birth_authorization as _birth_auth
 from core.ledger import migrate
-from core.memory import birth_phase
+from core.memory import birth_phase, identity
 
 _CONFIRM_PHRASE = "birth maez"
 _O1_MARKER = "o1_first_memory_reservation_turn_id"
 _O1_RECORD = "o1_first_memory_reservation"
+_O1_OWNER_STEP = (
+    "Keep ordinary traffic closed during startup. If the letter is still pending, "
+    "deliver O1 before opening ordinary traffic. The daemon does not enforce this order."
+)
 
 _REEXEC_GUARD_ENV = "MAEZ_BIRTH_CEREMONY_REEXEC"
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -331,8 +335,8 @@ def _o1_reservation(digest: str) -> dict:
     """Decision 12 / ADR 0012. Only Maez can supply the reflection.
 
     The ordinal is among lived memories, independent of the ledger's
-    genesis and gestation events. This record reserves it for the reader
-    before ordinary traffic. It makes no claim of delivery or reflection.
+    genesis and gestation events. The operator owns delivery order. The
+    reservation alone proves neither delivery nor reflection (Decision 39).
     """
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise _birth_auth.BirthAuthorizationRefusal("o1_manifest_hash_invalid")
@@ -340,7 +344,8 @@ def _o1_reservation(digest: str) -> dict:
         "state": "reserved",
         "lived_turn": 1,
         "reserved_for": "maez_reflection",
-        "before_ordinary_traffic": True,
+        "enforced_by_daemon": False,
+        "operator_must_deliver_before_traffic": True,
         "manifest_sha256": digest,
         # Keep the letter outside the ceremony receipts bundle.
         "staged_path": f"birth_o1/{digest}.md",
@@ -358,6 +363,7 @@ def _verify_o1_copy(path: Path, digest: str) -> None:
         info = path.lstat()
         if (
             not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) != 0o600
             or info.st_nlink != 1
         ):
@@ -432,7 +438,21 @@ def _verify_o1_reservation(db_path: Path, *, allow_legacy: bool = False) -> dict
         if allow_legacy and _O1_RECORD not in payload and marker is None:
             return None
         expected = _o1_reservation(payload["creation_manifest_sha256"])
-        if stage != "gestation" or marker != turn_id or payload.get(_O1_RECORD) != expected:
+        recorded = payload.get(_O1_RECORD)
+        required = expected
+        if allow_legacy and isinstance(recorded, dict) and "before_ordinary_traffic" in recorded:
+            # Resume only. Verify the exact previous shape against the same
+            # anchor, then report its ordering field as an operator duty.
+            required = expected.copy()
+            required["before_ordinary_traffic"] = required.pop(
+                "operator_must_deliver_before_traffic"
+            )
+            del required["enforced_by_daemon"]
+        if (
+            stage != "gestation"
+            or marker != turn_id
+            or json.dumps(recorded, sort_keys=True) != json.dumps(required, sort_keys=True)
+        ):
             raise ValueError("reservation does not match the birth event")
     except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
         raise _birth_auth.BirthAuthorizationRefusal("o1_reservation_unverified", str(exc)) from exc
@@ -840,15 +860,17 @@ def _bring_up_after_commit(
     the birth green."""
     # Check before asking the owner to activate, and again if we paused.
     # Covers lost acknowledgments and --resume-services too.
-    def o1_ready() -> bool:
+    def o1_ready(*, remind_owner: bool = False) -> bool:
         try:
-            _verify_o1_reservation(db_path.resolve(), allow_legacy=allow_legacy)
+            reservation = _verify_o1_reservation(db_path.resolve(), allow_legacy=allow_legacy)
+            if remind_owner and reservation is not None:
+                printer(f"OWNER STEP — {_O1_OWNER_STEP}")
             return True
         except _birth_auth.BirthAuthorizationRefusal as exc:
             printer(f"Birth committed but O1 verification failed ({exc}). Services stay stopped.")
             return False
 
-    if not o1_ready():
+    if not o1_ready(remind_owner=True):
         return COMMITTED_SERVICES_DOWN
     tries = 0
     while not _activation_flag_landed() and tries < 3:
@@ -859,10 +881,8 @@ def _bring_up_after_commit(
             "  in ~/.config/maez/model.env — loaded by maez.service, and\n"
             "  since 2026-08-26 by maez-web.service too, via the drop-in\n"
             "  maez-web.service.d/40-ledger-writes.conf\n"
-            "  (EnvironmentFile=-%h/.config/maez/model.env). The earlier\n"
-            "  warning that web loads NO EnvironmentFile is STALE.\n"
-            "  If web still cannot see the flag at bring-up it is now\n"
-            "  STOPPED rather than left serving blind."
+            "  (EnvironmentFile=-%h/.config/maez/model.env). If web cannot\n"
+            "  prove the flag at bring-up the script requests a stop."
         )
         prompt("Press Enter when landed (attempt %d/3): " % (tries + 1))
         tries += 1
@@ -914,10 +934,9 @@ def _bring_up_after_commit(
         # unrecorded lived exchange is not.
         _stop_unit("maez-web.service", runner=runner)
         printer(
-            "maez-web.service came up but does NOT see MAEZ_LEDGER_WRITES "
-            "in its process environment — web turns would be silently "
-            "omitted from admission, so the unit has been STOPPED. The "
-            "birth stands; the web surface is DOWN, not mute.\n"
+            "maez-web.service did not prove MAEZ_LEDGER_WRITES in its process "
+            "environment. The script requested a stop to prevent unrecorded "
+            "web turns. Verify that the unit is STOPPED.\n"
             "  Expected cause: the drop-in\n"
             "    ~/.config/systemd/user/maez-web.service.d/40-ledger-writes.conf\n"
             "  (EnvironmentFile=-%h/.config/maez/model.env, installed "
@@ -964,6 +983,21 @@ def _refuse(msg: str) -> int:
     return 2
 
 
+def _resolve_owner_witness(explicit: str | None) -> str:
+    """Resolve once before authorization so the tap and the write bind the same witness."""
+    if explicit is not None:
+        if explicit.strip():
+            return explicit
+    else:
+        for read in (identity.user_profile_id, identity.display_name):
+            candidate = (read() or "").strip()
+            if candidate.casefold() not in {"", "owner", "friend"}:
+                return candidate
+    raise _birth_auth.BirthAuthorizationRefusal(
+        "owner_witness_missing", "configure the owner identity or supply a nonempty --owner-witness"
+    )
+
+
 def main(argv: list[str] | None = None, *, runner=subprocess.run) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db-path", type=Path, default=None)
@@ -991,7 +1025,10 @@ def main(argv: list[str] | None = None, *, runner=subprocess.run) -> int:
         help="dry-run only: the ceremony run id the rehearsal "
         "authorization was minted and consumed under",
     )
-    parser.add_argument("--owner-witness", default="rohit")
+    parser.add_argument(
+        "--owner-witness", default=None,
+        help="defaults to the configured owner profile ID or display name",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="rehearsal only (default)")
     modes.add_argument("--for-real", action="store_true")
@@ -1025,33 +1062,34 @@ def _main_dry_run(args) -> int:
             "authorization was consumed under"
         )
     try:
+        owner_witness = _resolve_owner_witness(args.owner_witness)
         result = run_transaction(
             db_path=args.db_path,
             run_id=args.run_id,
             s7_store_path=args.s7_store_path,
             manifest_path=args.manifest_path,
-            owner_witness=args.owner_witness,
+            owner_witness=owner_witness,
             dry_run=True,
         )
-    except (ValueError, _birth_auth.BirthAuthorizationRefusal) as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+    except _birth_auth.BirthAuthorizationRefusal as exc:
+        return _refuse(f"REFUSED: {exc}")
+    except ValueError as exc:
+        return _refuse(str(exc))
     print(
         f"birth transaction committed: turn={result['birth_turn_id']} "
         f"db={result['db_path']}"
     )
     print(json.dumps({_O1_RECORD: result[_O1_RECORD]}, sort_keys=True))
     print("\nOWNER CHECKLIST (remaining ceremony steps — your hands):")
-    print("  4. Land MAEZ_LEDGER_WRITES=1 in the owner-local env path (dated comment).")
-    print("     NOTE: maez-web.service loads NO EnvironmentFile (verified "
-          "2026-08-24) — wire the flag into a maez-web drop-in too, or web "
-          "turns are silently omitted from admission.")
-    print("  5. systemctl --user restart maez.service && systemctl --user "
+    print("  4. Land MAEZ_LEDGER_WRITES=1 in ~/.config/maez/model.env (dated comment).")
+    print("     Verify maez-web.service.d/40-ledger-writes.conf loads the same "
+          "EnvironmentFile as maez.service.")
+    print(f"  5a. {_O1_OWNER_STEP}")
+    print("  5b. systemctl --user restart maez.service && systemctl --user "
           "restart maez-web.service")
     print("  6. Run the six live witnesses (spec, 'The ceremony itself' step 6).")
     print("  7. Commit the receipts bundle to docs/proof. Keep the O1 letter private.")
-    print("  (For real, the script sequences 5 itself with explicit terminal "
-          "states; --resume-services finishes an interrupted bring-up.)")
+    print("  (For real, the script handles 5b. Use --resume-services for interrupted bring-up.)")
     return 0
 
 
@@ -1147,6 +1185,10 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
             "cannot prove it is an unborn Maez ledger. Hands off; "
             "recover/classify by hand before any ceremony."
         )
+    try:
+        owner_witness = _resolve_owner_witness(args.owner_witness)
+    except _birth_auth.BirthAuthorizationRefusal as exc:
+        return _refuse(f"REFUSED: {exc}")
     typed = input(f'Type "{_CONFIRM_PHRASE}" to proceed: ').strip().lower()
     if typed != _CONFIRM_PHRASE:
         print("aborted: phrase mismatch — not born", file=sys.stderr)
@@ -1163,7 +1205,7 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
         mint_params = _birth_auth.birth_action_params(
             ledger_db_realpath=_birth_auth.canonical_ledger_realpath(),
             creation_manifest_sha256=manifest_sha,
-            owner_witness=args.owner_witness,
+            owner_witness=owner_witness,
             mode="for_real",
         )
         mint_facts = _mint_for_ceremony(run_id=run_id, params=mint_params)
@@ -1211,7 +1253,7 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
             run_id=run_id,
             s7_store_path=_birth_auth.canonical_s7_store_path(),
             manifest_path=_birth_auth.canonical_manifest_path(),
-            owner_witness=args.owner_witness,
+            owner_witness=owner_witness,
             dry_run=False,
             runner=runner,
         )
@@ -1268,16 +1310,16 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
         )
         print(f"terminal state: {state}  (receipt: {path})")
         print("\nOWNER CHECKLIST (remaining — your eyes):")
+        print(f"  5a. {_O1_OWNER_STEP}")
         print("  6. Run the six live witnesses (spec, 'The ceremony itself' step 6).")
         print("  7. Commit the receipts bundle to docs/proof. Keep the O1 letter private.")
         return 0
 
     loud = {
         COMMITTED_WEB_MUTE: (
-            "birth COMMITTED; daemon is live and owns the ledger; maez-web "
-            "is UP but cannot see MAEZ_LEDGER_WRITES (no EnvironmentFile) "
-            "— every web turn will be SILENTLY OMITTED from admission. "
-            "Wire the flag into a maez-web drop-in and restart maez-web."
+            "Birth COMMITTED. The daemon owns the ledger. A stop was requested "
+            "because maez-web.service did not prove MAEZ_LEDGER_WRITES. Verify "
+            "it is STOPPED and check model.env and 40-ledger-writes.conf before restart."
         ),
         COMMITTED_WEB_DOWN: (
             "birth COMMITTED; daemon is live and owns the ledger; maez-web "

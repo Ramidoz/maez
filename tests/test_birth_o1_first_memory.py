@@ -10,14 +10,14 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from core.governance import birth_authorization as auth
 from core.ledger import migrate
 from core.ledger.writer import LedgerWriter
-from core.memory import birth_phase
+from core.memory import birth_phase, identity
 from core.memory.episodes import EpisodeStore
 from core.memory.m1_lived_episode_promotion import (
     M1Config,
@@ -27,6 +27,7 @@ from core.memory.m1_lived_episode_promotion import (
 )
 from scripts import birth_ceremony as ceremony
 from tests.test_birth_authorization_rail import authorized_ceremony_fixture
+from tests.test_birth_ceremony_script import FakeSystemctl, _for_real_patches
 
 
 class FirstMemoryReservationTests(unittest.TestCase):
@@ -36,7 +37,7 @@ class FirstMemoryReservationTests(unittest.TestCase):
         self.enterContext(mock.patch.object(
             birth_phase, "default_ledger_path", return_value=root / "unborn.db"
         ))
-        self.kwargs, _ = authorized_ceremony_fixture(root)
+        self.kwargs, _ = authorized_ceremony_fixture(root, owner_witness="kai-7")
         self.db = self.kwargs["db_path"]
         self.source = self.kwargs["manifest_path"]
         self.original = self.source.read_bytes()
@@ -116,7 +117,9 @@ class FirstMemoryReservationTests(unittest.TestCase):
         self.assertEqual(reservation["state"], "reserved")
         self.assertEqual(reservation["lived_turn"], 1)
         self.assertEqual(reservation["reserved_for"], "maez_reflection")
-        self.assertIs(reservation["before_ordinary_traffic"], True)
+        self.assertNotIn("before_ordinary_traffic", reservation)
+        self.assertIs(reservation["enforced_by_daemon"], False)
+        self.assertIs(reservation["operator_must_deliver_before_traffic"], True)
         self.assertEqual(reservation["manifest_sha256"], self.digest)
         self.assertNotIn(self.original.decode().strip(), json.dumps(payload, ensure_ascii=False))
         staged = self.db.parent / reservation["staged_path"]
@@ -145,6 +148,29 @@ class FirstMemoryReservationTests(unittest.TestCase):
         with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1"):
             self._run()
         self.assertEqual(ceremony.classify_commit(self.db), "NOT_COMMITTED")
+
+    def test_staged_copy_requires_owner_uid_before_reading_contents(self):
+        self.stage.mkdir(mode=0o700)
+        staged = self.stage / f"{self.digest}.md"
+        staged.write_bytes(self.original)
+        staged.chmod(0o600)
+        real_lstat = Path.lstat
+
+        def foreign_copy(path):
+            info = real_lstat(path)
+            if path == staged:
+                return mock.Mock(
+                    st_uid=os.getuid() + 1, st_mode=info.st_mode, st_nlink=info.st_nlink
+                )
+            return info
+
+        with (
+            mock.patch.object(Path, "lstat", foreign_copy),
+            mock.patch.object(auth, "read_manifest_sha256", return_value=self.digest) as read,
+        ):
+            with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1_manifest_unverified"):
+                ceremony._verify_o1_copy(staged, self.digest)
+            read.assert_not_called()
 
     def test_missing_anchor_cannot_open_a_second_first_turn(self):
         self._run()
@@ -188,6 +214,31 @@ class FirstMemoryReservationTests(unittest.TestCase):
             conn.execute("DELETE FROM meta WHERE key='o1_first_memory_reservation_turn_id'")
             conn.commit()
         with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1_reservation"):
+            ceremony._verify_o1_reservation(self.db, allow_legacy=True)
+
+    def test_resume_understands_the_previous_ordering_field_as_an_operator_duty(self):
+        write = LedgerWriter.write_turn
+
+        def previous_write(writer, kind, raw, **kwargs):
+            payload = json.loads(raw)
+            record = payload["o1_first_memory_reservation"]
+            del record["enforced_by_daemon"], record["operator_must_deliver_before_traffic"]
+            record["before_ordinary_traffic"] = True
+            return write(writer, kind, json.dumps(payload), **kwargs)
+
+        with mock.patch.object(LedgerWriter, "write_turn", previous_write):
+            # A new ceremony may never emit the predecessor shape.
+            with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1_reservation"):
+                self._run()
+        self.assertEqual(ceremony.classify_commit(self.db), "COMMITTED")
+        record = ceremony._verify_o1_reservation(self.db, allow_legacy=True)
+        self.assertIs(record["enforced_by_daemon"], False)
+        self.assertIs(record["operator_must_deliver_before_traffic"], True)
+        self.assertNotIn("before_ordinary_traffic", record)
+        with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1_reservation"):
+            ceremony._verify_o1_reservation(self.db)
+        (self.db.parent / record["staged_path"]).unlink()
+        with self.assertRaisesRegex(auth.BirthAuthorizationRefusal, "o1_manifest_unverified"):
             ceremony._verify_o1_reservation(self.db, allow_legacy=True)
 
     def test_no_first_turn_reservation_if_a_lived_row_already_exists(self):
@@ -263,20 +314,149 @@ class FirstMemoryReservationTests(unittest.TestCase):
         self.assertEqual(state, ceremony.COMMITTED_SERVICES_DOWN)
         runner.assert_not_called()
 
-    def test_explicit_dry_run_reports_verified_reservation_without_the_letter(self):
-        output = io.StringIO()
-        runner = mock.Mock()
-        args = [
+    def _dry_args(self):
+        return [
             "--dry-run", "--db-path", str(self.db),
             "--s7-store-path", str(self.kwargs["s7_store_path"]),
             "--manifest-path", str(self.source), "--run-id", self.kwargs["run_id"],
         ]
+
+    def test_explicit_dry_run_reports_verified_reservation_without_the_letter(self):
+        output = io.StringIO()
+        runner = mock.Mock()
+        args = self._dry_args() + ["--owner-witness", self.kwargs["owner_witness"]]
         with redirect_stdout(output):
             self.assertEqual(ceremony.main(args, runner=runner), 0)
         runner.assert_not_called()
         self.assertIn("o1_first_memory_reservation", output.getvalue())
         self.assertIn(self.digest, output.getvalue())
         self.assertNotIn(self.original.decode().strip(), output.getvalue())
+        self.assertNotIn("loads NO EnvironmentFile", output.getvalue())
+        self.assertIn("40-ledger-writes.conf", output.getvalue())
+        self.assertIn("deliver O1 before opening ordinary traffic", output.getvalue())
+
+    def test_profile_id_binds_the_rehearsal_when_witness_is_omitted(self):
+        with mock.patch.dict(os.environ, {"MAEZ_OWNER_USER_ID": "kai-7", "MAEZ_OWNER_NAME": "Kai"}):
+            self.assertEqual(ceremony.main(self._dry_args()), 0)
+        with closing(sqlite3.connect(self.db)) as conn:
+            (raw,) = conn.execute("SELECT raw_text FROM turns WHERE turn_id != 'genesis'").fetchone()
+        self.assertEqual(json.loads(raw)["owner_witness"], "kai-7")
+
+    def test_display_name_can_witness_when_profile_is_generic(self):
+        owner = {"MAEZ_OWNER_USER_ID": "owner", "MAEZ_OWNER_NAME": "kai-7"}
+        with mock.patch.dict(os.environ, owner):
+            self.assertEqual(ceremony.main(self._dry_args()), 0)
+
+    def test_unconfigured_identity_refuses_before_transaction(self):
+        for profile, name in (("owner", "Friend"), (" ", ""), (" OWNER ", " friend ")):
+            with (
+                self.subTest(profile=profile, name=name),
+                mock.patch.object(identity, "user_profile_id", return_value=profile),
+                mock.patch.object(identity, "display_name", return_value=name),
+                mock.patch.object(
+                    ceremony, "run_transaction", wraps=ceremony.run_transaction
+                ) as transaction,
+                redirect_stderr(io.StringIO()) as error,
+            ):
+                self.assertEqual(ceremony.main(self._dry_args()), 2)
+                transaction.assert_not_called()
+                self.assertIn("--owner-witness", error.getvalue())
+
+    def test_missing_identity_files_and_overrides_cannot_supply_a_witness(self):
+        self.addCleanup(identity.reload)
+        with (
+            mock.patch.dict(os.environ, {"MAEZ_OWNER_NAME": "", "MAEZ_OWNER_USER_ID": ""}),
+            mock.patch.object(identity.paths, "config_dir", return_value=self.db.parent),
+            redirect_stderr(io.StringIO()) as error,
+        ):
+            identity.reload()
+            self.assertEqual(ceremony.main(self._dry_args()), 2)
+            self.assertIn("--owner-witness", error.getvalue())
+            self.assertFalse(self.db.exists())
+
+    def test_explicit_nonempty_witness_can_override_generic_identity(self):
+        with (
+            mock.patch.object(identity, "user_profile_id", return_value="owner"),
+            mock.patch.object(identity, "display_name", return_value="Friend"),
+            mock.patch.object(ceremony, "run_transaction", side_effect=ValueError("fixture")) as run,
+        ):
+            ceremony.main(self._dry_args() + ["--owner-witness", "owner"])
+            self.assertEqual(run.call_args.kwargs["owner_witness"], "owner")
+            run.reset_mock()
+            self.assertEqual(ceremony.main(self._dry_args() + ["--owner-witness", " "]), 2)
+            run.assert_not_called()
+
+    def test_unconfigured_identity_refuses_before_owner_prompt_or_mint(self):
+        runner = mock.Mock()
+        with (
+            mock.patch.object(identity, "user_profile_id", return_value="owner"),
+            mock.patch.object(identity, "display_name", return_value="Friend"),
+            mock.patch.object(ceremony, "_require_owner_tty", return_value=True),
+            mock.patch("builtins.input") as prompt,
+            mock.patch.object(ceremony, "_mint_for_ceremony") as mint,
+            redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(ceremony.main(["--for-real"], runner=runner), 2)
+            self.assertIn("--owner-witness", error.getvalue())
+            prompt.assert_not_called()
+            mint.assert_not_called()
+            runner.assert_not_called()
+
+    def test_for_real_binds_profile_before_authorization(self):
+        runner = mock.Mock()
+        with (
+            mock.patch.dict(os.environ, {"MAEZ_OWNER_USER_ID": "kai-7"}),
+            mock.patch.object(ceremony, "_require_owner_tty", return_value=True),
+            mock.patch.object(auth, "canonical_manifest_path", return_value=self.source),
+            mock.patch("builtins.input", return_value="birth maez"),
+            mock.patch.object(
+                ceremony, "_mint_for_ceremony", side_effect=auth.BirthAuthorizationRefusal("fixture")
+            ) as mint,
+        ):
+            self.assertEqual(ceremony.main(["--for-real"], runner=runner), 2)
+        self.assertEqual(mint.call_args.kwargs["params"]["owner_witness"], "kai-7")
+        runner.assert_not_called()
+
+    def test_operator_gets_o1_step_before_bring_up_including_resume(self):
+        self._run()
+        messages = []
+
+        def start(unit, **kwargs):
+            messages.append(unit)
+            return False
+
+        with (
+            mock.patch.object(ceremony, "_activation_flag_landed", return_value=True),
+            mock.patch.object(ceremony, "_start_unit_once", start),
+        ):
+            ceremony._bring_up_after_commit(
+                self.db, allow_legacy=True, runner=mock.Mock(), printer=messages.append
+            )
+        self.assertIn("deliver O1 before opening ordinary traffic", messages[0])
+        self.assertIn("maez.service", messages[1:])
+
+    def test_web_mute_terminal_message_reports_stop_after_missing_flag(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        db = root / "ledger.db"
+        kwargs, _, stack = _for_real_patches(root, db)
+        runner = FakeSystemctl({"maez.service": "active", "maez-web.service": "active"})
+        with (
+            stack,
+            mock.patch.object(birth_phase, "default_ledger_path", return_value=db),
+            mock.patch.object(ceremony, "_require_owner_tty", return_value=True),
+            mock.patch("builtins.input", return_value="birth maez"),
+            mock.patch.object(ceremony, "_activation_flag_landed", return_value=True),
+            mock.patch.object(ceremony, "_unit_main_pid", return_value=42),
+            mock.patch.object(ceremony, "_pid_env_has_flag", side_effect=[True, False]),
+            mock.patch.object(ceremony, "_latch_is_held", return_value=True),
+            redirect_stderr(io.StringIO()) as error,
+        ):
+            args = ["--for-real", "--owner-witness", kwargs["owner_witness"]]
+            self.assertEqual(ceremony.main(args, runner=runner), 1)
+        self.assertEqual(runner.calls[-1], ["systemctl", "--user", "stop", "maez-web.service"])
+        self.assertIn(ceremony.COMMITTED_WEB_MUTE, error.getvalue())
+        self.assertIn("STOPPED", error.getvalue())
+        self.assertNotIn("is UP", error.getvalue())
 
 
 class M1EligibilityTests(unittest.TestCase):
