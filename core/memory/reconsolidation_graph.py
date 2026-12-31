@@ -18,6 +18,7 @@ from collections import Counter, deque
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from decimal import Decimal
 from functools import wraps
 from hashlib import sha256
 import json
@@ -53,6 +54,29 @@ def _time(value):
     return value
 
 
+def utc_nanoseconds(epoch_seconds: int | float) -> int:
+    """Convert receipt seconds, retaining the decimal timestamp carried in JSON."""
+    if type(epoch_seconds) is int:
+        return _time(epoch_seconds) * 1_000_000_000
+    if type(epoch_seconds) is not float or epoch_seconds < 0 or not math.isfinite(epoch_seconds):
+        raise ValueError("expected nonnegative UTC epoch seconds")
+    return int(Decimal(str(epoch_seconds)) * 1_000_000_000)
+
+
+def _host_time(value):
+    return utc_nanoseconds(value) if type(value) is float else _time(value)
+
+
+def _discounts(horizons):
+    if (
+        not isinstance(horizons, (tuple, list))
+        or not horizons
+        or any(type(g) not in (int, float) or not 0 <= g < 1 for g in horizons)
+    ):
+        raise ValueError("expected nonempty discount horizons in [0,1)")
+    return tuple(horizons)
+
+
 def _prob(value):
     if type(value) not in (int, float) or not 0 <= value <= 1:
         raise ValueError("expected probability")
@@ -72,6 +96,12 @@ class RebuildReceipt:
 
 @dataclass(frozen=True, slots=True)
 class ProcessOutcome:
+    """An integer host clock stays exact (UTC ns, or legacy replay ticks).
+
+    Float timestamps are UTC epoch seconds. Use utc_nanoseconds() for whole
+    epoch seconds when constructing an envelope on the nanosecond clock.
+    """
+
     execution_root_id: str
     observed_at: int
     channel: ProcessChannelWitness
@@ -80,7 +110,7 @@ class ProcessOutcome:
         # One envelope per host-issued channel object. Both organs may read
         # that same envelope. Never turn an echoed return into another root.
         _id(self.execution_root_id)
-        _time(self.observed_at)
+        object.__setattr__(self, "observed_at", _host_time(self.observed_at))
         if not is_sealed_process_witness(self.channel):
             raise ValueError("unsealed process channel")
         with _channel_lock:
@@ -90,17 +120,26 @@ class ProcessOutcome:
             _channels[key] = self.channel
 
     @property
+    def outcome_class(self) -> int | str:
+        """Mechanical observation, with no success or failure interpretation."""
+        channel = self.channel
+        if is_sealed_process_witness(channel):
+            if channel.timed_out is True and channel.returncode is None:
+                return "timeout"
+            if channel.timed_out is False and type(channel.returncode) is int:
+                return channel.returncode
+        return "unknown"
+
+    @property
     def value(self) -> int:
-        if (
-            not is_sealed_process_witness(self.channel)
-            or self.channel.timed_out
-            or type(self.channel.returncode) is not int
-        ):
+        """Opt into the binary zero-exit target only for a witnessed exit."""
+        code = self.outcome_class
+        if type(code) is not int:
             raise ValueError("unknown or unwitnessed process exit")
-        return int(self.channel.returncode == 0)
+        return int(code == 0)
 
     def after(self, predicted_at):
-        if _time(self.observed_at) <= predicted_at:
+        if self.observed_at <= _host_time(predicted_at):
             raise ValueError("forecast must precede exit")
         return self.value
 
@@ -242,7 +281,16 @@ class ReconsolidationViewGraph(_ShadowState):
     """Disjoint active views. Every lineage record keeps its own direct pointers."""
 
     def __init__(
-        self, views, edges=(), *, seed=0, error_threshold=0.4, control=False, _segmentation=()
+        self,
+        views,
+        edges=(),
+        *,
+        seed=0,
+        error_threshold=0.4,
+        control=False,
+        horizons: tuple[float, ...] = HORIZONS,
+        max_steps: int = 65536,
+        _segmentation=(),
     ):
         super().__init__(seed)
         self._threshold = _prob(error_threshold)
@@ -250,8 +298,15 @@ class ReconsolidationViewGraph(_ShadowState):
             raise ValueError("explicit control arm required")
         self._control = control
         self._segmentation = tuple(_segmentation)
-        self._procedure = digest([_PROCEDURE, self._threshold, self._segmentation, control])
+        self._horizons = _discounts(horizons)
+        if type(max_steps) is not int or max_steps < 1:
+            raise ValueError("expected a positive sparse walk budget")
+        self._max_steps = max_steps
+        self._procedure = digest(
+            [_PROCEDURE, self._threshold, self._segmentation, control, self._horizons, max_steps]
+        )
         self._roots = {}
+        self._ancestry = {}
         self._nodes = []
         self._active = {}
         self._edges = list(edges)
@@ -274,6 +329,7 @@ class ReconsolidationViewGraph(_ShadowState):
                     raise ValueError("unique atom with known root ancestry required")
                 key = ref.artifact_id
                 self._roots[key] = tuple(dict.fromkeys(map(_id, ref.authoritative_root_ids)))
+                self._ancestry[key] = deepcopy(ref)
                 ids.append(key)
             if not ids:
                 raise ValueError("empty view")
@@ -331,6 +387,13 @@ class ReconsolidationViewGraph(_ShadowState):
         return tuple(self._nodes)
 
     @property
+    def horizons(self):
+        return self._horizons
+
+    def ancestry(self, atom):
+        return deepcopy(self._ancestry[atom])
+
+    @property
     def edit_counts(self):
         return dict(self._counts)
 
@@ -344,6 +407,9 @@ class ReconsolidationViewGraph(_ShadowState):
 
     def is_active(self, atom):
         return atom in self._active
+
+    def active_group(self, atom):
+        return self.recover(self._active[atom])
 
     def recover(self, view_id):
         return self._nodes[view_id].atom_ids
@@ -535,7 +601,12 @@ class ReconsolidationViewGraph(_ShadowState):
             control=self._control,
             segmentation=self._segmentation,
             error_threshold=self._threshold,
-            views=[[(a, self._roots[a]) for a in n.atom_ids] for n in self._nodes[: self._initial]],
+            horizons=self._horizons,
+            max_steps=self._max_steps,
+            views=[
+                [asdict(self._ancestry[a]) for a in n.atom_ids]
+                for n in self._nodes[: self._initial]
+            ],
             edges=[asdict(e) for e in self._edges[: self._initial_edges]],
             topology=self.topology_digest,
             events=self._events,
@@ -545,15 +616,23 @@ class ReconsolidationViewGraph(_ShadowState):
 
     @classmethod
     def _replay(cls, state):
-        views = [
-            [RootAncestry(a, "source", (), tuple(roots), COVERAGE_KNOWN) for a, roots in group]
-            for group in state["views"]
-        ]
+        def restore(ref):
+            return RootAncestry(
+                **dict(
+                    ref,
+                    parent_ids=tuple(ref["parent_ids"]),
+                    authoritative_root_ids=tuple(ref["authoritative_root_ids"]),
+                )
+            )
+
+        views = [[restore(ref) for ref in group] for group in state["views"]]
         graph = cls(
             views,
             [Edge(**e) for e in state["edges"]],
             seed=state["seed"],
             error_threshold=state["error_threshold"],
+            horizons=state["horizons"],
+            max_steps=state["max_steps"],
             control=state["control"],
             _segmentation=state["segmentation"],
         )
@@ -620,17 +699,25 @@ class ReconsolidationViewGraph(_ShadowState):
             self._fit()
         return self._walk
 
+    def _steps(self, gamma):
+        # Bound the residual tail of the unnormalized Neumann series. An
+        # earlier convergence may break the loop even for a very long horizon.
+        steps = 1 if not gamma else math.ceil(math.log(1e-12 * (1 - gamma)) / math.log(gamma))
+        yield from range(min(steps, self._max_steps))
+        if steps > self._max_steps:
+            raise ValueError("sparse walk did not converge within its step budget")
+
     def successor(self, atom):
-        """Three rows e_s^T M by one sparse Neumann walk. No all-pairs inverse.
+        """All rows e_s^T M by one sparse Neumann walk. No all-pairs inverse.
 
         Collect visits to sinks only on first entry, then sum their geometric
-        tails exactly. At 1024 steps the remaining .97 tail is below 1e-12.
+        tails exactly. Bound the walk by the longest requested horizon.
         """
         src, dst, weights, sinks = self._projection()
         n = len(self._nodes)
         mass = np.zeros(n)
         mass[self._active[atom]] = 1.0
-        gamma = np.asarray(HORIZONS)
+        gamma = np.asarray(self._horizons, dtype=float)
         result = np.zeros((len(gamma), n))
         if self._next is not None:
             # The embedded jump chain is a path followed by a cycle or a sink.
@@ -650,7 +737,7 @@ class ReconsolidationViewGraph(_ShadowState):
             result[:, order] = dwell
             return result
         discount = np.ones((len(gamma), 1))
-        for iteration in range(1024):
+        for iteration in self._steps(max(self._horizons)):
             result += discount * mass
             if not mass[src].any():
                 break
@@ -670,10 +757,10 @@ class ReconsolidationViewGraph(_ShadowState):
         n = len(self._nodes)
         sr = self.successor(atom)
         errors = []
-        for gamma, row in zip(HORIZONS, sr, strict=True):
+        for gamma, row in zip(self._horizons, sr, strict=True):
             p = np.zeros(n)
             p[seed] = 1.0
-            for _ in range(1024):
+            for _ in self._steps(gamma):
                 step = np.bincount(dst, weights=weights * p[src], minlength=n).astype(
                     float, copy=False
                 )
@@ -690,13 +777,20 @@ class ReconsolidationViewGraph(_ShadowState):
 
     def query(self, atom, k, *, allowed=None, horizon=None):
         """Top k reachable pointers. Exclude the cue, never pad with unreachable atoms."""
-        if type(k) is not int or k < 1 or horizon not in (None, 0, 1, 2):
+        if (
+            type(k) is not int
+            or k < 1
+            or (
+                horizon is not None
+                and (type(horizon) is not int or not 0 <= horizon < len(self._horizons))
+            )
+        ):
             raise ValueError("invalid query")
         with self._lock:
             if atom not in self._active:
                 return ()
             visits = self.successor(atom)
-            visits *= 1 - np.asarray(HORIZONS)[:, None]
+            visits *= 1 - np.asarray(self._horizons)[:, None]
             mass = visits.mean(axis=0) if horizon is None else visits[horizon]
 
             scores = (mass / self._sizes)[self._owners]

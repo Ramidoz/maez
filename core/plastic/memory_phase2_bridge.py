@@ -1,8 +1,8 @@
 """CPU-only memory tournament on an isolated Phase 0 export (DNS §§2–5, 8, 10).
 
 ProcessOutcome objects belong to the offline host. Supply the original sealed
-training returns, in integer UTC seconds, for the execution receipts on that
-side of the split. A journal cannot manufacture a process witness. An epoch
+training returns on the UTC nanosecond clock. Legacy integer-second replays
+are accepted on a separate clock. A journal cannot manufacture a process witness. An epoch
 is a chronological replay, not evidence of a prospective live intervention.
 No challenger receives a reader, a test link, or a registry handle.
 """
@@ -10,18 +10,30 @@ No challenger receives a reader, a test link, or a registry handle.
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 import random
 import statistics
 
+import numpy as np
+
 from core.dispatcher.spec import CompositionSpec, SourceAvailability, SubstrateSource
 from core.learning.recognition import holm_bonferroni
-from core.memory.reconsolidation_graph import Edge, ProcessOutcome, ReconsolidationViewGraph
+from core.memory.reconsolidation_graph import (
+    HORIZONS,
+    Edge,
+    ProcessOutcome,
+    ReconsolidationViewGraph,
+    _discounts,
+    utc_nanoseconds,
+)
 from core.memory.root_ancestry import COVERAGE_KNOWN, RootAncestry
 from core.plastic.associative_weaver import (
     AssociativeWeaver,
+    SENSOR_KINDS,
     Transition,
+    _bindable,
     _trusted,
     _trusted_view,
 )
@@ -41,10 +53,9 @@ from core.plastic.memory_lens_forge import (
     _Lens,
     _check,
 )
-from core.plastic.retrieval_policy import Candidate, CoEvolvingRetrievalPolicy, Context
-from core.plastic.situation_coder import _text_allowed
+from core.plastic.retrieval_policy import Candidate, CoEvolvingRetrievalPolicy, PATHS
+from core.plastic.situation_coder import _entities, encode_situation
 from core.self_dev.skill_guest import canonical
-from scripts.memory_retrospective_miss_census import _terms
 
 
 _CORE = Path(__file__).resolve().parents[1]
@@ -56,6 +67,10 @@ _PROCEDURE = digest(
             "plastic/memory_lens_evaluator.py",
             "plastic/memory_experiment_reader.py",
             "plastic/memory_experiment_outcomes.py",
+            "plastic/situation_coder.py",
+            "plastic/associative_weaver.py",
+            "body/subscribed/event_stream.py",
+            "memory/root_ancestry.py",
             "plastic/retrieval_policy.py",
             "memory/reconsolidation_graph.py",
             "dispatcher/spec.py",
@@ -67,6 +82,15 @@ _PROCEDURE = digest(
 
 
 @dataclass(frozen=True)
+class _ReceiptClock:
+    started_at_utc: str
+    start_ns: int
+    end_ns: int
+    outcome: ProcessOutcome | None
+    ticks_per_second: int
+
+
+@dataclass(frozen=True)
 class _Window:
     prior: dict
     roots: tuple[str, ...]
@@ -75,16 +99,42 @@ class _Window:
     started_at: int
     acquired_at_utc: str
     outcome: ProcessOutcome | None
+    ticks_per_second: int = 1_000_000_000
+
+    @property
+    def forecast_at(self):
+        """Use the same host ticks as the original sealed envelope."""
+        return self.started_at * self.ticks_per_second // 1_000_000_000
+
+
+def _utc_ns(stamp):
+    delta = datetime.fromisoformat(stamp) - datetime(1970, 1, 1, tzinfo=UTC)
+    return (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
+
+
+def _available_at(record):
+    return _utc_ns(max(record["occurred_at_utc"], record["acquired_at_utc"]))
 
 
 def _atom(key, roots):
     return RootAncestry(key, "source", (), roots, COVERAGE_KNOWN)
 
 
+def _view(r):
+    return dict(
+        source_id=r.source_id,
+        occurred_at_utc=r.occurred_at_utc,
+        acquired_at_utc=r.acquired_at_utc,
+        entity=r.entity,
+        skill_name=r.skill_name,
+        text=r.text if "memory_experiment" in r.granted_flows else None,
+    )
+
+
 class SensorCohort:
     """Host-only clock and source checks before Phase 1 projection.
 
-    Only unambiguous, flow-cleared sensor → process windows qualify. Re-check
+    Only flow-cleared sensors with attributed later witnesses qualify. Re-check
     metadata omitted by the Phase 0 flattened view against the pinned hashes.
     The process is the later cue, never another vote for the earlier reading.
     """
@@ -92,6 +142,8 @@ class SensorCohort:
     def __init__(self, reader, snapshot, train, outcomes):
         self.windows = []
         self._seen = set()
+        self.quarantined = set()
+        self._scope = reader.bond_scope
         events = {
             r.outcome_id: r
             for r in snapshot.witnessed_outcomes
@@ -111,9 +163,9 @@ class SensorCohort:
             if sealed.keys() != train_ids:
                 raise ValueError("process witnesses must match the training split exactly")
         self._clocks = {}
-        if not events:
-            return
-        for row in objects(reader.log("execution_receipts.jsonl")):
+        ticks = set()
+        receipts = objects(reader.log("execution_receipts.jsonl")) if events else ()
+        for row in receipts:
             key = row.get("execution_root_id")
             if key not in events:
                 continue
@@ -124,71 +176,108 @@ class SensorCohort:
             ):
                 raise ValueError("execution receipt drift")
             result = sealed.get(key)
-            start = row["started_at"]
-            if result is not None and (
-                int(start) != start
-                or result.channel.returncode != row["returncode"]
-                or utc(result.observed_at) != event.occurred_at_utc
-                or result.after(int(start)) != int(row["returncode"] == 0)
-            ):
+            start, end = utc_nanoseconds(row["started_at"]), utc_nanoseconds(row["ended_at"])
+            rate = 1_000_000_000
+            if utc(row["ended_at"]) != event.occurred_at_utc:
                 raise ValueError("process witness mismatch")
-            self._clocks[key] = (start, result)
+            if result is not None:
+                # Bind units by exact agreement with the host's raw timestamp.
+                # Never infer units from magnitude or bind the channel twice.
+                if result.observed_at != end:
+                    if result.observed_at != row["ended_at"]:
+                        raise ValueError("process witness mismatch")
+                    rate = 1
+                if result.outcome_class != row["returncode"]:
+                    raise ValueError("process witness mismatch")
+                ticks.add(rate)
+            self._clocks[key] = _ReceiptClock(utc(row["started_at"]), start, end, result, rate)
         if self._clocks.keys() != events.keys():
             raise ValueError("missing training receipt")
-        previous = ""
-        for key, event in events.items():
-            if key in train_ids:
-                if self.start(event) <= previous:
-                    raise ValueError("overlapping training periods")
-                previous = event.acquired_at_utc
+        if len(ticks) > 1:
+            raise ValueError("mixed host clocks in one replay")
+        # Earliest finish wins. A conflicting interval neither trains nor
+        # moves the cutoff of the next independent trial.
+        previous = -1
+        for key in sorted(train_ids, key=lambda k: (self._clocks[k].end_ns, k)):
+            clock = self._clocks[key]
+            if not previous < clock.start_ns < clock.end_ns:
+                self.quarantined.add(key)
+                continue
+            previous = clock.end_ns
         self._sensors = {}
         path = reader.path("layer0.jsonl")
         if path.is_file():
             for row in objects(path):
-                if row.get("source_kind") not in (
-                    "sensor",
-                    "tool_observation",
-                    "screen_observation",
-                ):
+                if not reader._allowed(row) or str(row.get("source_kind")) not in SENSOR_KINDS:
                     continue
                 meta = row.get("metadata", {})
-                self._sensors[digest(row)] = (
+                mark = digest(row)
+                self._sensors[mark] = None
+                if (
                     type(meta) is dict
                     and row.get("origin") == "sensor"
-                    and not row.get("entities")
-                    and not meta.get("entities")
-                    and _trusted(row)
-                    and _trusted_view(row)
-                    and _text_allowed(row)
-                    and _text_allowed(meta)
-                )
+                    and _trusted(row, self._scope)
+                    and _trusted_view(row, self._scope)
+                    and _bindable(row, self._scope)
+                ):
+                    items = [*row.get("entities", ()), *meta.get("entities", ())]
+                    ids, _ = _entities(items, self._scope)
+                    # Preserve only structural IDs in the closed Phase 1 view.
+                    # Do not expose aliases or extra fields to a guest.
+                    entity = digest(ids) if ids else ""
+                    event = row.get("event_kind") or meta.get("event_kind")
+                    self._sensors[mark] = (entity, event)
 
     def start(self, event):
-        return utc(self._clocks[event.outcome_id][0])
+        if event.source_kind != "tool_execution_receipt":
+            return event.occurred_at_utc
+        if event.outcome_id in self.quarantined:
+            return None
+        return self._clocks[event.outcome_id].started_at_utc
 
     def sensor(self, record):
-        if record.source_kind not in ("sensor", "tool_observation", "screen_observation"):
+        if record.source_kind not in SENSOR_KINDS:
             return False
         if record.metadata_sha256 not in self._sensors:
             raise ValueError("sensor metadata drift")
-        return self._sensors[record.metadata_sha256] and bool(record.text)
+        return self._sensors[record.metadata_sha256] is not None
+
+    def project(self, record):
+        view = _view(record)
+        entity, event = self._sensors[record.metadata_sha256]
+        view["entity"] = record.entity or entity
+        view["skill_name"] = (
+            record.skill_name or event or (record.source_kind if not record.text else "")
+        )
+        return view
 
     def add(self, event, context, records, linked, project):
-        if event.source_kind != "tool_execution_receipt" or not event.cue:
+        if self.start(event) is None or not self._seen.isdisjoint(event.root_ancestry):
             return
-        start, result = self._clocks[event.outcome_id]
-        priors = [r for r in records if r.source_id in linked]
-        if len(priors) != 1:
+        if event.source_kind == "tool_execution_receipt":
+            clock = self._clocks[event.outcome_id]
+            start, result, rate = clock.start_ns, clock.outcome, clock.ticks_per_second
+        else:
+            start, result, rate = _utc_ns(event.occurred_at_utc), None, 1_000_000_000
+        # One vote per event. Prefer an explicit pointer, then the newest
+        # linked observation, breaking simultaneous ties by stable source ID.
+        ordered = sorted(
+            records,
+            key=lambda r: (max(r.occurred_at_utc, r.acquired_at_utc), r.source_id),
+            reverse=True,
+        )
+        priors = [r for r in ordered if r.source_id in linked]
+        if not priors:
             return
-        prior = priors[0]
+        prior = next((r for r in priors if r.source_id == event.target_ref), priors[0])
         roots = set(prior.root_ancestry) | set(event.root_ancestry)
-        if set(prior.root_ancestry) <= self._seen or not self._seen.isdisjoint(event.root_ancestry):
+        if set(prior.root_ancestry) <= self._seen:
             return
         # A real intermediate reading, if available, supplies a second hop.
         # Never create an artificial root for a feature, edge or centroid.
         via = None
         earlier = max(prior.occurred_at_utc, prior.acquired_at_utc)
-        for r in reversed(records):
+        for r in ordered:
             if max(r.occurred_at_utc, r.acquired_at_utc) <= earlier:
                 break
             if roots.isdisjoint(r.root_ancestry) and self._seen.isdisjoint(r.root_ancestry):
@@ -200,16 +289,18 @@ class SensorCohort:
             prior.root_ancestry,
             via,
             _atom(event.outcome_id, event.root_ancestry),
-            int(start),
+            start,
             event.acquired_at_utc,
             result,
+            rate,
         )
         self.windows.append(dict(context=context, records=[window]))
 
 
-def _windows(cases):
+def _windows(cases, *, require_process=False):
     """Keep the clock, sensor, roots and exit fixed even for shuffled cues."""
     last = ""
+    last_exit_ns = -1
     for case in cases:
         if set(case) != {"context", "records"} or len(case["records"]) != 1:
             raise ValueError("host-bound window required")
@@ -218,8 +309,19 @@ def _windows(cases):
             raise ValueError("host-bound window required")
         _check(ctx, [window.prior])
         at = ctx["query_time_utc"]
-        if at <= last or at > window.acquired_at_utc:
+        if at > window.acquired_at_utc or window.acquired_at_utc < last:
             raise ValueError("invalid training order")
+        if require_process:
+            result = window.outcome
+            if (
+                type(result) is not ProcessOutcome
+                or result.execution_root_id != window.execution.artifact_id
+                or window.ticks_per_second not in (1, 1_000_000_000)
+                or window.started_at <= last_exit_ns
+            ):
+                raise ValueError("missing or overlapping training return")
+            result.after(window.forecast_at)
+            last_exit_ns = result.observed_at * 1_000_000_000 // window.ticks_per_second
         last = window.acquired_at_utc
         yield ctx, window
 
@@ -255,15 +357,31 @@ class AssociativeWeaverLens(AssociativeWeaver):
         return self.fit_transitions(transitions())
 
 
-def _key(text):
-    # A stable projection joins previously unseen source IDs to learned
-    # transitions. Keep neither surface prose nor the held-out identities.
-    return digest(sorted(_terms(text)))
+_CONTEXT_DIM = 32
+_SR_PATHS = tuple(p for p in PATHS if p.startswith("sr_"))
 
 
-def _context(cue):
-    # Fixed scalar situation feature. No body or rhythm telemetry in this export.
-    return Context(int(_key(cue)[:8], 16) / 2**31 - 1, 0, 0)
+def _key(view):
+    """Exact projected identity for joins only, independent of source and clock."""
+    return digest([view["entity"], view["skill_name"], view.get("cue") or view.get("text")])
+
+
+def _context(view, bond_scope="owner"):
+    # Preserve shared structural features under projection. A process action
+    # is an opaque event ID when no more specific sensor fields are available.
+    if isinstance(view, str):
+        view = {"cue": view}
+    entity = view.get("entity")
+    event = view.get("skill_name") or view.get("event_kind")
+    if not entity and not event:
+        event = view.get("cue") or "sensor"
+    vector = encode_situation(
+        entities=[entity] if entity else (),
+        event_kind=event,
+        contract="vsa_structural_only.v1",
+        bond_scope=bond_scope,
+    )
+    return tuple(map(float, np.tanh(vector.reshape(_CONTEXT_DIM, -1).sum(axis=1))))
 
 
 def _swap(rows, rng):
@@ -278,13 +396,14 @@ def _swap(rows, rng):
 class ReconsolidationPolicyLens(_Lens):
     """DNS §10 joint graph/policy replay. No updates during nomination.
 
-    The earlier half of training forms a reverse temporal graph from actual
-    process and sensor pointers. The later half evaluates historical forecasts
-    in alternating batches. Equal-budget medium-horizon PPR and recency
+    A training prefix forms a reverse temporal graph from actual process
+    and sensor pointers. Later rows evaluate historical forecasts in
+    alternating batches. Equal-budget multi-horizon PPR and recency
     compete on the same graph inventory under the same ADR 0047 mask.
     """
 
     tier = "L1_reconsolidation"
+    requires_process_outcomes = True
 
     def __init__(
         self,
@@ -294,6 +413,11 @@ class ReconsolidationPolicyLens(_Lens):
         seed=42,
         limit=6,
         swap_seed=None,
+        batch_size=16,
+        bank_fraction=0.5,
+        error_threshold=0.4,
+        horizons: tuple[float, ...] = HORIZONS,
+        bond_scope: str = "owner",
         version=1,
         parent_version=None,
     ):
@@ -306,11 +430,26 @@ class ReconsolidationPolicyLens(_Lens):
             or not 1 <= limit <= LIMIT
             or type(seed) is not int
             or seed < 0
+            or type(batch_size) is not int
+            or batch_size < 1
+            or type(bank_fraction) not in (int, float)
+            or not 0 < bank_fraction < 1
+            or type(error_threshold) not in (int, float)
+            or not 0 <= error_threshold <= 1
+            or type(bond_scope) is not str
+            or not bond_scope
+            or bond_scope.strip() != bond_scope
             or (swap_seed is not None and (type(swap_seed) is not int or swap_seed < 0))
         ):
             raise ValueError("invalid retrieval specification")
         self.spec = deepcopy(composition_spec)
         self.seed, self.limit, self.swap_seed = seed, limit, swap_seed
+        self.batch_size, self.bank_fraction = batch_size, bank_fraction
+        self.error_threshold, self.bond_scope = error_threshold, bond_scope
+        self.horizons = _discounts(horizons)
+        self._sr_paths = tuple(
+            _SR_PATHS[i] if i < len(_SR_PATHS) else f"sr_{i}" for i in range(len(self.horizons))
+        )
 
     @property
     def definition(self):
@@ -319,6 +458,11 @@ class ReconsolidationPolicyLens(_Lens):
             seed=self.seed,
             limit=self.limit,
             swap_seed=self.swap_seed,
+            batch_size=self.batch_size,
+            bank_fraction=self.bank_fraction,
+            error_threshold=self.error_threshold,
+            horizons=self.horizons,
+            bond_scope=self.bond_scope,
         )
 
     @property
@@ -345,7 +489,8 @@ class ReconsolidationPolicyLens(_Lens):
         views, edges, cues, readings = [], [], defaultdict(list), {}
         for ctx, w in bank:
             key = w.prior["source_id"]
-            cues[_key(ctx["cue"])].append(w.execution)
+            cue = _key(ctx)
+            cues[cue].append(w.execution)
             views.append([_atom(key, w.roots)])
             source = w.execution.artifact_id
             if w.via:
@@ -353,9 +498,20 @@ class ReconsolidationPolicyLens(_Lens):
                 edges.append(Edge(source, w.via.artifact_id))
                 source = w.via.artifact_id
             edges.append(Edge(source, key))
-            readings[key] = [_key(w.prior["text"]), w.outcome.value]
-        self.graph = ReconsolidationViewGraph([*views, *cues.values()], edges, seed=self.seed)
-        self.policy = CoEvolvingRetrievalPolicy(seed=self.seed)
+            readings[key] = [_key(w.prior), w.outcome.value, _available_at(w.prior), cue]
+        self.graph = ReconsolidationViewGraph(
+            [*views, *cues.values()],
+            edges,
+            seed=self.seed,
+            error_threshold=self.error_threshold,
+            horizons=self.horizons,
+        )
+        self.policy = CoEvolvingRetrievalPolicy(
+            seed=self.seed,
+            context_dim=_CONTEXT_DIM,
+            pathways=(*self._sr_paths, "recency"),
+            owner_speaker_id=self.bond_scope,
+        )
         self.state = dict(cues={k: v[0].artifact_id for k, v in cues.items()}, readings=readings)
 
     def _pool(self, cue, records):
@@ -363,72 +519,93 @@ class ReconsolidationPolicyLens(_Lens):
         source = self.state["cues"].get(_key(cue))
         if source is None or not records:
             return []
-        hits = self.graph.query(source, len(readings), allowed=readings, horizon=1)
-        scores = defaultdict(float)
-        for hit in hits:
-            scores[readings[hit.atom_id][0]] += hit.score
-        # Beta(1,1) posterior mean over earlier independent process returns.
+        signals = {}
+        for horizon, path in enumerate(self._sr_paths):
+            hits = self.graph.query(source, len(readings), allowed=readings, horizon=horizon)
+            scores = defaultdict(float)
+            for hit in hits:
+                scores[readings[hit.atom_id][0]] += hit.score
+            signals[path] = [scores[key] for _, key, _ in records]
+        newest = max(at for _, _, at in records)
+        signals["recency"] = [at - newest for _, _, at in records]
         counts = defaultdict(list)
-        for key, value in readings.values():
+        for key, value, _, _ in readings.values():
             counts[key].append(value)
         pool = []
-        for path, values in (
-            ("sr_medium", [scores[key] for _, key in records]),
-            ("recency", list(range(len(records)))),
-        ):
+        for path, values in signals.items():
             mean, spread = statistics.fmean(values), statistics.pstdev(values) or 1
-            for (atom, key), value in zip(records, values, strict=True):
-                if path == "sr_medium" and not value:
+            for (atom, key, _), value in zip(records, values, strict=True):
+                if path != "recency" and not value:
                     continue
                 prior = counts[key]
+                # Discount effective support by this horizon's probability
+                # mass. Recency has no graph uncertainty. Keep Beta(1,1).
+                support = 1 if path == "recency" else value
                 pool.append(
                     Candidate(
                         atom,
                         path,
                         (value - mean) / spread,
                         self.graph.generation,
-                        (1 + sum(prior)) / (2 + len(prior)),
+                        (1 + support * sum(prior)) / (2 + support * len(prior)),
                     )
                 )
         return pool
 
+    def _proposal(self, packet, cue):
+        """Select endpoints before seeing the return. The graph gates every edit."""
+        readings = self.state["readings"]
+        first = next((s.atom_id for s in packet if readings[s.atom_id][3] == cue), None)
+        if first is None:
+            return None, (), ()
+        group = self.graph.active_group(first)
+        if len(group) > 1:
+            # Revisit the subhistory named by this cue. A split still needs
+            # repeated, opposing observations on both sides of the partition.
+            left = tuple(a for a in group if readings[a][3] == cue)
+            if left and len(left) < len(group):
+                return "SPLIT", (left[0],), left
+        for atom, (key, _, _, _) in readings.items():
+            if atom not in group and key == readings[first][0]:
+                return "MERGE", (first, atom), ()
+        for atom, (_, _, _, context) in readings.items():
+            if atom not in group and context == cue == readings[first][3]:
+                return "BRIDGE", (first, atom), ()
+        return None, (), ()
+
     def _evolve(self, wake):
         readings = self.state["readings"]
-        bank = [(k, v[0]) for k, v in readings.items()]
-        for start in range(0, len(wake), 16):
-            batch = wake[start : start + 16]
+        bank = [(k, v[0], v[2]) for k, v in readings.items()]
+        for start in range(0, len(wake), self.batch_size):
+            batch = wake[start : start + self.batch_size]
             outcomes, edits, used = [], [], set()
             for ctx, w in batch:
-                cue = ctx["cue"]
-                pool = self._pool(cue, bank)
+                pool = self._pool(ctx, bank)
                 if not pool:
                     continue
                 root = w.execution.artifact_id
                 ticket = self.policy.predict(
                     root,
-                    w.started_at,
-                    _context(cue),
+                    w.forecast_at,
+                    _context(ctx, self.bond_scope),
                     pool,
                     k=min(self.limit, len(bank)),
                     spec=self.spec,
                 )
                 outcomes.append(w.outcome)
-                # Propose joining equivalent historical readings only. The
-                # graph decides using the sealed error and independent roots.
-                first = ticket.packet[0].atom_id
-                matching = [a for a, key in bank if key == readings[first][0]]
-                pair = tuple(matching[:2])
-                if len(pair) == 2 and used.isdisjoint(pair):
-                    self.graph.reactivate(root, w.started_at, pair, ticket.probability)
-                    edits.append((w.outcome, "MERGE", ()))
-                    used.update(pair)
+                operation, keys, left = self._proposal(ticket.packet, _key(ctx))
+                affected = {a for key in keys for a in self.graph.active_group(key)}
+                if operation and used.isdisjoint(affected):
+                    self.graph.reactivate(root, w.forecast_at, keys, ticket.probability)
+                    edits.append((w.outcome, operation, left))
+                    used.update(affected)
             self.policy.co_evolve_epoch(
                 self.graph, outcomes, edits, as_of=batch[-1][1].outcome.observed_at
             )
 
     def _fit(self, cases):
         rows, seen = [], set()
-        for ctx, w in _windows(cases):
+        for ctx, w in _windows(cases, require_process=True):
             roots = set(w.roots) | set(w.execution.authoritative_root_ids)
             if w.via:
                 roots.update(w.via.authoritative_root_ids)
@@ -438,10 +615,10 @@ class ReconsolidationPolicyLens(_Lens):
         if (
             not self._permitted()
             or len(rows) < 2
-            or any(type(w.outcome) is not ProcessOutcome for _, w in rows)
+            or len({w.ticks_per_second for _, w in rows}) != 1
         ):
             raise ValueError("eligible graph and witnessed training windows required")
-        cut = len(rows) // 2
+        cut = max(1, int(len(rows) * self.bank_fraction))
         bank, wake = rows[:cut], rows[cut:]
         if self.validation_only:
             rng = random.Random(self.swap_seed)
@@ -458,6 +635,7 @@ class ReconsolidationPolicyLens(_Lens):
             graph=self.graph._state(),
             policy=self.policy._state(),
             cutoff=rows[-1][1].acquired_at_utc,
+            ticks_per_second=rows[0][1].ticks_per_second,
             layer0_digest=digest(layer0),
         )
         self._check_graph()
@@ -472,7 +650,11 @@ class ReconsolidationPolicyLens(_Lens):
 
     def _check_graph(self):
         graph = self.graph
-        roots = {a: tuple(r) for group in self.state["graph"]["views"] for a, r in group}
+        roots = {
+            ref["artifact_id"]: tuple(ref["authoritative_root_ids"])
+            for group in self.state["graph"]["views"]
+            for ref in group
+        }
         if (
             digest(roots) != self.state["layer0_digest"]
             or graph.recoverability(roots) != 1
@@ -505,13 +687,15 @@ class ReconsolidationPolicyLens(_Lens):
             return []
         if context["query_time_utc"] <= self.state["cutoff"]:
             raise ValueError("query precedes the end of training")
-        cue = context["cue"]
-        candidates = [(r["source_id"], _key(r["text"])) for r in records if r["text"]]
-        pool = self._pool(cue, candidates)
+        candidates = [(r["source_id"], _key(r), _available_at(r)) for r in records]
+        pool = self._pool(context, candidates)
         if not pool:
             return []
         packet = self.policy.rank(
-            _context(cue), pool, k=min(self.limit, len(candidates)), spec=self.spec
+            _context(context, self.bond_scope),
+            pool,
+            k=min(self.limit, len(candidates)),
+            spec=self.spec,
         )
         return [slot.atom_id for slot in packet]
 
@@ -527,7 +711,7 @@ def fresh_lens(lens, *, restore=False):
     return copy
 
 
-def correct_tournament(results, tournament, swap, cases):
+def correct_tournament(results, tournament, swap, cases_by_lens):
     """One Holm family before registry settlement, including both F3 plants.
 
     Keep the Phase 1 placebo *rank* gate separate. Its minimum p is 1/20.
@@ -536,11 +720,7 @@ def correct_tournament(results, tournament, swap, cases):
     from core.plastic.memory_lens_evaluator import _hit, _paired_p
 
     paired = {}
-    controls = dict(
-        incumbent=[_hit(c, c.incumbent) for c in cases],
-        time_index=[_hit(c, c.time_index) for c in cases],
-        swap=tournament[swap][0],
-    )
+    swap_hits = tournament[swap][0]
     donor = results[swap]
     valid = (
         donor["gates"]["invariants"]
@@ -548,6 +728,17 @@ def correct_tournament(results, tournament, swap, cases):
         and donor["utility"]["abstention_rate"] < 1
     )
     for name, (hits, placebos) in tournament.items():
+        cases = cases_by_lens[name]
+        controls = dict(
+            incumbent=[_hit(c, c.incumbent) for c in cases],
+            time_index=[_hit(c, c.time_index) for c in cases],
+            swap=swap_hits,
+        )
+        # Only the swap uses the intersection with the process-only arm.
+        shared = [h for h, c in zip(hits, cases, strict=True) if c.process]
+        results[name]["controls"]["swap"] = donor["utility"]["hit_at_k"]
+        if name != swap:
+            results[name]["gates"]["controls"] &= valid and sum(shared) > sum(swap_hits)
         tests = {}
         # Even a failed guest or collapsed placebo must pay for every
         # pre-registered contrast. Missing observations cannot win a test.
@@ -555,10 +746,11 @@ def correct_tournament(results, tournament, swap, cases):
             if name == swap and control == "swap":
                 continue
             scores = controls.get(control, placebos.get(control))
+            compared = shared if control == "swap" else hits
             tests[control] = (
                 1.0
                 if scores is None
-                else _paired_p([a - b for a, b in zip(hits, scores, strict=True)])
+                else _paired_p([a - b for a, b in zip(compared, scores, strict=True)])
             )
             paired[name, control] = tests[control]
         results[name]["causal"]["paired_tests"] = tests
@@ -566,11 +758,6 @@ def correct_tournament(results, tournament, swap, cases):
     for name, result in results.items():
         causal = result["causal"]
         causal["holm_pass"] = all(decisions[name, control] for control in causal["paired_tests"])
-        result["controls"]["swap"] = donor["utility"]["hit_at_k"]
-        if name != swap:
-            result["gates"]["controls"] &= (
-                valid and result["utility"]["hit_at_k"] > result["controls"]["swap"]
-            )
         if result["verdict"] == "ADMIT_SHADOW" and not (
             result["gates"]["controls"] and causal["holm_pass"]
         ):
@@ -631,11 +818,15 @@ def run_unified_memory_tournament(
     )
     from core.plastic.associative_weaver import WeaverSpec
 
-    policy = dict(composition_spec=composition_spec, seed=seed, limit=k)
+    policy = dict(
+        composition_spec=composition_spec, seed=seed, limit=k, bond_scope=reader.bond_scope
+    )
     arms = (
         ContextualAssociationLens("context", LensSpec(limit=k)),
         ProgramLens("program", _PROGRAM),
-        AssociativeWeaverLens("weaver", WeaverSpec(seed=seed, limit=k)),
+        AssociativeWeaverLens(
+            "weaver", WeaverSpec(seed=seed, limit=k), bond_scope=reader.bond_scope
+        ),
         ReconsolidationPolicyLens("policy", **policy),
         ReconsolidationPolicyLens("swap", **policy, swap_seed=seed),
         PlantedPopularityLens("popularity", popularity_tags),

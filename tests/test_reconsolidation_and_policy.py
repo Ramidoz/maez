@@ -67,6 +67,93 @@ def edit(graph, t, keys, op, present=True, expected=0.5, left=()):
     return graph.observe(outcome, op, left=left)
 
 
+def test_process_class_preserves_code_timeout_and_unknown():
+    g, _ = api()
+    timeout = ProcessChannelWitness.from_timeout(subprocess.TimeoutExpired("fixture", 1))
+    result = g.ProcessOutcome("timeout", 42, timeout)
+    assert result.outcome_class == "timeout"
+    unknown = g.ProcessOutcome("unknown", 43, replace(timeout, timed_out=False))
+    assert unknown.outcome_class == "unknown"
+    for outcome in (result, unknown):
+        with pytest.raises(ValueError):
+            outcome.after(41)
+    for outcome, code in ((probe("success", 2), 0), (probe("absent", 2, lines=()), 1)):
+        assert type(outcome.outcome_class) is int and outcome.outcome_class == code
+        assert outcome.value == int(code == 0)
+
+
+def test_explicit_epoch_seconds_and_host_integer_clocks():
+    g, _ = api()
+    stamp = 1798091861.1548088
+    expected = 1798091861154808800
+    assert probe("float", stamp).observed_at == expected
+    assert probe("ns", expected).observed_at == expected
+    assert probe("legacy", 43).observed_at == 43
+    assert g.utc_nanoseconds(43) == 43_000_000_000
+    assert g.utc_nanoseconds(stamp) == expected
+    assert probe("fraction", stamp).after(1798091861.0075154) == 1
+    with pytest.raises(ValueError):
+        probe("same", stamp).after(stamp)
+    for bad in (True, -1, math.inf, math.nan, "42"):
+        with pytest.raises(ValueError):
+            g.utc_nanoseconds(bad)
+
+
+def test_custom_horizons_bind_replay_and_calibration(tmp_path):
+    g, _ = api()
+    horizons = (0.15, 0.3, 0.6, 0.99)
+    edges = [g.Edge("a", "b"), g.Edge("b", "a"), g.Edge("b", "c")]
+    graph = model("a", "b", "c", edges=edges, horizons=horizons)
+    assert (
+        graph.receipt.procedure_sha256 != model("a", "b", "c", edges=edges).receipt.procedure_sha256
+    )
+    assert graph.successor("a").shape == (4, 3)
+    assert max(graph.calibrate("a").max_abs_errors) < 1e-9
+    assert graph.query("a", 1, horizon=3) != graph.query("a", 1, horizon=0)
+    for bad in (-1, 4, True, 1.5):
+        with pytest.raises(ValueError):
+            graph.query("a", 1, horizon=bad)
+    for bad in ((), (-0.1,), (1,), (math.nan,), (True,)):
+        with pytest.raises(ValueError):
+            model("a", horizons=bad)
+    path = tmp_path / "horizons"
+    graph.save_state(path)
+    restored = type(graph).load_state(path)
+    assert restored.horizons == horizons and restored.state_digest == graph.state_digest
+
+
+def test_replay_preserves_atom_derivation_and_epistemic_metadata(tmp_path):
+    g, _ = api()
+    item = replace(
+        atom("a"),
+        derivation_kind="measurement",
+        parent_ids=("device",),
+        epistemic_type={"trust_tier": "covenant", "type": "tool_observation"},
+    )
+    graph = g.ReconsolidationViewGraph([[item]])
+    assert graph.state_digest != model("a").state_digest
+    path = tmp_path / "ancestry"
+    graph.save_state(path)
+    restored = type(graph).load_state(path)
+    assert restored.ancestry("a") == item
+    restored.ancestry("a").epistemic_type.clear()
+    assert restored.state_digest == graph.state_digest
+
+
+def test_near_one_horizon_cannot_trigger_an_unbounded_sparse_walk():
+    g, _ = api()
+    edges = [g.Edge("a", "b"), g.Edge("a", "c"), g.Edge("b", "a"), g.Edge("c", "a")]
+    graph = model("a", "b", "c", edges=edges, horizons=(0.999999999,), max_steps=64)
+    with pytest.raises(ValueError, match="converge"):
+        graph.query("a", 2)
+    exact = model(
+        "a", "b", edges=[g.Edge("a", "b"), g.Edge("b", "a")], horizons=(0.999999999,), max_steps=64
+    )
+    assert exact.query("a", 1)
+    with pytest.raises(ValueError, match="converge"):
+        exact.calibrate("a")
+
+
 def test_segment_uses_prior_only_and_never_promotes():
     g, _ = api()
     vectors = [[1, 0]] * 7 + [[0, 1]] * 4
@@ -247,12 +334,163 @@ def test_exact_unique_ordered_packet_source_and_trust():
     )
     with pytest.raises(ValueError):
         router.rank(context, pool[:2], k=K)
-    for change in (dict(pathway="approval"), dict(z=math.nan), dict(external_untrusted=0)):
+    for change in (dict(pathway=""), dict(z=math.nan), dict(external_untrusted=0)):
         with pytest.raises(ValueError):
             replace(pool[0], **change)
+    with pytest.raises(ValueError):
+        router.rank(context, [replace(pool[0], pathway="approval")], k=1)
     for name in ("approval", "engagement", "flattery", "recall_count", "exposure"):
         with pytest.raises(TypeError):
             router.update(**{name: 1})
+
+
+def test_negative_trusted_utility_still_precedes_untrusted():
+    _, p = api()
+    trusted, external = candidates()[:2]
+    pool = [replace(external, z=99, external_untrusted=True), replace(trusted, z=-4)]
+    packet = p.CoEvolvingRetrievalPolicy().rank(p.Context(0, 0, 0), pool, k=2)
+    assert [s.external_untrusted for s in packet] == [False, True]
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("bandwidth", 0.2),
+        ("step_size", 0.15),
+        ("temperature", 0.8),
+        ("pathways", ("sensor", "age")),
+        ("context_dim", 4),
+        ("owner_speaker_id", "bond-b"),
+    ],
+)
+def test_policy_configuration_seals_procedure_and_checkpoint(key, value, tmp_path):
+    _, p = api()
+    cls = p.CoEvolvingRetrievalPolicy
+    policy = cls(**{key: value})
+    assert policy.receipt.procedure_sha256 != cls().receipt.procedure_sha256
+    assert policy._snapshot()[key] == value
+    path = tmp_path / key
+    policy.save_state(path)
+    assert cls.load_state(path).state_digest == policy.state_digest
+
+
+def test_numeric_context_and_pathways_are_bounded_and_frozen(tmp_path):
+    _, p = api()
+    policy = p.CoEvolvingRetrievalPolicy(pathways=("sensor", "age"), context_dim=2)
+    features = np.array([0.1, 0.2])
+    pool = (p.Candidate("a", "sensor", 1, 0, 1), p.Candidate("b", "age", 0, 0, 0))
+    ticket = policy.predict("r", 1, features, pool, k=1)
+    features[:] = 1
+    assert ticket.context == (0.1, 0.2) and ticket.without == (0, None)
+    path = tmp_path / "pending"
+    policy.save_state(path)
+    other = type(policy).load_state(path)
+    outcome = probe("r", 2)
+    assert policy.update(outcome) == other.update(outcome) == (1, None)
+    assert policy.state_digest == other.state_digest
+    for bad in ([0], [0, -2], [0, math.inf], [True, 0], "12", [[0], [1]]):
+        with pytest.raises(ValueError):
+            policy.rank(bad, pool, k=1)
+    for options in (
+        dict(pathways=()),
+        dict(pathways=("a", "a")),
+        dict(bandwidth=0),
+        dict(temperature=-1),
+        dict(step_size=math.nan),
+        dict(context_dim=0),
+        dict(owner_speaker_id=" "),
+    ):
+        with pytest.raises(ValueError):
+            type(policy)(**options)
+
+
+def test_corrections_are_read_only_even_for_counterfactual_packets(tmp_path):
+    _, p = api()
+    ctx = p.Context(1, 0, 0)
+    policy = p.CoEvolvingRetrievalPolicy()
+    a, b = candidates()[::2][:2]
+    ledger = MeaningLedger(db_path=tmp_path / "meaning.db")
+    ledger.record_correction(
+        CorrectionEvent(
+            "e",
+            "owner",
+            "standing",
+            "key",
+            "rebind",
+            rejects=(TargetRef("memory", a.atom_id),),
+            binds=TargetRef("memory", b.atom_id),
+        ),
+        owner_authenticated=True,
+    )
+    policy.update_meaning(ledger.snapshot(), "key")
+    assert policy.rank(ctx, [a, b], k=1, cue="key")[0].atom_id == b.atom_id
+    ticket = policy.predict("root", 1, ctx, [a, b], k=1, cue="key")
+    assert ticket.packet[0].atom_id == a.atom_id and ticket.without[0] == b.probability
+    other = p.CoEvolvingRetrievalPolicy(owner_speaker_id="bond-b")
+    with pytest.raises(ValueError):
+        other.update_meaning(ledger.snapshot(), "key")
+    other.update_meaning(
+        MeaningLedger(db_path=tmp_path / "b.db", speaker_id="bond-b").snapshot(), "key"
+    )
+
+
+def _verify_claim(policy, ledger, index, verdict):
+    _, p = api()
+    cid = ledger.record_claim(
+        f"claim-{index}",
+        "yes",
+        domain="verifiable_world",
+        source_kind="tool_witness",
+        prior_confidence=0.8,
+    )
+    candidate = replace(candidates()[0], atom_id=f"belief_claim:{cid}", probability=0.8)
+    policy.predict_belief(p.Context(1, 0, 0), candidate, ledger.get_claim(cid))
+    ledger.record_verification(
+        cid,
+        verdict=verdict,
+        verifier_kind="empirical_sensor",
+        evidence_ref=f"independent-{index}",
+        self_selected=False,
+    )
+    return policy.update_belief(ledger.get_claim(cid))
+
+
+def test_belief_lift_uses_prior_verified_marginal_across_replay(tmp_path):
+    _, p = api()
+    policy = p.CoEvolvingRetrievalPolicy()
+    ledger = BeliefLedger(db_path=tmp_path / "belief.db")
+    assert _verify_claim(policy, ledger, 1, "confirmed") == pytest.approx(0.25 - 0.04)
+    policy.save_state(tmp_path / "saved")
+    policy = type(policy).load_state(tmp_path / "saved")
+    assert _verify_claim(policy, ledger, 2, "refuted") == pytest.approx((2 / 3) ** 2 - 0.64)
+    assert _verify_claim(policy, ledger, 3, "confirmed") == pytest.approx(0.25 - 0.04)
+
+
+def test_belief_and_process_credit_do_not_share_weights(tmp_path):
+    _, p = api()
+    policy = p.CoEvolvingRetrievalPolicy()
+    ledger = BeliefLedger(db_path=tmp_path / "belief.db")
+    before = policy._snapshot()["weights"]
+    _verify_claim(policy, ledger, 1, "confirmed")
+    assert policy._snapshot()["weights"] == before
+    testimony = policy._snapshot()["belief_weights"]
+    assert np.any(testimony)
+    policy.predict("r", 1, p.Context(1, 0, 0), candidates(), k=1)
+    policy.update(probe("r", 2))
+    assert policy._snapshot()["weights"] != before
+    assert policy._snapshot()["belief_weights"] == testimony
+
+
+def test_belief_priors_cannot_enter_either_side_of_exit_credit():
+    _, p = api()
+    policy = p.CoEvolvingRetrievalPolicy()
+    a, b, c = candidates()[::2][:3]
+    claim = replace(a, atom_id="belief_claim:1", z=50, probability=0.8)
+    pool = [claim, b, replace(c, probability=1)]
+    ctx = p.Context(0, 0, 0)
+    assert policy.rank(ctx, pool, k=1)[0].atom_id == claim.atom_id
+    ticket = policy.predict("exit", 1, ctx, pool, k=1)
+    assert ticket.packet[0].atom_id == b.atom_id and ticket.without[1] == 1
 
 
 def test_mechanical_loo_uses_precommitted_forecasts_only_and_once():

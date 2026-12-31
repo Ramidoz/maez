@@ -37,12 +37,14 @@ from core.plastic.memory_lens_forge import (
     isolated_file,
 )
 from core.plastic.memory_lens_registry import MemoryLensRegistry
+from core.plastic.memory_phase2_bridge import AssociativeWeaverLens, ReconsolidationPolicyLens
 from core.self_dev.myelinated_skills import _require
 from core.self_dev.skill_guest import _check_batch_depth, canonical
 from core.self_dev.workshop_runtime import WorkshopError
 from scripts.memory_retrospective_miss_census import census
 
 _ROOT = ContextVar("memory_lens_execution_root")
+_BOND = ContextVar("memory_lens_bond_scope", default=None)
 _GATES = {"train_fraction", "k", "min_cases", "min_relative_lift", "max_p95_ms", "seed"}
 _PLAN = {"snapshot_dir", "gap_id", "hypothesis", "lens_id"}
 _OPTIONS = _GATES | {"version", "parent_version", "evaluation_id", "lifecycle_stage"}
@@ -56,7 +58,15 @@ _FIELDS = {
     "census": ({"snapshot_dir"}, {"min_evaluable", "k", "lifecycle_stage"}),
 }
 _STATES = ("PROPOSED", "SANDBOX_VERIFIED", "EVALUATED", "SHADOW", "DORMANT")
-_LENSES = {cls.tier: cls for cls in (ContextualAssociationLens, ProgramLens)}
+_LENSES = {
+    cls.tier: cls
+    for cls in (
+        ContextualAssociationLens,
+        ProgramLens,
+        AssociativeWeaverLens,
+        ReconsolidationPolicyLens,
+    )
+}
 _PUBLIC_ERRORS = frozenset(
     {
         "version exists",
@@ -81,12 +91,31 @@ _PUBLIC_ERRORS = frozenset(
 
 
 @contextmanager
-def execution(root):
+def execution(root, *, bond_scope=None):
+    """Nested action roots inherit the host's isolated bond partition."""
+    scope = _scope(bond_scope)
     token = _ROOT.set(root)
+    bond = _BOND.set(scope)
     try:
         yield
     finally:
+        _BOND.reset(bond)
         _ROOT.reset(token)
+
+
+def _scope(value):
+    host = _BOND.get()
+    if value is None:
+        return host
+    _require(
+        type(value) is str
+        and 0 < len(value) <= 128
+        and value.strip() == value
+        and not re.search(r"[\x00\ud800-\udfff]", value),
+        "invalid bond scope",
+    )
+    _require(host is None or value == host, "bond scope mismatch")
+    return value
 
 
 def screen(request):
@@ -105,6 +134,10 @@ def screen(request):
         _require("lens_id" not in p, "expected name or lens_id")
         p["lens_id"] = p.pop("name")
     required, optional = _FIELDS[op]
+    if "bond_scope" in p:
+        _require(p["bond_scope"] is not None, "invalid bond scope")
+        _scope(p["bond_scope"])
+        optional = optional | {"bond_scope"}
     _require(required <= p.keys() <= required | optional, "invalid memory lens fields")
     try:
         wire = canonical(p)
@@ -151,12 +184,52 @@ def _validate(p):
             _require(type(p[key]) is int and minimum <= p[key] <= maximum, f"invalid {key}")
 
 
-def _reader(p, base, stage):
+def _snapshot_phase(reader):
+    """Apply the phase helper to this export only. No live path discovery."""
+    try:
+        from core.memory import birth_phase
+    except ImportError:
+        return reader.lifecycle_stage
+    path = reader.path("ledger.db")
+    if not path.is_file():
+        return birth_phase.phase_for_stamp(path)
+    # current_phase opens SQLite with mode=ro, which can still create WAL
+    # sidecars. Supply its anchor via the reader's immutable connection.
+    with reader.connect("ledger.db") as db:
+        has_meta = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+        ).fetchone()
+        anchor = (
+            has_meta
+            and db.execute("SELECT value FROM meta WHERE key='birth_event_turn_id'").fetchone()
+        )
+    phase = (
+        birth_phase.PHASE_LIVED
+        if anchor and (anchor[0] or "").strip()
+        else birth_phase.PHASE_GESTATION
+    )
+    if birth_phase.s1_enabled():
+        # S1 validates the full ledger using a path-based SQLite URI. Never
+        # let URI metacharacters redirect it or allow a mutable WAL open.
+        with path.open("rb") as f:
+            wal = f.read(20)[18:20] == b"\x02\x02"
+        if wal or any(c in str(path) for c in "?#%"):
+            raise ValueError("strict phase resolution requires a read-only ledger")
+    return birth_phase.phase_for_stamp(path, dormant_default=phase)
+
+
+def _reader(p, base):
     try:
         root = assert_isolated_snapshot_dir(p["snapshot_dir"])
         if base.is_relative_to(root) or root.is_relative_to(base):
             raise ValueError
-        return MemoryExperimentReader(root, lifecycle_stage=stage)
+        scope = _scope(p.get("bond_scope"))
+        options = {"bond_scope": scope} if scope is not None else {}
+        if "lifecycle_stage" in p:
+            return MemoryExperimentReader(root, lifecycle_stage=p["lifecycle_stage"], **options)
+        reader = MemoryExperimentReader(root, **options)
+        reader.lifecycle_stage = _snapshot_phase(reader)
+        return reader
     except (OSError, ValueError):
         raise WorkshopError(
             "expected an isolated snapshot outside memory, logs and lens storage"
@@ -197,8 +270,11 @@ def _state_file(directory, sha):
 class _Registry(MemoryLensRegistry):
     """Add host provenance and state publication to the existing append transaction."""
 
-    def __init__(self, base, report, *, candidate=None, stage="gestation"):
+    def __init__(self, base, report, *, candidate=None, stage=None, bond_scope=None):
+        self.bond_scope = _scope(bond_scope)
         folder = _private_directory(_private_directory(base) / provenance_class())
+        if self.bond_scope not in (None, "owner"):
+            folder = _private_directory(folder / digest(self.bond_scope))
         self.states = _private_directory(folder / "states")
         self.report = report
         self.candidate = candidate
@@ -264,6 +340,7 @@ class _Registry(MemoryLensRegistry):
         def record(**event):
             if event["state"] == "PROPOSED":
                 event["lifecycle_stage"] = self.stage
+                event["bond_scope"] = self.bond_scope
                 # Revising a lens cannot wash away its external provenance.
                 self.report["web_tainted"] |= any(
                     r["web_tainted"] for (name, _), r in rows.items() if name == event["lens_id"]
@@ -459,7 +536,13 @@ def _evaluate(op, p, base, reader, report):
         hypothesis=p["hypothesis"],
         **_select(p, _GATES & p.keys()),
     )
-    db = _Registry(base, report, candidate=candidate, stage=reader.lifecycle_stage)
+    db = _Registry(
+        base,
+        report,
+        candidate=candidate,
+        stage=reader.lifecycle_stage,
+        bond_scope=reader.bond_scope,
+    )
     result = evaluate_lens(reader, plan, candidate, registry=db)
     _receipt(db, p, report, result)
 
@@ -488,7 +571,9 @@ def _review(db, p, reader, report):
         lens = db.load(row)
         prior = row["registration"]
         if reader.lifecycle_stage != row["lifecycle_stage"]:
-            reader = MemoryExperimentReader(reader.root, lifecycle_stage=row["lifecycle_stage"])
+            reader = MemoryExperimentReader(
+                reader.root, lifecycle_stage=row["lifecycle_stage"], bond_scope=reader.bond_scope
+            )
         plan = PreRegisteredEvaluation.freeze(
             reader,
             lens,
@@ -513,13 +598,13 @@ def dispatch(operation, params, *, external):
         base = _isolated_path(paths.data_dir() / ".memory_lenses")
         reader = None
         if "snapshot_dir" in p:
-            reader = _reader(p, base, p.get("lifecycle_stage", "gestation"))
+            reader = _reader(p, base)
         if operation == "census":
             _census(reader, p, report)
         elif operation in ("evaluate_l1", "evaluate_l2"):
             _evaluate(operation, p, base, reader, report)
         else:
-            db = _Registry(base, report)
+            db = _Registry(base, report, bond_scope=p.get("bond_scope"))
             if operation == "status":
                 _status(db, report)
             elif operation == "list":

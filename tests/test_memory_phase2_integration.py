@@ -1,6 +1,8 @@
 """TEST_ONLY. Frozen synthetic exports and real offline process exits, never live recall."""
 
 import json
+from dataclasses import replace
+from hashlib import sha256
 import os
 from pathlib import Path
 import random
@@ -171,6 +173,323 @@ def freeze(reader, lens, train_fraction=0.5):
         train_fraction=train_fraction,
         k=1,
     )
+
+
+def test_subsecond_native_receipt_matches_exact_ns(tmp_path):
+    from core.actions.execution_identity import build_execution_receipt
+    from core.actions.os_witness import ProcessChannelWitness
+    from core.plastic.memory_experiment_reader import MemoryExperimentReader
+
+    b, judge = api()
+    start, end = 1798091861.0075154, 1798091861.1548088
+    cp = subprocess.run(["/usr/bin/true"], check=True)
+    root = "a" * 32
+    receipt = build_execution_receipt(
+        execution_root_id=root,
+        action="test",
+        params={},
+        tier=0,
+        authority_decision="permitted",
+        execution_started=True,
+        execution_completed=True,
+        result_status="success",
+        returncode=cp.returncode,
+        started_at=start,
+        ended_at=end,
+    )
+    receipt["provenance_class"] = "ordinary_life"  # synthetic export, never an ordinary sink
+    (tmp_path / "execution_receipts.jsonl").write_text(json.dumps(receipt) + "\n")
+    reader = MemoryExperimentReader(tmp_path)
+    snapshot = judge._snapshot(reader)
+    (event,) = snapshot.witnessed_outcomes
+    result = b.ProcessOutcome(
+        root, 1798091861154808800, ProcessChannelWitness.from_completed_process(cp)
+    )
+    cohort = b.SensorCohort(reader, snapshot, (event,), (result,))
+    assert cohort.start(event) == b.utc(start)
+    prior = dict(
+        source_id="lamp",
+        source_kind="service_started",
+        occurred_at_utc=1798091860,
+        acquired_at_utc=1798091860,
+        root_ancestry=["lamp"],
+        origin="sensor",
+        tier=0,
+        bond_scope="owner",
+        trust_and_taint="observed",
+        authorship="sensor",
+        granted_flows=["memory_experiment"],
+        entity="lamp",
+        text="",
+    )
+    from core.plastic.memory_experiment_reader import _record
+
+    cohort.add(event, {}, [_record(prior)], {"lamp"}, judge._view)
+    window = cohort.windows[0]["records"][0]
+    assert window.started_at == 1798091861007515400
+    assert window.outcome is result and result.after(window.started_at) == 1
+    drift = b.ProcessOutcome(
+        root, result.observed_at + 1, ProcessChannelWitness.from_completed_process(cp)
+    )
+    with pytest.raises(ValueError, match="mismatch"):
+        b.SensorCohort(reader, snapshot, (event,), (drift,))
+
+
+def test_process_order_uses_ns_even_when_iso_timestamps_round_together(tmp_path):
+    from core.actions.os_witness import ProcessChannelWitness
+
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, b.AssociativeWeaverLens()))
+    rows = []
+    for i, case in enumerate(windows[:2]):
+        w = case["records"][0]
+        start = 1798091861000000000 + 300 * i
+        cp = subprocess.run(["/usr/bin/true"], check=True)
+        result = b.ProcessOutcome(
+            w.execution.artifact_id, start + 100, ProcessChannelWitness.from_completed_process(cp)
+        )
+        stamp = b.utc(1798091861)
+        rows.append(
+            dict(
+                context=dict(case["context"], query_time_utc=stamp),
+                records=[replace(w, started_at=start, acquired_at_utc=stamp, outcome=result)],
+            )
+        )
+    assert len(list(b._windows(rows, require_process=True))) == 2
+    rows[1]["records"][0] = replace(rows[1]["records"][0], started_at=1798091861000000050)
+    with pytest.raises(ValueError):
+        list(b._windows(rows, require_process=True))
+
+
+def test_structural_event_and_subject_are_independently_visible(tmp_path):
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    path = tmp_path / "layer0.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    for row, kind in zip(rows[:2], ("service_started", "service_stopped"), strict=True):
+        row.update(text="", source_kind=kind, entity="db")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    snapshot = judge._snapshot(reader)
+    cohort = b.SensorCohort(reader, snapshot, (), None)
+    prefix, _, _ = reader.prefix(knowledge_cutoff_utc=rows[1]["acquired_at_utc"])
+    a, z = (cohort.project(r) for r in prefix)
+    assert a["entity"] == z["entity"] == "db" and b._key(a) != b._key(z)
+
+
+def test_malformed_singular_person_metadata_is_not_stringified_into_a_guest(tmp_path):
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    path = tmp_path / "layer0.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    for r, field in zip(rows[:2], ("entity", "skill_name"), strict=True):
+        r[field] = dict(id="person:1", kind="person", consent=False, name="private")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    snapshot = judge._snapshot(reader)
+    cohort = b.SensorCohort(reader, snapshot, (), None)
+    prefix, _, _ = reader.prefix(knowledge_cutoff_utc=rows[1]["acquired_at_utc"])
+    assert len(prefix) == 2 and not any(cohort.sensor(r) for r in prefix)
+
+
+@pytest.mark.parametrize("kind", ["belief_ledger_verification", "read_experience_receipt"])
+def test_textless_native_verification_uses_kind_without_exposing_the_answer(tmp_path, kind):
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    inputs = list(reader._inputs)
+    inputs[3] = [
+        replace(
+            o,
+            source_kind=kind,
+            cue="",
+            trust_and_taint="host_verification",
+            claim_id="hidden",
+            verdict="refuted",
+        )
+        for o in inputs[3]
+    ]
+    reader._inputs = tuple(inputs)
+    lens = b.AssociativeWeaverLens()
+    _, (_, windows), cases = judge._prepare(reader, freeze(reader, lens))
+    assert lens.fit(windows).receipt.effective_independent_evidence == len(SCENES)
+    assert all(
+        c.context["skill_name"] == kind and not c.context["entity"] and not c.context["cue"]
+        for c in cases
+    )
+
+
+def test_canonical_textless_sensors_reach_both_lenses(tmp_path):
+    from core.body.subscribed.event_stream import EVENT_KINDS
+
+    b, judge = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    path = tmp_path / "layer0.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    kinds = sorted(
+        EVENT_KINDS
+        | {
+            "sensor",
+            "world_observation",
+            "screen_observation",
+            "tool_execution_receipt",
+            "tool_observation",
+        }
+    )
+    for i, r in enumerate(rows):
+        identity = "device:" + sha256(r.pop("text").encode()).hexdigest()
+        r.update(
+            source_kind=kinds[i % len(kinds)],
+            tier=0,
+            trust_tier="covenant",
+            trust_and_taint="process_exit_only",
+            content_sha256=sha256(b"").hexdigest(),
+            entities=[dict(id=identity, kind="service", name="relay")],
+        )
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    weaver = b.AssociativeWeaverLens()
+    policy = b.ReconsolidationPolicyLens(composition_spec=source_mask())
+    plan = freeze(reader, weaver)
+    _, (_, windows), cases = judge._prepare(reader, plan, training_outcomes=exits)
+    assert len(windows) == len(cases) == len(exits)
+    assert all(r["text"] is None for c in cases for r in c.records)
+    assert weaver.fit(windows).receipt.effective_independent_evidence == len(exits)
+    assert policy.fit(windows).policy.generation
+    for lens in (weaver, policy):
+        assert lens.rank(cases[0].context, cases[0].records)
+
+
+def test_linked_priors_prefer_exact_identity_once_regardless_of_order(tmp_path):
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    snapshot = judge._snapshot(reader)
+    event = snapshot.witnessed_outcomes[0]
+    first, second = snapshot.eligible_records[:2]
+    assert event.target_ref == first.source_id
+    for records in ([first, second], [second, first]):
+        cohort = b.SensorCohort(reader, snapshot, (), None)
+        linked = {r.source_id for r in records}
+        cohort.add(event, {}, records, linked, judge._view)
+        cohort.add(event, {}, records, linked, judge._view)
+        (case,) = cohort.windows
+        (window,) = case["records"]
+        assert window.prior["source_id"] == first.source_id
+        assert window.via.artifact_id == second.source_id
+
+
+def test_non_process_witnesses_train_associations_without_exit_credit(tmp_path):
+    b, judge = api()
+    reader, *_ = export(tmp_path, 1)
+    inputs = list(reader._inputs)
+    inputs[3] = [
+        replace(
+            o,
+            source_kind="workshop_skill_attempt",
+            trust_and_taint="workshop",
+            skill_name=o.cue,
+            cue="",
+        )
+        for o in inputs[3]
+    ]
+    reader._inputs = tuple(inputs)
+    lens = b.AssociativeWeaverLens()
+    plan = freeze(reader, lens)
+    _, (_, windows), cases = judge._prepare(reader, plan)
+    assert len(cases) == len(windows) == len(SCENES)
+    assert all(c["records"][0].outcome is None for c in windows)
+    assert lens.fit(windows).receipt.effective_independent_evidence == len(SCENES)
+    assert lens.rank(cases[0].context, cases[0].records)
+    policy = b.ReconsolidationPolicyLens(composition_spec=source_mask())
+    assert policy.requires_process_outcomes
+    assert not judge.evaluation_cases(reader, freeze(reader, policy))
+
+
+def test_context_uses_structure_without_english_or_identity_leakage():
+    b, _ = api()
+    ctx = dict(entity="device:1", skill_name="service_started", cue="lights on")
+    value = b._context(ctx)
+    assert value == b._context(dict(ctx, cue="different words"))
+    assert value != b._context(dict(ctx, entity="device:2"))
+    assert value != b._context(dict(ctx, skill_name="service_stopped"))
+    assert b._context(dict(ctx, cue="")) == value
+    assert any(b._context(dict(entity="", skill_name="", cue="")))
+
+
+def test_all_successor_horizons_and_actual_time_recency(tmp_path):
+    b, judge = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    lens = b.ReconsolidationPolicyLens(composition_spec=source_mask())
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, lens), training_outcomes=exits)
+    lens.fit(windows)
+    (atom, record), *_ = lens.state["readings"].items()
+    bank = [(atom, record[0], 100), ("recent", record[0], 200), ("old", record[0], 99)]
+    pool = lens._pool(windows[0]["context"], bank)
+    assert {c.pathway for c in pool} == {"sr_short", "sr_medium", "sr_long", "recency"}
+    z = {c.atom_id: c.z for c in pool if c.pathway == "recency"}
+    assert z["recent"] - z[atom] == pytest.approx(100 * (z[atom] - z["old"]))
+
+
+def test_policy_uses_every_configured_horizon(tmp_path):
+    b, judge = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    lens = b.ReconsolidationPolicyLens(
+        composition_spec=source_mask(), horizons=(0.2, 0.5, 0.7, 0.9)
+    )
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, lens), training_outcomes=exits)
+    lens.fit(windows)
+    bank = [(k, v[0], v[2]) for k, v in lens.state["readings"].items()]
+    pool = lens._pool(windows[0]["context"], bank)
+    assert len({c.pathway for c in pool if c.pathway != "recency"}) == len(lens.graph.horizons) == 4
+
+
+def test_reconsolidation_options_are_sealed_and_drive_bank_and_epochs(tmp_path):
+    b, judge = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    opts = dict(batch_size=3, bank_fraction=0.25, error_threshold=1)
+    lens = b.ReconsolidationPolicyLens(composition_spec=source_mask(), **opts)
+    assert all(lens.definition[k] == v for k, v in opts.items())
+    assert lens.spec_sha256 != type(lens)(composition_spec=source_mask()).spec_sha256
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, lens), training_outcomes=exits)
+    lens.fit(windows)
+    assert len(lens.state["readings"]) == len(windows) // 4
+    assert not lens.graph.edit_counts
+    lens.save_state(tmp_path / "policy")
+    assert type(lens).load_state(tmp_path / "policy").state_digest == lens.state_digest
+    for bad in (dict(batch_size=0), dict(bank_fraction=1), dict(error_threshold=-0.1)):
+        with pytest.raises(ValueError):
+            type(lens)(**bad)
+
+
+def test_witness_errors_can_merge_split_and_bridge_without_reusing_an_exit(tmp_path):
+    b, judge = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    lens = b.ReconsolidationPolicyLens(
+        composition_spec=source_mask(), batch_size=1, bank_fraction=0.25, error_threshold=0
+    )
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, lens), training_outcomes=exits)
+    # Two cues share a reading, but their later witnessed exits disagree. A
+    # third cue has two different readings that can be bridged, never merged.
+    rows = []
+    # Partition by the original action, before looking at any result.
+    groups = {cue: "ab"[i % 2] for i, (_, cue) in enumerate(SCENES)}
+    for i, case in enumerate(windows[:16]):
+        (w,) = case["records"]
+        cue = (
+            ("a", "b", "c", "c")[i]
+            if i < 4
+            else ("c" if i % 4 == 0 else groups[case["context"]["cue"]])
+        )
+        text = "shared" if cue != "c" else ("left" if i == 2 else "right")
+        rows.append(
+            dict(
+                context=dict(case["context"], cue=cue),
+                records=[replace(w, prior=dict(w.prior, text=text))],
+            )
+        )
+    lens.fit(rows)
+    assert {"MERGE", "SPLIT", "BRIDGE"} <= lens.graph.edit_counts.keys()
+    roots = [event[0] for event in lens.state["graph"]["events"]]
+    assert len(roots) == len(set(roots)) and lens.graph.recoverability() == 1
+    control = type(lens)(**(lens.definition | {"error_threshold": 1}))
+    assert not control.fit(rows).graph.edit_counts
 
 
 def test_unified_tournament(tmp_path):
@@ -403,11 +722,10 @@ def test_mask_and_causal_cutoff(tmp_path):
 
 def test_isolated_imports(tmp_path):
     if os.environ.get("MAEZ_TEST_PHASE2_CHILD") != "1":
+        mask = os.environ.get("MAEZ_TEST_CPU_MASK")
         result = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if mask else []),
                 sys.executable,
                 "-m",
                 "pytest",
@@ -545,9 +863,10 @@ def test_wake_cannot_forecast_from_future_bank(tmp_path):
     bad["duration_ms"] = 1000 * (bad["ended_at"] - bad["started_at"])
     path.write_text("".join(json.dumps(r) + "\n" for r in lines))
     lens = b.ReconsolidationPolicyLens(composition_spec=source_mask())
-    with pytest.raises(ValueError, match="overlap"):
-        judge.evaluate_lens(reader, freeze(reader, lens), lens, training_outcomes=exits)
-    assert not lens.fitted
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, lens), training_outcomes=exits)
+    kept = [case["records"][0].outcome for case in windows]
+    assert kept == [e for e in exits if e.execution_root_id != bad["execution_root_id"]]
+    assert lens.fit(windows).graph.recoverability() == 1
 
 
 def test_failed_arm_cannot_shrink_holm_family(tmp_path, monkeypatch):

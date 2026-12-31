@@ -23,9 +23,11 @@ from pathlib import Path
 import numpy as np
 from threadpoolctl import threadpool_limits
 
+from core.body.subscribed.event_stream import EVENT_KINDS
 from core.memory.recall_provenance import external_untrusted
 from core.memory.root_ancestry import (
     COVERAGE_KNOWN,
+    LIVED_ROOT_TYPES,
     SCHEMA_VERSION,
     RootAncestry,
     effective_independent_evidence,
@@ -36,6 +38,8 @@ from core.plastic.situation_coder import (
     D,
     FULL,
     _denied,
+    _entity,
+    _person,
     _text_allowed,
     contract_digest,
     encode_situation,
@@ -52,11 +56,19 @@ def _procedure_digest():
         "memory/lived_recall.py",
         "memory/root_ancestry.py",
         "memory/recall_provenance.py",
+        "body/subscribed/event_stream.py",
     )
     return digest([np.__version__, {f: sha256((core / f).read_bytes()).hexdigest() for f in files}])
 
 
 _PROCEDURE = _procedure_digest()
+SENSOR_KINDS = (
+    EVENT_KINDS
+    | (LIVED_ROOT_TYPES & {"world_observation", "tool_observation", "screen_observation"})
+    | {"sensor", "tool_execution_receipt"}
+)
+_LINEAGE = SENSOR_KINDS | {"system", "covenant"}
+_TAINT = frozenset({"observed", "lived", "sensor", "process_exit_only", "covenant"})
 _CUES = {
     "entities",
     "prior_event_kinds",
@@ -72,6 +84,10 @@ _CUES = {
     "consent_tier",
     "decision2_consent_tier",
     "metadata",
+    "bond_scope",
+    "bond_id",
+    "tenant_id",
+    "speaker_id",
 }
 
 
@@ -85,6 +101,7 @@ class WeaverSpec:
     temperature: float = 0.09
     steps: int = 16
     limit: int = 6
+    min_rank_ratio: float = 0.50
 
     def __post_init__(self):
         contract_digest(self.contract)
@@ -103,6 +120,8 @@ class WeaverSpec:
             or self.codebook_sizes != tuple(sorted(set(self.codebook_sizes)))
             or not 0 < self.alpha < 1
             or not 0.001 <= self.temperature <= 1
+            or type(self.min_rank_ratio) not in (float, int)
+            or not 0 < self.min_rank_ratio <= 1
         ):
             raise ValueError("invalid weaver spec")
 
@@ -134,6 +153,7 @@ class RebuildReceipt:
     training_cutoff_utc: str
     effective_independent_evidence: int
     loss: float | None
+    input_effective_rank: float
     svd_effective_rank: float
     outward_rank: float
     inward_rank: float
@@ -169,22 +189,39 @@ def _view(data, fields):
     return view
 
 
-def _trusted(meta):
+def _trusted_lineage(meta, *, entity=False):
     # Never pass provenance_source through the lazy live memory-manager import
     # in external_untrusted. Only the sensor subset is eligible in this lens.
+    if not isinstance(meta, dict):
+        return False
     other = dict(meta)
     lineage = other.pop("provenance_source", "sensor")
-    kinds = ("sensor", "tool_observation", "screen_observation")
     return (
-        lineage in ("sensor", "tool_observation", "system")
+        isinstance(lineage, str)
+        and lineage in _LINEAGE
         and meta.get("origin", "sensor") == "sensor"
         and meta.get("layer", "SENSED") in ("SENSED", "ACTED")
-        and meta.get("authorship", "sensor") in ("sensor", "system", "tool")
-        and meta.get("trust_tier", "observed") in ("observed", "lived")
-        and meta.get("trust_and_taint", "observed") in ("observed", "lived", "sensor")
-        and all(meta.get(k, "sensor") in kinds for k in ("type", "source_kind", "source_type"))
+        and (
+            meta.get("authorship", "sensor") in ("sensor", "system", "covenant", "tool")
+            or (entity and meta.get("authorship") == "third_party")
+        )
+        and all(
+            isinstance(meta[k], str) and meta[k] in SENSOR_KINDS
+            for k in ("source_kind", "source_type")
+            if k in meta
+        )
+        and meta.get("trust_tier", "observed") in ("observed", "lived", "covenant")
+        and str(meta.get("trust_and_taint", "observed")) in _TAINT
         and not external_untrusted(other)
-        and not _denied(meta)
+    )
+
+
+def _trusted(meta, bond_scope="owner"):
+    return (
+        _trusted_lineage(meta)
+        and str(meta.get("type", "sensor")) in SENSOR_KINDS
+        and not _denied(meta, bond_scope)
+        and not _person(meta)
     )
 
 
@@ -194,25 +231,46 @@ def _situation(row, field):
         features["entities"] = [*row.get("entities", ()), row["entity"]]
     if row["skill_name"]:
         features["event_kind"] = row["skill_name"]
-    features["cue_tokens"] = row[field] or ""
+    elif not row.get(field) and row.get("source_kind"):
+        features.setdefault("event_kind", row["source_kind"])
+    features["cue_tokens"] = row.get(field) or ""
     return features
 
 
-def _trusted_view(row):
-    if "metadata" in row and not _trusted(row["metadata"]):
+def _trusted_view(row, bond_scope="owner"):
+    if "metadata" in row and not _trusted(row["metadata"], bond_scope):
         return False
-    for entity in row.get("entities", ()):
-        if isinstance(entity, dict):
-            for meta in (entity, entity.get("metadata", {})):
-                other = dict(meta)
-                if other.pop("provenance_source", "sensor") not in ("sensor", "tool_observation"):
-                    return False
-                if external_untrusted(other):
-                    return False
+    for part in (row, row.get("metadata", {})):
+        if not isinstance(part.get("entities", ()), (list, tuple)):
+            return False
+        for entity in part.get("entities", ()):
+            if isinstance(entity, str):
+                continue
+            if not _trusted_lineage(entity, entity=True) or not _trusted_lineage(
+                entity.get("metadata", {}), entity=True
+            ):
+                return False
     return True
 
 
-def _capture(pair, contract):
+def _bindable(row, bond_scope):
+    """A flat projection cannot carry aliases or a withheld text channel."""
+    for part in (row, row.get("metadata", {})):
+        if any(
+            part.get(k) is not None and not isinstance(part[k], str)
+            for k in ("entity", "skill_name", "event_kind")
+        ):
+            return False
+        if (row.get("text") or row.get("cue")) and not _text_allowed(part):
+            return False
+        for item in part.get("entities", ()):
+            key, _, _, person, denied = _entity(item, bond_scope)
+            if not isinstance(key, str) or not key or person or denied:
+                return False
+    return not _person({"id": row.get("entity")})
+
+
+def _capture(pair, contract, bond_scope="owner"):
     a = pair.ancestry
     if (
         not isinstance(a, RootAncestry)
@@ -226,28 +284,29 @@ def _capture(pair, contract):
             type(r) is not str or not r.strip() or r.strip() != r for r in a.authoritative_root_ids
         )
         or not {"provenance_source", "trust_tier"} <= a.epistemic_type.keys()
-        or not _trusted(a.epistemic_type)
+        or not _trusted(a.epistemic_type, bond_scope)
     ):
         return None
     for row in (pair.record, pair.context):
-        if row.get("origin") != "sensor" or not _trusted(row) or not _trusted_view(row):
+        if (
+            row.get("origin") != "sensor"
+            or not _trusted(row, bond_scope)
+            or not _trusted_view(row, bond_scope)
+        ):
             return None
-    record = _view(pair.record, _RECORD)
-    context = _view(pair.context, _CONTEXT)
+    record = _view({"text": None, **pair.record}, _RECORD)
+    context = _view({"cue": "", **pair.context}, _CONTEXT)
     _check(context, [record])
     at = context["query_time_utc"]
     if "acquired_at_utc" in pair.context:
         at = max(at, _utc(pair.context["acquired_at_utc"]))
-    x = encode_situation(_situation(pair.record, "text"), contract=contract)
-    y = encode_situation(_situation(pair.context, "cue"), contract=contract)
+    x = encode_situation(_situation(pair.record, "text"), contract=contract, bond_scope=bond_scope)
+    y = encode_situation(_situation(pair.context, "cue"), contract=contract, bond_scope=bond_scope)
     if not x.any() or not y.any():
         return None
     # Never retain a fingerprint of a pre-redaction name or withheld text.
     # Rich views with entity restrictions must travel via fit_transitions.
-    bindable = all(
-        not row.get("entities") and _text_allowed(row) and _text_allowed(row.get("metadata", {}))
-        for row in (pair.record, pair.context)
-    )
+    bindable = all(_bindable(row, bond_scope) for row in (pair.record, pair.context))
     return _Observation(
         digest([record, context]) if bindable else "",
         at,
@@ -366,17 +425,18 @@ def _effective_rank(rows):
     return float(np.exp(_entropy(singular))) if singular.any() else 0.0
 
 
-def _guard(spec, rank, outward, inward, entropies):
+def _guard(spec, rank, outward, inward, entropies, input_rank):
     """One healthy head cannot disguise the collapse of the other."""
-    if not entropies:
+    if not entropies or input_rank <= 0:
         return 0.0, False
-    denominator = min(max(map(int, entropies)), spec.rank_cap)
+    denominator = min(max(map(int, entropies)), spec.rank_cap, input_rank)
     weakest = min(rank, outward, inward)
     ok = (
         weakest > 1.0001
-        and weakest >= 0.50 * denominator
+        and weakest >= spec.min_rank_ratio * denominator
         and all(
-            h > 0 and np.exp(h) >= 0.50 * min(int(k), spec.rank_cap) for k, h in entropies.items()
+            h > 0 and np.exp(h) >= spec.min_rank_ratio * min(int(k), denominator)
+            for k, h in entropies.items()
         )
     )
     return rank / denominator, bool(ok)
@@ -442,21 +502,30 @@ class AssociativeWeaver(_Lens):
     Pending wake observations and the bounded candidate cache are ephemeral.
     """
 
-    tier = "L1_spec"
+    tier = "L1_associative_weaver"
 
     def __init__(
-        self, lens_id="associative_weaver", spec=WeaverSpec(), *, version=1, parent_version=None
+        self,
+        lens_id="associative_weaver",
+        spec=WeaverSpec(),
+        *,
+        version=1,
+        parent_version=None,
+        bond_scope: str = "owner",
     ):
         super().__init__(lens_id, version, parent_version)
         self.spec = WeaverSpec(**spec) if type(spec) is dict else spec
         if type(self.spec) is not WeaverSpec:
             raise ValueError("expected a WeaverSpec")
+        if type(bond_scope) is not str or not bond_scope or bond_scope.strip() != bond_scope:
+            raise ValueError("explicit bond scope required")
+        self.bond_scope = bond_scope
         self._pending = []
         self._cache = {}
 
     @property
     def definition(self):
-        return {"spec": asdict(self.spec)}
+        return {"spec": asdict(self.spec), "bond_scope": self.bond_scope}
 
     @property
     def spec_sha256(self):
@@ -474,7 +543,7 @@ class AssociativeWeaver(_Lens):
         return self.fitted and not self.receipt.collapse_guard_ok
 
     def observe_transition(self, pair: Transition) -> bool:
-        observation = _capture(pair, self.spec.contract)
+        observation = _capture(pair, self.spec.contract, self.bond_scope)
         if observation is None:
             return False
         self._pending.append(observation)
@@ -510,14 +579,22 @@ class AssociativeWeaver(_Lens):
         return self._sleep(samples)
 
     def _observe_all(self, pairs):
-        return [s for pair in pairs if (s := _capture(pair, self.spec.contract)) is not None]
+        return [
+            s
+            for pair in pairs
+            if (s := _capture(pair, self.spec.contract, self.bond_scope)) is not None
+        ]
 
     def fit_time_shuffled_control(self, pairs, *, seed):
         """Fresh control. Only the association changes, after deduplication."""
         if type(seed) is not int or seed < 0:
             raise ValueError("invalid permutation seed")
         lens = type(self)(
-            self.lens_id, self.spec, version=self.version, parent_version=self.parent_version
+            self.lens_id,
+            self.spec,
+            version=self.version,
+            parent_version=self.parent_version,
+            bond_scope=self.bond_scope,
         )
         return lens._sleep(lens._observe_all(pairs), shuffle_seed=seed)
 
@@ -556,13 +633,14 @@ class AssociativeWeaver(_Lens):
         spec = self.spec
         rng = np.random.default_rng(spec.seed)
         params, centers, entropies = [], {}, {}
-        rank = out_rank = in_rank = 0.0
+        rank = out_rank = in_rank = input_rank = 0.0
         loss = None
         if shuffle_seed is not None and not samples:
             raise ValueError("nothing to shuffle")
         if samples:
             x = np.stack([s.earlier for s in samples])
             y = np.stack([s.later for s in samples])
+            input_rank = min(_effective_rank(x), _effective_rank(y))
             if shuffle_seed is not None:
                 y = _shuffle(x, y, weights, shuffle_seed)
             params, out, inward, loss = _train(x, y, weights, spec, rng)
@@ -574,7 +652,7 @@ class AssociativeWeaver(_Lens):
                 entropies[str(k)] = entropy
             rank = _effective_rank(joint)
             out_rank, in_rank = _effective_rank(out), _effective_rank(inward)
-        ratio, ok = _guard(spec, rank, out_rank, in_rank, entropies)
+        ratio, ok = _guard(spec, rank, out_rank, in_rank, entropies, input_rank)
         generation = 1
         if self.fitted:
             previous = self.receipt
@@ -594,6 +672,7 @@ class AssociativeWeaver(_Lens):
             training_cutoff_utc=samples[-1].at if samples else "",
             effective_independent_evidence=int(weights.sum()),
             loss=loss,
+            input_effective_rank=input_rank,
             svd_effective_rank=rank,
             outward_rank=out_rank,
             inward_rank=in_rank,
@@ -617,6 +696,7 @@ class AssociativeWeaver(_Lens):
             receipt.outward_rank,
             receipt.inward_rank,
             receipt.codebook_entropy,
+            receipt.input_effective_rank,
         )
         if (
             receipt.spec_sha256 != self.spec_sha256
@@ -653,7 +733,7 @@ class AssociativeWeaver(_Lens):
         """Structural codes for a window, never independent person profiles."""
         if not self.fitted or self.collapse_detected:
             return []
-        sample = _capture(pair, self.spec.contract)
+        sample = _capture(pair, self.spec.contract, self.bond_scope)
         if sample is None:
             return []
         joint = _unit(
@@ -666,7 +746,7 @@ class AssociativeWeaver(_Lens):
         ]
 
     def _outward(self, record):
-        if not _trusted_view(record):
+        if not _trusted_view(record, self.bond_scope):
             return None
         features = _situation(record, "text")
         # Only plain, already projected Phase 1 text can use the fast path.
@@ -675,11 +755,15 @@ class AssociativeWeaver(_Lens):
         if len(features) == 1:
             key = sha256(features["cue_tokens"].encode()).digest()
         else:
-            vector = encode_situation(features, contract=self.spec.contract)
+            vector = encode_situation(
+                features, contract=self.spec.contract, bond_scope=self.bond_scope
+            )
             key = sha256(vector).digest()
         if key not in self._cache:
             if vector is None:
-                vector = encode_situation(features, contract=self.spec.contract)
+                vector = encode_situation(
+                    features, contract=self.spec.contract, bond_scope=self.bond_scope
+                )
             if not vector.any():
                 return None
             if len(self._cache) >= 512:
@@ -698,9 +782,11 @@ class AssociativeWeaver(_Lens):
             return []
         if view["query_time_utc"] <= self.receipt.training_cutoff_utc:
             raise ValueError("query precedes the end of training")
-        if not _trusted_view(context):
+        if not _trusted_view(context, self.bond_scope):
             return []
-        query = encode_situation(_situation(context, "cue"), contract=self.spec.contract)
+        query = encode_situation(
+            _situation(context, "cue"), contract=self.spec.contract, bond_scope=self.bond_scope
+        )
         if not query.any():
             return []
         inward = _project(query, *self._params[2:], self.spec.alpha)

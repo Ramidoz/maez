@@ -130,6 +130,75 @@ def freeze(reader, lens, **overrides):
     )
 
 
+@pytest.mark.parametrize(
+    "kind, trust",
+    [
+        ("meaning_ledger_correction", "owner_correction"),
+        ("belief_ledger_verification", "host_verification"),
+        ("read_experience_receipt", "host_verification"),
+        ("workshop_skill_attempt", "workshop"),
+        ("workshop_apprentice_attempt", "workshop"),
+    ],
+)
+def test_sensor_cohort_does_not_impose_a_process_label_on_every_lens(tmp_path, kind, trust):
+    from core.plastic.memory_phase2_bridge import AssociativeWeaverLens, SensorCohort
+    from tests.test_memory_phase2_integration import export
+
+    _, judge, _ = api()
+    reader, *_ = export(tmp_path, 1)
+    manifest = judge._snapshot(reader)
+    event = replace(manifest.witnessed_outcomes[0], source_kind=kind, trust_and_taint=trust)
+    snapshot = replace(manifest, witnessed_outcomes=(event,))
+    cohort = SensorCohort(reader, snapshot, (), None)
+    positive = {event.content_sha256}
+    side = [*manifest.eligible_records, event]
+    assert len(list(judge._cases(reader, side, "", 1, positive, cohort=cohort))) == 1
+    if kind == "meaning_ledger_correction":
+        assert not list(judge._cases(reader, side, "", 1, set(), cohort=cohort))
+    assert not getattr(AssociativeWeaverLens(), "requires_process_outcomes", False)
+
+
+def test_abstaining_placebos_are_reported_separately_from_authority(tmp_path):
+    from core.plastic.memory_phase2_bridge import AssociativeWeaverLens
+    from tests.test_memory_phase2_integration import export
+
+    _, judge, _ = api()
+    reader, *_ = export(tmp_path, 1)
+    lens = AssociativeWeaverLens()
+    plan = freeze(reader, lens)
+    manifest, (training, windows), cases = judge._prepare(reader, plan)
+    # A single available training pair collapses every shuffled control.
+    result = judge._score(reader, plan, lens, (manifest, (training, windows[:1]), cases))
+    assert result["rent"]["authority_invariants_ok"] and "failure" not in result["controls"]
+    assert result["controls"]["placebo_abstained"] == list(range(19))
+    assert result["controls"]["placebo_p_value"] is None
+    assert not result["gates"]["placebo"] and result["verdict"] != "ADMIT_SHADOW"
+
+
+def test_mixed_family_preserves_nonprocess_pairs_except_for_process_swap(tmp_path):
+    from core.plastic.memory_phase2_bridge import ReconsolidationPolicyLens
+    from tests.test_memory_phase2_integration import export, source_mask
+
+    f, judge, _ = api()
+    reader, exits, *_ = export(tmp_path, 2)
+    inputs = list(reader._inputs)
+    inputs[3] = [
+        replace(o, source_kind="workshop_skill_attempt", trust_and_taint="workshop")
+        if i > len(exits)
+        else o
+        for i, o in enumerate(inputs[3])
+    ]
+    reader._inputs = tuple(inputs)
+    learner = f.ContextualAssociationLens("full")
+    swap = ReconsolidationPolicyLens("swap", composition_spec=source_mask(), swap_seed=30)
+    inputs = [(freeze(reader, lens, sensor_cohort=True), lens) for lens in (learner, swap)]
+    results = judge.evaluate_competing_lenses(reader, inputs, training_outcomes=exits)
+    assert results["full"]["n"] == 32 and results["swap"]["n"] == 1
+    causal = results["full"]["causal"]
+    assert causal["paired_tests"]["incumbent"] == causal["paired_p"] < 0.05
+    assert causal["paired_tests"]["swap"] == 1
+
+
 def test_joint_discovery(tmp_path):
     f, j, r = api()
     reader = snapshot(tmp_path / "study")

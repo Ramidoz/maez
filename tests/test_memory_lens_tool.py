@@ -107,6 +107,90 @@ def test_empty_status_and_execution_root(engine):
     assert call(engine, "list")["lenses"] == []
 
 
+def test_unique_phase_two_tiers_reload_through_tool(tmp_path):
+    from core.plastic.memory_phase2_bridge import AssociativeWeaverLens, ReconsolidationPolicyLens
+    from tests.test_memory_phase2_integration import api as bridge_api, export, freeze, source_mask
+
+    tool = api()
+    _, judge = bridge_api()
+    weaver = AssociativeWeaverLens()
+    policy = ReconsolidationPolicyLens(composition_spec=source_mask())
+    assert weaver.tier == "L1_associative_weaver" and policy.tier == "L1_reconsolidation"
+    assert set(tool._LENSES.values()) == {
+        ContextualAssociationLens,
+        ProgramLens,
+        type(weaver),
+        type(policy),
+    }
+    root = tmp_path / "export"
+    root.mkdir()
+    reader, exits, *_ = export(root, 2)
+    _, (_, windows), _ = judge._prepare(reader, freeze(reader, policy), training_outcomes=exits)
+    db = tool._Registry(tmp_path / "offline", {"web_tainted": False})
+    for lens in (weaver, policy):
+        sha = lens.fit(windows).state_digest
+        path = db.states / (sha + ".json")
+        lens.save_state(path)
+        path.chmod(0o600)
+        copy = db.load(dict(tier=lens.tier, evaluation_receipt={"state_digest": sha}))
+        assert type(copy) is type(lens) and copy.state_digest == sha
+
+
+def test_default_phase_follows_isolated_birth_helper_and_explicit_stage_wins(engine, tmp_path):
+    reader = snapshot(tmp_path / "isolated", 16)
+    call(engine, "evaluate_l1", **proposal(reader.root, lens_id="before"))
+    assert registry().get("before", 1)["lifecycle_stage"] == "gestation"
+    with sqlite3.connect(reader.path("ledger.db")) as db:
+        db.execute("CREATE TABLE meta(key TEXT, value TEXT)")
+        db.execute("INSERT INTO meta VALUES('birth_event_turn_id','test-turn')")
+    call(engine, "evaluate_l1", **proposal(reader.root, lens_id="after"))
+    assert registry().get("after", 1)["lifecycle_stage"] == "lived"
+    call(
+        engine,
+        "evaluate_l1",
+        **proposal(reader.root, lens_id="explicit", lifecycle_stage="rehearsal"),
+    )
+    assert registry().get("explicit", 1)["lifecycle_stage"] == "rehearsal"
+
+
+def test_tool_threads_bond_without_borrowing_native_owner_journals(engine, tmp_path):
+    reader = snapshot(tmp_path / "b", 16)
+    tool = api()
+    with tool.execution("host", bond_scope="bond-b"):
+        # ActionEngine's closed action signature inherits scope from the host.
+        result = call(engine, "evaluate_l1", **proposal(reader.root))
+        report = call(engine, "census", snapshot_dir=str(reader.root))
+        db = tool._Registry(store().parent, {"web_tainted": False})
+        assert db.get("context", 1)["bond_scope"] == "bond-b"
+        assert db.path != store() / "registry.sqlite3"
+    assert result["n"] == 0 and result["verdict"] == "INSUFFICIENT_EVIDENCE"
+    assert report["counts"] != call(engine, "census", snapshot_dir=str(reader.root))["counts"]
+    with tool.execution("direct"):
+        args = dict(snapshot_dir=str(reader.root), bond_scope="bond-b")
+        assert tool.dispatch("census", args, external=False)["counts"] == report["counts"]
+        for value in ("", " b", False):
+            with pytest.raises(workshop.WorkshopError):
+                tool.dispatch("census", dict(args, bond_scope=value), external=False)
+
+
+@pytest.mark.parametrize("name", ["export", "export?#"])
+def test_birth_lookup_never_modifies_the_export_or_interprets_its_name_as_a_uri(tmp_path, name):
+    root = tmp_path / name
+    root.mkdir()
+    db = sqlite3.connect(root / "ledger.db")
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE meta(key TEXT, value TEXT)")
+        db.execute("INSERT INTO meta VALUES('birth_event_turn_id','born')")
+        db.commit()
+    finally:
+        db.close()
+    before = {p: p.read_bytes() for p in root.iterdir()}
+    reader = api()._reader({"snapshot_dir": str(root)}, tmp_path / "private")
+    assert reader.lifecycle_stage == "lived"
+    assert before == {p: p.read_bytes() for p in root.iterdir()}
+
+
 @pytest.mark.parametrize(
     "op, extra",
     [

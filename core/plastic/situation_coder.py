@@ -23,6 +23,7 @@ CONTRACTS = (FULL, "vsa_structural_only.v1", "vsa_lexical_only.v1")
 _HISTORY = 8
 _TRIGRAM_WEIGHT = 0.25
 _TOKEN = re.compile(r"\w+")
+_IDS = ("id", "entity_id", "canonical_id")
 
 
 @lru_cache(maxsize=3)
@@ -79,10 +80,19 @@ def _word_vector(word):
     return _WORDS[key]
 
 
-def _denied(data):
+def _denied(data, bond_scope: str = "owner"):
+    if (
+        not isinstance(bond_scope, str)
+        or not bond_scope.strip()
+        or bond_scope.strip() != bond_scope
+    ):
+        raise ValueError("explicit bond scope required")
     if data.get("consent", True) is not True or data.get("unconsented"):
         return True
-    for key in ("consent_tier", "decision2_consent_tier", "tier"):
+    consent_keys = ("consent_tier", "decision2_consent_tier")
+    if _person(data):
+        consent_keys = (*consent_keys, "tier")
+    for key in consent_keys:
         if key in data and str(data[key]).lower().replace("_", "").replace("-", "") not in (
             "1",
             "2",
@@ -92,7 +102,7 @@ def _denied(data):
             return True
     return (
         any(
-            data.get(k, "owner") != "owner"
+            data.get(k, bond_scope) != bond_scope
             for k in ("bond_scope", "bond_id", "tenant_id", "speaker_id")
         )
         or data.get("privacy_access", "public") != "public"
@@ -103,11 +113,11 @@ def _denied(data):
 def _person(data):
     return (
         data.get("third_party")
-        or data.get("name")
+        or ("name" in data and not (data.get("kind") or data.get("type")))
         or data.get("authorship") == "third_party"
         or data.get("kind") in ("person", "third_party")
         or data.get("type") in ("person", "third_party")
-        or str(data.get("id", "")).startswith(("person:", "third_party:"))
+        or any(str(data.get(key, "")).startswith(("person:", "third_party:")) for key in _IDS)
         or "consent_tier" in data
         or "decision2_consent_tier" in data
     )
@@ -121,26 +131,33 @@ def _text_allowed(data):
     )
 
 
-def _entities(entities):
+def _entity(item, bond_scope: str = "owner"):
+    e = {"id": item} if isinstance(item, str) else item
+    key = e.get("id") or e.get("entity_id") or e.get("canonical_id")
+    meta = e.get("metadata", {})
+    # Bare IDs are host-cleared. Structured records need a classification.
+    unknown = isinstance(item, dict) and not {"third_party", "kind", "type"} & e.keys()
+    person = unknown or _person(e) or _person(meta)
+    denied = (
+        _denied(e, bond_scope)
+        or _denied(meta, bond_scope)
+        or (person and e.get("consent") is not True)
+    )
+    return key, e, meta, person, denied
+
+
+def _entities(entities, bond_scope: str = "owner"):
     """Remove forbidden IDs and lexical aliases before any basis or cache lookup."""
     active, blocked, aliases = set(), set(), set()
     for item in entities:
-        e = {"id": item} if isinstance(item, str) else item
-        key = e.get("id") or e.get("entity_id") or e.get("canonical_id")
-        meta = e.get("metadata", {})
-        # A bare string is a host-cleared non-person ID. For a structured
-        # object, require an explicit kind or third-party classification.
-        unknown = isinstance(item, dict) and not {"third_party", "kind", "type"} & e.keys()
-        person = (
-            unknown
-            or _person(e)
-            or _person(meta)
-            or str(key).startswith(("person:", "third_party:"))
-        )
-        denied = _denied(e) or _denied(meta) or (person and e.get("consent") is not True)
+        key, e, meta, person, denied = _entity(item, bond_scope)
         if denied or person:
             for data in (e, meta):
-                for value in (key, data.get("name"), *data.get("aliases", ())):
+                for value in (
+                    *(data.get(field) for field in _IDS),
+                    data.get("name"),
+                    *data.get("aliases", ()),
+                ):
                     if isinstance(value, str):
                         aliases.update(_TOKEN.findall(value.casefold()))
                         if denied:
@@ -156,7 +173,7 @@ def _entities(entities):
     return visible, aliases
 
 
-def encode_situation(situation=None, *, contract=FULL, **fields):
+def encode_situation(situation=None, *, contract=FULL, bond_scope: str = "owner", **fields):
     """Unit float32 bundle, or an all-zero vector when no cue is visible.
 
     Numeric mappings are named sensed scalars. Prior kinds are chronological.
@@ -167,9 +184,9 @@ def encode_situation(situation=None, *, contract=FULL, **fields):
     row = dict(situation or {}, **fields)
     result = np.zeros(D, dtype=np.float32)
     meta = row.get("metadata", {})
-    if _denied(row) or _denied(meta) or _person(row) or _person(meta):
+    if _denied(row, bond_scope) or _denied(meta, bond_scope) or _person(row) or _person(meta):
         return result
-    entities, aliases = _entities(row.get("entities", ()))
+    entities, aliases = _entities((*row.get("entities", ()), *meta.get("entities", ())), bond_scope)
 
     def add(role, value, shift=0):
         vector = _bind(_seed("r:" + role), _seed("v:" + value))

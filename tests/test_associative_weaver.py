@@ -115,6 +115,40 @@ def test_denial_wins_across_aliases_and_duplicated_ids():
     ).any()
 
 
+def test_metadata_entities_share_the_same_redaction_and_provenance_checks():
+    aw, sc = api()
+    denied = dict(id="person:42", name="Marigold", third_party=True, consent=False)
+    assert not sc.encode_situation(
+        entities=[dict(denied, consent=True)],
+        cue_tokens="Marigold",
+        metadata={"entities": [denied]},
+    ).any()
+    service = dict(id="service:sync", kind="service")
+    assert sc.encode_situation(metadata={"entities": [service]}).any()
+    pair = small(1)[0]
+    for bad in ({"authorship": "brain"}, {"origin": "generated"}, {"source_kind": "reasoning"}):
+        item = dict(service, metadata=bad)
+        assert not aw.AssociativeWeaver().observe_transition(
+            replace(pair, record=dict(pair.record, entities=[item]))
+        )
+
+
+def test_entity_source_markers_cannot_be_laundered_as_a_sensor():
+    aw, _ = api()
+    pair = small(1)[0]
+    service = dict(id="service:sync", type="service", metadata={"origin": "brain_inference"})
+    assert not aw.AssociativeWeaver().observe_transition(
+        replace(pair, record=dict(pair.record, entities=[service]))
+    )
+
+
+def test_denial_propagates_across_other_id_fields():
+    _, sc = api()
+    person = dict(id="person:42", kind="person", consent=True)
+    denied = dict(person, id="raw:1", canonical_id="person:42", consent=False)
+    assert not sc.encode_situation(entities=[person, denied]).any()
+
+
 def test_no_tainted_nomination_or_cache_identity_for_redacted_fields():
     aw, _ = api()
     lens = aw.AssociativeWeaver().fit_transitions(small(16))
@@ -211,6 +245,137 @@ def windows():
 
 def small(n=8):
     return [w[0] for w in list(windows())[:n]]
+
+
+@pytest.mark.parametrize("tier", [0, "raw"])
+def test_storage_and_action_tiers_are_not_consent(tier):
+    _, coder = api()
+    row = dict(event_kind="file_changed", tier=tier, metadata={"tier": tier})
+    assert coder.encode_situation(row).any()
+    for field in ("consent_tier", "decision2_consent_tier"):
+        assert not coder.encode_situation(row | {field: 3}).any()
+
+
+@pytest.mark.parametrize("tag", [{"kind": "service"}, {"type": "tool"}, {"kind": "skill"}])
+def test_named_structural_entities_keep_their_identity(tag):
+    _, coder = api()
+    item = dict(id="unit:42", name="Relay", **tag)
+    assert coder.encode_situation(entities=[item]).any()
+    for extra in (
+        {"id": "person:42"},
+        {"id": "third_party:42"},
+        {"authorship": "third_party"},
+        {"third_party": True},
+        {"consent_tier": 1},
+        {"decision2_consent_tier": 2},
+        {"type": "person"},
+        {"kind": "third_party"},
+    ):
+        assert not coder.encode_situation(entities=[item | extra]).any()
+    assert not coder.encode_situation({"name": "Relay", "cue_tokens": "Relay"}).any()
+
+
+def test_bond_scope_applies_to_rows_entities_and_replayed_lens(tmp_path):
+    aw, coder = api()
+    scope = "bond-b"
+    item = dict(id="service:lamp", kind="service", metadata={"bond_id": scope})
+    row = dict(bond_scope=scope, entities=[item])
+    assert coder.encode_situation(row, bond_scope=scope).any()
+    assert not coder.encode_situation(row).any()
+    assert not coder.encode_situation(entities=[item]).any()
+    assert not coder.encode_situation(row | {"speaker_id": "owner"}, bond_scope=scope).any()
+    pair = small(1)[0]
+    pair = replace(pair, record=pair.record | row, context=dict(pair.context, tenant_id=scope))
+    lens = aw.AssociativeWeaver(bond_scope=scope)
+    assert lens.observe_transition(pair)
+    assert not aw.AssociativeWeaver().observe_transition(pair)
+    assert lens.spec_sha256 != aw.AssociativeWeaver().spec_sha256
+    path = tmp_path / "scoped"
+    lens.fit_transitions().save_state(path)
+    assert type(lens).load_state(path).bond_scope == scope
+
+
+def test_frozen_sensor_inventory_and_trust_lineage():
+    from core.body.subscribed.event_stream import EVENT_KINDS
+
+    aw, _ = api()
+    pair = small(1)[0]
+    for kind in EVENT_KINDS | {
+        "world_observation",
+        "tool_execution_receipt",
+        "sensor",
+        "tool_observation",
+        "screen_observation",
+    }:
+        assert aw.AssociativeWeaver().observe_transition(
+            replace(pair, record=dict(pair.record, source_kind=kind))
+        ), kind
+    for kind in ("page_read", "telegram_exchange", "reddit_post", "reasoning"):
+        assert not aw.AssociativeWeaver().observe_transition(
+            replace(pair, record=dict(pair.record, source_kind=kind))
+        )
+
+
+@pytest.mark.parametrize("source", ["system", "covenant"])
+@pytest.mark.parametrize("taint", ["process_exit_only", "covenant"])
+def test_covenant_sensor_and_nested_lineage(source, taint):
+    aw, _ = api()
+    pair = small(1)[0]
+    trust = dict(provenance_source=source, trust_tier="covenant", trust_and_taint=taint)
+    item = dict(id="device:1", kind="device", metadata=trust)
+    record = dict(pair.record, entities=[item], metadata=trust, **trust)
+    pair = replace(pair, record=record, ancestry=replace(pair.ancestry, epistemic_type=trust))
+    assert aw.AssociativeWeaver().observe_transition(pair)
+    item["metadata"] = trust | {"external_untrusted": True}
+    assert not aw.AssociativeWeaver().observe_transition(pair)
+
+
+def test_structural_textless_transition_binds_to_projected_views():
+    aw, _ = api()
+    pair, case, *_ = next(windows())
+    item = dict(id="service:db", kind="service")
+    pair = replace(
+        pair,
+        record=dict(pair.record, text=None, entities=[item]),
+        context=dict(pair.context, cue="", event_kind="process_exited"),
+    )
+    case["records"][0]["text"] = None
+    case["context"]["cue"] = ""
+    lens = aw.AssociativeWeaver()
+    assert lens.observe_transition(pair)
+    assert lens.fit([case]).receipt.effective_independent_evidence == 1
+    item["kind"] = "person"
+    item["consent"] = True
+    lens.observe_transition(pair)
+    assert lens.fit([case]).receipt.effective_independent_evidence == 0
+
+
+def test_low_rank_input_is_its_own_ceiling():
+    aw, _ = api()
+    pairs = [
+        replace(
+            p,
+            record=dict(p.record, text=f"reading{i % 2}"),
+            context=dict(p.context, cue=f"cue{i % 2}"),
+        )
+        for i, p in enumerate(small(16))
+    ]
+    lens = aw.AssociativeWeaver().fit_transitions(pairs)
+    assert lens.receipt.collapse_guard_ok
+    assert 1 < lens.receipt.input_effective_rank <= 2.0001
+    assert lens.receipt.effective_rank_ratio == pytest.approx(
+        lens.receipt.svd_effective_rank / lens.receipt.input_effective_rank
+    )
+
+
+def test_weaver_rank_floor_is_sealed():
+    aw, _ = api()
+    a = aw.AssociativeWeaver()
+    b = aw.AssociativeWeaver(spec=aw.WeaverSpec(min_rank_ratio=0.75))
+    assert a.spec.min_rank_ratio == 0.5 and a.spec_sha256 != b.spec_sha256
+    for bad in (0, 1.1, True, float("nan")):
+        with pytest.raises(ValueError):
+            aw.WeaverSpec(min_rank_ratio=bad)
 
 
 def test_prefix_and_exact_phase_one_views_with_bound_evidence_only():
@@ -390,7 +555,9 @@ def test_svd_blocks_rank_one_even_at_zero_contrastive_loss():
     receipt = lens.receipt
     assert receipt.loss == pytest.approx(0, abs=1e-6)
     assert receipt.svd_effective_rank == pytest.approx(1, abs=1e-4)
-    assert receipt.effective_rank_ratio < 0.50
+    # Even retaining all available rank cannot rescue a rank-one input.
+    assert receipt.input_effective_rank == pytest.approx(1, abs=1e-4)
+    assert receipt.effective_rank_ratio == pytest.approx(1, abs=1e-4)
     assert not receipt.collapse_guard_ok and lens.collapse_detected
     assert max(receipt.codebook_entropy.values()) == 0
     _, case, records, _ = list(windows())[-1]

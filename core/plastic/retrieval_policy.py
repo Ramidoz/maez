@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import math
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -34,14 +35,9 @@ from core.plastic.meaning_ledger import MeaningSnapshot, cue_key
 from core.plastic.memory_experiment_reader import digest
 
 PATHS = ("sr_short", "sr_medium", "sr_long", "lexical", "recency", "associative_weaver")
-_INDEX = {path: i for i, path in enumerate(PATHS)}
 _WIDTH = 1024
 _PROCEDURE = sha256(Path(__file__).read_bytes()).hexdigest()
-_CONTRACT = "v1:binary-exit;equal-budget-LOO;control-z;context-RFF;mean-packet"
-# Temporary bandwidth, normalized LMS step and logit temperature.
-_BANDWIDTH = 0.5
-_STEP = 0.08
-_TEMPERATURE = 0.04
+_CONTRACT = "v2:binary-exit;equal-budget-LOO;control-z;context-RFF;mean-packet;separate-belief"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +65,11 @@ class Candidate:
 
     def __post_init__(self):
         _id(self.atom_id)
+        _id(self.pathway)  # Membership belongs to the receiving policy's inventory.
         _time(self.generation)
         _prob(self.probability)
         if (
-            self.pathway not in _INDEX
-            or not math.isfinite(self.z)
+            not math.isfinite(self.z)
             or type(self.external_untrusted) is not bool
             or not isinstance(self.source, SubstrateSource)
         ):
@@ -95,7 +91,7 @@ class Slot:
 @dataclass(frozen=True, slots=True)
 class Forecast:
     at: int
-    context: Context
+    context: tuple[float, ...]
     packet: tuple[Slot, ...]
     probability: float
     without: tuple[float | None, ...]
@@ -116,12 +112,46 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
     successful retrieval by itself is a training example.
     """
 
-    def __init__(self, *, seed=0):
+    def __init__(
+        self,
+        *,
+        seed=0,
+        bandwidth: float = 0.5,
+        step_size: float = 0.08,
+        temperature: float = 0.04,
+        pathways: tuple[str, ...] = PATHS,
+        context_dim: int = 3,
+        owner_speaker_id: str = "owner",
+    ):
         super().__init__(seed)
+        if (
+            type(context_dim) is not int
+            or context_dim < 1
+            or not isinstance(pathways, (list, tuple))
+            or not pathways
+            or len(set(map(_id, pathways))) != len(pathways)
+            or any(
+                type(x) not in (int, float) or not 0 < x < math.inf
+                for x in (bandwidth, step_size, temperature)
+            )
+        ):
+            raise ValueError("invalid retrieval policy configuration")
+        self._index = {path: i for i, path in enumerate(pathways)}
+        self._config = dict(
+            bandwidth=bandwidth,
+            step_size=step_size,
+            temperature=temperature,
+            pathways=tuple(pathways),
+            context_dim=context_dim,
+            owner_speaker_id=_id(owner_speaker_id),
+        )
+        self._procedure = digest([_PROCEDURE, self._config])
         rng = np.random.default_rng(seed)
-        self._basis = rng.normal(size=(_WIDTH, 3)) / _BANDWIDTH
+        self._basis = rng.normal(size=(_WIDTH, context_dim)) / bandwidth
         self._phase = rng.uniform(0, 2 * math.pi, _WIDTH)
-        self._weights = np.zeros((len(PATHS), _WIDTH))
+        self._weights = np.zeros((len(pathways), _WIDTH))
+        self._belief_weights = np.zeros_like(self._weights)
+        self._confirmed = self._verified = 0
         self._pending = {}
         self._beliefs = {}
         self._as_of = 0
@@ -132,16 +162,28 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
 
     @property
     def parameter_count(self):
-        return self._weights.size
+        return self._weights.size + self._belief_weights.size
 
     @property
     def receipt(self):
         bounds = (self._updates[0][0], self._updates[-1][0]) if self._updates else ()
-        return RebuildReceipt(self.generation, _PROCEDURE, bounds, _CONTRACT, self._seed)
+        return RebuildReceipt(self.generation, self._procedure, bounds, _CONTRACT, self._seed)
+
+    def _vector(self, context):
+        if type(context) is Context:
+            context = (context.situation, context.body, context.rhythm)
+        if not isinstance(context, (tuple, list, np.ndarray)) or (
+            isinstance(context, np.ndarray) and context.ndim != 1
+        ):
+            raise ValueError("expected a numeric context vector")
+        if len(context) != self._config["context_dim"] or any(
+            isinstance(x, bool) or not isinstance(x, Real) or not -1 <= x <= 1 for x in context
+        ):
+            raise ValueError("invalid context dimensions or values")
+        return tuple(map(float, context))
 
     def _features(self, context):
-        x = (context.situation, context.body, context.rhythm)
-        return np.cos(self._basis @ x + self._phase) * math.sqrt(2 / _WIDTH)
+        return np.cos(self._basis @ context + self._phase) * math.sqrt(2 / _WIDTH)
 
     def rank(
         self,
@@ -158,9 +200,15 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
         Refuse a short budget rather than padding with duplicate or unauthorized
         pointers. Ranking never emits a prediction, grants authority or trains.
         """
-        if type(k) is not int or k < 1 or type(context) is not Context:
-            raise ValueError("invalid budget or context")
+        key = digest([scope, cue_key(cue)]) if cue else None
+        return self._rank(self._vector(context), candidates, k, spec, read_time=True, key=key)
+
+    def _rank(self, context, candidates, k, spec, *, read_time=False, key=None):
+        if type(k) is not int or k < 1:
+            raise ValueError("invalid budget")
         pool = tuple(candidates)
+        if any(c.pathway not in self._index for c in pool):
+            raise ValueError("pathway outside registered inventory")
         tainted = {c.atom_id for c in pool if c.external_untrusted}
         if spec is not None:
             allowed = {
@@ -170,21 +218,30 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
             }
             pool = tuple(c for c in pool if c.source in allowed)
         with self._lock:
-            scores = (self._weights @ self._features(context) / _TEMPERATURE).tolist()
-            key = digest([scope, cue_key(cue)]) if cue else None
-            _, binding, rejected = self._corrections.get(key, (0, None, ()))
+            x = self._features(context)
+            scores = self._weights @ x / self._config["temperature"]
+            belief_scores = None
+            binding, rejected = None, ()
+            if read_time:
+                _, binding, rejected = self._corrections.get(key, (0, None, ()))
             ranked = []
             for c in pool:
                 if c.atom_id in rejected:
                     continue
                 untrusted = c.atom_id in tainted
-                utility = c.z + scores[_INDEX[c.pathway]]
+                index = self._index[c.pathway]
+                if read_time and c.atom_id.startswith("belief_claim:"):
+                    if belief_scores is None:
+                        belief_scores = self._belief_weights @ x / self._config["temperature"]
+                    utility = c.z + float(belief_scores[index])
+                else:
+                    utility = c.z + float(scores[index])
                 if untrusted:
                     utility = min(0.0, utility)
-                ranked.append((c.atom_id == binding and not untrusted, utility, c))
-            ranked.sort(key=lambda item: item[:2], reverse=True)
+                ranked.append((c.atom_id == binding and not untrusted, not untrusted, utility, c))
+            ranked.sort(key=lambda item: item[:3], reverse=True)
             selected = {}
-            for _, utility, c in ranked:
+            for _, _, utility, c in ranked:
                 if c.atom_id not in selected:
                     selected[c.atom_id] = Slot(
                         c.atom_id,
@@ -205,10 +262,12 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
         """Seal the full and every feasible leave-one-out forecast before the exit."""
         if _time(at) < self._as_of or _id(root) in self._pending or ("exit", root) in self._seen:
             raise ValueError("repeated or backdated execution root")
-        pool = tuple(candidates)
+        context = self._vector(context)
+        pool = tuple(c for c in candidates if not c.atom_id.startswith("belief_claim:"))
 
         def forecast(items):
-            packet = self.rank(context, items, k=k, spec=spec, cue=cue, scope=scope)
+            # DNS ruling 3. Neither half of the contrast sees testimony.
+            packet = self._rank(context, items, k, spec)
             return packet, sum(s.probability for s in packet) / k
 
         packet, probability = forecast(pool)
@@ -220,7 +279,7 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
             {s.pathway for s in packet} if not any(s.external_untrusted for s in packet) else set()
         )
         without = []
-        for path in PATHS:
+        for path in self._index:
             if path in blocked or path not in exposed:
                 without.append(None)
                 continue
@@ -256,8 +315,8 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
         """Bind the contributing nomination before the first verification."""
         if (
             type(prior) is not Claim
-            or type(context) is not Context
             or type(candidate) is not Candidate
+            or candidate.pathway not in self._index
             or not prior.eligible
             or prior.status != "unverified"
             or prior.verification_seq is not None
@@ -270,10 +329,13 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
             or ("belief", candidate.atom_id) in self._seen
         ):
             raise ValueError("requires new unverified claim and matching pointer")
+        # Freeze the Beta(1,1) posterior before this trial. Later, concurrent
+        # verifications cannot improve the already committed counterfactual.
         self._beliefs[candidate.atom_id] = (
-            asdict(context),
+            self._vector(context),
             candidate.pathway,
             self._claim_identity(prior),
+            (1 + self._confirmed) / (2 + self._verified),
         )
 
     @staticmethod
@@ -306,12 +368,12 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
             or self._claim_identity(verified) != self._beliefs[key][2]
         ):
             raise ValueError("requires verified prospective belief")
-        ctx, pathway, _ = self._beliefs.pop(key)
+        ctx, pathway, _, marginal = self._beliefs.pop(key)
         truth = int(verified.status == "confirmed")
-        reference = tuple(0.5 if path == pathway else None for path in PATHS)
-        return self._learn(
-            key, "belief", Context(**ctx), verified.prior_confidence, reference, truth
-        )[_INDEX[pathway]]
+        reference = tuple(marginal if path == pathway else None for path in self._index)
+        return self._learn(key, "belief", tuple(ctx), verified.prior_confidence, reference, truth)[
+            self._index[pathway]
+        ]
 
     @_mutable
     def update_meaning(self, snapshot, cue, *, scope="standing"):
@@ -320,7 +382,10 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
         Corrections remain reversible, cue-scoped testimony, separate from the
         transition weights. Only the digest of the cue is kept.
         """
-        if type(snapshot) is not MeaningSnapshot or snapshot.speaker_id != "owner":
+        if (
+            type(snapshot) is not MeaningSnapshot
+            or snapshot.speaker_id != self._config["owner_speaker_id"]
+        ):
             raise ValueError("requires owner MeaningLedger snapshot")
         resolution = snapshot.resolve_cue(cue, scope=scope)
         key = digest([scope, cue_key(cue)])
@@ -346,11 +411,17 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
         if not any(c is not None for c in credit):
             return credit
         x = self._features(context)
-        scale = _STEP / float(x @ x)
-        for weights, value in zip(self._weights, credit, strict=True):
+        scale = self._config["step_size"] / float(x @ x)
+        if kind == "belief":
+            self._confirmed += truth
+            self._verified += 1
+            table = self._belief_weights
+        else:
+            table = self._weights
+        for weights, value in zip(table, credit, strict=True):
             if value is not None:
                 weights += scale * (value - float(weights @ x)) * x
-        self._updates.append((root, kind, asdict(context), probability, without, truth))
+        self._updates.append((root, kind, context, probability, without, truth))
         self._generation += 1
         return credit
 
@@ -376,7 +447,11 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
 
     def _snapshot(self):
         return dict(
+            **self._config,
             weights=self._weights.tolist(),
+            belief_weights=self._belief_weights.tolist(),
+            confirmed=self._confirmed,
+            verified=self._verified,
             as_of=self._as_of,
             beliefs=self._beliefs,
             updates=self._updates,
@@ -388,9 +463,22 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
 
     @classmethod
     def _replay(cls, state):
-        router = cls(seed=state["seed"])
+        router = cls(
+            **{
+                k: state[k]
+                for k in (
+                    "seed",
+                    "bandwidth",
+                    "step_size",
+                    "temperature",
+                    "pathways",
+                    "context_dim",
+                    "owner_speaker_id",
+                )
+            }
+        )
         for root, kind, ctx, probability, without, truth in state["updates"]:
-            router._learn(root, kind, Context(**ctx), probability, tuple(without), truth)
+            router._learn(root, kind, router._vector(ctx), probability, tuple(without), truth)
         router._beliefs = state["beliefs"]
         router._as_of = state["as_of"]
         router._seen.update(map(tuple, state["seen"]))
@@ -402,6 +490,6 @@ class CoEvolvingRetrievalPolicy(_ShadowState):
                 Slot(**{**s, "source": SubstrateSource(s["source"])}) for s in f["packet"]
             )
             router._pending[root] = Forecast(
-                f["at"], Context(**f["context"]), packet, f["probability"], tuple(f["without"])
+                f["at"], router._vector(f["context"]), packet, f["probability"], tuple(f["without"])
             )
         return router
