@@ -4087,6 +4087,8 @@ def run_brain_loop(
                     failure = "offline apprentice operation failed"
                 elif action == "memory_lens":
                     failure = "offline memory lens operation failed"
+                elif action in ("workshop_reactor", "worktree_lab"):
+                    failure = "offline workshop operation failed"
                 _record_tool_failure(
                     action, params, failure,
                     surface="brain_loop/action",

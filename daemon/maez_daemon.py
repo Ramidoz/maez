@@ -9023,7 +9023,7 @@ class MaezDaemon:
                     nonlocal _nm_tool_ok, _failed_request
                     if observed:
                         _nm_tool_ok += 1
-                    elif action in ("web_search", "fetch_url", "consult_frontier", "workshop_apprentice", "memory_lens"):
+                    elif action in ("web_search", "fetch_url", "consult_frontier", "workshop_apprentice", "memory_lens", "workshop_reactor", "worktree_lab"):
                         _failed_request = True
 
                 def _explore_exec_tool(act_name: str, act_params: dict) -> tuple[bool, str, tuple | None]:

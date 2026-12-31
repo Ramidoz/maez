@@ -117,6 +117,23 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
  'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'workshop_reactor': ['Optional offline skill experiments. operation=status reports counts and integrity. '
+                      'mine_vault takes skill_db_path to a detached, checkpointed copy outside live storage. '
+                      'counterexamples takes skill_name for shape digests. propose takes skill_db_path and '
+                      'optional apprentice_db_path to rank compression candidates. Both listings accept offset. '
+                      'After mine_vault in this bond, verify takes the same paths and candidate_id from '
+                      'propose, optional integer seed (0), '
+                      'for finite Bubblewrap replay. Untrusted reports. No live registration or influence.'],
+ 'worktree_lab': ['Optional offline maintenance evidence. operation=status counts scratch records. '
+                  'harvest takes anomalies [{kind,signature,target,source_anchor,scope_class}] with distinct '
+                  'witnessed anchors and optional offset. source_index refers to the first matching input. '
+                  'witness takes hypothesis_id, source_repo (clean standalone clone in '
+                  'temporary storage), red_test_patch, fix_patch and regression_tests (committed pytest paths). '
+                  'verify_witness takes source_repo, proposal_id and witness_sha256. Proposals stay '
+                  'PENDING_OWNER_RATIFICATION. No live application or owner decision.',
+                  'advantage takes mode freeze_benchmark or evaluate, budget {tokens,wall_ms,steps}, '
+                  'trials [{target_id,target_sha256,solved,tokens,wall_ms,steps}] and for evaluate, loadout. '
+                  'Measured pairs on identical targets only. Untrusted diagnostic reports.'],
  'memory_lens': ['Optional offline memory experiments, no live influence. operation=status reports registry integrity, '
                  'shadow slots and dormant count. list filters by lens_id (alias name), version, state, query and '
                  'offset. census takes isolated snapshot_dir, optional k and min_evaluable. evaluate_l1 and '
@@ -215,7 +232,7 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                     'uses params.plain_english; a proposal does not mean the file was written.']}
 
 
-WORKSHOP_PROCEDURES = ("workshop_skill", "workshop_apprentice", "memory_lens")
+WORKSHOP_PROCEDURES = ("workshop_skill", "workshop_apprentice", "memory_lens", "workshop_reactor", "worktree_lab")
 
 
 class SkillViews:
@@ -224,13 +241,28 @@ class SkillViews:
     def __init__(self):
         self.listings = set()
         self.latest = set()
+        self.blocked = {}
 
     def record(self, seen, key, params, *, ok):
         op = params.get("operation")
-        if op in ("list", "status"):
+        # A prerequisite can make a previously refused request executable.
+        # Keep successful runs deduplicated, including expensive replays.
+        if ok:
+            prerequisite = params.get("mode") if op == "advantage" else op
+            if prerequisite in ("mine_vault", "harvest", "freeze_benchmark"):
+                for prior in self.blocked.pop(prerequisite, ()):
+                    seen.pop(prior, None)
+        elif op == "verify" and "candidate_id" in params:
+            self.blocked.setdefault("mine_vault", set()).add(key)
+        elif op == "witness":
+            self.blocked.setdefault("harvest", set()).add(key)
+        elif op == "advantage" and params.get("mode") == "evaluate":
+            self.blocked.setdefault("freeze_benchmark", set()).add(key)
+        if op in ("list", "status", "counterexamples", "verify_witness"):
             self.listings.add(key)
         if op in ("verify", "invoke", "stress_test", "train", "solve",
-                  "evaluate_l1", "evaluate_l2", "audit", "demote"):
+                  "evaluate_l1", "evaluate_l2", "audit", "demote",
+                  "mine_vault", "harvest", "witness", "advantage"):
             for prior in self.listings:
                 seen.pop(prior, None)
             self.listings.clear()
@@ -480,6 +512,8 @@ def describe(engine,*,operation='list',name='',offset=0):
             entry["prerequisites"] = ["Optional offline skill operations. See contract for parameters."]
         elif name == "workshop_apprentice":
             entry["prerequisites"] = ["Optional offline skill composition. See contract for parameters."]
+        elif name in ("workshop_reactor", "worktree_lab"):
+            entry["prerequisites"] = ["Optional offline experiments. See contract for parameters."]
         elif name == "memory_lens":
             entry["prerequisites"] = ["Optional shadow-only memory experiments. See contract for parameters."]
         parameters=entry['interface'];entry['interface']=parameters[offset:offset+PAGE]

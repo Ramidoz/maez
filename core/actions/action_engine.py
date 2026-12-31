@@ -398,6 +398,8 @@ ACTION_TIERS = {
     'workshop_skill': 0,
     'workshop_apprentice': 0,
     'memory_lens': 0,
+    'workshop_reactor': 0,
+    'worktree_lab': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0, 'self_diagnostic': 0,
@@ -1437,6 +1439,7 @@ class ActionEngine:
         from core.cognition import capability_discovery as discovery
         accepted = discovery.inspection_keys(self, action)
         input_error = discovery.inspection_error(accepted, params)
+        workbench = None
         if action == "organ_forge":
             from core.plastic.organ_forge import forge_request
             from core.self_dev.workshop_runtime import WorkshopError
@@ -1445,12 +1448,17 @@ class ActionEngine:
                 forge_request(params)
             except WorkshopError as exc:
                 input_error = exc
-        elif action == "memory_lens":
-            from core.self_dev.memory_lens_tool import screen
+        elif action in ("memory_lens", "workshop_reactor", "worktree_lab"):
             from core.self_dev.workshop_runtime import WorkshopError
 
+            if action == "memory_lens":
+                from core.self_dev import memory_lens_tool as workbench
+            elif action == "workshop_reactor":
+                from core.self_dev import workshop_reactor_tool as workbench
+            else:
+                from core.self_dev import worktree_lab_tool as workbench
             try:
-                screen(params)
+                workbench.screen(params)
             except WorkshopError as exc:
                 input_error = exc
                 if getattr(_REMEMBER_TURN_STATE, "saw_external_web", False):
@@ -1480,8 +1488,8 @@ class ActionEngine:
         # A root can survive a lost receipt. Only the learner that returned
         # this invocation's prediction may settle it, never a fresh lookup.
         predicted_by = None
-        # Offline memory experiments do not load the tensor-backed predictors.
-        if action not in ("propose_hypothesis", "memory_lens"):
+        # Offline workbenches do not load the tensor-backed predictors.
+        if workbench is None and action != "propose_hypothesis":
             try:
                 from core.actions.action_identity import execution_fingerprint as _tl_fp
                 from core.plastic.senses import sense_body as _tl_sense
@@ -1707,7 +1715,8 @@ class ActionEngine:
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
-            if not action.startswith("body_") and action not in {"organ_trial", "organ_forge", "propose_hypothesis", "memory_lens"}:
+            if (workbench is None and not action.startswith("body_")
+                    and action not in {"organ_trial", "organ_forge", "propose_hypothesis"}):
                 try:
                     from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
                     from core.plastic.senses import sense_body
@@ -1724,9 +1733,8 @@ class ActionEngine:
             elif action == "workshop_apprentice":
                 from core.self_dev.workshop_apprentice import execution
                 skill_scope = execution(action_id)
-            elif action == "memory_lens":
-                from core.self_dev.memory_lens_tool import execution
-                skill_scope = execution(action_id)
+            elif workbench is not None:
+                skill_scope = workbench.execution(action_id)
             with _own_question(action), skill_scope:
                 with _body_active(), file_witness_scope() as issued:
                     output = method(**params)
@@ -3239,6 +3247,39 @@ class ActionEngine:
         from core.self_dev import memory_lens_tool
 
         return self._run_offline_workbench(memory_lens_tool, operation, params)
+
+    def workshop_reactor(self, /, **params) -> ActionResult:
+        """Access the offline skill abstraction workbench."""
+        return self._execute_action("workshop_reactor", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="workshop",
+                      prerequisites=discovery.PARAMETER_FACTS["workshop_reactor"])
+    def _do_workshop_reactor(
+        self, /, *, operation, skill_db_path=UNSET, apprentice_db_path=UNSET, skill_name=UNSET,
+        candidate_id=UNSET, seed=UNSET, offset=UNSET,
+    ) -> str:
+        """Mine failure shapes or compare skill abstractions on detached, read-only copies."""
+        params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
+        from core.self_dev import workshop_reactor_tool
+
+        return self._run_offline_workbench(workshop_reactor_tool, operation, params)
+
+    def worktree_lab(self, /, **params) -> ActionResult:
+        """Access the private maintenance witness lab."""
+        return self._execute_action("worktree_lab", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="workshop",
+                      prerequisites=discovery.PARAMETER_FACTS["worktree_lab"])
+    def _do_worktree_lab(
+        self, /, *, operation, anomalies=UNSET, offset=UNSET, source_repo=UNSET, hypothesis_id=UNSET,
+        red_test_patch=UNSET, fix_patch=UNSET, regression_tests=UNSET, proposal_id=UNSET,
+        witness_sha256=UNSET, mode=UNSET, budget=UNSET, trials=UNSET, loadout=UNSET,
+    ) -> str:
+        """Inspect offline repair evidence and paired trials. No live merge or ratification."""
+        params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
+        from core.self_dev import worktree_lab_tool
+
+        return self._run_offline_workbench(worktree_lab_tool, operation, params)
 
     @staticmethod
     def _run_offline_workbench(tool, operation, params):

@@ -123,6 +123,12 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
         return status.get("ok") is True
     if action == "workshop_apprentice":
         return status.get("ok") is True and status.get("operation") in ("list", "train", "solve")
+    if action in ("workshop_reactor", "worktree_lab"):
+        operations = (("status", "mine_vault", "propose", "verify", "counterexamples")
+                      if action == "workshop_reactor" else
+                      ("status", "harvest", "witness", "verify_witness", "advantage"))
+        return (status.get("ok") is True and status.get("live_influence") is False
+                and status.get("live_applied") is False and status.get("operation") in operations)
     if action == "memory_lens":
         return (status.get("ok") is True and status.get("live_influence") is False
                 and status.get("operation") in (

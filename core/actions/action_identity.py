@@ -60,7 +60,7 @@ _IMPLICIT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 def execution_params(action: str, params: dict | None) -> dict:
     """The parameters that determine what would actually happen."""
-    if action in ("organ_forge", "memory_lens"):
+    if action in ("organ_forge", "memory_lens", "workshop_reactor", "worktree_lab"):
         return dict(params or {})
     if action in ("workshop_skill", "workshop_apprentice"):
         return {k: v for k, v in (params or {}).items() if k not in ("reason", "reasoning")}
@@ -110,7 +110,7 @@ def execution_fingerprint(action: str, params: dict | None) -> str:
 
 def fingerprint_summary(action: str, params: dict | None, cap: int = 120) -> str:
     """Short human/log-readable form of what made this request distinct."""
-    if action in ("consult_frontier", "workshop_skill", "workshop_apprentice", "organ_forge", "memory_lens"):
+    if action in ("consult_frontier", "workshop_skill", "workshop_apprentice", "organ_forge", "memory_lens", "workshop_reactor", "worktree_lab"):
         return f"{action}(arguments omitted)"[:cap]
     items = execution_params(action, params)
     rendered = ",".join(f"{k}={items[k]}" for k in sorted(items))
