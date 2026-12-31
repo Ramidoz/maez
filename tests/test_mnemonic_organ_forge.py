@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import random
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -29,7 +30,8 @@ def api():
     return mnemonic_organ_forge
 
 
-DAY = 86400
+NS = 10**9
+DAY = 86_400 * NS
 PROGRAM = """
 def score(row):
     cycles = row["age_days"] / row["recurrence_days"]
@@ -63,25 +65,27 @@ def world(f, start, size, *, drift=False):
         text = "disk at 72%" if numeric else "the queue is empty"
         # A washout separates even the earliest held-out history from discovery.
         at = (10000 + i * 2 + (200 if i >= 128 else 0)) * DAY
-        last = at - round(age * DAY)
-        previous = last - round(scale * DAY * rng.uniform(0.8, 1.2))
-        times = (previous - round(scale * DAY), previous, last)
+        last = at - round(age * 86_400) * NS
+        previous = last - round(scale * 86_400 * rng.uniform(0.8, 1.2)) * NS
+        times = (previous - round(scale * 86_400) * NS, previous, last)
         history = tuple(
             f.Observation(
                 occurred_at=t,
-                acquired_at=t + 1,
+                acquired_at=t + NS,
                 root_ancestry=(f"event-{i}-{j}",),
                 text=text,
                 source_kind="tool_observation" if numeric else "note",
                 authorship="sensor" if numeric else "owner",
-                trust_tier="verified" if numeric else "owner",
+                trust_tier="observed" if numeric else "lived",
             )
             for j, t in enumerate(times)
         )
         correct = rng.expovariate(1 / scale) > age
         if drift:
             correct = rng.random() < 2 ** (-age / 14) * (max(0.05, 2**-age) if numeric else 1)
-        rows.append(f.RecallCase(at, history, at + 8, f"outcome-{i}", "host_verification", correct))
+        rows.append(
+            f.RecallCase(at, history, at + 8 * NS, f"outcome-{i}", "host_verification", correct)
+        )
     return tuple(rows)
 
 
@@ -108,6 +112,98 @@ def test_requires_two_consecutive_completed_epochs_even_on_submission(tmp_path):
     with pytest.raises(ValueError, match="gap"):
         submit(f, db, proposal(f), gap=None)
     assert db.trials() == []
+
+
+def test_gap_calibration_is_bound_to_the_whole_trailing_window():
+    f = api()
+    epochs = ((3, 0.08), (4, 0.13), (5, 0.12))
+    assert f.detect_stubborn_gap(epochs, min_epochs=3, residual_threshold=0.1) is None
+    gap = f.detect_stubborn_gap(epochs, min_epochs=3, residual_threshold=0.08)
+    assert gap == f.MnemonicGap(epochs, min_epochs=3, residual_threshold=0.08)
+    assert gap.sha256() != replace(gap, min_epochs=2).sha256()
+    assert gap.sha256() != replace(gap, residual_threshold=0.07).sha256()
+    assert f.detect_stubborn_gap(epochs, min_epochs=4, residual_threshold=0.01) is None
+    for bad in (
+        dict(min_epochs=0),
+        dict(min_epochs=True),
+        dict(residual_threshold=math.nan),
+        dict(residual_threshold=-0.1),
+        dict(residual_threshold=1.1),
+    ):
+        with pytest.raises(ValueError):
+            f.detect_stubborn_gap(epochs, **bad)
+        with pytest.raises(ValueError):
+            replace(gap, **bad)
+
+
+@pytest.mark.parametrize(
+    "source,author,tier",
+    [
+        ("user_message", "owner", "LIVED"),
+        ("lived_episode", "bonded_dialogue", "LIVED"),
+        ("telegram_exchange", "mixed", "LIVED"),
+        ("sensor", "sensor", "OBSERVED"),
+        ("screen_observation", "system", "OBSERVED"),
+        ("tool_observation", "tool", "OBSERVED"),
+        ("belief_claim", "owner", "OBSERVED"),
+        ("belief_claim", "owner_testimony", "LIVED"),
+        ("belief_claim", "tool_witness", "OBSERVED"),
+        ("note", "system", "COVENANT"),
+    ],
+)
+def test_canonical_observations_project_real_tiers(source, author, tier):
+    from memory.memory_manager import TrustTier
+
+    assert (
+        Path(sys.modules[TrustTier.__module__].__file__).resolve().parents[1]
+        == Path(__file__).resolve().parents[1]
+    )
+    f = api()
+    case = world(f, 0, 1)[0]
+    for trust in (TrustTier[tier], TrustTier[tier].value):
+        obs = replace(case.history[-1], source_kind=source, authorship=author, trust_tier=trust)
+        row = f.candidate_statistics(replace(case, history=(obs,)))
+        for name in ("lived", "observed", "covenant"):
+            field = name + "_trust"
+            assert row[field] == (name == trust)
+            assert f.MnemonicSpec(field).stat == field
+            f.MnemonicProgramSpec(f"def score(row): return row[{field!r}]")
+        assert row["owner_trust"] == row["lived_trust"]
+        assert row["verified_trust"] == row["observed_trust"]
+
+
+@pytest.mark.parametrize("tier", ["self_observed", "untrusted", "self_authored", "unknown"])
+def test_no_observation_source_rescues_ineligible_tier(tier):
+    f = api()
+    case = world(f, 0, 1)[0]
+    obs = replace(case.history[-1], source_kind="user_message", authorship="owner", trust_tier=tier)
+    with pytest.raises(ValueError, match="ineligible"):
+        f.candidate_statistics(replace(case, history=(obs,)))
+
+
+@pytest.mark.parametrize(
+    "witness", ["host_verification", "owner_correction", "process_exit_only", "workshop"]
+)
+def test_independent_witnesses_and_exact_subsecond_utc_statistics(witness):
+    f = api()
+    start = 1_800_000_000 * NS
+    history = tuple(
+        f.Observation(
+            start + t, start + t, (str(t),), "disk at 42%", "tool_observation", "sensor", "verified"
+        )
+        for t in (1, 2)
+    )
+    case = f.RecallCase(start + NS // 2, history, start + NS, "exit", witness, True)
+    stats = f.candidate_statistics(case)
+    assert stats["recurrence_days"] == 1 / DAY
+    assert stats["age_days"] == (NS // 2 - 2) / DAY
+    assert f.legacy_scores(case)[1] == pytest.approx(2 ** (-stats["age_days"]))
+    with pytest.raises(ValueError):
+        f.candidate_statistics(replace(case, history=history[::-1]))
+    with pytest.raises(ValueError):
+        f.candidate_statistics(
+            replace(case, history=(history[0], replace(history[1], occurred_at=start + 1)))
+        )
 
 
 @pytest.mark.parametrize(
@@ -179,6 +275,9 @@ def test_closed_algebra_and_canonical_receipts():
         "root_diversity",
         "owner_trust",
         "verified_trust",
+        "lived_trust",
+        "observed_trust",
+        "covenant_trust",
         "is_tool",
         "is_note",
     }
@@ -258,7 +357,7 @@ def test_nonstationary_retirement_benchmark(tmp_path, kind):
     assert result["spec_sha256"] == spec.sha256() and before == repr(rows)
     loss = result["brier"]
     assert loss["candidate"] > 0
-    for arm in ("incumbent", "recency", "stale", "time_index", "constant"):
+    for arm in ("incumbent", "recency", "stale", "time_index", "marginal"):
         assert loss["candidate"] < loss[arm]
     assert len(result["placebos"]) == 19 and min(result["placebos"]) > loss["candidate"]
     assert result["rank"] == 1 and result["p"] == 0.05
@@ -332,7 +431,10 @@ def test_negative_controls_ties_blocks_and_small_samples(tmp_path):
     db = f.MnemonicOrganForge(tmp_path / "review.db")
     small = submit(f, db, proposal(f), heldout=world(f, 128, 32))
     assert not small["gates"]["sufficient"] and small["status"] == "rejected"
-    constant = submit(f, db, f.MnemonicProgramSpec("def score(row): return 0.5"))
+    balanced = [replace(c, confirmed=bool(i % 2)) for i, c in enumerate(world(f, 0, 128))]
+    constant = submit(
+        f, db, f.MnemonicProgramSpec("def score(row): return 0.5"), discovery=balanced
+    )
     assert constant["rank"] == 20 and constant["p"] == 1.0 and not constant["gates"]["controls"]
     # A repeated within-block rhythm survives every block permutation exactly.
     values = [float(i % 8) for i in range(128)]
@@ -344,6 +446,51 @@ def test_negative_controls_ties_blocks_and_small_samples(tmp_path):
         assert sorted(order) == list(range(128))
         assert all(order[i] % 8 == i % 8 for i in range(128))
     assert len(db.trials()) == 2 and db.scars() == []
+
+
+def test_skewed_discovery_marginal_blocks_a_forecast_that_beats_half_and_trend(tmp_path):
+    f = api()
+    train = [replace(c, confirmed=i >= 32) for i, c in enumerate(world(f, 0, 128))]
+    test = [replace(c, confirmed=i % 5 != 0) for i, c in enumerate(world(f, 128, 320))]
+    db = f.MnemonicOrganForge(tmp_path / "marginal.db")
+    result = submit(
+        f, db, f.MnemonicProgramSpec("def score(row): return 0.65"), discovery=train, heldout=test
+    )
+    assert not result["gates"]["controls"]
+    losses = result["brier"]
+    assert losses["marginal"] == pytest.approx(0.8 * 0.25**2 + 0.2 * 0.75**2)
+    assert losses["marginal"] < losses["candidate"] < min(0.25, losses["time_index"])
+
+
+def test_seed_controls_permutations_and_both_bootstrap_paths(tmp_path):
+    f = api()
+    results = []
+    for i, seed in enumerate((77, 77, 78)):
+        db = f.MnemonicOrganForge(tmp_path / f"seed-{i}.db", seed=seed)
+        result = submit(f, db, proposal(f))
+        assert db.trials()[0]["seed"] == seed
+        results.append((result["placebos"], result["ci95"]))
+    assert results[0] == results[1]
+    assert all(a != b for a, b in zip(results[1], results[2], strict=True))
+    values = [i**2 / 129**2 for i in range(129)]
+    assert f._paired_ci(values, seed=77) != f._paired_ci(values, seed=78)
+    with pytest.raises(ValueError):
+        f.MnemonicOrganForge(tmp_path / "bad.db", seed=True)
+
+
+def test_configured_rent_applies_at_admission_and_audit(tmp_path, monkeypatch):
+    f = api()
+    db = f.MnemonicOrganForge(tmp_path / "rent.db", max_p95_ms=3.0)
+    ticks = iter(range(0, 10**12, 2_500_000))
+    monkeypatch.setattr(f.time, "perf_counter_ns", lambda: next(ticks))
+    assert submit(f, db, proposal(f))["status"] == "SHADOW"
+    assert db.audit_shadow(0, world(f, 600, 32))["status"] == "SHADOW"
+    ticks = iter(range(0, 10**12, 3_000_001))
+    assert db.audit_shadow(0, world(f, 700, 32))["reason"] == "rent"
+    assert all(t["max_p95_ms"] == 3.0 for t in db.trials())
+    for bad in (True, 0, -1, math.nan, math.inf):
+        with pytest.raises(ValueError):
+            f.MnemonicOrganForge(tmp_path / "bad.db", max_p95_ms=bad)
 
 
 def test_incomplete_tail_does_not_shift_the_rhythm_or_get_full_block_weight():
@@ -379,7 +526,7 @@ def test_placebo_tie_alone_blocks_admission(tmp_path):
 def test_zero_confidence_bound_alone_blocks_admission(tmp_path, monkeypatch):
     f = api()
     db = f.MnemonicOrganForge(tmp_path / "review.db")
-    monkeypatch.setattr(f, "paired_bootstrap_ci", lambda deltas: (0.0, 0.1))
+    monkeypatch.setattr(f, "paired_bootstrap_ci", lambda deltas, **kwargs: (0.0, 0.1))
     result = submit(f, db, proposal(f))
     assert [k for k, v in result["gates"].items() if not v] == ["incumbent"]
     assert result["status"] == "rejected"
@@ -395,7 +542,7 @@ def test_adverse_receipts_bind_outcomes_even_without_scores(tmp_path, monkeypatc
     )
     assert a["heldout_sha256"] != b["heldout_sha256"]
     submit(f, db, f.MnemonicProgramSpec(PROGRAM))
-    monkeypatch.setattr(f, "BWRAP", "/does/not/exist")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     later = world(f, 600, 32)
     audit = db.audit_shadow(0, later)
     assert audit["status"] == "dormant" and audit["heldout_sha256"] == f._manifest(later)
@@ -430,10 +577,39 @@ def test_sandbox_is_required_and_bad_outputs_leave_no_slot(tmp_path, monkeypatch
     for expr in ("-1", "1 / 0", "1.1", "1 < 2"):
         r = submit(f, db, f.MnemonicProgramSpec("def score(row): return " + expr))
         assert r["status"] == "rejected" and not r["gates"]["invariants"]
-    monkeypatch.setattr(f, "BWRAP", "/does/not/exist")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     r = submit(f, db, f.MnemonicProgramSpec(PROGRAM))
     assert r["slot"] is None and not r["gates"]["invariants"]
     assert db.verify_integrity() and len(db.trials()) == 5
+
+
+def test_guest_uses_host_layout_without_multiarch_or_lib64(tmp_path, monkeypatch):
+    f = api()
+    executable = tmp_path / "base-python"
+    executable.touch()
+    stdlib = tmp_path / "stdlib"
+    stdlib.mkdir()
+    monkeypatch.setattr(sys, "base_executable", str(executable), raising=False)
+    monkeypatch.setattr(
+        f.sysconfig, "get_path", lambda name: str(stdlib) if name == "stdlib" else None
+    )
+    monkeypatch.setattr(f.sysconfig, "get_config_var", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/bwrap" if name == "bwrap" else None)
+    is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda path: path != Path("/lib64") and is_dir(path))
+    commands = []
+
+    def capture(command, **kwargs):
+        commands.append(command)
+        raise OSError("captured")
+
+    monkeypatch.setattr(subprocess, "Popen", capture)
+    with pytest.raises(OSError, match="captured"), f._guest(f.MnemonicProgramSpec(PROGRAM)):
+        pytest.fail("unexpected guest")
+    (cmd,) = commands
+    assert cmd[0] == "/opt/bin/bwrap"
+    assert str(executable) in cmd and str(stdlib) in cmd and "/lib64" not in cmd
+    assert "--unshare-all" in cmd and "--remount-ro" in cmd
 
 
 def test_forward_scars_never_recycle_or_disturb_a_neighbor(tmp_path):
@@ -485,6 +661,27 @@ def test_rolling_audit_is_prospective_and_does_not_refit(tmp_path):
     assert db.trials()[0] == first and db.verify_integrity()
     with pytest.raises(ValueError):
         db.audit_shadow(0, world(f, 1000, 128))
+
+
+def test_legacy_seconds_receipt_stays_readable_but_cannot_start_a_nanosecond_audit(
+    tmp_path, monkeypatch
+):
+    f = api()
+    path = tmp_path / "legacy.db"
+    db = f.MnemonicOrganForge(path)
+    replay = f._replay
+
+    def old_receipt(*args):
+        scores, receipt, rent = replay(*args)
+        return scores, replace(receipt, procedure="mnemonic.v1"), rent
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f, "_replay", old_receipt)
+        trial = submit(f, db, proposal(f))
+    db = f.MnemonicOrganForge(path)
+    with pytest.raises(ValueError, match="procedure"):
+        db.audit_shadow(0, world(f, 600, 32))
+    assert db.verify_integrity() and db.trials() == [trial]
 
 
 def test_favorable_tail_cannot_hide_a_regressed_window(tmp_path):
@@ -646,14 +843,49 @@ def test_double_slash_cannot_alias_reserved_paths(tmp_path, monkeypatch):
         assert not list(root.iterdir())
 
 
+@pytest.mark.parametrize("variable", ["MAEZ_DATA", "MAEZ_HOME"])
+def test_aliased_runtime_configuration_cannot_expose_a_ledger(tmp_path, monkeypatch, variable):
+    f = api()
+    base = tmp_path / "runtime"
+    base.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(base)
+    for configured in ("/" + str(base), base / ".." / "runtime", link):
+        monkeypatch.setenv(variable, str(configured))
+        for name in ("memory", "logs"):
+            with pytest.raises(ValueError, match="isolated"):
+                f._ledger_path(base / name / "ledger.db")
+
+
+def test_all_ledger_files_use_the_experiment_reader_boundary(tmp_path, monkeypatch):
+    from core.plastic import memory_experiment_reader as reader
+
+    calls = set()
+    original = reader._isolated_path
+
+    def check(path):
+        calls.add(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(reader, "_isolated_path", check)
+    f = api()
+    db = f.MnemonicOrganForge(tmp_path / "ledger.db")
+    assert calls == {Path(str(db.path) + suffix) for suffix in ("", "-wal", "-shm", "-journal")}
+    linked = tmp_path / "linked.db"
+    linked.hardlink_to(db.path)
+    with pytest.raises(ValueError):
+        f.MnemonicOrganForge(linked)
+    with pytest.raises(ValueError):
+        f.MnemonicOrganForge(tmp_path / "settings.yaml")
+
+
 def test_clean_subprocess(tmp_path):
     """Serial child under the same pinned interpreter, no inherited Phase 1 modules."""
     if os.getenv("MNEMONIC_CHILD") != "1":
+        mask = os.getenv("MAEZ_TEST_CPU_MASK")
         result = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if mask else []),
                 sys.executable,
                 "-m",
                 "pytest",
@@ -672,7 +904,6 @@ def test_clean_subprocess(tmp_path):
                 OMP_NUM_THREADS="1",
                 MKL_NUM_THREADS="1",
                 OPENBLAS_NUM_THREADS="1",
-                LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
             ),
             capture_output=True,
             text=True,
@@ -693,9 +924,9 @@ def test_clean_subprocess(tmp_path):
                 "openai",
                 "ollama",
                 "anthropic",
-                "yaml",
                 "llama_cpp",
             }
+            or module == "memory.memory_manager"
             or "llm" in module
             or "claude_tier" in module
         )
@@ -707,6 +938,8 @@ def test_clean_subprocess(tmp_path):
         if event == "import" and forbidden(args[0]):
             violations.append(args[0])
         if event in ("open", "ctypes.dlopen") and isinstance(args[0], (str, bytes)):
+            # The Phase 0 path guard imports PyYAML via temporal_spine.identity.
+            # Opening any YAML data, including identity/config, is still forbidden.
             path = os.fsdecode(args[0]).lower()
             if (
                 path.endswith((".yaml", ".yml", ".gguf", ".safetensors"))
@@ -717,7 +950,7 @@ def test_clean_subprocess(tmp_path):
                 violations.append(path)
         if event == "subprocess.Popen":
             guests.append(args[1])
-            if args[0] != "/usr/bin/bwrap":
+            if args[0] != shutil.which("bwrap"):
                 violations.append(args[0])
         if violations:
             raise RuntimeError(str(violations))

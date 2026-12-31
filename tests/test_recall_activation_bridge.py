@@ -11,11 +11,14 @@ import math
 import os
 from pathlib import Path
 from random import Random
+from statistics import fmean, pstdev
 import subprocess
 import sys
 from time import perf_counter_ns, time_ns
 
 import pytest
+
+NS = 10**9
 
 
 def api():
@@ -42,13 +45,13 @@ def spec(**availability):
     )
 
 
-def row(key, score=0.0, *, tier="owner", kind="note", roots=None, **kwargs):
+def row(key, score=0.0, *, tier="lived", kind="note", roots=None, **kwargs):
     return api().ActivationCandidate(
         candidate_id=key,
         trust_tier=tier,
         source_kind=kind,
         root_ancestry=(key,) if roots is None else roots,
-        occurred_at=kwargs.pop("occurred_at", 1),
+        occurred_at=kwargs.pop("occurred_at", NS),
         score=score,
         **kwargs,
     )
@@ -71,6 +74,64 @@ def test_no_implicit_activation_or_live_packet(monkeypatch):
         bridge.propose(pool, spec(), k=1, live_applied=True)
     with pytest.raises(PermissionError):
         bridge.activate_live(consent_receipt="unverified")
+
+
+@pytest.mark.parametrize("name", ["LIVED", "OBSERVED", "COVENANT"])
+def test_native_tiers_can_pin_and_move_within_their_partition(name):
+    from memory.memory_manager import TrustTier
+
+    tier = TrustTier[name]
+    anchor = row("a", tier=tier, pinned=True)
+    low = row("b", tier=tier.value)
+    high = row("c", 1, tier=tier)
+    assert anchor.trusted and high.partition == low.partition
+    bridge = api().ShadowActivationBridge(enabled=True)
+    assert bridge.propose([anchor, low, high], spec(), k=2).treatment.ids == ("a", "c")
+    if tier != TrustTier.COVENANT:
+        legacy = "owner" if tier == TrustTier.LIVED else "verified"
+        assert row("d", tier=legacy).partition == low.partition
+
+
+def test_native_tiers_never_override_disallowed_origins():
+    from core.dispatcher.spec import ExternalSource
+    from memory.memory_manager import TrustTier
+
+    for tier in (TrustTier.SELF_OBSERVED, TrustTier.UNTRUSTED):
+        assert not row("x", tier=tier).trusted
+        with pytest.raises(ValueError):
+            row("x", tier=tier, pinned=True)
+    for kind in (
+        "web_tainted",
+        "self_authored",
+        "web_search",
+        "reddit_post",
+        "reddit/r/test",
+        "frontier_consult",
+        "claude_tier_response",
+        "self_web_claim",
+        "REDDIT_SOURCE",
+        "external_untrusted",
+        "self_observed",
+        "untrusted",
+        "introspection",
+        "maez_remember",
+        "maez_self",
+        "maez_reflection",
+        *(source.value for source in ExternalSource),
+    ):
+        untrusted = row("x", tier="covenant", kind=kind)
+        assert not untrusted.trusted
+        with pytest.raises(ValueError):
+            replace(untrusted, pinned=True)
+
+
+def test_explicit_external_lineage_wins_over_trusted_pointer():
+    external = row("second", 5, tier="lived", external_untrusted=True)
+    with pytest.raises(ValueError):
+        replace(external, pinned=True)
+    bridge = api().ShadowActivationBridge(enabled=True)
+    packet = bridge.propose([row("first", tier="lived"), external], spec(), k=1)
+    assert packet.control == packet.treatment
 
 
 def test_adversarial_scores_cannot_cross_any_partition_or_pin():
@@ -185,6 +246,8 @@ def test_bad_inputs_cannot_become_proposals():
         dict(score=math.inf),
         dict(score=math.nan),
         dict(occurred_at=True),
+        dict(occurred_at=-1),
+        dict(occurred_at=1.5),
         dict(root_ancestry="root"),
         dict(root_ancestry=(" ",)),
         dict(pinned=1),
@@ -225,18 +288,18 @@ def test_exact_query_coverage_and_partitioned_self_chronology_survive_truncation
     tied = SelfEvent("skill_attempt", 2, 20)
     early = SelfEvent("tool_receipt", "r", 10, 18)
     rows = [
-        row("a", kind="self_event", occurred_at=20, self_event=late),
-        row("b", kind="self_event", occurred_at=20, self_event=tied),
-        row("c", kind="self_event", occurred_at=10, self_event=early),
-        row("d", kind="self_event", tier="verified", occurred_at=20, self_event=late),
+        row("a", kind="self_event", occurred_at=20 * NS, self_event=late),
+        row("b", kind="self_event", occurred_at=20 * NS, self_event=tied),
+        row("c", kind="self_event", occurred_at=10 * NS, self_event=early),
+        row("d", kind="self_event", tier="verified", occurred_at=20 * NS, self_event=late),
         row("outside", source=SubstrateSource.PRIVATE_THOUGHTS),
     ]
     coverage = ApertureCoverage(11, 41, len(rows), "lifetime")
     p = bridge.propose(rows, spec(), k=1, coverage=coverage)
     assert p.coverage == coverage and not p.coverage.confirmed_lifetime_absence
     assert [(w.trust_tier, w.source_kind) for w in p.chronology] == [
-        ("owner", "self_event"),
-        ("verified", "self_event"),
+        ("lived", "self_event"),
+        ("observed", "self_event"),
     ]
     assert [(e.id, e.seq) for e in p.chronology[0].events] == [("r", 1), (2, 2), (3, 3)]
     assert p.chronology[0].events[0].end_at == early.end_at
@@ -247,7 +310,19 @@ def test_exact_query_coverage_and_partitioned_self_chronology_survive_truncation
     with pytest.raises(ValueError):
         bridge.propose(rows, spec(), k=1, coverage=ApertureCoverage(4, 4, 4))
     with pytest.raises(ValueError):
-        bridge.propose([replace(rows[0], occurred_at=19)], spec(), k=1)
+        bridge.propose([replace(rows[0], occurred_at=19 * NS)], spec(), k=1)
+
+
+def test_exact_utc_self_event_alignment_without_float_epoch_rounding():
+    from core.cognition.self_chronology import SelfEvent
+
+    event = SelfEvent("tool_receipt", "prior", "2023-11-14T22:13:20.123456Z")
+    at_ns = 1_700_000_000_123_456_000
+    item = row("a", occurred_at=at_ns, self_event=event)
+    assert item.occurred_at == at_ns
+    for mismatch in (at_ns + 1, at_ns - 1, event.at.timestamp()):
+        with pytest.raises(ValueError):
+            replace(item, occurred_at=mismatch)
 
 
 def witness(root, member):
@@ -321,6 +396,67 @@ def layers():
 
 def cues(i):
     return f"q{i}", f"q{i ^ 1}"
+
+
+def test_all_graph_horizons_normalize_signed_margins_and_keep_their_magnitude(monkeypatch):
+    from core.memory.reconsolidation_graph import HORIZONS, Edge, ReconsolidationViewGraph
+    from core.memory.root_ancestry import RootAncestry
+    from core.plastic.retrieval_policy import CoEvolvingRetrievalPolicy
+
+    atoms = ("a", "b", "c", "d")
+    graph = ReconsolidationViewGraph(
+        [
+            [RootAncestry(key, "source", (), (key,), "known")]
+            for key in (*atoms, "q", "control", "via")
+        ],
+        [
+            Edge("q", "a", 3),
+            Edge("q", "b", 2),
+            Edge("control", "a", 1),
+            Edge("control", "via", 3),
+            Edge("via", "c"),
+        ],
+    )
+    policy = CoEvolvingRetrievalPolicy()
+    captured = []
+    rank = policy.rank
+
+    def capture(ctx, nominations, **kwargs):
+        captured.extend(n for n in nominations if n.pathway.startswith("sr_"))
+        return rank(ctx, nominations, **kwargs)
+
+    monkeypatch.setattr(policy, "rank", capture)
+    bridge = api().ShadowActivationBridge(enabled=True, graph=graph, policy=policy)
+    pool = [row(key, probability=0.25) for key in atoms]
+    packet = bridge.propose(pool, spec(), k=3, cue_pair=("q", "control"))
+    # A larger raw hit for a, but more of that mass survives the matched cue.
+    assert packet.treatment.ids == ("b", "a", "c")
+    expected = {}
+    for path, gamma in zip(("sr_short", "sr_medium", "sr_long"), HORIZONS, strict=True):
+        # The two-hop control term changes the z-scores across horizons.
+        margins = [0.35 * gamma, 0.40 * gamma, -0.75 * gamma**2, 0.0]
+        for key, margin in zip(atoms[:2], margins[:2], strict=True):
+            expected[path, key] = (margin - fmean(margins)) / pstdev(margins)
+    assert {(n.pathway, n.atom_id): n.z for n in captured} == pytest.approx(expected)
+    assert all(n.generation == graph.generation and n.probability == 0.25 for n in captured)
+
+
+def test_uniform_graph_advantage_abstains_without_a_normalization_scale():
+    from core.memory.reconsolidation_graph import Edge, ReconsolidationViewGraph
+    from core.memory.root_ancestry import RootAncestry
+
+    graph = ReconsolidationViewGraph(
+        [
+            [RootAncestry(key, "source", (), (key,), "known")]
+            for key in ("a", "b", "c", "q", "control", "outside")
+        ],
+        [Edge("q", key, 7) for key in ("a", "b", "c")] + [Edge("q", "outside", 19)],
+    )
+    bridge = api().ShadowActivationBridge(enabled=True, graph=graph)
+    packet = bridge.propose(
+        [row("a"), row("b", 0.1), row("c")], spec(), k=2, cue_pair=("q", "control")
+    )
+    assert packet.treatment.ids == ("b", "a")
 
 
 def test_both_organs_affect_order_and_neither_learns_from_a_proposal():
@@ -508,7 +644,7 @@ def test_future_or_same_execution_cannot_supply_its_own_forecast(tmp_path, leak)
     registry = EarnedAutonomyRegistry(tmp_path / "leak.db")
     future = time_ns() // 10**9 + 600
     bad = {
-        "timestamp": dict(occurred_at=future),
+        "timestamp": dict(occurred_at=future * NS),
         "interval": dict(self_event=SelfEvent("tool_receipt", "prior", 1, future)),
         "ancestry": dict(root_ancestry=("trial",)),
         "tool_exit": dict(self_event=SelfEvent("tool_receipt", "trial", 1, 2)),
@@ -524,6 +660,26 @@ def test_future_or_same_execution_cannot_supply_its_own_forecast(tmp_path, leak)
                 cue_pair=cues(0),
             )
         assert all(len(registry.history(name)) == 1 for name in experiment.organs)
+
+
+def test_trial_cutoff_preserves_a_single_nanosecond_and_event_end(tmp_path, monkeypatch):
+    from core.cognition.self_chronology import SelfEvent
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    real, swap, _ = layers()
+    registry = EarnedAutonomyRegistry(tmp_path / "clock.db")
+    cutoff = 1_700_000_000_123_456_000
+    monkeypatch.setattr(api(), "time_ns", lambda: cutoff)
+    options = dict(context=context(True), cue_pair=cues(0))
+    a, b = votes()
+    with trial(real, swap, registry) as experiment:
+        earlier = replace(a, occurred_at=cutoff - 1)
+        assert experiment.propose("prior", [earlier, b], spec(), **options)
+        with pytest.raises(ValueError, match="pre-execution"):
+            experiment.propose("tie", [replace(a, occurred_at=cutoff), b], spec(), **options)
+        event = SelfEvent("tool_receipt", "earlier", 1, "2023-11-14T22:13:20.123456Z")
+        with pytest.raises(ValueError, match="pre-execution"):
+            experiment.propose("end", [replace(a, self_event=event), b], spec(), **options)
 
 
 def test_training_root_is_not_a_holdout_even_in_a_fresh_registry(tmp_path):
@@ -608,12 +764,11 @@ def test_isolated_cpu_p95_no_model_imports_and_byte_replay(tmp_path):
     """Cold interpreter per hash seed, including real policy, graph and registry."""
     if not os.getenv("PHASE3_REPLAY_CHILD"):
         replays = []
+        mask = os.getenv("MAEZ_TEST_CPU_MASK")
         for seed in ("47", "1901"):
             result = subprocess.run(
                 [
-                    "taskset",
-                    "-c",
-                    "0-3,10-31",
+                    *(["taskset", "-c", mask] if mask else []),
                     sys.executable,
                     "-m",
                     "pytest",
@@ -622,6 +777,8 @@ def test_isolated_cpu_p95_no_model_imports_and_byte_replay(tmp_path):
                     "-p",
                     "no:cacheprovider",
                     "--noconftest",
+                    "--basetemp",
+                    str(tmp_path / f"replay-{seed}"),
                     f"{__file__}::test_isolated_cpu_p95_no_model_imports_and_byte_replay",
                 ],
                 cwd=Path(__file__).resolve().parents[1],
@@ -634,7 +791,6 @@ def test_isolated_cpu_p95_no_model_imports_and_byte_replay(tmp_path):
                     OMP_NUM_THREADS="1",
                     MKL_NUM_THREADS="1",
                     OPENBLAS_NUM_THREADS="1",
-                    LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
                 ),
                 text=True,
                 capture_output=True,

@@ -1,7 +1,7 @@
 # Copyright © 2026 Rohit Ananthan
 # Licensed under the GNU Affero General Public License v3.0 or later.
 # See LICENSE for full text.
-"""Offline, proposal-only challenger to narrative_weave (Decisions 12 and 23).
+"""Offline, proposal-only challenger to narrative_weave (Decisions 2, 12, 23, 29).
 
 Supply frozen episodes with an embedding or inject an offline encoder. No
 implicit encoder, store, promotion or Layer 0 writes. Candidate discovery is
@@ -18,21 +18,29 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from hashlib import blake2b, sha256, shake_128
 import json
 from math import isfinite, log2
 import os
 from pathlib import Path
 import re
+from secrets import token_bytes
 from struct import Struct
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
+
+from core.infra import paths
+from core.plastic import situation_coder
+from core.plastic.memory_experiment_reader import _isolated_path
+from core.time.temporal_spine import try_canonical_utc
 
 from . import narrative_weave as v0
 from .root_ancestry import COVERAGE_KNOWN, COVERAGE_PARTIAL, COVERAGE_UNKNOWN, RootAncestry
 
 
-_FORMAT = "shadow-weave.v1"
+_FORMAT = "shadow-weave.v2"
+# Instrument identified by memory/embedding_contract.json. No encoder load.
+_MINILM = "all-MiniLM-L6-v2:384"
 _MAX_CANDIDATES = 64
 _BAND_CAP = 16
 _DAY_CAP = 4
@@ -84,31 +92,67 @@ def _ancestry(episode: dict, key: str) -> tuple[tuple[str, ...], str]:
     return tuple(sorted(set(roots))), coverage
 
 
-def _day(episode: dict) -> int | None:
-    # Mirror the EpisodeStore UTC convention without importing identity/config.
+def _day(episode: dict, owner_tz: ZoneInfo | None = None) -> int | None:
     instant = episode.get("occurred_at") or episode.get("created_at")
     try:
-        stamp = instant if isinstance(instant, datetime) else datetime.fromisoformat(instant)
-        if stamp.tzinfo is not None:
-            stamp = stamp.astimezone(UTC)
-    except (ValueError, TypeError, OverflowError):
+        stamp = try_canonical_utc(instant, field_name="event_at")
+        if stamp is None:
+            return None
+        return (stamp.astimezone(owner_tz) if owner_tz else stamp).toordinal()
+    except OverflowError:
         return None
-    return stamp.toordinal()
 
 
-def _terms(episode: dict, text: str) -> list[str]:
+def _labels(data: dict) -> dict:
+    """Normalize before comparing denials and before projecting the same IDs."""
+    if not isinstance(data, dict):
+        raise ValueError("invalid episode entity")
+    labels = data.copy()
+    for field in ("id", "entity_id", "canonical_id", "name"):
+        if isinstance(labels.get(field), str):
+            labels[field] = labels[field].strip()
+    aliases = labels.get("aliases") or ()
+    if isinstance(aliases, str):
+        aliases = (aliases,)
+    labels["aliases"] = tuple(alias.strip() for alias in aliases if isinstance(alias, str))
+    return labels
+
+
+def _terms(episode: dict, text: str, key: bytes) -> tuple[str, list[str]]:
+    """Apply Decision 2 before encoding, hashing or indexing either channel."""
+    entities = []
+    for data in (episode, episode.get("metadata", {})):
+        if (
+            not isinstance(data, dict)
+            or situation_coder._denied(data)
+            or situation_coder._person(data)
+            or not situation_coder._text_allowed(data)
+        ):
+            return "", []
+        for field in ("entities", "participants"):
+            items = data.get(field) or ()
+            if isinstance(items, (str, dict)):
+                items = (items,)
+            for item in items:
+                # Bare episode labels can be names. Treat these as unclassified.
+                entity = _labels({"id": item} if isinstance(item, str) else item)
+                if "metadata" in entity:
+                    entity["metadata"] = _labels(entity["metadata"])
+                if field == "participants":
+                    entity["third_party"] = True
+                entities.append(entity)
+    visible, aliases = situation_coder._entities(entities)
+    if aliases:
+
+        def clear(match):
+            # Match the coder's casefold-before-tokenization order (e.g. İ).
+            words = _WORDS.findall(match[0].casefold())
+            return match[0] if aliases.isdisjoint(words) else ""
+
+        text = _WORDS.sub(clear, text).strip()
     features = {"w:" + t for t in _WORDS.findall(text.casefold())}
-    for field in ("entities", "participants"):
-        names = episode.get(field) or ()
-        if isinstance(names, str):
-            names = (names,)
-        features.update(
-            "e:" + name.strip().casefold()
-            for name in names
-            if isinstance(name, str) and name.strip()
-        )
-    # No plaintext summary or participant labels in the checkpoint.
-    return sorted(blake2b(t.encode(), digest_size=16).hexdigest() for t in features)
+    features.update("e:" + name.casefold() for _, name in visible)
+    return text, sorted(blake2b(t.encode(), key=key, digest_size=16).hexdigest() for t in features)
 
 
 def _bands(seed: bytes, features: Iterable[str], layout: Struct) -> Iterable[str]:
@@ -139,14 +183,18 @@ def _canonical(data) -> bytes:
 
 
 def _snapshot_path(path: str | Path) -> Path:
-    # Keep the offline boundary without importing the live path/config resolver.
-    path = Path(os.path.abspath(path))
-    if (
-        {"memory", "logs"}.intersection(path.parts)
-        or path.suffix.lower() in {".yaml", ".yml"}
-        or any(p.is_symlink() for p in (*reversed(path.parents), path))
+    # Normalize the double leading slash preserved by POSIX abspath.
+    path = Path("/" + os.path.abspath(path).lstrip("/"))
+    # Phase 0 compares configured roots literally. Also cover aliased roots.
+    if path.suffix.lower() in {".yaml", ".yml"} or any(
+        path.is_relative_to(base / name)
+        for base in {paths.home().resolve(), paths.data_dir().resolve()}
+        for name in ("memory", "logs")
     ):
-        raise ValueError("use an isolated index path without symlinks")
+        raise ValueError("use an isolated index file")
+    path = _isolated_path(path)
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("use an isolated regular index file")
     return path
 
 
@@ -157,17 +205,23 @@ class ScalableNarrativeWeaver:
     A term posting stops at posting_cap (1–64). At most 64 old episodes per
     arrival reach the exact scorer, even if every feature bucket collides.
     Missing or malformed timestamps use a bounded undated arrival window.
-    For precomputed embeddings supply the same embedder_id throughout, or omit
-    it throughout for an unlabelled fixture. Identical input is idempotent.
-    Conflicting reuse of a Layer 0 ID is refused.
+    Only the default MiniLM encoder inherits the v0 distance threshold. For
+    precomputed embeddings the host must supply consent-cleared vectors and
+    an explicit threshold. Label people and aliases before indexing. Use
+    structured non-person entities such as {"kind": "place", "id": "..."}.
+    Pass an owner timezone for local days, otherwise day buckets use UTC.
+    Retain index_key separately to resume. For a deterministic rebuild,
+    provide the same secret key, public seed, timezone and instrument.
     """
 
     def __init__(
         self,
         *,
         encoder=None,
-        distance_threshold: float = v0.WEAVE_DISTANCE_THRESHOLD,
+        distance_threshold: float | None = None,
         seed: int = 0,
+        index_key: bytes | None = None,
+        owner_tz: ZoneInfo | None = None,
         posting_cap: int = 32,
         links: Iterable[dict] = (),
         pending_proposals: Iterable[dict] = (),
@@ -176,12 +230,28 @@ class ScalableNarrativeWeaver:
             raise ValueError(f"posting cap must be an integer in [1, {_MAX_CANDIDATES}]")
         if type(seed) is not int:
             raise ValueError("expected integer seed")
-        if not isfinite(distance_threshold):
-            raise ValueError("non-finite distance threshold")
         self._encoder = encoder
         self._instrument = v0._embedder_id(encoder) if encoder is not None else None
+        if distance_threshold is None:
+            if self._instrument != _MINILM:
+                raise ValueError("explicit distance_threshold required for this instrument")
+            distance_threshold = v0.WEAVE_DISTANCE_THRESHOLD
+        if type(distance_threshold) not in (float, int) or not isfinite(distance_threshold):
+            raise ValueError("expected a finite distance_threshold")
         self._threshold = float(distance_threshold)
+        if owner_tz is not None and (not isinstance(owner_tz, ZoneInfo) or not owner_tz.key):
+            raise ValueError("expected a named owner timezone")
+        self._owner_tz = owner_tz
         self._seed = seed
+        if index_key is None:
+            index_key = token_bytes(32)
+        if type(index_key) is not bytes or not 16 <= len(index_key) <= 64:
+            raise ValueError("index_key must contain 16 to 64 secret bytes")
+        self._index_key = index_key
+        # The public LSH seed is in the snapshot. It cannot be the secret.
+        self._term_key = blake2b(
+            str(seed).encode(), key=index_key, person=b"maez.weave.v2", digest_size=32
+        ).digest()
         self._cap = posting_cap
         self._excluded = {
             _pair(str(row["from_episode_id"]), str(row["to_episode_id"]))
@@ -197,6 +267,11 @@ class ScalableNarrativeWeaver:
         self._postings: dict[str, list[str] | None] = {}
         self._edges: list[ShadowProposal] = []
         self._evaluated = 0
+
+    @property
+    def index_key(self) -> bytes:
+        """Secret for resuming this index. Never included in save_index()."""
+        return self._index_key
 
     @property
     def pairs_evaluated(self) -> int:
@@ -263,13 +338,18 @@ class ScalableNarrativeWeaver:
         key, text = v0._episode_id(episode), v0._episode_text(episode)
         if not key or not text:
             return ()
+        text, terms = _terms(episode, text, self._term_key)
+        if not text:
+            return ()
         raw = self._encoder.encode(text) if self._encoder is not None else episode.get("embedding")
         if raw is None:
             raise ValueError("supply an embedding or an offline encoder")
         vector = tuple(map(float, raw))
         if not vector or not isfinite(sum(x * x for x in vector)):
             raise ValueError("expected a finite nonempty vector")
-        if self._points and len(vector) != len(next(iter(self._points.values())).vector):
+        if len(vector) != getattr(self._encoder, "dimension", len(vector)) or (
+            self._points and len(vector) != len(next(iter(self._points.values())).vector)
+        ):
             raise ValueError("embedding dimension changed")
         instrument = (
             v0._embedder_id(self._encoder)
@@ -283,8 +363,10 @@ class ScalableNarrativeWeaver:
         ):
             raise ValueError("invalid or changed embedding instrument")
         roots, coverage = _ancestry(episode, key)
-        day, terms = _day(episode), _terms(episode, text)
-        fingerprint = sha256(_canonical([text, terms, day])).hexdigest()
+        day = _day(episode, self._owner_tz)
+        fingerprint = blake2b(
+            _canonical([text, terms, day]), key=self._term_key, digest_size=32
+        ).hexdigest()
         point = _Point(vector, roots, coverage, fingerprint)
         if key in self._points:
             if self._points[key] != point:
@@ -319,6 +401,8 @@ class ScalableNarrativeWeaver:
             {
                 "format": _FORMAT,
                 "seed": self._seed,
+                "key_id": sha256(self._term_key).hexdigest(),
+                "owner_tz": self._owner_tz.key if self._owner_tz else None,
                 "posting_cap": self._cap,
                 "distance_threshold": self._threshold,
                 "instrument": self._instrument,
@@ -337,7 +421,9 @@ class ScalableNarrativeWeaver:
         return snapshot
 
     @classmethod
-    def load_index(cls, source: bytes | str | Path, *, encoder=None) -> ScalableNarrativeWeaver:
+    def load_index(
+        cls, source: bytes | str | Path, *, encoder=None, index_key: bytes | None = None
+    ) -> ScalableNarrativeWeaver:
         """Restore an offline snapshot without encoding or rescoring history."""
         raw = source if isinstance(source, bytes) else _snapshot_path(source).read_bytes()
         digest, sep, payload = raw.partition(b"\n")
@@ -346,12 +432,18 @@ class ScalableNarrativeWeaver:
         data = json.loads(payload)
         if data["format"] != _FORMAT:
             raise ValueError("unknown shadow index format")
+        if index_key is None:
+            raise ValueError("supply the original index_key")
         index = cls(
             encoder=encoder,
             seed=data["seed"],
+            index_key=index_key,
+            owner_tz=ZoneInfo(data["owner_tz"]) if data["owner_tz"] else None,
             posting_cap=data["posting_cap"],
             distance_threshold=data["distance_threshold"],
         )
+        if sha256(index._term_key).hexdigest() != data["key_id"]:
+            raise ValueError("wrong index_key")
         if data["precomputed"] != (encoder is None) or (
             encoder is not None and index._instrument != data["instrument"]
         ):

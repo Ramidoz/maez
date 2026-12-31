@@ -25,6 +25,7 @@ from pathlib import Path
 import random
 import re
 import select
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -35,24 +36,46 @@ import time
 from core.infra import paths
 from core.learning.recognition import paired_bootstrap_ci
 from core.memory import memory_scoring
+from core.plastic import memory_experiment_reader
 from core.policies import maintenance_proposals as mp, sandbox_witnesses as sw
 
 _BATCH = 8
 _BLOCK = 8
 _WINDOW = 128
+_PROCEDURE = "mnemonic.v2.utc_ns"
+_NS_PER_SECOND = 10**9
+_NS_PER_DAY = 86_400 * _NS_PER_SECOND
+_MIN_EPOCHS = 2
+_RESIDUAL_THRESHOLD = 0.20
+# Mirror memory.memory_manager.TrustTier without loading its live client dependencies.
+_TRUSTED = ("lived", "observed", "covenant")
+_SENSOR_AUTHORS = ("sensor", "system", "tool")
+_AUTHORS = {
+    "user_message": ("owner",),
+    "lived_episode": ("owner", "bonded_dialogue", "mixed"),
+    "telegram_exchange": ("owner", "mixed"),
+    "sensor": _SENSOR_AUTHORS,
+    "screen_observation": _SENSOR_AUTHORS,
+    "tool_observation": _SENSOR_AUTHORS,
+    "belief_claim": ("owner", "owner_testimony", "tool_witness", *_SENSOR_AUTHORS),
+    "note": ("owner", "system"),
+}
+_WITNESSES = ("host_verification", "owner_correction", "process_exit_only", "workshop")
 _FIELDS = frozenset(
     {
         "age_days",
         "recurrence_days",
         "transition_surprisal",
         "root_diversity",
+        "lived_trust",
+        "observed_trust",
+        "covenant_trust",
         "owner_trust",
         "verified_trust",
         "is_tool",
         "is_note",
     }
 )
-BWRAP = "/usr/bin/bwrap"
 
 
 def _json(value):
@@ -77,7 +100,9 @@ def _probability(value):
     return type(value) in (int, float) and 0 <= value <= 1
 
 
-def _sustained(errors):
+def _sustained(errors, min_epochs, residual_threshold):
+    if type(min_epochs) is not int or min_epochs < 1 or not _probability(residual_threshold):
+        raise ValueError("expected a positive epoch count and normalized residual threshold")
     last = None
     for epoch, residual in errors:
         if (
@@ -88,7 +113,9 @@ def _sustained(errors):
         ):
             raise ValueError("expected consecutive completed epochs and normalized residuals")
         last = epoch
-    return len(errors) >= 2 and min(r for _, r in errors[-2:]) >= 0.20
+    return len(errors) >= min_epochs and all(
+        residual >= residual_threshold for _, residual in errors[-min_epochs:]
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,13 +124,15 @@ class MnemonicGap(_Canonical):
 
     epoch_errors: tuple[tuple[int, float], ...]
     target: str = "calibration"
+    min_epochs: int = _MIN_EPOCHS
+    residual_threshold: float = _RESIDUAL_THRESHOLD
 
     def __post_init__(self):
         if (
             self.target not in ("recall", "calibration")
             or type(self.epoch_errors) is not tuple
             or any(type(pair) is not tuple for pair in self.epoch_errors)
-            or not _sustained(self.epoch_errors)
+            or not _sustained(self.epoch_errors, self.min_epochs, self.residual_threshold)
         ):
             raise ValueError("no sustained mnemonic gap")
 
@@ -112,13 +141,27 @@ class MnemonicGap(_Canonical):
         return len(self.epoch_errors)
 
 
-def detect_stubborn_gap(epoch_errors, *, target="calibration"):
+def detect_stubborn_gap(
+    epoch_errors,
+    *,
+    target="calibration",
+    min_epochs: int = _MIN_EPOCHS,
+    residual_threshold: float = _RESIDUAL_THRESHOLD,
+):
     errors = tuple(tuple(pair) for pair in epoch_errors)
-    return MnemonicGap(errors, target) if _sustained(errors) else None
+    if _sustained(errors, min_epochs, residual_threshold):
+        return MnemonicGap(errors, target, min_epochs, residual_threshold)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
 class Observation:
+    """Host-cleared observation with integer UTC epoch nanosecond clocks.
+
+    A mixed exchange or bonded dialogue requires a separately cleared
+    projection. Its source label alone grants no access to the original text.
+    """
+
     occurred_at: int
     acquired_at: int
     root_ancestry: tuple[str, ...]
@@ -127,10 +170,23 @@ class Observation:
     authorship: str
     trust_tier: str
 
+    @property
+    def tier(self):
+        # Only the two original fixture triples have legacy spellings.
+        if (self.source_kind, self.authorship, self.trust_tier) == ("note", "owner", "owner"):
+            return "lived"
+        if (self.source_kind, self.authorship, self.trust_tier) == (
+            "tool_observation",
+            "sensor",
+            "verified",
+        ):
+            return "observed"
+        return self.trust_tier
+
 
 @dataclass(frozen=True, slots=True)
 class RecallCase:
-    """Chronological prefix for one subject, in UTC seconds. Text stays host-side."""
+    """Chronological prefix in integer UTC epoch nanoseconds. Text stays host-side."""
 
     query_at: int
     history: tuple[Observation, ...]
@@ -158,7 +214,7 @@ def _check(cases, roots):
             or type(c.history) is not tuple
             or not c.history
             or type(c.confirmed) is not bool
-            or c.witness_kind not in ("host_verification", "owner_correction")
+            or c.witness_kind not in _WITNESSES
         ):
             raise ValueError("invalid chronological case or witness")
         previous = c.query_at
@@ -173,8 +229,10 @@ def _check(cases, roots):
                 or type(obs.root_ancestry) is not tuple
                 or not obs.root_ancestry
                 or type(obs.text) is not str
-                or (obs.source_kind, obs.authorship, obs.trust_tier)
-                not in (("note", "owner", "owner"), ("tool_observation", "sensor", "verified"))
+                or type(obs.source_kind) is not str
+                or obs.authorship not in _AUTHORS.get(obs.source_kind, ())
+                or not isinstance(obs.trust_tier, str)
+                or obs.tier not in _TRUSTED
             ):
                 raise ValueError("ineligible history")
             prior = obs.occurred_at
@@ -190,7 +248,7 @@ def candidate_statistics(case):
     interval = surprise = 0.0
     if len(history) > 1:
         prev = history[-2]
-        interval = (last.occurred_at - prev.occurred_at) / 86400
+        interval = (last.occurred_at - prev.occurred_at) / _NS_PER_DAY
         # Conditional surprise of the last transition under the earlier prefix.
         same, total = 1, 2
         for i in range(1, len(history) - 1):
@@ -198,13 +256,17 @@ def candidate_statistics(case):
                 total += 1
                 same += history[i].source_kind == last.source_kind
         surprise = -math.log2(same / total)
+    tier = last.tier
     return dict(
-        age_days=(case.query_at - last.occurred_at) / 86400,
+        age_days=(case.query_at - last.occurred_at) / _NS_PER_DAY,
         recurrence_days=interval,
         transition_surprisal=surprise,
         root_diversity=sum(len(o.root_ancestry) for o in history),
-        owner_trust=int(last.trust_tier == "owner"),
-        verified_trust=int(last.trust_tier == "verified"),
+        lived_trust=int(tier == "lived"),
+        observed_trust=int(tier == "observed"),
+        covenant_trust=int(tier == "covenant"),
+        owner_trust=int(tier == "lived"),
+        verified_trust=int(tier == "observed"),
         is_tool=int(last.source_kind == "tool_observation"),
         is_note=int(last.source_kind == "note"),
     )
@@ -217,14 +279,15 @@ def legacy_scores(case):
     signals independently. Neither scorer here opens the recall sidecar.
     """
     last = case.history[-1]
+    # Subtract on the integer clock first. The incumbent takes seconds and
+    # reserves zero for "never recalled", so give it a positive relative origin.
+    elapsed = (case.query_at - last.occurred_at) / _NS_PER_SECOND
     recency = memory_scoring.promotion_score(
-        memory_scoring.RecallStats("", last_recalled_at=last.occurred_at),
+        memory_scoring.RecallStats("", last_recalled_at=1.0),
         weights=memory_scoring.PromotionWeights(recency=1.0),
-        now=case.query_at,
+        now=1.0 + elapsed,
     )
-    stale = memory_scoring.stale_number_weight(
-        last.text, age_hours=(case.query_at - last.occurred_at) / 3600
-    )
+    stale = memory_scoring.stale_number_weight(last.text, age_hours=elapsed / 3600)
     return recency, stale, recency * stale
 
 
@@ -365,9 +428,8 @@ class MnemonicProgramSpec(_Canonical):
 Spec = MnemonicSpec | MnemonicProgramSpec
 
 
-# Same sealed mounts and startup checks as memory_lens_forge._Guest and
-# self_dev/skill_guest.py. Importing those modules would load identity/YAML
-# and the self_dev provider client. Only the trusted driver sees the stream.
+# Same sealed startup checks as memory_lens_forge._Guest and self_dev/skill_guest.py.
+# Only the trusted driver sees the stream.
 _DRIVER = r"""
 import json, os, resource, socket, sys
 for key, limit in [(resource.RLIMIT_CPU, 2), (resource.RLIMIT_AS, 96 << 20),
@@ -406,10 +468,16 @@ def _exchange(proc, payload):
 
 @contextmanager
 def _guest(spec):
-    stdlib = "/usr/lib/" + Path("/usr/bin/python3").resolve().name
-    lib = "/lib/" + sysconfig.get_config_var("MULTIARCH")
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise ValueError("bwrap unavailable")
+    executable = getattr(sys, "base_executable", None) or getattr(sys, "_base_executable", None)
+    python = str(Path(executable or sys.executable).resolve(strict=True))
+    stdlib = sysconfig.get_path("stdlib")
+    if not stdlib or not Path(stdlib).is_dir():
+        raise ValueError("guest stdlib unavailable")
     cmd = [
-        BWRAP,
+        bwrap,
         "--unshare-all",
         "--unshare-user",
         "--disable-userns",
@@ -419,20 +487,27 @@ def _guest(spec):
         "--new-session",
         "--clearenv",
         "--ro-bind",
-        "/usr/bin/python3",
-        "/python",
+        python,
+        python,
         "--ro-bind",
         stdlib,
         stdlib,
-        "--ro-bind",
-        lib,
-        lib,
-        "--ro-bind",
-        "/lib64",
-        "/lib64",
+    ]
+    # A multiarch loader may itself live directly in /lib (e.g. aarch64).
+    arch = sysconfig.get_config_var("MULTIARCH")
+    lib = Path("/lib")
+    if arch and (lib / arch).is_dir():
+        for loader in sorted(lib.glob("ld-*.so*")):
+            if loader.is_file():
+                cmd.extend(("--ro-bind", str(loader), str(loader)))
+        lib /= arch
+    for directory in dict.fromkeys((str(lib), "/lib64", sysconfig.get_config_var("LIBDIR"))):
+        if directory and Path(directory).is_dir():
+            cmd.extend(("--ro-bind", directory, directory))
+    cmd += [
         "--remount-ro",
         "/",
-        "/python",
+        python,
         "-ISB",
         "-c",
         _DRIVER,
@@ -518,7 +593,7 @@ def _replay(spec, cases, before):
     raw = binary.pack(*values)
     if raw != binary.pack(*replay) or before != _manifest(cases):
         raise ValueError("non-reproducible replay")
-    receipt = RebuildReceipt("mnemonic.v1", before, spec.sha256(), sha256(raw).hexdigest(), True)
+    receipt = RebuildReceipt(_PROCEDURE, before, spec.sha256(), sha256(raw).hexdigest(), True)
     rent = dict(
         batch_size=_BATCH,
         batches=len(times),
@@ -542,14 +617,14 @@ def _blocks(values):
     return [values[i : i + _BLOCK] for i in range(0, len(values), _BLOCK)]
 
 
-def _block_shuffles(values):
+def _block_shuffles(values, *, seed: int = 0):
     """Exactly 19 distinct nonidentity permutations on the frozen held-out side."""
     blocks = _blocks(values)
     # Moving a short block into the middle would also shift the phase.
     tail = blocks.pop() if len(values) % _BLOCK else []
     if len(blocks) < 4:
         raise ValueError("insufficient blocks")
-    rng = random.Random(20261231)
+    rng = random.Random(seed)
     order = list(range(len(blocks)))
     seen = {tuple(order)}
     while len(seen) < 20:
@@ -563,14 +638,14 @@ def _mean(values):
     return math.fsum(values) / len(values)
 
 
-def _paired_ci(deltas):
+def _paired_ci(deltas, *, seed: int = 0):
     """Paired percentile bootstrap, keeping loss differences in time blocks."""
     blocks = _blocks(deltas)
     if len(deltas) % _BLOCK == 0:
-        return paired_bootstrap_ci([_mean(block) for block in blocks])
+        return paired_bootstrap_ci([_mean(block) for block in blocks], seed=seed)
     # With a partial tail, each bootstrap draw has a different case count.
     totals = [(math.fsum(block), len(block)) for block in blocks]
-    rng = random.Random(20260903)
+    rng = random.Random(seed)
     means = []
     for _ in range(10000):
         sample = rng.choices(totals, k=len(blocks))
@@ -592,7 +667,7 @@ def _trend(discovery, n):
     return [min(1, max(0, intercept + slope * (len(discovery) + i - center))) for i in range(n)]
 
 
-def _judge(spec, discovery, cases):
+def _judge(spec, discovery, cases, *, max_p95_ms, seed):
     n = len(cases)
     gates = dict(
         sufficient=len(discovery) >= 64 and n >= _WINDOW,
@@ -604,6 +679,8 @@ def _judge(spec, discovery, cases):
     )
     result = dict(
         gates=gates,
+        max_p95_ms=max_p95_ms,
+        seed=seed,
         n=n,
         discovery_n=len(discovery),
         discovery_sha256=_manifest(discovery),
@@ -616,7 +693,7 @@ def _judge(spec, discovery, cases):
     except (ArithmeticError, OSError, ValueError, RecursionError) as exc:
         return dict(result, reason=f"replay_failed:{exc}")
     gates["invariants"] = True
-    gates["rent"] = rent["p95_ms"] <= 2.0
+    gates["rent"] = rent["p95_ms"] <= max_p95_ms
 
     recency, stale, combined = zip(*(legacy_scores(c) for c in cases), strict=True)
     arms = dict(
@@ -625,19 +702,19 @@ def _judge(spec, discovery, cases):
         recency=recency,
         stale=stale,
         time_index=_trend(discovery, n),
-        constant=[0.5] * n,
+        marginal=[_mean([c.confirmed for c in discovery])] * n,
     )
     losses = {key: _losses(arm, cases) for key, arm in arms.items()}
     brier = {key: _mean(loss) for key, loss in losses.items()}
     candidate = brier["candidate"]
     # Resample paired contiguous blocks, retaining short-range dependence.
     deltas = [a - b for a, b in zip(losses["incumbent"], losses["candidate"], strict=True)]
-    ci = _paired_ci(deltas)
+    ci = _paired_ci(deltas, seed=seed)
     gates["incumbent"] = ci[0] > 0 and candidate < min(
         brier[k] for k in ("incumbent", "recency", "stale")
     )
-    gates["controls"] = candidate < min(brier["time_index"], brier["constant"])
-    placebos = [_mean(_losses(p, cases)) for p in _block_shuffles(values)]
+    gates["controls"] = candidate < min(brier["time_index"], brier["marginal"])
+    placebos = [_mean(_losses(p, cases)) for p in _block_shuffles(values, seed=seed)]
     rank = 1 + sum(p <= candidate for p in placebos)
     gates["placebo"] = len(placebos) == 19 and rank == 1
     return dict(
@@ -656,25 +733,17 @@ def _judge(spec, discovery, cases):
 _TABLES = ("trials", "slots", "scars")
 
 
-def _isolated(path):
-    # Like Phase 0's _isolated_path, check every component before following links.
-    def absolute(value):
-        # abspath preserves exactly two leading slashes, Linux aliases them to /.
-        return Path("/" + os.path.abspath(value).lstrip("/"))
-
-    path = absolute(path)
-    bases = (
-        Path(paths._LEGACY_DEFAULT_HOME),
-        Path(__file__).resolve().parents[2],
-        paths.data_dir().absolute(),
-        paths.home().absolute(),
-    )
-    denied = {absolute(base) / name for base in bases for name in ("memory", "logs")}
-    if path.suffix.lower() in {".yaml", ".yml"}:
+def _ledger_path(path):
+    # Linux treats a double leading slash as /, abspath preserves it.
+    path = Path("/" + os.path.abspath(path).lstrip("/"))
+    # Phase 0 compares configured roots literally. Also cover aliased roots.
+    if path.suffix.lower() in {".yaml", ".yml"} or any(
+        path.is_relative_to(base / name)
+        for base in {paths.home().resolve(), paths.data_dir().resolve()}
+        for name in ("memory", "logs")
+    ):
         raise ValueError("isolated ledger required")
-    for part in (*reversed(path.parents), path):
-        if part in denied or part.is_symlink():
-            raise ValueError("isolated ledger required")
+    path = memory_experiment_reader._isolated_path(path)
     if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("isolated regular file required")
     return path
@@ -789,18 +858,24 @@ class ShadowOnly(RuntimeError):
 class MnemonicOrganForge:
     """Only host evaluations can allocate a position. No live slot consumer."""
 
-    def __init__(self, db_path, *, bond_id="owner"):
+    def __init__(self, db_path, *, bond_id="owner", max_p95_ms: float = 2.0, seed: int = 0):
         if type(bond_id) is not str or not bond_id.strip():
             raise ValueError("bond required")
+        if type(seed) is not int:
+            raise ValueError("integer seed required")
+        if type(max_p95_ms) not in (int, float) or not 0 < max_p95_ms < math.inf:
+            raise ValueError("positive finite max_p95_ms required")
+        self.max_p95_ms = max_p95_ms
+        self.seed = seed
         self.bond_id = bond_id
-        self.path = _isolated(db_path)
+        self.path = _ledger_path(db_path)
         with self._db() as db:
             _schema(db, initialize=True)
 
     @contextmanager
     def _db(self):
         for suffix in ("", "-wal", "-shm", "-journal"):
-            _isolated(str(self.path) + suffix)
+            _ledger_path(str(self.path) + suffix)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA trusted_schema=OFF")
             yield db
@@ -848,7 +923,7 @@ class MnemonicOrganForge:
         _check(cases, roots)
         if discovery and cases and max(c.witnessed_at for c in discovery) >= cases[0].query_at:
             raise ValueError("discovery not closed before holdout")
-        result = _judge(spec, discovery, cases)
+        result = _judge(spec, discovery, cases, max_p95_ms=self.max_p95_ms, seed=self.seed)
         result.update(
             name=name,
             bond_id=self.bond_id,
@@ -898,6 +973,8 @@ class MnemonicOrganForge:
         hashes = sorted(map(_digest, roots))
         with self._ledger(write=True) as ledger:
             row, past = ledger.shadow(slot)
+            if past[0]["rebuild"]["procedure"] != _PROCEDURE:
+                raise ValueError("incompatible mnemonic procedure or clock")
             if not cases or cases[0].query_at <= past[-1]["window_end"]:
                 raise ValueError("fresh window required")
             if not set(hashes).isdisjoint(h for t in past for h in t["root_hashes"]):
@@ -909,6 +986,7 @@ class MnemonicOrganForge:
             result = dict(
                 slot=slot,
                 bond_id=self.bond_id,
+                max_p95_ms=self.max_p95_ms,
                 spec_sha256=spec.sha256(),
                 window_end=max(c.witnessed_at for c in cases),
                 root_hashes=hashes,
@@ -933,7 +1011,7 @@ class MnemonicOrganForge:
                     window=list(window),
                     rolling_delta=_mean(window),
                 )
-                if reason is None and rent["p95_ms"] > 2.0:
+                if reason is None and rent["p95_ms"] > self.max_p95_ms:
                     reason = "rent"
             except (ArithmeticError, ValueError, OSError, RecursionError) as exc:
                 reason = f"replay_failed:{exc}"

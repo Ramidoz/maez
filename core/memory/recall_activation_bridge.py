@@ -14,9 +14,12 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from enum import Enum
 from hashlib import sha256
 from itertools import chain
 import math
+from statistics import fmean, pstdev
 from time import time_ns
 from typing import get_args
 
@@ -29,11 +32,13 @@ from core.cognition.self_chronology import (
 from core.dispatcher.spec import (
     CompositionHint,
     CompositionSpec,
+    ExternalSource,
     SourceAvailability,
     SubstrateSource,
 )
 from core.memory.recall_provenance import external_untrusted
 from core.memory.reconsolidation_graph import (
+    HORIZONS,
     ProcessOutcome,
     ReconsolidationViewGraph,
     _id,
@@ -46,6 +51,30 @@ from core.plastic.retrieval_policy import PATHS, Candidate, CoEvolvingRetrievalP
 _EVENT_KINDS = get_args(EventKind)
 _ARMS = ("control", "treatment", "shuffled_layer1")
 _NEUTRAL = Context(0, 0, 0)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND = timedelta(microseconds=1)
+_SR_PATHS = tuple(path for path in PATHS if path.startswith("sr_"))
+# memory.memory_manager.TrustTier values, without importing the live manager.
+_LEGACY_TIERS = {"owner": "lived", "verified": "observed"}
+_UNTRUSTED_KINDS = frozenset(source.value.lower() for source in ExternalSource) | {
+    SubstrateSource.REDDIT_SOURCE.value.lower(),
+    "web_tainted",
+    "self_authored",
+    "self_observed",
+    "introspection",
+    "maez_remember",
+    "maez_self",
+    "maez_reflection",
+    "untrusted",
+    "external_untrusted",
+    "self_web_claim",
+    "claude_tier_response",
+}
+
+
+def _event_ns(instant: datetime) -> int:
+    """SelfEvent normalizes to aware UTC. Avoid a lossy float epoch round trip."""
+    return ((instant - _EPOCH) // _MICROSECOND) * 1000
 
 
 class ConsentCardRequired(PermissionError):
@@ -64,24 +93,31 @@ class ActivationCandidate:
     As in Phase 2B, score is a control-normalized pathway z, independent
     of the optional historical exit probability. Roots are the per-atom
     authoritative_root_ids, never a view's union. () means unknown.
-    occurred_at is UTC epoch seconds. Self-events carry native witnesses.
+    occurred_at is integer UTC epoch nanoseconds, like this bridge's
+    ProcessOutcome.observed_at and the registry's recorded_at_ns.
     """
 
     candidate_id: str
     trust_tier: str
     source_kind: str
     root_ancestry: tuple[str, ...]
-    occurred_at: int | float
+    occurred_at: int
     score: float
     source: SubstrateSource = SubstrateSource.LIVED_GRAPH
     pathway: str = "lexical"
     probability: float | None = None
     pinned: bool = False
     self_event: SelfEvent | None = None
+    external_untrusted: bool = False
 
     def __post_init__(self):
         _id(self.candidate_id)
-        _id(self.trust_tier)
+        tier = self.trust_tier
+        if isinstance(tier, str) and isinstance(tier, Enum):
+            tier = tier.value
+        _id(tier)
+        object.__setattr__(self, "trust_tier", _LEGACY_TIERS.get(tier, tier))
+        _time(self.occurred_at)
         _id(self.source_kind)
         if type(self.root_ancestry) is not tuple:
             raise ValueError("expected per-atom root tuple")
@@ -91,9 +127,8 @@ class ActivationCandidate:
             type(self.source) is not SubstrateSource
             or self.pathway not in PATHS
             or type(self.pinned) is not bool
+            or type(self.external_untrusted) is not bool
             or (self.pinned and not self.trusted)
-            or type(self.occurred_at) not in (int, float)
-            or not math.isfinite(self.occurred_at)
             or type(self.score) not in (int, float)
             or not math.isfinite(self.score)
         ):
@@ -104,7 +139,7 @@ class ActivationCandidate:
         if event is not None or self.source_kind in (*_EVENT_KINDS, "self_event"):
             if (
                 type(event) is not SelfEvent
-                or event.at.timestamp() != self.occurred_at
+                or _event_ns(event.at) != self.occurred_at
                 or (self.source_kind in _EVENT_KINDS and self.source_kind != event.kind)
             ):
                 raise ValueError("missing or mismatched self-event")
@@ -113,10 +148,18 @@ class ActivationCandidate:
     def trusted(self):
         kind = self.source_kind.lower()
         return (
-            self.trust_tier in ("owner", "verified")
+            self.trust_tier in ("lived", "observed", "covenant")
             and self.source != SubstrateSource.REDDIT_SOURCE
-            and kind not in ("web_tainted", "self_authored")
-            and not external_untrusted({"source": kind, "type": kind}, source_kind=kind)
+            and kind not in _UNTRUSTED_KINDS
+            and not external_untrusted(
+                {
+                    "source": kind,
+                    "type": kind,
+                    "egress_origin_class": kind,
+                    "external_untrusted": self.external_untrusted,
+                },
+                source_kind=kind,
+            )
         )
 
     @property
@@ -180,6 +223,43 @@ def _chronology(rows):
         ChronologyWitness(*key, SelfChronologySpine(events).events)
         for key, events in groups.items()
     )
+
+
+def _graph_nominations(graph, cue_pair, allowed, movable):
+    """Standardize paired mass differences within each successor horizon.
+
+    Include unreachable and control-only endpoints in the population. A flat
+    contrast has no ranking information. Only positive evidence can nominate.
+    """
+    horizons = getattr(graph, "horizons", HORIZONS)
+    if len(horizons) > len(_SR_PATHS):
+        raise ValueError("missing retrieval pathway for graph horizon")
+    for horizon in range(len(horizons)):
+        pathway = _SR_PATHS[horizon]
+        cue, matched = (
+            graph.query(key, len(allowed), allowed=allowed, horizon=horizon) for key in cue_pair
+        )
+        margins = dict.fromkeys(allowed, 0.0)
+        for hit in matched:
+            margins[hit.atom_id] = -hit.score
+        for hit in cue:
+            margins[hit.atom_id] += hit.score
+        spread = pstdev(margins.values())
+        if not spread:
+            continue
+        mean = fmean(margins.values())
+        for hit in cue:
+            margin = margins[hit.atom_id]
+            if margin > 0:
+                c = movable[hit.atom_id]
+                yield Candidate(
+                    hit.atom_id,
+                    pathway,
+                    (margin - mean) / spread,
+                    hit.generation,
+                    0.5 if c.probability is None else c.probability,
+                    source=c.source,
+                )
 
 
 def _aperture(candidates, spec, k, coverage):
@@ -254,25 +334,7 @@ class ShadowActivationBridge:
                     or not all(self.graph.is_active(a) for a in chain(cue_pair, allowed))
                 ):
                     raise ValueError("active matched cues and graph atoms required")
-                # Phase 2B balanced binary contrast. Diffusion mass is
-                # neither a calibrated exit probability nor an evidence root.
-                cue, matched = (
-                    self.graph.query(key, len(allowed), allowed=allowed, horizon=1)
-                    for key in cue_pair
-                )
-                baseline = {h.atom_id: h.score for h in matched}
-                for h in cue:
-                    if h.score > baseline.get(h.atom_id, 0.0):
-                        c = movable[h.atom_id]
-                        nominations.append(
-                            Candidate(
-                                h.atom_id,
-                                "sr_medium",
-                                1.0,
-                                h.generation,
-                                0.5 if c.probability is None else c.probability,
-                            )
-                        )
+                nominations.extend(_graph_nominations(self.graph, cue_pair, allowed, movable))
         if self.policy is None:
             scores = {}
             for n in nominations:
@@ -439,7 +501,7 @@ class _Trial:
             for layer in self._layers
         ):
             raise ValueError("training execution cannot be a holdout")
-        cutoff = time_ns() / 1e9
+        cutoff = time_ns()
         for c in pool:
             if type(c) is not ActivationCandidate:
                 raise ValueError("expected incumbent candidate")
@@ -449,7 +511,7 @@ class _Trial:
                 or episode_id in c.root_ancestry
                 or event is not None
                 and (
-                    event.end_at.timestamp() >= cutoff
+                    _event_ns(event.end_at) >= cutoff
                     or event.kind == "tool_receipt"
                     and event.id == episode_id
                 )
