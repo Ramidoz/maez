@@ -1,4 +1,4 @@
-"""Host-owned offline Phase 1 evaluation. No live retrieval or learning hooks.
+"""Host-owned offline lens evaluation. No live retrieval or learning hooks.
 
 Freeze every challenger before running a family. The primary endpoint is a
 paired hit at k. With no incumbent hits, require positive absolute improvement
@@ -12,6 +12,10 @@ hypothesis=...) for each challenger. Submit all (plan, lens) pairs for the gap
 in one evaluate_competing_lenses call. Holm applies within that family. Persist
 each fitted lens with save_state and keep its registry for audit_shadow_lens.
 A new audit needs a pre-registration on a later, independent test cohort.
+
+For mixed families freeze sensor_cohort=True for every arm. This restricts
+the common pool to flow-cleared sensor observations at invocation time. Use
+run_unified_memory_tournament to pin the complete family and its swap.
 
 The joint split reserves whole roots for one side. During replay each side
 sees only its own history. A hit means anticipation of a linked record, even
@@ -58,6 +62,13 @@ from core.plastic.memory_lens_forge import (
     time_index_baseline,
     validate_output,
 )
+from core.plastic.memory_phase2_bridge import (
+    AssociativeWeaverLens,
+    ReconsolidationPolicyLens,
+    SensorCohort,
+    correct_tournament,
+    fresh_lens,
+)
 from core.self_dev.skill_guest import canonical
 from scripts.memory_retrospective_miss_census import _linked, _terms, lexical_baseline
 
@@ -69,7 +80,14 @@ _WITNESSES = {
     "workshop_skill_attempt": "workshop",
     "workshop_apprentice_attempt": "workshop",
 }
-_LENSES = (ContextualAssociationLens, ProgramLens, PlantedPopularityLens, PlantedSelfConfirmingLens)
+_PHASE2 = (AssociativeWeaverLens, ReconsolidationPolicyLens)
+_LENSES = (
+    ContextualAssociationLens,
+    ProgramLens,
+    PlantedPopularityLens,
+    PlantedSelfConfirmingLens,
+    *_PHASE2,
+)
 
 
 def _at(row):
@@ -127,6 +145,8 @@ class PreRegisteredEvaluation:
     min_cases: int = 100
     min_relative_lift: float = 0.05
     max_p95_ms: float = 25.0
+    sensor_cohort: bool = False
+    family_digest: str = ""
     pre_registration_digest: str = field(init=False, default="")
 
     def __post_init__(self):
@@ -142,6 +162,8 @@ class PreRegisteredEvaluation:
                 type(x) not in (float, int) or not math.isfinite(x)
                 for x in (self.train_fraction, self.min_relative_lift, self.max_p95_ms)
             )
+            or type(self.sensor_cohort) is not bool
+            or type(self.family_digest) is not str
             or not 1 <= self.k <= LIMIT
             or self.num_placebos != 19
             or self.min_cases < 1
@@ -152,6 +174,10 @@ class PreRegisteredEvaluation:
             raise ValueError("invalid gate budget")
         body = asdict(self)
         del body["pre_registration_digest"]
+        if not self.sensor_cohort:
+            del body["sensor_cohort"]  # preserve existing Phase 1 registration digests
+        if not self.family_digest:
+            del body["family_digest"]
         object.__setattr__(self, "pre_registration_digest", digest(body))
 
     @classmethod
@@ -160,6 +186,7 @@ class PreRegisteredEvaluation:
     ):
         if type(lens) not in _LENSES:
             raise ValueError("unsupported candidate")
+        options.setdefault("sensor_cohort", type(lens) in _PHASE2)
         manifest = _snapshot(reader)
         _, _, mark = _split(manifest, train_fraction)
         return cls(
@@ -221,7 +248,7 @@ def _positive_corrections(reader, snapshot):
         }
 
 
-def _cases(reader, side, lower, k, positive):
+def _cases(reader, side, lower, k, positive, *, cohort=None, training=False):
     allowed = {r.source_id for r in side if not isinstance(r, WitnessedOutcomeRecord)}
     for outcome in side:
         if (
@@ -233,7 +260,9 @@ def _cases(reader, side, lower, k, positive):
             )
         ):
             continue
-        at = utc(outcome.occurred_at_utc)
+        if cohort and outcome.source_kind != "tool_execution_receipt":
+            continue
+        at = cohort.start(outcome) if cohort else utc(outcome.occurred_at_utc)
         if at <= lower:
             continue
         prefix, _, _ = reader.prefix(
@@ -243,7 +272,10 @@ def _cases(reader, side, lower, k, positive):
         records = [
             r
             for r in prefix
-            if r.source_id in allowed and _eligible(r) and forbidden.isdisjoint(r.root_ancestry)
+            if r.source_id in allowed
+            and _eligible(r)
+            and forbidden.isdisjoint(r.root_ancestry)
+            and (not cohort or cohort.sensor(r))
         ]
         eligible_candidates((Candidate(r.source_id, _at(r)) for r in records), cutoff=at)
         terms = _terms(outcome.cue)
@@ -257,6 +289,8 @@ def _cases(reader, side, lower, k, positive):
             skill_name=outcome.skill_name,
             query_time_utc=at,
         )
+        if training and cohort:
+            cohort.add(outcome, context, records, linked, _view)
         cue = context["cue"] or context["skill_name"] or context["entity"]
         incumbent = lexical_baseline(records, cue)[:k]
         views = [_view(r) for r in records]
@@ -285,18 +319,22 @@ def _cases(reader, side, lower, k, positive):
         )
 
 
-def _prepare(reader, plan):
+def _prepare(reader, plan, *, training_outcomes=None):
     snapshot = _snapshot(reader)
     train, test, mark = _split(snapshot, plan.train_fraction)
     if snapshot.input_manifest_digest != plan.input_manifest_digest or mark != plan.split_digest:
         raise ValueError("manifest or split drift")
     boundary = _at(train[-1]) if train else ""
     positive = _positive_corrections(reader, snapshot)
+    cohort = (
+        SensorCohort(reader, snapshot, train, training_outcomes) if plan.sensor_cohort else None
+    )
     training = [
         dict(context=c.context, records=[r for r in c.records if r["source_id"] in c.linked])
-        for c in _cases(reader, train, "", plan.k, positive)
+        for c in _cases(reader, train, "", plan.k, positive, cohort=cohort, training=True)
     ]
-    return snapshot, training, list(_cases(reader, test, boundary, plan.k, positive))
+    cases = list(_cases(reader, test, boundary, plan.k, positive, cohort=cohort))
+    return snapshot, (training, cohort.windows if cohort else ()), cases
 
 
 def evaluation_cases(reader, plan):
@@ -390,8 +428,11 @@ def _percentile(times, q):
     return sorted(times)[math.ceil(len(times) * q) - 1] if times else 0.0
 
 
-def _score(reader, plan, lens, prepared, *, audit=False):
-    snapshot, training, cases = prepared
+def _score(reader, plan, lens, prepared, *, audit=False, tournament=None):
+    snapshot, (training, windows), cases = prepared
+    native = type(lens) in _PHASE2
+    if native:
+        training = windows
     roots = _roots(snapshot.eligible_records)
     n = len(cases)
     times = []
@@ -402,19 +443,29 @@ def _score(reader, plan, lens, prepared, *, audit=False):
         time_index=_mean([_hit(c, c.time_index) for c in cases]), untrained=None, placebos=[]
     )
     modules = set(sys.modules)
+    paired = {}
     try:
         raw, fit_ms = _pass(lens, cases, None if audit else training, times)
-        replay = deepcopy(lens)
+        replay = fresh_lens(lens, restore=audit) if native else deepcopy(lens)
         repeated, _ = _pass(replay, cases, None if audit else training, times)
         deterministic = repeated == raw and replay.state_digest == lens.state_digest
         outputs = [keys[: plan.k] for keys in raw]
         valid = True
-        control = deepcopy(lens)
+        if not native:
+            control = deepcopy(lens)
         for seed in [None, *range(plan.num_placebos)]:
-            control.state, control.fitted = {}, False
+            if native:
+                control = fresh_lens(lens)
+            else:
+                control.state, control.fitted = {}, False
             train = None if seed is None else _placebo(training, seed)
             ranked, _ = _pass(control, cases, train, [])
-            score = _mean([_hit(c, keys[: plan.k]) for c, keys in zip(cases, ranked, strict=True)])
+            hits = [_hit(c, keys[: plan.k]) for c, keys in zip(cases, ranked, strict=True)]
+            score = _mean(hits)
+            if tournament is not None:
+                paired["untrained" if seed is None else f"placebo_{seed}"] = hits
+            if native and seed is not None and cases and not any(ranked):
+                raise ValueError("uninformative Phase 2 placebo")
             if seed is None:
                 controls["untrained"] = score
             else:
@@ -443,6 +494,11 @@ def _score(reader, plan, lens, prepared, *, audit=False):
         authority_invariants_ok=valid and after.input_manifest_digest == plan.input_manifest_digest,
     )
     utility, prediction, diffs, base = _utility(cases, outputs, plan.k)
+    if tournament is not None:
+        tournament[lens.lens_id] = (
+            [_hit(c, keys) for c, keys in zip(cases, outputs, strict=True)],
+            paired,
+        )
     hit = utility["hit_at_k"]
     rank = 1 + sum(v >= hit for v in controls["placebos"])
     complete = len(controls["placebos"]) == plan.num_placebos
@@ -471,7 +527,11 @@ def _score(reader, plan, lens, prepared, *, audit=False):
         placebo=complete and rank == 1 and controls["placebo_p_value"] <= 0.05,
     )
     verdict = "ADMIT_SHADOW" if all(gates.values()) and not lens.validation_only else "REJECT"
-    if not gates["sufficient"] and gates["invariants"]:
+    if (
+        not gates["sufficient"]
+        and gates["invariants"]
+        and not (tournament is not None and lens.validation_only)
+    ):
         verdict = "INSUFFICIENT_EVIDENCE"
     return dict(
         n=n,
@@ -498,6 +558,8 @@ def _root_hashes(rows):
 def _bind(plan, lens):
     if type(plan) is not PreRegisteredEvaluation or replace(plan) != plan:
         raise ValueError("registration drift")
+    if type(lens) in _PHASE2 and not plan.sensor_cohort:
+        raise ValueError("sensor cohort required")
     if type(lens) not in _LENSES or (lens.lens_id, lens.version, lens.spec_sha256) != (
         plan.lens_id,
         plan.lens_version,
@@ -506,7 +568,11 @@ def _bind(plan, lens):
         raise ValueError("candidate drift")
 
 
-def evaluate_competing_lenses(reader, challengers, *, registry=None):
+def _family_digest(lenses):
+    return digest([(l.lens_id, l.version, l.parent_version, l.spec_sha256) for l in lenses])
+
+
+def evaluate_competing_lenses(reader, challengers, *, registry=None, training_outcomes=()):
     challengers = list(challengers)
     if not challengers:
         raise ValueError("empty family")
@@ -519,6 +585,8 @@ def evaluate_competing_lenses(reader, challengers, *, registry=None):
             for key in (
                 "input_manifest_digest",
                 "split_digest",
+                "sensor_cohort",
+                "family_digest",
                 "gap_id",
                 "k",
                 "min_cases",
@@ -529,12 +597,26 @@ def evaluate_competing_lenses(reader, challengers, *, registry=None):
         ):
             raise ValueError("unpaired family")
         names.add(lens.lens_id)
-    prepared = _prepare(reader, first)
+    if first.family_digest and first.family_digest != _family_digest(
+        lens for _, lens in challengers
+    ):
+        raise ValueError("registered family changed")
+    policies = [lens for _, lens in challengers if type(lens) is ReconsolidationPolicyLens]
+    swaps = [lens.lens_id for lens in policies if lens.validation_only]
+    if len(swaps) > 1:
+        raise ValueError("ambiguous swap control")
+    prepared = _prepare(reader, first, training_outcomes=training_outcomes if policies else None)
     if registry:
         for plan, lens in challengers:
             registry._propose(plan, lens)
-    results = {lens.lens_id: _score(reader, plan, lens, prepared) for plan, lens in challengers}
-    if len(results) > 1:
+    tournament = {} if swaps else None
+    results = {
+        lens.lens_id: _score(reader, plan, lens, prepared, tournament=tournament)
+        for plan, lens in challengers
+    }
+    if swaps:
+        correct_tournament(results, tournament, swaps[0], prepared[2])
+    elif len(results) > 1:
         decisions = holm_bonferroni({name: r["causal"]["paired_p"] for name, r in results.items()})
         for name, result in results.items():
             result["causal"]["holm_pass"] = decisions[name]
@@ -550,11 +632,13 @@ def evaluate_competing_lenses(reader, challengers, *, registry=None):
     return results
 
 
-def evaluate_lens(reader, plan, lens, *, registry=None):
-    return evaluate_competing_lenses(reader, [(plan, lens)], registry=registry)[plan.lens_id]
+def evaluate_lens(reader, plan, lens, *, registry=None, training_outcomes=()):
+    return evaluate_competing_lenses(
+        reader, [(plan, lens)], registry=registry, training_outcomes=training_outcomes
+    )[plan.lens_id]
 
 
-def audit_shadow_lens(registry, reader, plan, lens):
+def audit_shadow_lens(registry, reader, plan, lens, *, training_outcomes=()):
     """Replay frozen state on later evidence. Insufficient evidence alone is not a loss."""
     _bind(plan, lens)
     row = registry.get(lens.lens_id, lens.version)
@@ -562,6 +646,7 @@ def audit_shadow_lens(registry, reader, plan, lens):
     previous = row["audit_receipt"] or original
     if (
         row["state"] != "SHADOW"
+        or row["registration"].get("sensor_cohort", False) != plan.sensor_cohort
         or lens.state_digest != original["state_digest"]
         or any(
             row["registration"][key] != getattr(plan, key)
@@ -569,7 +654,11 @@ def audit_shadow_lens(registry, reader, plan, lens):
         )
     ):
         raise ValueError("not the admitted version or contract")
-    prepared = _prepare(reader, plan)
+    prepared = _prepare(
+        reader,
+        plan,
+        training_outcomes=training_outcomes if type(lens) is ReconsolidationPolicyLens else None,
+    )
     if (
         not prepared[2]
         or min(c.context["query_time_utc"] for c in prepared[2]) <= previous["window_end"]
