@@ -143,6 +143,13 @@ class InnerContinuityPromptIntegrationTests(unittest.TestCase):
             "MAEZ_ROUTING_PRIORS_ENABLED": "0",
             "MAEZ_ROUTING_PRIORS_SHADOW": "0",
             "MAEZ_SCREEN_PERCEPTION": "0",
+            "MAEZ_PHASE2B_FORMATION_ENABLED": "0",
+            "MAEZ_PHASE2BC0_APERTURE_ENABLED": "0",
+            "MAEZ_CANDIDATE_DELIVERY_ENABLED": "0",
+            "MAEZ_SPEECH_TRANSITION_RECORD_ENABLED": "0",
+            "MAEZ_C1B_PRE_PLANNER_RECOGNITION": "0",
+            "MAEZ_TRANSITION_SHADOW": "0",
+            "MAEZ_M1_LIVED_EPISODE_PROMOTION": "0",
         }
         clean_env.update(env)
         auth = (
