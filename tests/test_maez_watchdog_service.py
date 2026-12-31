@@ -77,7 +77,15 @@ class MaezWatchdogLivenessTests(unittest.TestCase):
         get.assert_called_once_with(maez_watchdog.FULL_HEALTH_URL, timeout=3)
         self.assertEqual(maez_watchdog.FULL_HEALTH_URL, "http://127.0.0.1:11435/health")
 
-    def test_confirm_maez_active_retries_transient_http_timeout_when_systemd_active(self):
+    def test_confirm_maez_active_retries_transient_http_timeout_with_learned_patience(self):
+        from devices.jetson_physiology.jetson_physiology.aurora_witness import AdaptiveWitness
+
+        patience = AdaptiveWitness()
+        for ms in (1200.0, 1400.0, 1300.0):
+            patience.observe({"state": "aurora_alive", "rtt_ms": ms})
+        first_timeout = patience.next_timeout()
+        self.assertGreater(first_timeout, 2.5)
+
         ok_resp = Mock()
         ok_resp.json.return_value = {
             "route": "/operator/health",
@@ -93,14 +101,54 @@ class MaezWatchdogLivenessTests(unittest.TestCase):
             )
             get.side_effect = [maez_watchdog.requests.Timeout("busy"), ok_resp]
 
-            active, reason = maez_watchdog.confirm_maez_active()
+            active, reason = maez_watchdog.confirm_maez_active(patience=patience)
 
         self.assertTrue(active)
         self.assertEqual(reason, "ok")
         self.assertEqual(get.call_count, 2)
-        sleep.assert_called_once_with(maez_watchdog.CONFIRM_RETRY_DELAY)
+        # First call used learned timeout; retry used backed-off (2x) learned timeout.
+        self.assertAlmostEqual(get.call_args_list[0].kwargs["timeout"], first_timeout, places=3)
+        self.assertGreater(get.call_args_list[1].kwargs["timeout"], first_timeout)
+        # Retry delay came from AdaptiveWitness.next_interval(), not a hardcoded constant.
+        sleep.assert_called_once()
+        self.assertGreater(sleep.call_args.args[0], 0.0)
+        # Recovery resets backoff to 1.
+        self.assertEqual(patience.backoff, 1)
+
+    def test_confirm_maez_active_cold_start_uses_uncensored_socket_cap_and_adapts(self):
+        from devices.jetson_physiology.jetson_physiology.aurora_witness import (
+            AdaptiveWitness,
+            MAX_TIMEOUT,
+        )
+
+        patience = AdaptiveWitness()
+        ok_resp = Mock()
+        ok_resp.json.return_value = {
+            "route": "/operator/health",
+            "service_mode": "running",
+        }
+        with (
+            patch.object(maez_watchdog.subprocess, "run") as run,
+            patch.object(maez_watchdog.requests, "get") as get,
+        ):
+            run.return_value = subprocess.CompletedProcess(
+                ["systemctl"], 0, stdout="active\n", stderr="",
+            )
+            get.return_value = ok_resp
+
+            active, reason = maez_watchdog.confirm_maez_active(patience=patience)
+
+        self.assertTrue(active)
+        self.assertEqual(reason, "ok")
+        self.assertEqual(get.call_args.kwargs["timeout"], MAX_TIMEOUT)
+        self.assertEqual(len(patience.rtts), 1)
+        # After a fast reply, learned timeout shrinks well below MAX_TIMEOUT.
+        self.assertLess(patience.next_timeout(), MAX_TIMEOUT)
 
     def test_confirm_maez_active_alerts_immediately_when_systemd_inactive(self):
+        from devices.jetson_physiology.jetson_physiology.aurora_witness import AdaptiveWitness
+
+        patience = AdaptiveWitness()
         with (
             patch.object(maez_watchdog.subprocess, "run") as run,
             patch.object(maez_watchdog.requests, "get") as get,
@@ -110,7 +158,7 @@ class MaezWatchdogLivenessTests(unittest.TestCase):
                 ["systemctl"], 3, stdout="inactive\n", stderr="",
             )
 
-            active, reason = maez_watchdog.confirm_maez_active()
+            active, reason = maez_watchdog.confirm_maez_active(patience=patience)
 
         self.assertFalse(active)
         self.assertIn("systemd_inactive", reason)
@@ -118,6 +166,10 @@ class MaezWatchdogLivenessTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_confirm_maez_active_fails_after_consecutive_http_timeouts(self):
+        from devices.jetson_physiology.jetson_physiology.aurora_witness import AdaptiveWitness
+
+        patience = AdaptiveWitness()
+        patience.observe({"state": "aurora_alive", "rtt_ms": 10.0})
         with (
             patch.object(maez_watchdog.subprocess, "run") as run,
             patch.object(maez_watchdog.requests, "get") as get,
@@ -128,12 +180,32 @@ class MaezWatchdogLivenessTests(unittest.TestCase):
             )
             get.side_effect = maez_watchdog.requests.Timeout("hung")
 
-            active, reason = maez_watchdog.confirm_maez_active()
+            active, reason = maez_watchdog.confirm_maez_active(patience=patience)
 
         self.assertFalse(active)
         self.assertIn("http_timeout", reason)
         self.assertEqual(get.call_count, maez_watchdog.CONFIRM_ATTEMPTS)
         self.assertEqual(sleep.call_count, maez_watchdog.CONFIRM_ATTEMPTS - 1)
+        # Timed-out waits must never pollute the observed RTT window.
+        self.assertEqual(len(patience.rtts), 1)
+        self.assertGreater(patience.backoff, 1)
+
+    def test_patience_state_persists_atomically_across_restarts(self):
+        import tempfile
+        from pathlib import Path
+        from devices.jetson_physiology.jetson_physiology.aurora_witness import AdaptiveWitness
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "patience.json"
+            w = AdaptiveWitness()
+            for ms in (8.0, 12.0, 25.0):
+                w.observe({"state": "aurora_alive", "rtt_ms": ms})
+            maez_watchdog.save_patience(w, path=state_path)
+            reloaded = maez_watchdog.load_patience(path=state_path)
+            self.assertEqual(list(reloaded.rtts), list(w.rtts))
+            self.assertAlmostEqual(reloaded.srtt, w.srtt, places=9)
+            self.assertAlmostEqual(reloaded.rttvar, w.rttvar, places=9)
+            self.assertAlmostEqual(reloaded.next_timeout(), w.next_timeout(), places=9)
 
     def test_health_server_serves_operator_health_concurrently_during_slow_health(self):
         import threading

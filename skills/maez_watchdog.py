@@ -7,7 +7,9 @@ Sends Telegram alerts when Maez goes down or comes back up.
 Works completely independently of Maez.
 """
 
+import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -18,6 +20,14 @@ import requests
 
 _MAEZ_HOME_PATH = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_MAEZ_HOME_PATH))
+
+from devices.jetson_physiology.jetson_physiology.aurora_witness import (  # noqa: E402
+    ALIVE,
+    DOWN,
+    MAX_TIMEOUT,
+    UNCERTAIN,
+    AdaptiveWitness,
+)
 
 # 2026-08-22: this watchdog detected 210 outages and delivered none of them.
 # Its docstring promises Telegram alerts; `send_dev` reads MAEZ_DEV_TOKEN from
@@ -56,13 +66,17 @@ from skills.dev_notifier import send_service_card
 # --- Config ---
 LOG_PATH = _MAEZ_HOME_PATH / "logs" / "maez_watchdog.log"
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+PATIENCE_STATE_PATH = _MAEZ_HOME_PATH / "logs" / "maez_watchdog_patience.json"
 
-POLL_INTERVAL = 60  # seconds
+# Confirmation count for transient HTTP timeouts when systemd is active.
+# Probe timeouts and intervals are learned online by AdaptiveWitness
+# (reused from devices/jetson_physiology/jetson_physiology/aurora_witness.py).
 CONFIRM_ATTEMPTS = 2
-CONFIRM_RETRY_DELAY = 5  # seconds between transient HTTP retries when systemd is active
 SSH_HOST = "rohit@maez.live"
 OPERATOR_HEALTH_URL = "http://127.0.0.1:11435/operator/health"
 FULL_HEALTH_URL = "http://127.0.0.1:11435/health"
+_LEGACY_PROBE_TIMEOUT = 3  # Used only by bare single-shot is_maez_active() callers.
+_PERSIST_EVERY_N_SAMPLES = 30
 
 # --- Logging ---
 logger = logging.getLogger("maez_watchdog")
@@ -77,8 +91,43 @@ stream.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
 logger.addHandler(stream)
 
 
-def probe_maez_status() -> tuple[bool, str]:
-    """Single liveness probe returning (is_active, reason)."""
+def load_patience(*, path: Path = PATIENCE_STATE_PATH) -> AdaptiveWitness:
+    """Restore learned probe patience from disk, or cold-start uncensored."""
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return AdaptiveWitness(raw)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not load watchdog patience state (%s); cold-starting", exc)
+    return AdaptiveWitness()
+
+
+def save_patience(patience: AdaptiveWitness, *, path: Path = PATIENCE_STATE_PATH) -> None:
+    """Atomically persist learned probe patience across watchdog restarts."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(
+            json.dumps(patience.snapshot(), sort_keys=True, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not persist watchdog patience state: %s", exc)
+
+
+def probe_maez_status(
+    *,
+    patience: AdaptiveWitness | None = None,
+    timeout: float | None = None,
+) -> tuple[bool, str]:
+    """Single liveness probe returning (is_active, reason).
+
+    When ``patience`` is supplied, uses its learned ``next_timeout()`` and
+    feeds the measured outcome back into ``patience.observe(...)`` without
+    polluting the RTT window on timed-out waits.
+    """
     try:
         result = subprocess.run(
             ["systemctl", "--user", "is-active", "maez.service"],
@@ -90,15 +139,32 @@ def probe_maez_status() -> tuple[bool, str]:
     except Exception as exc:
         return False, f"systemd_error:{type(exc).__name__}"
 
+    http_timeout = (
+        timeout
+        if timeout is not None
+        else (patience.next_timeout() if patience is not None else _LEGACY_PROBE_TIMEOUT)
+    )
+    started = time.monotonic()
     try:
-        resp = requests.get(OPERATOR_HEALTH_URL, timeout=3)
+        resp = requests.get(OPERATOR_HEALTH_URL, timeout=http_timeout)
+        elapsed_ms = max(0.0, (time.monotonic() - started) * 1000.0)
         data = resp.json()
         if data.get("route") == "/operator/health" and data.get("service_mode") == "running":
+            if patience is not None:
+                patience.observe({"state": ALIVE, "rtt_ms": elapsed_ms})
             return True, "ok"
+        if patience is not None:
+            patience.observe({"state": DOWN, "rtt_ms": elapsed_ms})
         return False, f"degraded:{data.get('service_mode', 'unknown')}"
     except requests.Timeout:
+        elapsed_ms = max(0.0, (time.monotonic() - started) * 1000.0)
+        if patience is not None:
+            patience.observe({"state": UNCERTAIN, "rtt_ms": elapsed_ms})
         return False, "http_timeout"
     except Exception as exc:
+        elapsed_ms = max(0.0, (time.monotonic() - started) * 1000.0)
+        if patience is not None:
+            patience.observe({"state": UNCERTAIN, "rtt_ms": elapsed_ms})
         return False, f"http_error:{type(exc).__name__}"
 
 
@@ -108,33 +174,41 @@ def is_maez_active() -> bool:
     return active
 
 
-def confirm_maez_active() -> tuple[bool, str]:
-    """Confirm liveness before alerting on transient HTTP slowness.
+def confirm_maez_active(
+    *,
+    patience: AdaptiveWitness | None = None,
+) -> tuple[bool, str]:
+    """Confirm liveness using learned probe patience before alerting.
 
     If systemd itself reports maez.service is not active, fail immediately
     without retrying. If systemd is active and only the HTTP probe failed,
-    retry after a short pause to prevent one-strike false offline alerts.
+    back off via AdaptiveWitness and retry after its learned interval so
+    transient load changes do not cause false offline alerts.
     """
-    active, reason = probe_maez_status()
+    witness = patience if patience is not None else AdaptiveWitness()
+    active, reason = probe_maez_status(patience=witness)
     if active or reason.startswith("systemd_"):
         return active, reason
 
     for attempt in range(2, CONFIRM_ATTEMPTS + 1):
+        delay_s = witness.next_interval()
         logger.info(
-            "Transient health probe failure (%s); retrying (%d/%d) in %ds",
-            reason, attempt, CONFIRM_ATTEMPTS, CONFIRM_RETRY_DELAY,
+            "Transient health probe failure (%s); retrying (%d/%d) in %.2fs "
+            "(next_timeout=%.2fs)",
+            reason, attempt, CONFIRM_ATTEMPTS, delay_s, witness.next_timeout(),
         )
-        time.sleep(CONFIRM_RETRY_DELAY)
-        active, reason = probe_maez_status()
+        time.sleep(delay_s)
+        active, reason = probe_maez_status(patience=witness)
         if active or reason.startswith("systemd_"):
             return active, reason
     return False, reason
 
 
-def get_cycle_count() -> str:
+def get_cycle_count(*, timeout: float | None = None) -> str:
     """Try to get Maez's cycle count from health endpoint."""
     try:
-        resp = requests.get(FULL_HEALTH_URL, timeout=3)
+        http_timeout = _LEGACY_PROBE_TIMEOUT if timeout is None else timeout
+        resp = requests.get(FULL_HEALTH_URL, timeout=http_timeout)
         data = resp.json()
         return str(data.get("cycle_count", "?"))
     except Exception:
@@ -143,26 +217,34 @@ def get_cycle_count() -> str:
 
 def run():
     """Main watchdog loop."""
-    logger.info("Maez watchdog started (poll every %ds)", POLL_INTERVAL)
-    was_active = is_maez_active()
+    patience = load_patience()
+    logger.info(
+        "Maez watchdog started (adaptive patience: samples=%d timeout=%.2fs interval=%.2fs)",
+        len(patience.rtts), patience.next_timeout(), patience.next_interval(),
+    )
+    was_active, init_reason = confirm_maez_active(patience=patience)
+    save_patience(patience)
     went_down_at = None
+    probes_since_save = 0
 
     if was_active:
         logger.info("Maez is currently active")
     else:
-        logger.warning("Maez is currently DOWN")
+        logger.warning("Maez is currently DOWN (reason=%s)", init_reason)
         went_down_at = datetime.now()
 
     while True:
         try:
-            active, reason = confirm_maez_active()
+            prev_backoff = patience.backoff
+            active, reason = confirm_maez_active(patience=patience)
+            probes_since_save += 1
 
             if was_active and not active:
                 # Maez just went down
                 went_down_at = datetime.now()
                 logger.warning(
-                    "Maez went offline at %s (reason=%s)",
-                    went_down_at.strftime('%H:%M:%S'), reason,
+                    "Maez went offline at %s (reason=%s timeout=%.2fs)",
+                    went_down_at.strftime('%H:%M:%S'), reason, patience.next_timeout(),
                 )
                 send_service_card(
                     'maez.service',
@@ -172,7 +254,7 @@ def run():
 
             elif not was_active and active:
                 # Maez just came back
-                cycles = get_cycle_count()
+                cycles = get_cycle_count(timeout=MAX_TIMEOUT)
                 downtime_str = "unknown"
                 if went_down_at:
                     mins = (datetime.now() - went_down_at).total_seconds() / 60
@@ -185,12 +267,20 @@ def run():
                 )
                 went_down_at = None
 
+            if (
+                active != was_active
+                or patience.backoff != prev_backoff
+                or probes_since_save >= _PERSIST_EVERY_N_SAMPLES
+            ):
+                save_patience(patience)
+                probes_since_save = 0
+
             was_active = active
 
         except Exception as e:
             logger.error("Watchdog error: %s", e)
 
-        time.sleep(POLL_INTERVAL)
+        time.sleep(patience.next_interval())
 
 
 if __name__ == "__main__":
