@@ -578,7 +578,7 @@ def test_preregistered_paired_holdout_real_process_exits_and_terminal_pullback(t
             print(baseline, "lift", gate["lift"], "CI", gate["ci95"], "p", gate["placebo_p"])
             assert gate["lift"] == pytest.approx(means[baseline] - means["treatment"])
             assert gate["passed"] and gate["ci95"][0] > 0
-            assert len(gate["placebo_lifts"]) == 19 and gate["placebo_p"] <= 0.05
+            assert len(gate["placebo_lifts"]) == 199 and gate["placebo_p"] <= 0.05
             assert gate["lift"] > max(gate["placebo_lifts"])
             # Registry permutations test temporal alignment. Separately
             # compare the arms directly, conditional on discordant exits.
@@ -602,9 +602,13 @@ def test_preregistered_paired_holdout_real_process_exits_and_terminal_pullback(t
             if result.state == "DORMANT":
                 break
         assert result.state == "DORMANT" and not result.live_applied
-        scar = registry.history(experiment.organs[0])[-1]
-        assert scar["kind"] == "pullback" and scar["reason"] == "rolling_regression"
-        print("rolling pullback n", scar["n"])
+        scars = [
+            event
+            for organ in experiment.organs
+            if (event := registry.history(organ)[-1])["kind"] == "pullback"
+        ]
+        assert scars and all(s["reason"] == "rolling_regression" for s in scars)
+        print("rolling pullback n", min(s["n"] for s in scars))
         with pytest.raises(ValueError):
             experiment.forecast("later", votes(), mask, context=context(True), cue_pair=cues(q))
 

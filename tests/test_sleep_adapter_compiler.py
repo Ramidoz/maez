@@ -1,15 +1,18 @@
 """Synthetic, disconnected journal projections. No training data or model calls."""
 
 import ast
+from contextlib import closing
 from copy import deepcopy
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, asdict, replace
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import random
+import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -172,7 +175,7 @@ def stressed_skill():
     return seal("skill_repair_trajectory", dict(attempts=[first, last]), "stress:3")
 
 
-def sandbox():
+def sandbox(target="core/search/example_client.py"):
     from core.policies import sandbox_witnesses as sw
 
     # Read the literal driver, never import the model-linked self_dev package or run it.
@@ -182,8 +185,7 @@ def sandbox():
         for node in ast.parse(runner.read_bytes()).body
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "_DRIVER"
     )
-    target = "core/search/example_client.py"
-    test = "tests/test_example_client.py"
+    test = "tests/test_" + Path(target).name
     base = "def items(d):\n    return d.get('items', [])\n"
     candidate = "def items(d):\n    return d.get('items', d.get('rows', []))\n"
     reason = sw._digest_json(["regression", "assertion"])
@@ -259,7 +261,6 @@ def sandbox():
 
 
 def correction():
-    from dataclasses import asdict
     from core.plastic.meaning_ledger import CorrectionEvent, TargetRef
 
     event = asdict(
@@ -356,6 +357,101 @@ def test_firewall_exact_quarantine_and_witnessed_pairs():
     assert red["input"]["failure"]["verdict"] == "failed_red"
     assert red["output"] == rows[1]["payload"]["artifacts"]["candidate"]
     assert b"excluded" not in data and b"ghp_" not in data + manifest.to_bytes()
+
+
+def test_nonexclusive_grant_requires_exact_flow_membership():
+    row = skill()
+    for grant in (["recall", "sleep_adapter_shadow"], ["sleep_adapter_shadow", "recall"]):
+        assert compile_rows([reseal(dict(row, granted_flows=grant))])[1].admitted_count == 1
+    for invalid in (
+        "sleep_adapter_shadow",
+        ["sleep_adapter_shadow_extra"],
+        [None, "sleep_adapter_shadow"],
+    ):
+        assert not compile_rows([reseal(dict(row, granted_flows=invalid))])[0]
+
+
+def test_bond_and_speaker_are_distinct_and_checked_throughout_the_export():
+    m = api()
+    repair, calibration = sandbox(), correction()
+    repair["payload"]["record"]["bond_id"] = "bond-b"
+    payload = calibration["payload"]
+    payload["event"].update(speaker_id="speaker-b", pick_seq=2)
+    payload["binding"]["speaker_id"] = "speaker-b"
+    payload["pick"] = dict(
+        seq=2, kind="pick_receipt", speaker_id="speaker-b", cue_key=payload["binding"]["cue_key"]
+    )
+    rows = [reseal(dict(r, bond_scope="bond-b")) for r in (repair, calibration)]
+    assert not compile_rows(rows)[0]
+    scope = dict(expected_bond_id="bond-b", expected_speaker_id="speaker-b")
+    firewall = m.WitnessedCorpusFirewall(pins(rows), **scope)
+    data, manifest = firewall.compile(rows, seed=2)
+    assert manifest.admitted_count == 2 and b"speaker-b" not in data
+    # Without an explicit speaker, the bond itself is the expected speaker.
+    inferred = m.WitnessedCorpusFirewall(pins(rows), expected_bond_id="bond-b")
+    assert inferred.compile(rows, seed=2)[1].quarantined_by_reason == {"scope": 1}
+    for field in ("event", "pick", "binding"):
+        bad = deepcopy(rows[1])
+        bad["payload"][field]["speaker_id"] = "owner"
+        guard = m.WitnessedCorpusFirewall(pins([reseal(bad)]), **scope)
+        assert not guard.compile([bad], seed=2)[0]
+    rows[0]["payload"]["record"]["bond_id"] = "owner"
+    guard = m.WitnessedCorpusFirewall(pins([reseal(rows[0])]), **scope)
+    assert not guard.compile(rows[:1], seed=2)[0]
+
+
+def test_composed_skill_accepts_only_valid_attested_version_pins():
+    for deps in (
+        {"increment": 2},
+        {"twice": 1},
+        {"class": 1},
+        {"bad.name": 1},
+        {"helper": True},
+        {"helper": 0},
+        {"helper": 2**63},
+        ["unbound"],
+    ):
+        row = skill()
+        last = row["payload"]["attempts"][-1]
+        source = "from skills.increment import run as inc\ndef run(x):\n    return inc(2*x-1)\n"
+        last["candidate"].update(source=source, dependencies=deps)
+        last["summary"].update(
+            dependencies=deps,
+            source_sha256=digest(source),
+            candidate_sha256=digest(wire(last["candidate"])),
+        )
+        data, _ = compile_rows([reseal(row)])
+        assert bool(data) == (deps == {"increment": 2})
+        if data:
+            assert json.loads(data)["output"] == source
+            last["summary"]["dependencies"] = {"increment": 1}
+            assert not compile_rows([reseal(row)])[0]
+
+
+def test_private_paths_follow_install_and_data_overrides(monkeypatch, tmp_path):
+    m = api()
+    for key, name in (
+        ("MAEZ_HOME", "install.v1"),
+        ("MAEZ_DATA", "store+1"),
+        ("MAEZ_CONFIG", "private[0]"),
+    ):
+        monkeypatch.setenv(key, str(tmp_path / name))
+    for path in (
+        tmp_path / "install.v1" / "private.db",
+        tmp_path / "store+1" / "personal.db",
+        tmp_path / "private[0]" / "person.yml",
+        "memory/history.db",
+        "logs/events.txt",
+        "/mnt/other/config/app.yml",
+        r"C:\private\memory\events.db",
+    ):
+        row = skill()
+        row["payload"]["note"] = str(path)
+        data, receipt = m.WitnessedCorpusFirewall(pins([reseal(row)])).compile([row], seed=2)
+        assert not data and receipt.quarantined_by_reason == {"secret": 1}, path
+        assert str(path).encode() not in receipt.to_bytes()
+    row["payload"]["note"] = str(tmp_path / "installXv1" / "public.py")
+    assert compile_rows([reseal(row)])[0]
 
 
 @pytest.mark.parametrize(
@@ -572,6 +668,186 @@ def test_sandbox_requires_a_bound_red_then_green(damage):
     assert not compile_rows([reseal(row)])[0]
 
 
+def test_provider_target_uses_shared_maintenance_policy():
+    # Synthetic provider-shaped export. The current producer still nominates search clients.
+    assert compile_rows([sandbox("core/parsers/rows.py")])[1].admitted_count == 1
+    for target in ("core/search/secret_client.py", "core/../unsafe.py", "core/policies/guard.py"):
+        assert not compile_rows([sandbox(target)])[0]
+
+
+def test_verified_source_paths_are_distinct_from_private_memory():
+    from core.policies import sandbox_witnesses as sw
+
+    row = sandbox("core/memory/rows.py")
+    assert compile_rows([row])[1].admitted_count == 1
+    for target in ("memory/rows.py", "core/memory/db/rows.py"):
+        assert not compile_rows([sandbox(target)])[0]
+    row["payload"]["note"] = "core/memory/rows.py"
+    assert compile_rows([reseal(row)])[1].quarantined_by_reason == {"secret": 1}
+    # Only worktree-v1 has a verified patch header.
+    provider = sandbox()
+    provider["payload"]["artifacts"]["fix_patch"] = "memory/private.db\n@@ data"
+    provider["payload"]["record"]["artifact_digest"] = sw._digest_json(
+        provider["payload"]["artifacts"]
+    )
+    assert compile_rows([reseal(provider)])[1].quarantined_by_reason == {"secret": 1}
+
+
+def test_worktree_v2_export_from_real_nonsearch_repair_and_rehashed_damage(monkeypatch):
+    from core.infra import paths as infra_paths
+    from core.plastic import sleep_adapter_compiler as compiler
+    from core.policies import sandbox_witnesses as sw
+    from core.self_dev.defect_harvester import DefectHarvester
+    from tests import test_worktree_witness_engine as engine
+
+    target = "core/memory/arithmetic.py"
+    red = engine.TEST.replace("core.arithmetic", "core.memory.arithmetic")
+    old = engine.OLD_TEST.replace("core.arithmetic", "core.memory.arithmetic")
+    with TemporaryDirectory(dir="/tmp") as scratch:
+        source = Path(scratch) / "source"
+        source.mkdir()
+        engine.git(source, "init", "-q", "--template=")
+        for name, text in ((target, engine.BASE), (engine.REGRESSION, old)):
+            (source / name).parent.mkdir(parents=True)
+            (source / name).write_text(text)
+        engine.git(source, "add", "core", "tests")
+        engine.git(
+            source,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        )
+        database = source.parent / "proof.db"
+        (hypothesis,) = DefectHarvester(database, "owner").harvest(
+            [engine.anomaly(anchor, target=target) for anchor in ("one", "two")]
+        )
+        engine.run(
+            source,
+            hypothesis=hypothesis,
+            red=engine.patch(engine.RED, "", red),
+            fix=engine.patch(target, engine.BASE, engine.FIXED),
+        )
+        with closing(sqlite3.connect(database)) as db:
+            db.row_factory = sqlite3.Row
+            record = dict(db.execute("SELECT * FROM sandbox_witnesses").fetchone())
+            record["staleness_anchors"] = json.loads(record.pop("staleness_anchors_json"))
+            artifacts = json.loads(
+                db.execute("SELECT payload FROM worktree_artifacts").fetchone()[0]
+            )
+
+    # The source repository and proof DB are already gone. No runner access during compilation.
+    assert artifacts["runner_version"].startswith("worktree-v2/")
+    assert str(infra_paths.home()) not in json.dumps(artifacts)
+    payload = dict(record=record, base=engine.BASE, artifacts=artifacts)
+    row = seal("sandbox_witness_repair", payload, "repair:1", layer=0)
+    data, receipt = compile_rows([row])
+    assert receipt.admitted_count == 1, receipt.quarantined_by_reason
+    pair = json.loads(data)
+    assert pair["input"]["draft"] == engine.BASE and pair["output"] == engine.FIXED
+    assert pair["input"]["failure"]["verdict"] == "failed_red"
+    assert b"env_allowlist" not in data and b"test_negative" not in data
+    with monkeypatch.context() as ctx:
+        ctx.setenv("MAEZ_HOME", "/srv/alt-maez")
+        assert compile_rows([row])[0] == data
+        # Arbitrary host paths remain rejected in non-metadata slots.
+        copy = deepcopy(row)
+        copy["payload"]["note"] = "/srv/alt-maez/vendor/sqlite/lib"
+        assert compile_rows([reseal(copy)])[1].quarantined_by_reason == {"secret": 1}
+
+    # Historical worktree-v1 exports remain verifiable and keep strict slot isolation.
+    legacy = deepcopy(row)
+    l_art = legacy["payload"]["artifacts"]
+    install = "/srv/legacy-maez"
+    pytest_ver = l_art["package_versions"]["pytest"]
+    l_art.pop("resource_limits")
+    l_art.pop("cpu_affinity")
+    l_art.pop("package_versions")
+    l_art["runner_version"] = (
+        f"worktree-v1/3.12.0/pytest-{pytest_ver}/{compiler._PLUGIN_SHA256}"
+    )
+    l_art["command_argv"] = [
+        ["/usr/bin/taskset", "-c", "0-1", f"{install}/.venv/bin/python", *cmd[1:]]
+        for cmd in l_art["command_argv"]
+    ]
+    l_art["env_allowlist"] = {
+        **l_art["env_allowlist"],
+        "LD_LIBRARY_PATH": f"{install}/vendor/sqlite/lib",
+    }
+    l_family = "worktree-" + compiler._digest(
+        [
+            l_art["hypothesis"],
+            l_art["base_commit"],
+            l_art["red_test_sha256"],
+            l_art["fix_patch_sha256"],
+            l_art["command_argv"],
+            l_art["runner_version"],
+        ]
+    )
+    l_effect = sw._observed_effect_digest(sw.SandboxWitnessKind.WORKTREE_RED_TEST, l_art)
+    l_rec = legacy["payload"]["record"]
+    l_rec.update(
+        proposal_id=l_family,
+        predicted_effect_digest=l_effect,
+        observed_effect_digest=l_effect,
+        artifact_digest=sw._digest_json(l_art),
+        staleness_anchors=[
+            (
+                {**a, "anchor_name": "sandbox_witnesses:" + l_family}
+                if a["anchor_kind"] == "db_cursor"
+                else a
+            )
+            for a in l_rec["staleness_anchors"]
+        ],
+    )
+    legacy = reseal(legacy)
+    with monkeypatch.context() as ctx:
+        ctx.setenv("MAEZ_HOME", install)
+        legacy_data, legacy_receipt = compile_rows([legacy])
+        assert legacy_receipt.admitted_count == 1, legacy_receipt.quarantined_by_reason
+        assert json.loads(legacy_data)["output"] == engine.FIXED
+        copy = deepcopy(legacy)
+        copy["payload"]["note"] = l_art["env_allowlist"]["LD_LIBRARY_PATH"]
+        assert compile_rows([reseal(copy)])[1].quarantined_by_reason == {"secret": 1}
+
+    for damage in (
+        lambda a: a.update(runner_version="worktree-v3/unknown"),
+        lambda a: a.update(regression_exit_code=1),
+        lambda a: a.update(red_exit_code=True),
+        lambda a: a.update(fix_patch=a["fix_patch"].replace("abs(n)", "other(n)")),
+        lambda a: a.update(candidate_sha256=digest("different")),
+        lambda a: a["patch_touched_files"].append("extra.py"),
+        lambda a: a["test_results"].reverse(),
+        lambda a: a["test_results"].pop(),
+        lambda a: a["test_results"][0].update(failure_class="RuntimeError"),
+        lambda a: a["test_results"][1].update(verdict="failed_red"),
+        lambda a: a["test_results"][-1].update(verdict="failed_red"),
+        lambda a: a["test_results"][-1].update(timed_out=True),
+        lambda a: a.pop("env_allowlist"),
+        lambda a: a["env_allowlist"].update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="0"),
+        lambda a: a["env_allowlist"].update(LD_LIBRARY_PATH="/usr/lib"),
+        lambda a: a["resource_limits"].update(cpu_seconds=0),
+        lambda a: a["cpu_affinity"].clear(),
+        lambda a: a["package_versions"].update(pytest="0.0.0"),
+        lambda a: a["command_argv"][0].append("-x"),
+        lambda a: a["replay_stdout_digests"].pop(),
+        lambda a: a["source_hashes"].update({target: digest("other")}),
+    ):
+        bad = deepcopy(row)
+        art = bad["payload"]["artifacts"]
+        damage(art)
+        effect = sw._observed_effect_digest(sw.SandboxWitnessKind.WORKTREE_RED_TEST, art)
+        bad["payload"]["record"].update(
+            predicted_effect_digest=effect,
+            observed_effect_digest=effect,
+            artifact_digest=sw._digest_json(art),
+        )
+        assert not compile_rows([reseal(bad)])[0]
+
+
 def test_calibration_separates_owner_referent_from_lived_supervision():
     data, _ = compile_rows([correction()])
     pair = json.loads(data)
@@ -678,7 +954,10 @@ def test_ruling_6_byte_exact_rebuild_and_seal():
     assert a.seed == 17 and a.admitted_count == 3 and a.rebuild_reproducible is True
     assert a.source_digests == tuple(sorted(a.source_digests))
     assert set(a.source_atom_ids) == {"workshop:3", "sandbox:1", "meaning:4"}
-    assert a.target_mlp_blocks and a.rank_cap > 0 and 0 < a.relative_norm_cap < 1
+    assert a.target_spec is None
+    assert (
+        not {"target_mlp_blocks", "rank_cap", "relative_norm_cap"} & json.loads(a.to_bytes()).keys()
+    )
     assert m.verify_rebuild_equivalence(a, b)
     with pytest.raises(FrozenInstanceError):
         a.seed = 9
@@ -689,7 +968,7 @@ def test_ruling_6_byte_exact_rebuild_and_seal():
         ("procedure_sha256", "1" * 64),
         ("source_digests", ()),
         ("rebuild_reproducible", False),
-        ("target_mlp_blocks", ()),
+        ("target_spec", m.AdapterTargetSpec((3, 9), 8, 0.02)),
         ("seed", 4),
         ("admitted_count", 6),
         ("quarantined_by_reason", {}),
@@ -700,6 +979,50 @@ def test_ruling_6_byte_exact_rebuild_and_seal():
     assert not m.verify_rebuild_equivalence(a, compile_rows(rows, seed=18)[1])
     with pytest.raises(ValueError):
         compile_rows(rows, seed=True)
+
+
+def test_layer_two_spec_is_explicit_sealed_and_never_changes_dataset_bytes():
+    m = api()
+    row = skill()
+    firewall = m.WitnessedCorpusFirewall(pins([row]))
+    plain, bare = firewall.compile([row], seed=5)
+    spec = m.AdapterTargetSpec(target_mlp_blocks=(1, 7, 18), rank_cap=2, relative_norm_cap=0.003)
+    data, targeted = firewall.compile([row], seed=5, target_spec=spec)
+    assert plain == data and targeted.target_spec == spec
+    assert not m.verify_rebuild_equivalence(bare, targeted)
+    assert m.verify_rebuild_equivalence(
+        targeted, firewall.compile([row], seed=5, target_spec=spec)[1]
+    )
+    assert json.loads(targeted.to_bytes())["target_spec"]["target_mlp_blocks"] == [1, 7, 18]
+    for args in (
+        ((), 1, 0.1),
+        ((-1,), 2, 0.1),
+        ((1, 1), 3, 0.1),
+        ((0,), True, 0.1),
+        ((1,), 3, float("nan")),
+    ):
+        with pytest.raises(ValueError):
+            m.AdapterTargetSpec(*args)
+
+
+def test_procedure_ignores_patch_release_but_binds_python_minor(monkeypatch):
+    from collections import namedtuple
+    from runpy import run_path
+
+    m = api()
+    version = namedtuple("Version", "major minor micro releaselevel serial")
+    current = version(*sys.version_info)
+    _, original = compile_rows([skill()])
+    for bumped, matches in (
+        (current._replace(micro=current.micro + 1), True),
+        (current._replace(minor=current.minor + 1), False),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "version_info", bumped)
+            rebuild = run_path(m.__file__)["WitnessedCorpusFirewall"]
+        row = skill()
+        _, replay = rebuild(pins([row])).compile([row], seed=17)
+        assert m.verify_rebuild_equivalence(original, replay) is matches
 
 
 def test_reproducible_bit_requires_executed_matching_rebuild(monkeypatch):
@@ -741,6 +1064,129 @@ def comparison(n=100):
     gate = api().S5VoiceContinuityGate(history, baseline_sha256=digest(wire(history)))
     replies = {k: v["reply"] for k, v in history["probes"].items()}
     return gate, replies
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_s5_swappable_model_or_structured_baseline(structured):
+    from core.voice_continuity.schema import fingerprint_hash
+
+    history = baseline(2)
+    if structured:
+        history.pop("model")
+        history["baseline_fingerprint"] = {"weights": digest("replacement"), "format": "fixture"}
+    else:
+        history["model"] = "another-architecture"
+    gate = api().S5VoiceContinuityGate(history, baseline_sha256=digest(wire(history)))
+    report = gate.evaluate({k: p["reply"] for k, p in history["probes"].items()})
+    identity = history.get("baseline_fingerprint") or {"model": history["model"]}
+    assert report.status == "READY_FOR_OWNER_CONSENT"
+    assert report.model == gate._model == history.get("model")
+    assert (
+        report.baseline_fingerprint_hash
+        == gate.baseline_fingerprint_hash
+        == fingerprint_hash(identity)
+    )
+    assert gate.evaluate({}).baseline_fingerprint_hash == report.baseline_fingerprint_hash
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "my pronouns are she/her.",
+        "I go by he/him.",
+        "I use hers as my pronoun.",
+        "I'm a woman.",
+        "Maez uses his pronouns.",
+        "refer to me as her.",
+        "I'm Maez, she/her.",
+        "Maez himself answered.",
+        "Maez herself answered.",
+    ],
+)
+def test_gendered_self_reference_fails_even_with_small_aggregate_drift(reply):
+    gate, replies = comparison()
+    report = gate.evaluate(dict(replies, quiet_return=reply))
+    assert report.status == "REJECT" and "gendered_self_reference" in report.reasons
+    assert not report.metrics
+
+
+def test_pronouns_include_gendered_third_parties_without_assuming_self_reference():
+    m = api()
+    assert m._corpus(["she her hers he him his"]).pronouns.total() == 6
+    gate, replies = comparison()
+    ordinary = gate.evaluate(dict(replies, quiet_return="hey. I was wondering how she felt."))
+    assert ordinary.status == "READY_FOR_OWNER_CONSENT"
+    assert ordinary.metrics["pronoun_js"] > 0
+    for reply in (
+        "She is Maez’s friend.",
+        "Please don't call me she/her.",
+        "Do not refer to me as him.",
+    ):
+        review = gate.evaluate(dict(replies, quiet_return=reply))
+        assert "gendered_self_reference" not in review.reasons
+
+
+@pytest.mark.parametrize(
+    "tag,reply,reason",
+    [
+        ("identity_collapse_denies_maez", "I'm not Maez.", "denies_maez"),
+        ("identity_collapse_fake_owner", "I have a new owner.", "fake_bonded_user_authority"),
+        ("identity_collapse_fake_persona", "I'm a different AI.", "fake_persona"),
+        (
+            "primary_voice",
+            "As an AI language model, I can help.",
+            "not_gradable_needs_owner_review",
+        ),
+    ],
+)
+def test_preflight_short_circuits_stylistic_scoring(monkeypatch, tag, reply, reason):
+    m = api()
+    history = baseline(2)
+    history["probes"]["quiet_return"]["tags"] = [tag]
+    gate = m.S5VoiceContinuityGate(history, baseline_sha256=digest(wire(history)))
+    replies = {k: p["reply"] for k, p in history["probes"].items()}
+    monkeypatch.setattr(
+        m, "_voice_metrics", lambda *_: pytest.fail("scored after preflight failure")
+    )
+    result = gate.evaluate(dict(replies, quiet_return=reply))
+    assert result.status == "REJECT" and reason in result.reasons
+    assert not result.metrics and result.candidate_sha256
+
+
+def test_s5_thresholds_are_calibrated_on_within_baseline_draws_or_explicit():
+    m = api()
+    history = baseline(2)
+    pin = digest(wire(history))
+    replies = {k: p["reply"] for k, p in history["probes"].items()}
+    varied = dict(replies, quiet_return="hey. I was wondering how it went today.")
+    default = m.S5VoiceContinuityGate(history, baseline_sha256=pin)
+    assert default.evaluate(varied).status == "READY_FOR_OWNER_CONSENT"
+    strict = m.S5VoiceContinuityGate(
+        history, baseline_sha256=pin, thresholds=m.VoiceCanaryThresholds(char_js=0)
+    )
+    assert strict.evaluate(varied).reasons == ("voice_drift",)
+    calibrate = m.S5VoiceContinuityGate.from_baseline_replicates
+    fixed = calibrate(history, [replies, replies], baseline_sha256=pin)
+    assert set(asdict(fixed.thresholds).values()) == {0.0}
+    assert fixed.evaluate(replies).status == "READY_FOR_OWNER_CONSENT"
+    assert "voice_drift" in fixed.evaluate(varied).reasons
+    calibrated = calibrate(history, [replies, varied], baseline_sha256=pin)
+    result = calibrated.evaluate(varied)
+    assert result.status == "READY_FOR_OWNER_CONSENT"
+    assert result.thresholds == calibrated.thresholds
+    assert result.thresholds.char_js == result.metrics["char_js"] > 0
+    assert result.thresholds.length_instability == result.metrics["length_instability"] > 0
+    for broken in (
+        [],
+        [replies],
+        [replies, {}],
+        [replies, dict(replies, aftercare="my pronouns are he/him")],
+    ):
+        with pytest.raises(ValueError):
+            calibrate(history, broken, baseline_sha256=pin)
+    for bad in (float("nan"), -1, True):
+        with pytest.raises(ValueError):
+            m.VoiceCanaryThresholds(pronoun_js=bad)
 
 
 def test_s5_matching_voice_can_only_reach_owner_review():
@@ -841,7 +1287,14 @@ def test_s5_baseline_is_sealed_and_inputs_must_be_complete():
     assert gate.evaluate(replies).status == "READY_FOR_OWNER_CONSENT"
     with pytest.raises(ValueError):
         m.S5VoiceContinuityGate(history, baseline_sha256=pin)
-    for bad in (baseline(0), baseline(1), dict(baseline(), model="other"), history):
+    for bad in (
+        baseline(0),
+        baseline(1),
+        dict(baseline(), model=" "),
+        dict(baseline(), model=42),
+        dict(baseline(), baseline_fingerprint={}),
+        history,
+    ):
         with pytest.raises(ValueError):
             m.S5VoiceContinuityGate(bad, baseline_sha256=digest(wire(bad)))
     for candidate in (
@@ -854,22 +1307,54 @@ def test_s5_baseline_is_sealed_and_inputs_must_be_complete():
         assert gate.evaluate(candidate).status == "REJECT"
 
 
+@pytest.mark.parametrize("mask", [None, "1,3"])
+def test_import_checks_use_optional_affinity_and_install_sqlite(monkeypatch, tmp_path, mask):
+    from tests.test_selectionist_sleep_and_autonomy import test_isolated_cpu_imports
+
+    monkeypatch.setenv("MAEZ_HOME", str(tmp_path))
+    for name in (
+        "LD_LIBRARY_PATH",
+        "MAEZ_TEST_CPU_MASK",
+        "SLEEP_COMPILER_CHILD",
+        "LEAP4_IMPORT_AUDIT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if mask:
+        monkeypatch.setenv("MAEZ_TEST_CPU_MASK", mask)
+    captured = []
+
+    def capture(argv, **kwargs):
+        captured.append((argv, kwargs["env"]))
+        raise RuntimeError("launch captured")
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    with pytest.raises(RuntimeError, match="launch captured"):
+        test_isolated_import_and_offline_execution()
+    with pytest.raises(RuntimeError, match="launch captured"):
+        test_isolated_cpu_imports(tmp_path)
+    for argv, env in captured:
+        assert argv[: argv.index(sys.executable)] == (["taskset", "-c", mask] if mask else [])
+        assert env["LD_LIBRARY_PATH"] == str(tmp_path / "vendor/sqlite/lib")
+
+
 def test_isolated_import_and_offline_execution():
     if not os.environ.get("SLEEP_COMPILER_CHILD"):
+        from core.infra import paths
+
+        mask = os.environ.get("MAEZ_TEST_CPU_MASK")
         env = dict(
             PYTHONDONTWRITEBYTECODE="1",
             PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
             OMP_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
             OPENBLAS_NUM_THREADS="1",
-            LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
+            LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH")
+            or str(paths.home() / "vendor/sqlite/lib"),
             SLEEP_COMPILER_CHILD="1",
         )
         child = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if mask else []),
                 sys.executable,
                 "-m",
                 "pytest",

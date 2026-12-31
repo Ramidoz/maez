@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from itertools import chain, islice, permutations
 import json
 import math
 from pathlib import Path
@@ -47,52 +48,90 @@ def _mean(values):
     return math.fsum(values) / len(values)
 
 
-def _placebo_losses(pairs):
-    """Permute contiguous blocks of shadow forecasts, keeping baselines and exits fixed."""
-    width = min(4, len(pairs) // 4)
-    blocks = [pairs[i : i + width] for i in range(0, len(pairs), width)]
-    order = list(range(len(blocks)))
+def _orders(count, budget, seed):
+    """Sample without replacement, or exhaust a small exact permutation space."""
+    size = 1
+    for k in range(2, count + 1):
+        size *= k
+        if size > budget + 1:
+            break
+    else:
+        # The identity comes first and is the observed (unshuffled) trial.
+        yield from islice(permutations(range(count)), 1, None)
+        return
+    order = list(range(count))
     seen = {tuple(order)}
-    rng = random.Random(20260910)
-    while len(seen) <= 19:
+    rng = random.Random(seed)
+    while len(seen) <= budget:
         rng.shuffle(order)
         permutation = tuple(order)
-        if permutation in seen:
-            continue
-        seen.add(permutation)
-        predictions = (row["shadow"] for i in permutation for row in blocks[i])
+        if permutation not in seen:
+            seen.add(permutation)
+            yield permutation
+
+
+def _placebo_losses(pairs, config):
+    """Permute contiguous blocks of shadow forecasts, keeping baselines and exits fixed."""
+    width = config["effective_block_width"]
+    # Moving a partial block shifts the phase of every following full block,
+    # manufacturing apparent skill even for a purely periodic predictor.
+    stop = len(pairs) - len(pairs) % width
+    blocks = [pairs[i : i + width] for i in range(0, stop, width)]
+    tail = pairs[stop:]
+    for permutation in _orders(len(blocks), config["n_placebos"], config["seed"]):
+        shuffled = chain.from_iterable(blocks[i] for i in permutation)
+        predictions = (row["shadow"] for row in chain(shuffled, tail))
         yield math.fsum((p - row["truth"]) ** 2 for p, row in zip(predictions, pairs, strict=True))
 
 
-def _graduation(pairs, violations):
+def _intervals(diffs, *, alpha, resamples, seed):
+    """Only ci drives decisions. Keep the historical ci95 field descriptive."""
+    if not diffs:
+        return dict(alpha=alpha, ci=None, ci95=None)
+    ci = list(paired_bootstrap_ci(diffs, alpha=alpha, resamples=resamples, seed=seed))
+    ci95 = (
+        ci
+        if alpha == 0.05
+        else list(paired_bootstrap_ci(diffs, alpha=0.05, resamples=resamples, seed=seed))
+    )
+    return dict(alpha=alpha, ci=ci, ci95=ci95)
+
+
+def _graduation(pairs, violations, config):
     diffs = [p["lift"] for p in pairs]
     baseline = math.fsum((p["incumbent"] - p["truth"]) ** 2 for p in pairs)
     loss = math.fsum((p["shadow"] - p["truth"]) ** 2 for p in pairs)
     lift = (baseline - loss) / len(pairs)
-    ci = list(paired_bootstrap_ci(diffs))
-    controls = list(_placebo_losses(pairs))
+    alpha = config["alpha"]
+    intervals = _intervals(
+        diffs, alpha=alpha, seed=config["seed"], resamples=config["bootstrap_resamples"]
+    )
+    controls = list(_placebo_losses(pairs, config))
     # The incumbent never moves. Rank shadow losses directly so rounding
     # individual paired differences cannot turn a tie into a win.
-    p = (1 + sum(other <= loss for other in controls)) / 20
+    p = (1 + sum(other <= loss for other in controls)) / (1 + len(controls))
     return dict(
         lift=lift,
-        ci95=ci,
+        **intervals,
         placebo_lifts=[(baseline - other) / len(pairs) for other in controls],
         placebo_p=p,
-        passed=violations == 0 and lift > 0 and ci[0] > 0 and p <= 0.05,
+        passed=violations == 0 and lift > 0 and intervals["ci"][0] > 0 and p <= alpha,
     )
 
 
-def _rolling(pairs, window):
+def _rolling(pairs, config):
+    """Per-look interval. Overlapping windows do not confer a lifetime error bound."""
+    window, alpha = config["window"], config["rolling_alpha"]
     diffs = [p["lift"] for p in pairs[-window:]]
     lift = _mean(diffs)
     # Only a full window with a negative mean can have a negative upper bound.
-    ci = (
-        list(paired_bootstrap_ci(diffs, resamples=2000))
-        if len(diffs) == window and lift < 0
-        else None
+    intervals = _intervals(
+        diffs if len(diffs) == window and lift < 0 else None,
+        resamples=config["rolling_resamples"],
+        seed=config["seed"],
+        alpha=alpha,
     )
-    return dict(n=len(diffs), lift=lift, ci95=ci)
+    return dict(n=len(diffs), lift=lift, **intervals)
 
 
 def _pullback(append, reason, **evidence):
@@ -162,7 +201,7 @@ class EarnedAutonomyRegistry:
             return tuple(events)
 
     @contextmanager
-    def _writer(self, organ, *, registering=False):
+    def _writer(self, organ, *, registering=False, scoring=False):
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             events, previous, seen = self._read(db, _id(organ))
@@ -170,6 +209,10 @@ class EarnedAutonomyRegistry:
                 raise ValueError("duplicate registration" if registering else "unregistered organ")
             if events and events[-1]["state"] == "DORMANT":
                 raise ValueError("dormant organ version")
+            if scoring and "effective_block_width" not in events[0]:
+                # Never infer a new design after seeing outcomes. History and
+                # explicit withdrawal remain available for legacy registrations.
+                raise ValueError("legacy registration lacks a frozen statistical design")
 
             def append(kind, **fields):
                 nonlocal previous
@@ -197,33 +240,71 @@ class EarnedAutonomyRegistry:
 
             yield events, seen, append
 
-    def register(self, organ: str, *, covenant_touch=True, min_trials=200, window=32):
-        """Freeze scope and budgets. Four or more blocks allow 19 distinct permutations."""
+    def register(
+        self,
+        organ: str,
+        *,
+        covenant_touch: bool = True,
+        min_trials: int = 200,
+        window: int = 32,
+        n_placebos: int = 199,
+        alpha: float = 0.05,
+        block_width: int | None = None,
+        bootstrap_resamples: int = 10000,
+        rolling_alpha: float = 0.01,
+        rolling_resamples: int = 2000,
+        seed: int = 20260910,
+    ):
+        """Freeze the one-look and monitoring designs before the first forecast.
+
+        Four blocks are needed for at least 19 distinct controls. Smaller
+        permutation spaces than the requested budget use the exact test.
+        Placebo p-values are unadjusted for the caller's family of organs.
+        """
         if (
             type(covenant_touch) is not bool
             or type(min_trials) is not int
             or min_trials < 8
             or type(window) is not int
             or window < 2
+            or type(n_placebos) is not int
+            or n_placebos < 19
+            or any(type(a) is not float or not 0 < a < 1 for a in (alpha, rolling_alpha))
+            or any(type(n) is not int or n < 1 for n in (bootstrap_resamples, rolling_resamples))
+            or type(seed) is not int
         ):
             raise ValueError("invalid graduation or monitoring configuration")
+        width = max(1, round(min_trials ** (1 / 3))) if block_width is None else block_width
+        if type(width) is not int or width < 1 or 4 * width > min_trials:
+            raise ValueError("expected at least four forecast blocks")
         with self._writer(organ, registering=True) as (_, _, append):
             return append(
-                "registration", covenant_touch=covenant_touch, min_trials=min_trials, window=window
+                "registration",
+                covenant_touch=covenant_touch,
+                min_trials=min_trials,
+                window=window,
+                n_placebos=n_placebos,
+                alpha=alpha,
+                block_width=block_width,
+                effective_block_width=width,
+                bootstrap_resamples=bootstrap_resamples,
+                rolling_alpha=rolling_alpha,
+                rolling_resamples=rolling_resamples,
+                seed=seed,
             )
 
     def forecast(self, organ: str, root_id: str, *, incumbent: float, shadow: float):
         """Exactly one outstanding pair. No replacing forecasts or skipping bad returns."""
         _id(root_id)
         incumbent, shadow = float(_prob(incumbent)), float(_prob(shadow))
-        with self._writer(organ) as (events, seen, append):
+        with self._writer(organ, scoring=True) as (events, seen, append):
             if root_id in seen or events[-1]["kind"] == "forecast":
                 return _pullback(append, "provenance", root_id=root_id)
             return append("forecast", root_id=root_id, incumbent=incumbent, shadow=shadow)
 
     def observe(self, organ: str, outcome: ProcessOutcome):
         """Atomically score, test survival and record any state change before returning."""
-        with self._writer(organ) as (events, seen, append):
+        with self._writer(organ, scoring=True) as (events, seen, append):
             config, pending = events[0], events[-1]
             if (
                 pending["kind"] != "forecast"
@@ -252,12 +333,12 @@ class EarnedAutonomyRegistry:
             )
             pairs = [event for event in events if event["kind"] == "witness"]
             pairs.append(pair)
-            rolling = _rolling(pairs, config["window"])
+            rolling = _rolling(pairs, config)
             result = append("witness", n=len(pairs), rolling=rolling, **pair)
-            if rolling["ci95"] and rolling["ci95"][1] < 0:
+            if rolling["ci"] and rolling["ci"][1] < 0:
                 return _pullback(append, "rolling_regression", rolling=rolling)
             if len(pairs) == config["min_trials"]:
-                gate = _graduation(pairs, result["violations"])
+                gate = _graduation(pairs, result["violations"], config)
                 state = "SHADOW"
                 if gate["passed"]:
                     state = (

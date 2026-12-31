@@ -3,6 +3,7 @@
 from contextlib import closing
 from dataclasses import FrozenInstanceError, replace
 from hashlib import sha256
+import json
 import math
 import os
 from pathlib import Path
@@ -68,8 +69,8 @@ def test_real_counterfactual_and_seal():
     assert result.weights["a"] == 1
     assert result.weights["pin"] == 2
     assert result.weights["unknown"] == 0.7  # no evidence is distinct from zero lift
-    assert 0 < result.weights["b"] < 3 and 0 < result.weights["retired"] < 1
-    assert result.receipt.suppressed_count == 2
+    assert result.weights["b"] == 3 and 0 < result.weights["retired"] < 1
+    assert result.receipt.suppressed_count == 1
     assert result.receipt.identity_anchors_preserved == 1
     assert len(bytes.fromhex(result.receipt.replay_digest)) == 32
     assert result == renormalize(snapshot, seed=37)
@@ -86,15 +87,54 @@ def test_real_counterfactual_and_seal():
         snapshot.weights["pin"] = 0
 
 
-def test_duplicate_signal_keeps_one_representative_and_neutral_votes_shrink():
+def test_neutral_votes_and_one_off_coincidences_keep_their_weight():
     from core.plastic.selectionist_sleep import SleepSnapshot, renormalize
 
     episodes = [trace("one", ["a", "b"], [0.8, 0.8]), trace("two", ["c"], [0.5])]
     snapshot = SleepSnapshot(dict(a=1, b=1, c=1), episodes, identity_anchors=set())
     result = renormalize(snapshot)
     assert result.resonance == pytest.approx(dict(a=0, b=0, c=0))
-    assert result.weights["a"] == 1 and 0 < result.weights["b"] < 0.1
-    assert 0 < result.weights["c"] < 0.1
+    assert result.weights == snapshot.weights and result.receipt.suppressed_count == 0
+    repeated = episodes + [trace("three", ["a", "b"], [0.8, 0.8]), trace("four", ["c"], [0.5])]
+    result = renormalize(replace(snapshot, traces=repeated))
+    assert result.weights["a"] == result.weights["c"] == 1
+    assert 0 < result.weights["b"] < 0.1
+
+
+def test_policy_binds_snapshot_and_replay_even_when_weights_agree():
+    from core.plastic.selectionist_sleep import RenormalizationPolicy, SleepSnapshot, renormalize
+
+    rows = [trace(str(i), ["m"], [0.25]) for i in range(3)]
+    # Brier lift is exactly .25 - .75**2 = -.3125 per exposure.
+    policy = RenormalizationPolicy(decay_factor=0.6, min_exposures=3, margin=0.25)
+    snapshot = SleepSnapshot({"m": 2}, rows, set(), policy=policy)
+    result = renormalize(snapshot)
+    assert result.weights["m"] == 1.2
+    assert result.receipt.policy == policy
+    assert result.receipt.snapshot_digest == snapshot.snapshot_digest
+    assert renormalize(replace(snapshot, traces=rows[:2])).weights["m"] == 2
+    assert renormalize(snapshot, policy=replace(policy, margin=0.3125)).weights["m"] == 2
+    other = replace(policy, min_exposures=2)
+    changed = renormalize(snapshot, policy=other)
+    assert changed == renormalize(replace(snapshot, policy=other))
+    assert result.weights == changed.weights
+    assert result.receipt.procedure != changed.receipt.procedure
+    assert result.receipt.snapshot_digest != changed.receipt.snapshot_digest
+    assert result.receipt.replay_digest != changed.receipt.replay_digest
+    stopped = renormalize(snapshot, policy=other, should_preempt=lambda: True)
+    assert stopped.receipt.policy == other and stopped.receipt.preempted
+    assert stopped.receipt.snapshot_digest == changed.receipt.snapshot_digest
+    for kwargs in (
+        dict(decay_factor=0),
+        dict(decay_factor=1.1),
+        dict(decay_factor=math.nan),
+        dict(min_exposures=True),
+        dict(min_exposures=0),
+        dict(margin=-0.1),
+        dict(margin=math.inf),
+    ):
+        with pytest.raises(ValueError):
+            RenormalizationPolicy(**kwargs)
 
 
 def test_ablation_handles_nonintegral_twins_and_unequal_scales():
@@ -104,17 +144,17 @@ def test_ablation_handles_nonintegral_twins_and_unequal_scales():
     # would leave a residual (0.1 + 0.2 + 0.3 differs from the rounded sum).
     twins = {"a": 0.1, "b": 0.2, "c": 0.3}
     for keys in (tuple(twins), tuple(reversed(twins))):
-        row = trace("same", keys, [1, 1, 1])
-        result = renormalize(SleepSnapshot(twins, [row], identity_anchors=set()))
+        rows = [trace(root, keys, [1, 1, 1]) for root in ("same", "again")]
+        result = renormalize(SleepSnapshot(twins, rows, identity_anchors=set()))
         assert result.weights["c"] == 0.3 and result.receipt.suppressed_count == 2
 
     # The small but perfect remaining vote must not disappear in subtraction.
-    row = trace("scale", ["a", "b"], [0.75, 1])
-    result = renormalize(SleepSnapshot(dict(a=1, b=1e-16), [row], identity_anchors=set()))
+    rows = [trace(root, ["a", "b"], [0.75, 1]) for root in ("scale", "again")]
+    result = renormalize(SleepSnapshot(dict(a=1, b=1e-16), rows, identity_anchors=set()))
     assert result.resonance["a"] == pytest.approx(-0.0625)
     assert result.weights["a"] < 1
     assert result.weights["b"] == 1e-16
-    result = renormalize(SleepSnapshot(dict(a=1e308, b=1e308), [row], identity_anchors=set()))
+    result = renormalize(SleepSnapshot(dict(a=1e308, b=1e308), rows, identity_anchors=set()))
     assert all(math.isfinite(score) for score in result.resonance.values())
 
 
@@ -122,8 +162,8 @@ def test_replay_detaches_process_output_and_follows_actual_exit():
     from core.plastic.selectionist_sleep import SleepSnapshot, renormalize
 
     for lines, useful in [(["a"], "yes"), (["b"], "no")]:
-        row = trace("root", ["yes", "no"], [0.9, 0.1], lines=lines)
-        snapshot = SleepSnapshot(dict(yes=1, no=1), [row], identity_anchors=set())
+        rows = [trace(root, ["yes", "no"], [0.9, 0.1], lines=lines) for root in ("x", "y")]
+        snapshot = SleepSnapshot(dict(yes=1, no=1), rows, identity_anchors=set())
         assert not hasattr(snapshot.traces[0], "outcome")
         result = renormalize(snapshot)
         assert [k for k, w in result.weights.items() if w == 1] == [useful]
@@ -336,7 +376,7 @@ def _series(registry, organ, n, *, error=0.0):
 
 
 def test_earned_autonomy_lifecycle(tmp_path):
-    from core.learning.recognition import paired_bootstrap_ci
+    from core.learning.recognition import holm_bonferroni, paired_bootstrap_ci
     from core.plastic.earned_autonomy import EarnedAutonomyRegistry
 
     path = tmp_path / "shadow.db"
@@ -356,8 +396,9 @@ def test_earned_autonomy_lifecycle(tmp_path):
     paired = [e["lift"] for e in history if e["kind"] == "witness"]
     assert len(paired) == 200
     assert gate["lift"] == pytest.approx(math.fsum(paired) / len(paired))
-    assert gate["ci95"] == pytest.approx(paired_bootstrap_ci(paired))
-    assert len(gate["placebo_lifts"]) == 19 and gate["placebo_p"] == 0.05
+    assert len(gate["placebo_lifts"]) == 199 and gate["placebo_p"] == 0.005
+    assert holm_bonferroni({organ: gate["placebo_p"], "other": 0.5})[organ]
+    assert gate["ci95"] == pytest.approx(paired_bootstrap_ci(paired, seed=20260910))
     assert max(gate["placebo_lifts"]) < gate["lift"]
     for card in (None, "self-approved"):
         with pytest.raises(PermissionError):
@@ -369,13 +410,16 @@ def test_earned_autonomy_lifecycle(tmp_path):
     for i in range(200, 224):
         status = _trial(registry, organ, i, 0.99, False)
         paired.append(0.25 - 0.99**2)
-        ci = paired_bootstrap_ci(paired[-24:], resamples=2000)
+        ci = paired_bootstrap_ci(paired[-24:], resamples=2000, alpha=0.01, seed=20260910)
         if ci[1] < 0:
             assert status["state"] == "DORMANT"
             break
         assert status["state"] == "ELIGIBLE_FOR_CONSENT"
     assert status["kind"] == "pullback" and status["reason"] == "rolling_regression"
-    assert status["rolling"]["ci95"] == pytest.approx(ci)
+    assert status["rolling"]["ci"] == pytest.approx(ci)
+    assert status["rolling"]["ci95"] == pytest.approx(
+        paired_bootstrap_ci(paired[-24:], resamples=2000, alpha=0.05, seed=20260910)
+    )
     assert status["n"] == len(paired) and math.fsum(paired) > 0
     print("pullback after", status["n"] - 200, "adverse trials", status["rolling"])
     cold = EarnedAutonomyRegistry(path)
@@ -386,6 +430,147 @@ def test_earned_autonomy_lifecycle(tmp_path):
         cold.register(organ, covenant_touch=False)
     with pytest.raises(ValueError):
         cold.forecast(organ, "again", incumbent=0.5, shadow=1.0)
+
+
+def test_registration_freezes_statistics_and_adaptive_block_width(tmp_path):
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    registry = EarnedAutonomyRegistry(tmp_path / "frozen.db")
+    registration = registry.register("default")
+    assert registration["kind"] == "registration"
+    assert registration["n_placebos"] == 199
+    assert registration["alpha"] == 0.05 and registration["bootstrap_resamples"] == 10000
+    assert registration["rolling_alpha"] == 0.01 and registration["rolling_resamples"] == 2000
+    assert registration["block_width"] is None and registration["effective_block_width"] == 6
+    assert registration["seed"] == 20260910
+    for invalid in (
+        dict(alpha=0),
+        dict(alpha=1),
+        dict(rolling_alpha=math.nan),
+        dict(rolling_alpha=True),
+        dict(block_width=0),
+        dict(block_width=100),
+        dict(min_trials=11, block_width=3),
+        dict(n_placebos=18),
+        dict(n_placebos=20.0),
+        dict(bootstrap_resamples=False),
+        dict(rolling_resamples=-1),
+        dict(seed=True),
+    ):
+        with pytest.raises(ValueError):
+            registry.register("invalid", **invalid)
+    assert not registry.history("invalid")
+
+
+def test_unconfigured_history_stays_readable_without_new_forecasts(tmp_path):
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    registry = EarnedAutonomyRegistry(tmp_path / "legacy.db")
+    old = dict(
+        organ="legacy",
+        kind="registration",
+        previous="",
+        recorded_at_ns=1,
+        state="SHADOW",
+        n=0,
+        violations=0,
+        live_influence=False,
+        covenant_touch=True,
+        min_trials=200,
+        window=32,
+    )
+    payload = json.dumps(old, sort_keys=True, separators=(",", ":"))
+    mark = sha256(payload.encode()).hexdigest()
+    with closing(sqlite3.connect(registry.path)) as db, db:
+        db.execute(
+            "INSERT INTO autonomy_events(payload,receipt_sha256) VALUES(?,?)", (payload, mark)
+        )
+    with pytest.raises(ValueError, match="registration"):
+        registry.forecast("legacy", "root", incumbent=0.5, shadow=1.0)
+    assert registry.history("legacy") == (dict(old, receipt_sha256=mark),)
+    assert registry.record_violation("legacy", "provenance")["state"] == "DORMANT"
+
+
+def test_partial_block_cannot_shift_the_phase_of_periodic_forecasts(tmp_path):
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    registry = EarnedAutonomyRegistry(tmp_path / "tail.db")
+    registry.register("periodic")
+    for i in range(200):
+        phase = i % 6 == 1
+        result = _trial(registry, "periodic", i, float(phase), phase)
+    assert result["gate"]["placebo_p"] == 1
+    assert result["state"] == "SHADOW"
+
+
+def test_reopen_uses_preregistered_controls_and_both_intervals(tmp_path):
+    from core.learning.recognition import paired_bootstrap_ci
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    path = tmp_path / "registered.db"
+    config = dict(
+        n_placebos=19,
+        alpha=0.04,
+        block_width=2,
+        bootstrap_resamples=317,
+        rolling_alpha=0.2,
+        rolling_resamples=113,
+        seed=700,
+    )
+    initial = EarnedAutonomyRegistry(path).register("small", min_trials=40, window=10, **config)
+    assert all(initial[k] == v for k, v in config.items())
+    initial.update(alpha=1, seed=0)
+    registry = EarnedAutonomyRegistry(path)
+    decision = list(_series(registry, "small", 40, error=0.1))[-1]
+    history = registry.history("small")
+    assert all(history[0][k] == v for k, v in config.items())
+    pairs = [e for e in history if e["kind"] == "witness"]
+    lifts = [p["lift"] for p in pairs]
+    gate = decision["gate"]
+    assert gate["ci"] == pytest.approx(
+        paired_bootstrap_ci(lifts, alpha=0.04, resamples=317, seed=700)
+    )
+    assert gate["ci95"] == pytest.approx(
+        paired_bootstrap_ci(lifts, alpha=0.05, resamples=317, seed=700)
+    )
+    assert gate["ci"][0] > 0 and gate["placebo_p"] == 0.05
+    assert not gate["passed"] and decision["state"] == "SHADOW"
+    # Reproduce the first control independently with the registered width and seed.
+    blocks = [pairs[i : i + 2] for i in range(0, len(pairs), 2)]
+    random.Random(700).shuffle(blocks)
+    losses = [
+        (q["shadow"] - p["truth"]) ** 2
+        for q, p in zip((q for b in blocks for q in b), pairs, strict=True)
+    ]
+    assert len(gate["placebo_lifts"]) == 19
+    assert gate["placebo_lifts"][0] == pytest.approx(0.25 - math.fsum(losses) / 40)
+    for i in range(40, 50):
+        state = _trial(registry, "small", i, 0.99, False)
+        lifts.append(0.25 - 0.99**2)
+        ci = paired_bootstrap_ci(lifts[-10:], alpha=0.2, resamples=113, seed=700)
+        if ci[1] < 0:
+            assert state["kind"] == "pullback" and state["rolling"]["ci"] == pytest.approx(ci)
+            assert state["rolling"]["alpha"] == 0.2
+            assert state["rolling"]["ci95"] == pytest.approx(
+                paired_bootstrap_ci(lifts[-10:], alpha=0.05, resamples=113, seed=700)
+            )
+            break
+        assert state["state"] == "SHADOW"
+    else:
+        pytest.fail("no pullback on a full adverse window")
+
+
+def test_small_trial_exhausts_distinct_orders_without_inventing_precision(tmp_path):
+    from core.plastic.earned_autonomy import EarnedAutonomyRegistry
+
+    registry = EarnedAutonomyRegistry(tmp_path / "exact.db")
+    registry.register("tiny", min_trials=8)
+    for i in range(8):
+        signal = (i // 2) >> (i % 2) & 1
+        decision = _trial(registry, "tiny", i, signal, signal)
+    gate = decision["gate"]
+    assert len(gate["placebo_lifts"]) == 23
+    assert gate["placebo_p"] == 1 / 24
 
 
 def test_placebo_ties_and_zero_lift_block_graduation(tmp_path):
@@ -400,7 +585,7 @@ def test_placebo_ties_and_zero_lift_block_graduation(tmp_path):
         gate = decision["gate"]
         print(organ, gate)
         assert not gate["passed"] and gate["placebo_p"] == 1
-        assert gate["placebo_lifts"] == [gate["lift"]] * 19
+        assert gate["placebo_lifts"] == [gate["lift"]] * 199
         if organ == "constant":
             assert gate["ci95"][0] > 0  # better calibration alone cannot beat shuffled time
         else:
@@ -429,7 +614,7 @@ def test_forecast_blocks_stay_intact_and_uncertain_lift_cannot_graduate(tmp_path
 
     registry = EarnedAutonomyRegistry(tmp_path / "blocks.db")
     registry.register("periodic", min_trials=80)
-    registry.register("uncertain", min_trials=80)
+    registry.register("uncertain", min_trials=80, n_placebos=19)
     rng = random.Random(392)
     for i in range(80):
         # Perfect prediction at a fixed phase in each block. Time-block
@@ -538,11 +723,12 @@ def test_dedicated_store_append_only_and_strict_inputs(tmp_path):
 
 def test_isolated_cpu_imports(tmp_path):
     if os.environ.get("LEAP4_IMPORT_AUDIT") != "child":
+        from core.infra import paths
+
+        mask = os.environ.get("MAEZ_TEST_CPU_MASK")
         child = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if mask else []),
                 sys.executable,
                 "-m",
                 "pytest",
@@ -558,6 +744,8 @@ def test_isolated_cpu_imports(tmp_path):
                 MKL_NUM_THREADS="1",
                 OMP_NUM_THREADS="1",
                 OPENBLAS_NUM_THREADS="1",
+                LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH")
+                or str(paths.home() / "vendor/sqlite/lib"),
                 PYTHONDONTWRITEBYTECODE="1",
             ),
             capture_output=True,

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from fractions import Fraction
 from hashlib import sha256
 import math
@@ -26,7 +26,35 @@ from types import MappingProxyType
 from core.memory.reconsolidation_graph import ProcessOutcome, _id, _prob, _time
 from core.plastic.memory_experiment_reader import digest
 
-_PROCEDURE = "rrr-v1:weighted-brier;abstain=.5;exact-twins;scale=.01"
+
+@dataclass(frozen=True, slots=True)
+class RenormalizationPolicy:
+    """Retain a fraction of an eligible weight in the detached projection.
+
+    By default require two distinct roots and strictly adverse mean Brier
+    lift. The retained fraction targets >95% suppression in the 10x fixture.
+    Exact substitutes also need repeated evidence. Explicit supersession
+    is a separate source of standing, and pins always take precedence.
+    """
+
+    decay_factor: float = 0.04
+    min_exposures: int = 2
+    margin: float = 0.0
+
+    def __post_init__(self):
+        if (
+            type(self.decay_factor) not in (float, int)
+            or not 0 < self.decay_factor <= 1
+            or type(self.min_exposures) is not int
+            or self.min_exposures < 1
+            or type(self.margin) not in (float, int)
+            or not 0 <= self.margin <= 1
+        ):
+            raise ValueError("invalid renormalization policy")
+
+    @property
+    def procedure(self) -> str:
+        return "rrr-v2:weighted-brier;abstain=.5;exact-twins;policy=" + digest(asdict(self))
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,11 +99,15 @@ class SleepSnapshot:
     traces: tuple[ReplayTrace, ...]
     identity_anchors: frozenset[str]
     superseded: frozenset[str] = frozenset()
+    policy: RenormalizationPolicy = RenormalizationPolicy()
     snapshot_digest: str = field(init=False)
+    _inputs_digest: str = field(init=False, repr=False)
     _representative: Mapping[str, str] = field(init=False, repr=False)
     _group_mass: Mapping[str, Fraction] = field(init=False, repr=False)
 
     def __post_init__(self):
+        if type(self.policy) is not RenormalizationPolicy:
+            raise ValueError("expected renormalization policy")
         weights = {}
         for key, weight in self.weights.items():
             if type(weight) not in (float, int) or not math.isfinite(weight) or weight <= 0:
@@ -89,7 +121,7 @@ class SleepSnapshot:
         traces = tuple(self.traces)
         roots = set()
         signatures = defaultdict(list)
-        seal = sha256(digest([_PROCEDURE, weights, sorted(pins), sorted(retired)]).encode())
+        seal = sha256(digest([weights, sorted(pins), sorted(retired)]).encode())
         for i, row in enumerate(traces):
             if type(row) is not ReplayTrace or row.root_id in roots:
                 raise ValueError("requires distinct witnessed trajectories")
@@ -128,7 +160,12 @@ class SleepSnapshot:
         object.__setattr__(self, "traces", traces)
         object.__setattr__(self, "_representative", MappingProxyType(representatives))
         object.__setattr__(self, "_group_mass", MappingProxyType(masses))
-        object.__setattr__(self, "snapshot_digest", seal.hexdigest())
+        object.__setattr__(self, "_inputs_digest", seal.hexdigest())
+        object.__setattr__(self, "snapshot_digest", self._bind(self.policy))
+
+    def _bind(self, policy):
+        # A policy override can re-seal in constant time, even on preemption.
+        return digest([policy.procedure, self._inputs_digest])
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +178,8 @@ class SleepRenormalizationReceipt:
     seed: int
     snapshot_digest: str
     replay_digest: str
+    policy: RenormalizationPolicy
+    procedure: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +212,7 @@ def renormalize(
     snapshot: SleepSnapshot,
     *,
     seed: int = 20260910,
+    policy: RenormalizationPolicy | None = None,
     should_preempt: Callable[[], bool] = lambda: False,
 ) -> SleepResult:
     """Return a shadow proposal or the original snapshot and no partial scores.
@@ -184,8 +224,12 @@ def renormalize(
     """
     if type(snapshot) is not SleepSnapshot or type(seed) is not int:
         raise ValueError("expected sealed snapshot and integer seed")
+    policy = snapshot.policy if policy is None else policy
+    if type(policy) is not RenormalizationPolicy:
+        raise ValueError("expected renormalization policy")
     weights = snapshot.weights
-    seal = sha256(digest([snapshot.snapshot_digest, seed]).encode())
+    snapshot_digest = snapshot._bind(policy)
+    seal = sha256(digest([snapshot_digest, seed]).encode())
 
     def finish(preempted, proposal, scores, count, ratio):
         seal.update(struct.pack("!?Qd", preempted, count, ratio))
@@ -196,15 +240,17 @@ def renormalize(
             ratio,
             preempted,
             seed,
-            snapshot.snapshot_digest,
+            snapshot_digest,
             seal.hexdigest(),
+            policy,
+            policy.procedure,
         )
         return SleepResult(proposal, MappingProxyType(scores), receipt)
 
     def abort():
         return finish(True, weights, {}, 0, 0.0)
 
-    # The decision is about the sign of the total. Rounding each loss first
+    # Compare exact totals against the margin. Rounding each loss first
     # can erase small positive residuals when favorable and adverse trials cancel.
     totals, exposures, grouped = defaultdict(Fraction), defaultdict(int), defaultdict(Fraction)
     for index in _ring(len(snapshot.traces), seed):
@@ -232,18 +278,22 @@ def renormalize(
     proposal, scores = {}, {}
     initial = kept = Fraction()
     count = 0
+    margin = Fraction(policy.margin)
     for key, weight in weights.items():
         if should_preempt():
             return abort()
         if key in exposures:
             scores[key] = float(totals[key] / exposures[key])
         leader = snapshot._representative.get(key, key)
-        suppress = key in snapshot.superseded or key != leader
-        if key in exposures and grouped.get(key, totals[key]) <= 0:
-            suppress = True
-        if suppress and key not in snapshot.identity_anchors and weight > math.ulp(0.0):
+        n = exposures.get(key, 0)
+        suppress = key in snapshot.superseded or (
+            n >= policy.min_exposures
+            and (key != leader or grouped.get(key, totals[key]) < -margin * n)
+        )
+        reduced = max(weight * policy.decay_factor, math.ulp(0.0))
+        if suppress and key not in snapshot.identity_anchors and reduced < weight:
             initial += Fraction(weight)
-            weight = max(weight * 0.01, math.ulp(0.0))
+            weight = reduced
             kept += Fraction(weight)
             count += 1
         proposal[key] = weight
