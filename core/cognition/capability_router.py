@@ -123,6 +123,10 @@ def observation_ok(action, output, *, web_observed=False, public_status=None) ->
         return status.get("ok") is True
     if action == "workshop_apprentice":
         return status.get("ok") is True and status.get("operation") in ("list", "train", "solve")
+    if action == "memory_lens":
+        return (status.get("ok") is True and status.get("live_influence") is False
+                and status.get("operation") in (
+                    "status", "list", "evaluate_l1", "evaluate_l2", "audit", "demote", "census"))
     if action == "workshop_skill":
         return status.get("ok") is True and status.get("operation") in ("list", "verify", "invoke", "stress_test")
     if action == "workshop_process":
@@ -379,10 +383,12 @@ def render_result_for_cognition(receipt) -> str:
     """
     if getattr(receipt, "capability", None) == "technical_history":
         raise RoutingRefused("technical history requires typed channel")
-    if receipt.capability in ("workshop_skill", "workshop_apprentice"):
+    from core.cognition.capability_discovery import WORKSHOP_PROCEDURES
+
+    if receipt.capability in WORKSHOP_PROCEDURES:
         from core.routing.web_containment import render_tool_text
 
-        label = "SKILL" if receipt.capability == "workshop_skill" else "APPRENTICE"
+        label = receipt.capability.removeprefix("workshop_").replace("_", " ").upper()
         text = receipt.result_text if receipt.executed else (
             f"[OFFLINE {label} DID NOT COMPLETE: {receipt.failure_reason}]"
         )

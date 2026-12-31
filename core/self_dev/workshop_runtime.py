@@ -45,6 +45,7 @@ import threading
 import time
 import uuid
 
+from core.cognition.capability_discovery import WORKSHOP_PROCEDURES
 from core.self_dev import workshop_scope
 
 logger = logging.getLogger("maez.workshop")
@@ -83,9 +84,10 @@ _TAINT_LOCK = threading.RLock()
 
 def result_is_web_tainted(action: str, output: str) -> bool:
     """The host puts provenance before potentially truncated guest text."""
-    return action in ("workshop_skill", "workshop_apprentice", "schedule_wake", "workshop_process", "workshop_read", "workshop_write", "workshop_list", "workshop_exec") and (
-        '"web_tainted": true' in str(output)
-    )
+    return action in (
+        *WORKSHOP_PROCEDURES, "schedule_wake", "workshop_process", "workshop_read",
+        "workshop_write", "workshop_list", "workshop_exec",
+    ) and '"web_tainted": true' in str(output)
 
 
 class WorkshopError(ValueError):

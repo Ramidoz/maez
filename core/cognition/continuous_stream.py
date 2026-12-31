@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 
+from core.cognition.capability_discovery import WORKSHOP_PROCEDURES
 from core.routing.llm_client import visible_content
 
 
@@ -91,7 +92,7 @@ def _web_step(tool: dict) -> bool:
 def _record(row: sqlite3.Row) -> str:
     tools = json.loads(row["tools"])
     for tool in tools:
-        if (tool["action"] in ("workshop_skill", "workshop_apprentice") or _web_step(tool)
+        if (tool["action"] in WORKSHOP_PROCEDURES or _web_step(tool)
                 or (row["web_tainted"] and "web_tainted" not in tool)):
             # Keep the durable receipt link. Only the contained capability
             # replay may deliver its external text into another prompt.

@@ -76,7 +76,7 @@ CONSTRUCTION_CLAIMS = {"capability_contracts","capability_discovery_result"}
 
 def _external_claim(kind):
     return kind in EXTERNAL_CLAIMS or (
-        isinstance(kind, str) and re.fullmatch(r"(web_search|fetch_url|consult_frontier|workshop_skill|workshop_apprentice)_result_[0-9]+", kind) is not None
+        isinstance(kind, str) and re.fullmatch(r"(web_search|fetch_url|consult_frontier|workshop_skill|workshop_apprentice|memory_lens)_result_[0-9]+", kind) is not None
     )
 
 

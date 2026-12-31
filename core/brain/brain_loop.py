@@ -2081,7 +2081,7 @@ def _planner_experience_scope(surface, user_text, temporal_packet, transcript, h
             continue
         if action == "runtime_observe" and isinstance(params, dict) and params.get("operation") == information_flow.INSPECT:
             continue
-        kind = action if action in ("consult_frontier", "workshop_skill", "workshop_apprentice") else "action"
+        kind = action if action in ("consult_frontier", *discovery.WORKSHOP_PROCEDURES) else "action"
         sources[f"{kind}_result_{index}"] = delivered
     # Positions come only from this planner's successful native result appends.
     service_results = {
@@ -4085,6 +4085,8 @@ def run_brain_loop(
                     failure = "offline skill stress test failed"
                 elif action == "workshop_apprentice":
                     failure = "offline apprentice operation failed"
+                elif action == "memory_lens":
+                    failure = "offline memory lens operation failed"
                 _record_tool_failure(
                     action, params, failure,
                     surface="brain_loop/action",

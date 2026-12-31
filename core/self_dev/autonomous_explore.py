@@ -118,7 +118,7 @@ def _parse_visible_call(cleaned):
 
 
 def _call_fingerprint(action: str, params: dict) -> str:
-    if action in ("consult_frontier", "workshop_skill", "workshop_apprentice"):
+    if action in ("consult_frontier", *discovery.WORKSHOP_PROCEDURES):
         from core.actions.action_identity import execution_fingerprint
 
         return execution_fingerprint(action, params)

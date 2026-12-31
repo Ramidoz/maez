@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 
+from core.cognition.capability_discovery import WORKSHOP_PROCEDURES
 from core.cognition.fetch_screen_flags import fetch_containment_enabled
 from core.dispatcher import fresh_containment as _fc
 
@@ -123,7 +124,7 @@ def render_tool_text(action: str, text: str, *, path: str, nonce: str | None = N
             text = render(size, cap=cap)
         else:
             text = bounded(text, cap)
-    if action not in WEB_TOOLS and action not in ("workshop_skill", "workshop_apprentice"):
+    if action not in WEB_TOOLS and action not in WORKSHOP_PROCEDURES:
         return text
     from hashlib import sha256
 

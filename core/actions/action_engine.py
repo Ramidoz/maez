@@ -397,6 +397,7 @@ ACTION_TIERS = {
     'workshop_process': 0,
     'workshop_skill': 0,
     'workshop_apprentice': 0,
+    'memory_lens': 0,
     'schedule_wake': 0,
     'technical_history': 0,  # conditional host snapshot grant remains mandatory
     'self_inspect': 0, 'workspace_file': 0, 'self_diagnostic': 0,
@@ -1444,6 +1445,16 @@ class ActionEngine:
                 forge_request(params)
             except WorkshopError as exc:
                 input_error = exc
+        elif action == "memory_lens":
+            from core.self_dev.memory_lens_tool import screen
+            from core.self_dev.workshop_runtime import WorkshopError
+
+            try:
+                screen(params)
+            except WorkshopError as exc:
+                input_error = exc
+                if getattr(_REMEMBER_TURN_STATE, "saw_external_web", False):
+                    input_error = WorkshopError(f'"web_tainted": true {exc}')
         if accepted:
             params = {k: v for k, v in params.items() if k not in discovery.INSPECTION_METADATA}
         # Generate ID for Tier 0 direct executions (not queued)
@@ -1469,7 +1480,8 @@ class ActionEngine:
         # A root can survive a lost receipt. Only the learner that returned
         # this invocation's prediction may settle it, never a fresh lookup.
         predicted_by = None
-        if action != "propose_hypothesis":
+        # Offline memory experiments do not load the tensor-backed predictors.
+        if action not in ("propose_hypothesis", "memory_lens"):
             try:
                 from core.actions.action_identity import execution_fingerprint as _tl_fp
                 from core.plastic.senses import sense_body as _tl_sense
@@ -1695,7 +1707,7 @@ class ActionEngine:
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
-            if not action.startswith("body_") and action not in {"organ_trial", "organ_forge", "propose_hypothesis"}:
+            if not action.startswith("body_") and action not in {"organ_trial", "organ_forge", "propose_hypothesis", "memory_lens"}:
                 try:
                     from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
                     from core.plastic.senses import sense_body
@@ -1711,6 +1723,9 @@ class ActionEngine:
                 skill_scope = execution(action_id)
             elif action == "workshop_apprentice":
                 from core.self_dev.workshop_apprentice import execution
+                skill_scope = execution(action_id)
+            elif action == "memory_lens":
+                from core.self_dev.memory_lens_tool import execution
                 skill_scope = execution(action_id)
             with _own_question(action), skill_scope:
                 with _body_active(), file_witness_scope() as issued:
@@ -3201,12 +3216,38 @@ class ActionEngine:
     ) -> str:
         """List, train or solve with an offline composer over verified skill versions."""
         params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
-        from core.self_dev.workshop_apprentice import dispatch, render
+        from core.self_dev import workshop_apprentice
+
+        return self._run_offline_workbench(workshop_apprentice, operation, params)
+
+    def memory_lens(self, /, **params) -> ActionResult:
+        """Access the private, shadow-only memory workbench."""
+        return self._execute_action("memory_lens", params, "", tier=0)
+
+    @discovery.expose(owner="direct", ambient=True, family="workshop",
+                      prerequisites=discovery.PARAMETER_FACTS["memory_lens"])
+    def _do_memory_lens(
+        self, /, *, operation, lens_id=UNSET, name=UNSET, version=UNSET, snapshot_dir=UNSET,
+        state=UNSET, query=UNSET, offset=UNSET, parent_version=UNSET, gap_id=UNSET,
+        hypothesis=UNSET, evaluation_id=UNSET, spec=UNSET, source=UNSET, config=UNSET,
+        train_fraction=UNSET, k=UNSET, min_cases=UNSET, seed=UNSET, min_relative_lift=UNSET,
+        max_p95_ms=UNSET, lifecycle_stage=UNSET, reason=UNSET, min_evaluable=UNSET,
+    ) -> str:
+        """Inspect, evaluate, audit or retire offline lenses. No live recall influence."""
+        # The explicit demotion reason is part of the scar.
+        params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
+        from core.self_dev import memory_lens_tool
+
+        return self._run_offline_workbench(memory_lens_tool, operation, params)
+
+    @staticmethod
+    def _run_offline_workbench(tool, operation, params):
+        """Carry external provenance across successful and refused Workshop requests."""
         from core.self_dev.workshop_runtime import WorkshopError
 
         external = bool(getattr(_REMEMBER_TURN_STATE, "saw_external_web", False))
         try:
-            result = dispatch(operation, params, external=external)
+            result = tool.dispatch(operation, params, external=external)
         except WorkshopError as failure:
             if getattr(failure, "web_tainted", False):
                 _REMEMBER_TURN_STATE.saw_external_web = True
@@ -3214,7 +3255,7 @@ class ActionEngine:
             raise
         if result["web_tainted"]:
             _REMEMBER_TURN_STATE.saw_external_web = True
-        return render(result)
+        return tool.render(result)
 
     def workshop_process(
         self, action: str, argv: list[str] | None = None, process_id: str = "", reasoning: str = ""

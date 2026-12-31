@@ -117,6 +117,19 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
  'workshop_read': ['path: relative file path inside /workspace. Optional character limit. Offset defaults to 0. '
                    'Continue at next_offset in the reported offset_unit (chars or bytes for large files).'],
  'workshop_list': ['path: optional relative subdirectory inside /workspace (default root ""). Returns files, sizes, and quota.'],
+ 'memory_lens': ['Optional offline memory experiments, no live influence. operation=status reports registry integrity, '
+                 'shadow slots and dormant count. list filters by lens_id (alias name), version, state, query and '
+                 'offset. census takes isolated snapshot_dir, optional k and min_evaluable. evaluate_l1 and '
+                 'evaluate_l2 take isolated snapshot_dir, lens_id, gap_id and hypothesis. L1 optional spec '
+                 '{threshold,context_weight,recency,limit}. L2 requires restricted Python source with '
+                 'rank(context,records,state), optional fit(train_cases,config) and JSON config. '
+                 'audit takes lens_id, version and a later independent snapshot_dir. demote takes lens_id, '
+                 'version and explicit reason. Untrusted results.',
+                 'Lens IDs match [a-z][a-z0-9_-]{0,47}. Evaluation options include version (default 1), '
+                 'parent_version, evaluation_id (also for audit), train_fraction (0.8), k (1..64, default 6), '
+                 'min_cases (100), seed, min_relative_lift (>=0.05), max_p95_ms (<=25). '
+                 'Evaluation and census lifecycle_stage defaults to gestation. Isolated exports only, '
+                 'outside live memory/ and logs/. No activation operation.'],
  'workshop_apprentice': ['Optional offline CPU composers. operation=list searches by optional name, query and offset. '
                          'operation=train takes name ([a-z][a-z0-9_]{0,47}, no Python keywords), purpose (1..160 chars), '
                          'skills (2..16 verified workshop_skill pins {name:version}) and exactly one of generator_source '
@@ -202,7 +215,7 @@ PARAMETER_FACTS = {'capability_discover': ['operation defaults list. list pages 
                     'uses params.plain_english; a proposal does not mean the file was written.']}
 
 
-WORKSHOP_PROCEDURES = ("workshop_skill", "workshop_apprentice")
+WORKSHOP_PROCEDURES = ("workshop_skill", "workshop_apprentice", "memory_lens")
 
 
 class SkillViews:
@@ -214,9 +227,10 @@ class SkillViews:
 
     def record(self, seen, key, params, *, ok):
         op = params.get("operation")
-        if op == "list":
+        if op in ("list", "status"):
             self.listings.add(key)
-        if op in ("verify", "invoke", "stress_test", "train", "solve"):
+        if op in ("verify", "invoke", "stress_test", "train", "solve",
+                  "evaluate_l1", "evaluate_l2", "audit", "demote"):
             for prior in self.listings:
                 seen.pop(prior, None)
             self.listings.clear()
@@ -466,6 +480,8 @@ def describe(engine,*,operation='list',name='',offset=0):
             entry["prerequisites"] = ["Optional offline skill operations. See contract for parameters."]
         elif name == "workshop_apprentice":
             entry["prerequisites"] = ["Optional offline skill composition. See contract for parameters."]
+        elif name == "memory_lens":
+            entry["prerequisites"] = ["Optional shadow-only memory experiments. See contract for parameters."]
         parameters=entry['interface'];entry['interface']=parameters[offset:offset+PAGE]
         entry['interface_total']=len(parameters);entry['interface_offset']=offset
         entry['next_interface_offset']=offset+len(entry['interface']) if offset+len(entry['interface'])<len(parameters) else None
