@@ -38,7 +38,7 @@ def _daemon_client():
     daemon._health_server = None
     captured = {}
 
-    def fake_make_server(_host, _port, app):
+    def fake_make_server(_host, _port, app, **_kwargs):
         captured["app"] = app
         return _FakeServer()
 

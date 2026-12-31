@@ -68,7 +68,7 @@ import asyncio
 
 import ollama
 import websockets
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, g, jsonify, request, send_file
 
 try:
     from core.paths import home as _maez_home
@@ -17285,9 +17285,24 @@ class MaezDaemon:
         """Minimal Flask health check endpoint."""
         app = Flask("maez-health")
 
+        _fast_liveness_paths = frozenset({"/operator/health", "/"})
+        _http_route_lock = threading.Lock()
+
         @app.before_request
         def local_origin_write_guard():
-            return reject_untrusted_browser_write(request)
+            rejected = reject_untrusted_browser_write(request)
+            if rejected is not None:
+                return rejected
+            if request.path not in _fast_liveness_paths:
+                _http_route_lock.acquire()
+                g._maez_http_route_lock_held = True
+            return None
+
+        @app.teardown_request
+        def release_http_route_lock(_exc=None):
+            if getattr(g, "_maez_http_route_lock_held", False):
+                g._maez_http_route_lock_held = False
+                _http_route_lock.release()
 
         @app.after_request
         def cors(response):
@@ -18226,7 +18241,7 @@ class MaezDaemon:
         try:
             from werkzeug.serving import make_server
 
-            srv = make_server("127.0.0.1", HEALTH_PORT, app)
+            srv = make_server("127.0.0.1", HEALTH_PORT, app, threaded=True)
             srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self._health_server = srv
             # One-shot private technical witness; no HTTP/auth/model/SDK operation.

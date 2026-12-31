@@ -58,6 +58,8 @@ LOG_PATH = _MAEZ_HOME_PATH / "logs" / "maez_watchdog.log"
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 POLL_INTERVAL = 60  # seconds
+CONFIRM_ATTEMPTS = 2
+CONFIRM_RETRY_DELAY = 5  # seconds between transient HTTP retries when systemd is active
 SSH_HOST = "rohit@maez.live"
 OPERATOR_HEALTH_URL = "http://127.0.0.1:11435/operator/health"
 FULL_HEALTH_URL = "http://127.0.0.1:11435/health"
@@ -75,20 +77,58 @@ stream.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
 logger.addHandler(stream)
 
 
-def is_maez_active() -> bool:
-    """Check if maez.service is active and its HTTP health endpoint is alive."""
+def probe_maez_status() -> tuple[bool, str]:
+    """Single liveness probe returning (is_active, reason)."""
     try:
         result = subprocess.run(
             ["systemctl", "--user", "is-active", "maez.service"],
             capture_output=True, text=True, timeout=5,
         )
-        if result.stdout.strip() != "active":
-            return False
+        unit_state = result.stdout.strip() or f"rc={result.returncode}"
+        if unit_state != "active":
+            return False, f"systemd_inactive:{unit_state}"
+    except Exception as exc:
+        return False, f"systemd_error:{type(exc).__name__}"
+
+    try:
         resp = requests.get(OPERATOR_HEALTH_URL, timeout=3)
         data = resp.json()
-        return data.get("route") == "/operator/health" and data.get("service_mode") == "running"
-    except Exception:
-        return False
+        if data.get("route") == "/operator/health" and data.get("service_mode") == "running":
+            return True, "ok"
+        return False, f"degraded:{data.get('service_mode', 'unknown')}"
+    except requests.Timeout:
+        return False, "http_timeout"
+    except Exception as exc:
+        return False, f"http_error:{type(exc).__name__}"
+
+
+def is_maez_active() -> bool:
+    """Check if maez.service is active and its HTTP health endpoint is alive."""
+    active, _ = probe_maez_status()
+    return active
+
+
+def confirm_maez_active() -> tuple[bool, str]:
+    """Confirm liveness before alerting on transient HTTP slowness.
+
+    If systemd itself reports maez.service is not active, fail immediately
+    without retrying. If systemd is active and only the HTTP probe failed,
+    retry after a short pause to prevent one-strike false offline alerts.
+    """
+    active, reason = probe_maez_status()
+    if active or reason.startswith("systemd_"):
+        return active, reason
+
+    for attempt in range(2, CONFIRM_ATTEMPTS + 1):
+        logger.info(
+            "Transient health probe failure (%s); retrying (%d/%d) in %ds",
+            reason, attempt, CONFIRM_ATTEMPTS, CONFIRM_RETRY_DELAY,
+        )
+        time.sleep(CONFIRM_RETRY_DELAY)
+        active, reason = probe_maez_status()
+        if active or reason.startswith("systemd_"):
+            return active, reason
+    return False, reason
 
 
 def get_cycle_count() -> str:
@@ -115,12 +155,15 @@ def run():
 
     while True:
         try:
-            active = is_maez_active()
+            active, reason = confirm_maez_active()
 
             if was_active and not active:
                 # Maez just went down
                 went_down_at = datetime.now()
-                logger.warning("Maez went offline at %s", went_down_at.strftime('%H:%M:%S'))
+                logger.warning(
+                    "Maez went offline at %s (reason=%s)",
+                    went_down_at.strftime('%H:%M:%S'), reason,
+                )
                 send_service_card(
                     'maez.service',
                     f"went offline at {went_down_at.strftime('%H:%M:%S')}",

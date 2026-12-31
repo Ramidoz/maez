@@ -114,7 +114,7 @@ class _DaemonAppClientMixin:
             configure_daemon(daemon)
         captured = {}
 
-        def fake_make_server(_host, _port, app):
+        def fake_make_server(_host, _port, app, **_kwargs):
             captured["app"] = app
             return _FakeServer()
 
@@ -126,7 +126,7 @@ class _DaemonAppClientMixin:
     def _client_for_daemon(self, daemon):
         captured = {}
 
-        def fake_make_server(_host, _port, app):
+        def fake_make_server(_host, _port, app, **_kwargs):
             captured["app"] = app
             return _FakeServer()
 
