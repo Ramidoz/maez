@@ -62,14 +62,17 @@ class ContinuationTests(unittest.TestCase):
     def _run(self, intent_env, transcript="recall block"):
         from types import SimpleNamespace
 
+        from core.actions.action_engine import ActionEngine
         from core.brain import brain_loop as bl
 
         def _fake_pipeline(**kw):
-            return bl.make_dispatcher_result(
+            recall = bl.make_dispatcher_result(
                 transcript=transcript,
                 action_intent="explicit_request",
                 recall_items=("r1",),
             )
+            planner["lane_enabled"] = recall.action_lane_enabled_snapshot
+            return recall
 
         planner = {"messages": None}
 
@@ -77,21 +80,32 @@ class ContinuationTests(unittest.TestCase):
             planner["messages"] = kw.get("messages")
             # planner emits no TOOL_CALL -> loop ends cleanly
             return SimpleNamespace(
-                message=SimpleNamespace(content="NO_TOOL_NEEDED")
+                message=SimpleNamespace(content="DONE")
             )
 
-        with mock.patch.dict(os.environ, intent_env), mock.patch.object(
-            bl, "_run_dispatcher_pipeline", side_effect=_fake_pipeline
-        ), mock.patch.object(
-            bl, "_dispatcher_enabled", return_value=True
-        ), mock.patch.object(bl._llm_client, "chat", side_effect=_fake_chat):
+        # Use the real capability registry without initializing any stores.
+        engine = object.__new__(ActionEngine)
+        get_pipeline = mock.Mock()
+        with (
+            mock.patch.dict(os.environ, intent_env),
+            mock.patch.object(bl, "_run_dispatcher_pipeline", side_effect=_fake_pipeline),
+            mock.patch.object(bl, "_dispatcher_enabled", return_value=True),
+            mock.patch.object(bl._llm_client, "chat", side_effect=_fake_chat) as chat,
+            mock.patch.object(engine, "_execute_action") as execute,
+        ):
             out = bl.run_brain_loop(
                 "please create the file we discussed",
-                action_engine=object(),  # truthy: past the engine guard
-                get_pipeline=lambda: None,
+                action_engine=engine,
+                get_pipeline=get_pipeline,
+                user_id="fixture",
                 surface="telegram_surface",
                 return_structured=True,
             )
+        chat.assert_called_once()
+        get_pipeline.assert_not_called()
+        execute.assert_not_called()
+        self.assertEqual(out.transcript, "")
+        self.assertEqual(out.tool_calls, [])
         return out, planner
 
     def test_red3_red4_continues_and_context_survives(self):
@@ -100,6 +114,7 @@ class ContinuationTests(unittest.TestCase):
         # its own labeled block, and the final result carries the
         # combined state + dispatcher recall_items (RED 4).
         out, planner = self._run(_ON)
+        self.assertTrue(planner["lane_enabled"])
         self.assertTrue(out.combined_mode)
         self.assertEqual(out.dispatcher_transcript, "recall block")
         self.assertEqual(out.recall_items, ("r1",))
@@ -110,15 +125,16 @@ class ContinuationTests(unittest.TestCase):
         self.assertIn("DISPATCHER RECALL CONTEXT", joined)
         self.assertIn("recall block", joined)
 
-    def test_red5_flag_off_restores_early_return(self):
+    def test_red5_flag_off_preserves_discovery_and_separate_recall(self):
         env = {"MAEZ_ACTION_LANE_ENABLED": "", "MAEZ_ACTION_LANE_SHADOW": ""}
         out, planner = self._run(env)
-        # derivation False -> dispatcher transcript returned as today,
-        # and the jarvis planner never ran.
-        self.assertEqual(out.transcript, "recall block")
+        # Discovery stays visible even when the lane snapshot is off.
+        # DONE must still leave the action transcript and execution empty.
+        self.assertFalse(planner["lane_enabled"])
+        self.assertIn("capability_discover", "\n".join(m["content"] for m in planner["messages"]))
+        self.assertEqual(out.dispatcher_transcript, "recall block")
         self.assertEqual(out.recall_items, ("r1",))
-        self.assertFalse(out.combined_mode)
-        self.assertIsNone(planner["messages"])
+        self.assertTrue(out.combined_mode)
 
 
 class V2ReachabilityTests(unittest.TestCase):
@@ -132,13 +148,23 @@ class V2ReachabilityTests(unittest.TestCase):
             n for n in ast.walk(tree)
             if isinstance(n, ast.AsyncFunctionDef) and n.name == "__call__"
         )
-        fn_src = ast.get_source_segment(src, fn) or ""
-        self.assertIn("inbound_core_v2_enabled()", fn_src)
-        self.assertIn("run_inbound_turn(**self._build_inbound_descriptor", fn_src)
-        self.assertLess(
-            fn_src.index("inbound_core_v2_enabled()"),
-            fn_src.index("advance the conversation turn ordinal"),
+        gate = next(
+            n for n in fn.body
+            if isinstance(n, ast.If) and ast.unparse(n.test) == "inbound_core_v2_enabled()"
         )
+        self.assertEqual(
+            ast.unparse(gate.body[0]), "descriptor = self._build_inbound_descriptor(event)"
+        )
+        self.assertIn(
+            "return await run_inbound_turn(**descriptor, attention_frontier=frontier)",
+            ast.unparse(gate),
+        )
+        self.assertEqual(ast.unparse(gate.body[-1]), "return await run_inbound_turn(**descriptor)")
+        advance = next(
+            n for n in ast.walk(fn)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_seq_advance"
+        )
+        self.assertLess(gate.end_lineno, advance.lineno)
 
 
 class FlagRegistryTests(unittest.TestCase):

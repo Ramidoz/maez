@@ -37,6 +37,15 @@ _MARKERS = (
     "save this",
 )
 
+# Check each quote style independently. A possessive apostrophe inside
+# a double-quoted passage must never hide its opening delimiter.
+_QUOTED_TEXT = (
+    re.compile(r'"[^"]*"'),
+    re.compile(r"“[^”]*”"),
+    re.compile(r"(?<!\w)'.*'(?!\w)", re.DOTALL),
+    re.compile(r"‘.*’(?!\w)", re.DOTALL),
+)
+
 _NEGATED_MARKERS = (
     "don't remember this",
     "do not remember this",
@@ -257,8 +266,9 @@ def marker_is_owner_authored(text: str) -> bool:
         return False
     if "quoting" in lowered:
         return False
-    if re.search(r"['\"].*(remember this|save this|mark this|this matters).*['\"]", lowered):
-        return False
+    for pattern in _QUOTED_TEXT:
+        if any(marker in quote[0] for quote in pattern.finditer(lowered) for marker in _MARKERS):
+            return False
     return any(marker in lowered for marker in _MARKERS)
 
 
@@ -271,7 +281,12 @@ def _eligibility_reasons(owner_text: str, *, explicit_marker: bool) -> list[str]
         reasons.append("open_loop")
     if any(p in lowered for p in ("correction:", "actually,", "i was wrong")):
         reasons.append("correction")
-    if any(p in lowered for p in ("i promise", "i will", "we will", "commit to")):
+    unquoted = lowered
+    for pattern in _QUOTED_TEXT:
+        unquoted = pattern.sub(" ", unquoted)
+    if any(p in lowered for p in ("i promise", "i will", "we will", "commit to")) or re.search(
+        r"\bi['’]ll\b", unquoted
+    ):
         reasons.append("commitment")
     if re.search(r"\b(i feel|i'm feeling|i am feeling|i felt)\b", lowered):
         reasons.append("owner_affect")

@@ -82,14 +82,16 @@ class M1DaemonWiringTests(unittest.TestCase):
         self.assertIn("with self._m1_lock:", flush_body)
 
     def test_loop_flushes_m1_on_daemon_cycle(self):
-        body = _method_body(_read("daemon/maez_daemon.py"), "_loop")
+        src = _read("daemon/maez_daemon.py")
+        body = _method_body(src, "_loop")
         cycle_idx = body.find("self.cycle_count += 1")
         flush_idx = body.find("self._m1_flush_due_windows()")
-        reason_idx = body.find("result = self._reason(")
+        reason_idx = body.find("result = self._run_reasoning_turn(")
 
         self.assertGreater(cycle_idx, 0)
         self.assertGreater(flush_idx, cycle_idx)
         self.assertGreater(reason_idx, flush_idx)
+        self.assertIn("return self._reason(", _method_body(src, "_run_reasoning_turn"))
 
     def test_health_includes_lived_episode_staleness(self):
         body = _method_body(_read("daemon/maez_daemon.py"), "_run_health_server")

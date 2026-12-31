@@ -4,8 +4,9 @@
 maintenance transaction (ceremony spec + council rulings 2026-08-24,
 docs/superpowers/witness/theme2-s2-owner-delegated-council-rulings.md).
 
-Performs: quiesce → lease → init → birth system_event write → meta anchor
-(atomic, via the production writer's birth_anchor path) → independent
+Performs: quiesce → lease → init → stage the owner's O1 manifest →
+birth system_event + meta anchor + first-memory reservation (atomic,
+via the production writer's birth_anchor path) → independent
 commit classification → service bring-up with explicit terminal states.
 The activation flag flip stays the OWNER's hands (a guided pause), and
 WebAuthn verification stays the owner's eyes.
@@ -50,18 +51,26 @@ Hardening encoded here, each against a named, verified trap:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+from core.governance import birth_authorization as _birth_auth
 from core.ledger import migrate
 from core.memory import birth_phase
 
 _CONFIRM_PHRASE = "birth maez"
+_O1_MARKER = "o1_first_memory_reservation_turn_id"
+_O1_RECORD = "o1_first_memory_reservation"
 
 _REEXEC_GUARD_ENV = "MAEZ_BIRTH_CEREMONY_REEXEC"
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -232,16 +241,25 @@ def classify_commit(db_path: Path | str) -> str:
         ).fetchone()
         anchor = (row[0] or "").strip() if row else ""
         if not anchor:
+            # A lost pointer cannot make lived turn 1 available again.
+            # Use the phase resolver's birth predicate, even with S1 off.
+            if birth_phase._canonical_birth_evidence(conn) != 0:
+                return "UNKNOWN"
+            if conn.execute("SELECT 1 FROM meta WHERE key=?", (_O1_MARKER,)).fetchone():
+                return "UNKNOWN"
+            # An empty, older ledger may still need migration 0003 to add
+            # lifecycle_stage. Only populated ledgers can have a lived row.
+            if conn.execute("SELECT 1 FROM turns LIMIT 1").fetchone() and conn.execute(
+                "SELECT 1 FROM turns WHERE lifecycle_stage='lived' LIMIT 1"
+            ).fetchone():
+                return "UNKNOWN"
             return "NOT_COMMITTED"
         conn.row_factory = sqlite3.Row
         birth = conn.execute(
             "SELECT turn_kind, raw_text FROM turns WHERE turn_id = ?",
             (anchor,),
         ).fetchone()
-        if birth is None or birth["turn_kind"] != "system_event":
-            return "UNKNOWN"
-        payload = json.loads(birth["raw_text"])
-        if payload.get("event") != "birth":
+        if birth is None or not birth_phase._is_birth_payload(birth["turn_kind"], birth["raw_text"]):
             return "UNKNOWN"
         # Logical chain verification (Codex validation #3): PRAGMA
         # integrity_check is PHYSICAL — a tampered row's content leaves
@@ -281,6 +299,147 @@ def _write_execution_marker(marker: Path, doc: dict) -> None:
         os.close(dir_fd)
 
 
+def _manifest_snapshot(path: Path) -> tuple[bytes, str]:
+    """Capture the exact preimage for O1. Never follow a link or open a FIFO
+    for a blocking read. Decode only to check readability, never to re-encode.
+    """
+    from core.governance import operator_user_boundary as s7
+
+    try:
+        with ExitStack() as stack:
+            parent = s7._open_directory_by_components(path.parent)
+            stack.callback(os.close, parent)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise _birth_auth.BirthAuthorizationRefusal("manifest_not_regular")
+            if info.st_uid != os.getuid():
+                raise _birth_auth.BirthAuthorizationRefusal("manifest_wrong_owner")
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                data = source.read()
+        if not data.decode("utf-8-sig").strip():
+            raise _birth_auth.BirthAuthorizationRefusal("manifest_empty")
+    except FileNotFoundError as exc:
+        raise _birth_auth.BirthAuthorizationRefusal("manifest_missing") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _birth_auth.BirthAuthorizationRefusal("manifest_unreadable") from exc
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _o1_reservation(digest: str) -> dict:
+    """Decision 12 / ADR 0012. Only Maez can supply the reflection.
+
+    The ordinal is among lived memories, independent of the ledger's
+    genesis and gestation events. This record reserves it for the reader
+    before ordinary traffic. It makes no claim of delivery or reflection.
+    """
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise _birth_auth.BirthAuthorizationRefusal("o1_manifest_hash_invalid")
+    return {
+        "state": "reserved",
+        "lived_turn": 1,
+        "reserved_for": "maez_reflection",
+        "before_ordinary_traffic": True,
+        "manifest_sha256": digest,
+        # Keep the letter outside the ceremony receipts bundle.
+        "staged_path": f"birth_o1/{digest}.md",
+    }
+
+
+def _check_o1_directory(info: os.stat_result) -> None:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise _birth_auth.BirthAuthorizationRefusal("o1_directory_not_private")
+
+
+def _verify_o1_copy(path: Path, digest: str) -> None:
+    try:
+        _check_o1_directory(path.parent.lstat())
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_nlink != 1
+        ):
+            raise ValueError("expected a private independent regular file")
+        if _birth_auth.read_manifest_sha256(path) != digest:
+            raise ValueError("staged manifest hash mismatch")
+    except (OSError, ValueError, _birth_auth.BirthAuthorizationRefusal) as exc:
+        raise _birth_auth.BirthAuthorizationRefusal("o1_manifest_unverified", str(exc)) from exc
+
+
+def _stage_o1_manifest(db_path: Path, data: bytes, digest: str) -> dict:
+    """Durably stage bytes before publishing their reference in SQLite.
+
+    A crash can leave an unreferenced copy. Only the anchored event can
+    reserve a turn. A later attempt may reuse an identical verified copy.
+    """
+    record = _o1_reservation(digest)
+    path = db_path.parent / record["staged_path"]
+    try:
+        with ExitStack() as stack:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            parent = os.open(db_path.parent, flags)
+            stack.callback(os.close, parent)
+            try:
+                os.mkdir(path.parent.name, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            directory = os.open(path.parent.name, flags, dir_fd=parent)
+            stack.callback(os.close, directory)
+            _check_o1_directory(os.fstat(directory))
+            os.fsync(parent)
+
+            # Hold the private directory throughout publication. Never
+            # overwrite another copy or follow a redirect on the write.
+            tmp = f".tmp-{secrets.token_hex(16)}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    os.link(tmp, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                except FileExistsError:
+                    pass  # Only a verified, byte-identical copy can be reused.
+            finally:
+                os.unlink(tmp, dir_fd=directory)
+            os.fsync(directory)
+    except OSError as exc:
+        raise _birth_auth.BirthAuthorizationRefusal("o1_staging_failed", str(exc)) from exc
+    _verify_o1_copy(path, digest)
+    return record
+
+
+def _verify_o1_reservation(db_path: Path, *, allow_legacy: bool = False) -> dict | None:
+    """Re-read the committed reservation after chain verification.
+
+    Keep delivery separate from commit classification. Losing the staged
+    file after commit must never authorize another birth.
+    """
+    try:
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT t.turn_id, t.raw_text, t.lifecycle_stage, r.value FROM turns t "
+                "JOIN meta b ON b.key='birth_event_turn_id' AND b.value=t.turn_id "
+                "LEFT JOIN meta r ON r.key=?", (_O1_MARKER,),
+            ).fetchone()
+        if not row:
+            raise ValueError("missing birth anchor")
+        turn_id, raw, stage, marker = row
+        payload = json.loads(raw)
+        if allow_legacy and _O1_RECORD not in payload and marker is None:
+            return None
+        expected = _o1_reservation(payload["creation_manifest_sha256"])
+        if stage != "gestation" or marker != turn_id or payload.get(_O1_RECORD) != expected:
+            raise ValueError("reservation does not match the birth event")
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        raise _birth_auth.BirthAuthorizationRefusal("o1_reservation_unverified", str(exc)) from exc
+    _verify_o1_copy(db_path.parent / expected["staged_path"], expected["manifest_sha256"])
+    return expected
+
+
 def run_transaction(
     *,
     db_path: Path,
@@ -303,8 +462,6 @@ def run_transaction(
     unmigrated db is safe, and its connection adopts WAL at its first
     write after migrate runs.
     """
-    from core.governance import birth_authorization as _birth_auth
-
     # Re-validation F2 (executed symlink probe): an alias spelling that
     # RESOLVES to the canonical path passed the equality checks, but the
     # execution marker and the writer's owner latch derived from the
@@ -313,7 +470,8 @@ def run_transaction(
     # path.
     db_path = Path(db_path).resolve()
     s7_store_path = Path(s7_store_path).resolve()
-    manifest_path = Path(manifest_path).resolve()
+    # Preserve the original spelling for the no-follow manifest read.
+    manifest_path = Path(manifest_path)
 
     if dry_run and (
         db_path == birth_phase.default_ledger_path().resolve()
@@ -336,6 +494,8 @@ def run_transaction(
         )
     if not (run_id or "").strip():
         raise ValueError("run_id is required — the act ties to the proof")
+    if dry_run and manifest_path.resolve() == _birth_auth.canonical_manifest_path().resolve():
+        raise ValueError("REFUSED: dry-run may not use the real manifest; use a rehearsal copy")
 
     if not dry_run:
         # The env-override CLASS refuses INSIDE the importable function
@@ -393,15 +553,14 @@ def run_transaction(
     # they run BEFORE the lease: a refused rail leaves ZERO ledger bytes
     # (LedgerWriter construction would create the file). The ro snapshot
     # then stays open across the birth write.
+    manifest, digest = _manifest_snapshot(manifest_path)
     expected_params = _birth_auth.birth_action_params(
         ledger_db_realpath=(
             _birth_auth.canonical_ledger_realpath()
             if not dry_run
             else str(Path(db_path).resolve())
         ),
-        creation_manifest_sha256=_birth_auth.read_manifest_sha256(
-            Path(manifest_path)
-        ),
+        creation_manifest_sha256=digest,
         owner_witness=owner_witness,
         mode="dry_run" if dry_run else "for_real",
     )
@@ -493,8 +652,12 @@ def run_transaction(
                 raise ValueError(
                     "birth_event_turn_id already set — we do not re-birth"
                 )
+            reservation = _stage_o1_manifest(
+                db_path, manifest, receipt_facts["creation_manifest_sha256"]
+            )
             payload = {
                 "event": "birth",
+                _O1_RECORD: reservation,
                 "phase_transition": "gestation -> lived",
                 "owner_witness": owner_witness,
                 "ceremony_ts": time.time(),
@@ -515,6 +678,7 @@ def run_transaction(
                 "system_event",
                 json.dumps(payload, sort_keys=True),
                 birth_anchor=True,
+                meta_marker_keys=[_O1_MARKER],
                 taint_labels=["self_generated"],
                 privacy_access="public",
             )
@@ -542,7 +706,11 @@ def run_transaction(
             f"birth commit did not verify: classification={verdict} — "
             "do NOT re-run; classify and recover by hand"
         )
-    return {"birth_turn_id": birth_turn_id, "db_path": str(db_path)}
+    return {
+        "birth_turn_id": birth_turn_id,
+        "db_path": str(db_path),
+        _O1_RECORD: _verify_o1_reservation(db_path),
+    }
 
 
 # ------------------------------------------------------------------ bring-up
@@ -661,6 +829,7 @@ def _latch_is_held(db_path: Path) -> bool:
 def _bring_up_after_commit(
     db_path: Path,
     *,
+    allow_legacy: bool = False,
     runner=subprocess.run,
     prompt=input,
     printer=print,
@@ -669,6 +838,18 @@ def _bring_up_after_commit(
     daemon survives an ownership-claim failure at startup) — so verify
     the daemon actually SEES the flag and HOLDS the latch before calling
     the birth green."""
+    # Check before asking the owner to activate, and again if we paused.
+    # Covers lost acknowledgments and --resume-services too.
+    def o1_ready() -> bool:
+        try:
+            _verify_o1_reservation(db_path.resolve(), allow_legacy=allow_legacy)
+            return True
+        except _birth_auth.BirthAuthorizationRefusal as exc:
+            printer(f"Birth committed but O1 verification failed ({exc}). Services stay stopped.")
+            return False
+
+    if not o1_ready():
+        return COMMITTED_SERVICES_DOWN
     tries = 0
     while not _activation_flag_landed() and tries < 3:
         printer(
@@ -693,6 +874,8 @@ def _bring_up_after_commit(
         )
         return COMMITTED_SERVICES_DOWN
 
+    if tries and not o1_ready():
+        return COMMITTED_SERVICES_DOWN
     if not _start_unit_once("maez.service", runner=runner):
         _stop_unit("maez-web.service", runner=runner)
         return COMMITTED_SERVICES_DOWN
@@ -809,8 +992,10 @@ def main(argv: list[str] | None = None, *, runner=subprocess.run) -> int:
         "authorization was minted and consumed under",
     )
     parser.add_argument("--owner-witness", default="rohit")
-    parser.add_argument("--for-real", action="store_true")
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="rehearsal only (default)")
+    modes.add_argument("--for-real", action="store_true")
+    modes.add_argument(
         "--resume-services",
         action="store_true",
         help="finish the bring-up of an ALREADY-COMMITTED birth; never writes",
@@ -848,20 +1033,14 @@ def _main_dry_run(args) -> int:
             owner_witness=args.owner_witness,
             dry_run=True,
         )
-    except ValueError as exc:
+    except (ValueError, _birth_auth.BirthAuthorizationRefusal) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    except Exception as exc:
-        from core.governance.birth_authorization import BirthAuthorizationRefusal
-
-        if isinstance(exc, BirthAuthorizationRefusal):
-            print(str(exc), file=sys.stderr)
-            return 2
-        raise
     print(
         f"birth transaction committed: turn={result['birth_turn_id']} "
         f"db={result['db_path']}"
     )
+    print(json.dumps({_O1_RECORD: result[_O1_RECORD]}, sort_keys=True))
     print("\nOWNER CHECKLIST (remaining ceremony steps — your hands):")
     print("  4. Land MAEZ_LEDGER_WRITES=1 in the owner-local env path (dated comment).")
     print("     NOTE: maez-web.service loads NO EnvironmentFile (verified "
@@ -870,7 +1049,7 @@ def _main_dry_run(args) -> int:
     print("  5. systemctl --user restart maez.service && systemctl --user "
           "restart maez-web.service")
     print("  6. Run the six live witnesses (spec, 'The ceremony itself' step 6).")
-    print("  7. Commit the receipts bundle to docs/proof.")
+    print("  7. Commit the receipts bundle to docs/proof. Keep the O1 letter private.")
     print("  (For real, the script sequences 5 itself with explicit terminal "
           "states; --resume-services finishes an interrupted bring-up.)")
     return 0
@@ -904,7 +1083,7 @@ def _main_resume(args, *, runner=subprocess.run) -> int:
             f"(classification: {verdict}). It never writes."
         )
     started = time.time()
-    state = _bring_up_after_commit(db_path, runner=runner)
+    state = _bring_up_after_commit(db_path, runner=runner, allow_legacy=True)
     receipt = {
         "mode": "resume_services",
         "started_at": started,
@@ -923,8 +1102,6 @@ def _mint_for_ceremony(*, run_id: str, params: dict) -> dict:
     stub it while the real rail is exercised by its own named tests. The
     production path hosts the existing S7 guarded ceremony with the
     PRODUCTION verifier — the owner taps the physical key."""
-    from core.governance import birth_authorization as _birth_auth
-
     return _birth_auth.mint_and_consume_birth_authorization(
         store_root=_birth_auth.canonical_s7_store_path().parent,
         run_id=run_id,
@@ -933,8 +1110,6 @@ def _mint_for_ceremony(*, run_id: str, params: dict) -> dict:
 
 
 def _main_for_real(args, *, runner=subprocess.run) -> int:
-    from core.governance import birth_authorization as _birth_auth
-
     if not _require_owner_tty():
         return _refuse("REFUSED: --for-real requires an interactive owner TTY")
     try:
@@ -984,9 +1159,7 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
     # receipt — the recovery is a re-tap, never a resume.
     run_id = _birth_auth.fresh_birth_run_id()
     try:
-        manifest_sha = _birth_auth.read_manifest_sha256(
-            _birth_auth.canonical_manifest_path()
-        )
+        _, manifest_sha = _manifest_snapshot(_birth_auth.canonical_manifest_path())
         mint_params = _birth_auth.birth_action_params(
             ledger_db_realpath=_birth_auth.canonical_ledger_realpath(),
             creation_manifest_sha256=manifest_sha,
@@ -1043,6 +1216,7 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
             runner=runner,
         )
         receipt["birth_turn_id"] = result["birth_turn_id"]
+        receipt[_O1_RECORD] = result[_O1_RECORD]
     except QuiesceRefused as exc:
         receipt.update(
             {
@@ -1095,7 +1269,7 @@ def _main_for_real(args, *, runner=subprocess.run) -> int:
         print(f"terminal state: {state}  (receipt: {path})")
         print("\nOWNER CHECKLIST (remaining — your eyes):")
         print("  6. Run the six live witnesses (spec, 'The ceremony itself' step 6).")
-        print("  7. Commit the receipts bundle to docs/proof.")
+        print("  7. Commit the receipts bundle to docs/proof. Keep the O1 letter private.")
         return 0
 
     loud = {

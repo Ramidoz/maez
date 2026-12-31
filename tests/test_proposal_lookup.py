@@ -10,11 +10,13 @@ brain_loop grepped the filesystem (hit vocab.json noise). This tool
 gives the planner a dedicated lookup path."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 def _make_evolution_db(path, rows):
@@ -244,18 +246,17 @@ class ToolManifestAdvertisesLookup(unittest.TestCase):
     existed)."""
 
     def test_manifest_mentions_lookup_proposal(self):
-        from core.brain_loop import _TOOL_MANIFEST
-        self.assertIn(
-            "lookup_proposal", _TOOL_MANIFEST,
-            "_TOOL_MANIFEST must describe lookup_proposal so the LLM "
-            "knows it exists. Registration alone doesn't reach the "
-            "planner — the manifest is what the planner reads."
+        from core.actions.action_engine import ActionEngine
+        from core.cognition import capability_discovery as discovery
+
+        # The planner sees the catalogue and can request the actual signature.
+        engine = object.__new__(ActionEngine)
+        self.assertIn("lookup_proposal=owner_proposal", discovery.bootstrap(engine, mode="owner"))
+        detail = json.loads(
+            engine._do_capability_discover(operation="detail", name="lookup_proposal")
         )
-        self.assertIn(
-            "proposal_id", _TOOL_MANIFEST,
-            "_TOOL_MANIFEST must document the proposal_id param so the "
-            "LLM emits a well-formed TOOL_CALL."
-        )
+        self.assertIn("proposal_id", [p["name"] for p in detail["entry"]["interface"]])
+        self.assertNotIn("lookup_proposal", discovery.selectable_names(engine, mode="ambient"))
 
 
 class ActionEngineRegistration(unittest.TestCase):
@@ -270,12 +271,39 @@ class ActionEngineRegistration(unittest.TestCase):
                          "lookup_proposal must be tier 0 (read-only)")
 
     def test_brain_loop_allows_action(self):
-        import inspect
         from core import brain_loop
-        src = inspect.getsource(brain_loop.run_brain_loop)
-        self.assertIn("'lookup_proposal'", src,
-                      "'lookup_proposal' not in brain_loop.run_brain_loop "
-                      "allowed set — planner can't dispatch it")
+        from core.actions.action_engine import ActionEngine
+        from core.decision_pipeline import PipelineStatus
+
+        # Exercise selection at the real caller. A refused proposal must
+        # never fall through to the tier-0 executor or a private store.
+        engine = object.__new__(ActionEngine)
+        pipeline = Mock()
+        pipeline.handle_action.return_value = SimpleNamespace(
+            status=PipelineStatus.REFUSED_AUDIT, message="fixture refusal"
+        )
+        reply = SimpleNamespace(message=SimpleNamespace(
+            content='TOOL_CALL: {"action":"lookup_proposal","params":{"proposal_id":25}}'
+        ))
+        with (
+            patch.object(brain_loop._llm_client, "chat", return_value=reply) as chat,
+            patch.object(engine, "_execute_action") as execute,
+        ):
+            result = brain_loop.run_brain_loop(
+                "What is proposal #25?", action_engine=engine, get_pipeline=lambda: pipeline,
+                user_id="fixture", max_iters=1, return_structured=True,
+            )
+        prompt = "\n".join(m["content"] for m in chat.call_args.kwargs["messages"])
+        self.assertIn("lookup_proposal=owner_proposal", prompt)
+        pipeline.handle_action.assert_called_once()
+        request = pipeline.handle_action.call_args.kwargs
+        self.assertEqual(request["action"], "lookup_proposal")
+        self.assertEqual(request["params"], {"proposal_id": 25})
+        execute.assert_not_called()
+        self.assertEqual(len(result.tool_calls), 1)
+        state = result.tool_calls[0]["exec_state"]
+        self.assertEqual(state["authority_decision"], "refused")
+        self.assertIs(state["execution_started"], False)
 
     def test_do_method_exists_and_dispatches(self):
         from core.action_engine import ActionEngine
