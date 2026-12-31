@@ -14,6 +14,7 @@ from datetime import UTC, datetime, time
 from itertools import pairwise, permutations
 import re
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from core.time.temporal_spine import try_canonical_utc
 
@@ -190,21 +191,100 @@ def compute_temporal_relations(events: Iterable[SelfEvent]) -> tuple[TemporalRel
     )
 
 
+Endpoint = Literal["start", "end"]
+
+
 @dataclass(frozen=True, slots=True)
-class ChronologyViolation:
-    """Failed predicate, indexed by character span. Clock-only claims have no date."""
+class ChronologyClaim:
+    """A strict left < right order, or equality to an explicitly zoned clock.
+
+    The host binds references to witnessed events. A clock without a date
+    compares only the wall time in its own zone on the witness's actual day.
+    """
 
     kind: Literal["timestamp", "order"]
-    span: tuple[int, int]
     left: SelfEvent
     right: SelfEvent | None = None
     claimed_at: datetime | time | None = None
     resolution_us: int = 1
-    endpoint: Literal["start", "end"] = "start"
+    left_endpoint: Endpoint = "start"
+    right_endpoint: Endpoint = "start"
+    span: tuple[int, int] = (0, 0)
+
+    def __post_init__(self):
+        if (
+            not isinstance(self.left, SelfEvent)
+            or self.left_endpoint not in ("start", "end")
+            or self.right_endpoint not in ("start", "end")
+            or type(self.resolution_us) is not int
+            or self.resolution_us not in (1, 10, 100, 1000, 10000, 100000, 1000000)
+        ):
+            raise ValueError("invalid chronology reference or precision")
+        if self.kind == "order":
+            if not isinstance(self.right, SelfEvent) or self.claimed_at is not None:
+                raise ValueError("expected two ordered event references")
+        elif self.kind == "timestamp":
+            if (
+                self.right is not None
+                or not isinstance(self.claimed_at, (datetime, time))
+                or self.claimed_at.tzinfo is None
+            ):
+                raise ValueError("expected one reference and a zoned time")
+            if isinstance(self.claimed_at, datetime):
+                object.__setattr__(self, "claimed_at", _instant(self.claimed_at))
+        else:
+            raise ValueError("invalid chronology predicate")
 
     @property
     def operator(self) -> str:
         return "<" if self.kind == "order" else "=="
+
+
+@dataclass(frozen=True, slots=True)
+class ChronologyViolation(ChronologyClaim):
+    """Failed predicate, with a character span when extracted from prose."""
+
+    @property
+    def endpoint(self) -> Endpoint:
+        return self.left_endpoint
+
+
+def _at(event: SelfEvent, endpoint: Endpoint) -> datetime:
+    return event.end_at if endpoint == "end" else event.at
+
+
+def _matches(actual: datetime, claimed: datetime | time, unit: int) -> bool:
+    actual = actual.replace(microsecond=actual.microsecond // unit * unit)
+    if isinstance(claimed, datetime):
+        return actual == claimed
+    return actual.astimezone(claimed.tzinfo).time() == claimed.replace(tzinfo=None)
+
+
+def verify_chronology_claims(
+    claims: Iterable[ChronologyClaim],
+) -> tuple[ChronologyViolation, ...]:
+    """Check structured predicates independently of any natural-language parser."""
+    violations = []
+    for claim in claims:
+        left = _at(claim.left, claim.left_endpoint)
+        if claim.kind == "order":
+            valid = left < _at(claim.right, claim.right_endpoint)
+        else:
+            valid = _matches(left, claim.claimed_at, claim.resolution_us)
+        if not valid:
+            violations.append(
+                ChronologyViolation(
+                    claim.kind,
+                    claim.left,
+                    claim.right,
+                    claim.claimed_at,
+                    claim.resolution_us,
+                    claim.left_endpoint,
+                    claim.right_endpoint,
+                    claim.span,
+                )
+            )
+    return tuple(violations)
 
 
 # Recognize references, never infer identity from skill names, outcome prose
@@ -217,7 +297,7 @@ _TOKEN = re.compile(
     r"\b\s*(?:id\b\s*)?[#:=]?\s*"
     r"(?P<id>[\w-]+(?:\.[\w-]+)*)"
     r"|(?<![\w:])(?:(?P<date>\d{4}-\d\d-\d\d)[T ])?(?P<clock>\d\d:\d\d:\d\d)"
-    r"(?P<fraction>\.\d{1,6})?(?P<zone>Z|[+-]\d\d:?\d\d|[ \t]+UTC)?(?![\w:]|[.+-]\d)",
+    r"(?P<fraction>\.\d{1,6})?(?P<zone>[ \t]*(?:Z|[+-]\d\d:?\d\d|UTC))?(?![\w:]|[.+-]\d)",
     re.I,
 )
 _SUFFIX = re.compile(
@@ -227,10 +307,10 @@ _SUFFIX = re.compile(
 )
 _PREFIX = re.compile(r"[\s,\-:\[(]*")
 _COMPARISON = re.compile(r"\b(before|after|earlier than|later than)\s*(?:at\s+)?\[?\s*$", re.I)
-_INTRO = re.compile(r"(?:^|[.;!\n])\s*(before|after|first|earlier|later)\s*,?\s*\[?\s*$", re.I)
+_INTRO = re.compile(r"(?:^|[.;!\n])\s*(before|after|first|earlier)\s*,?\s*\[?\s*$", re.I)
 _SEQUENCE = re.compile(r"\b(then|first|earlier|later)\b\s*,?\s*(?:the \w+ )?(?:at )?\[?\s*$", re.I)
-_NEGATED = re.compile(r"\b(?:not|never)\b|n['’]t\b", re.I)
-_END = re.compile(r"\b(?:ended|finished)\b", re.I)
+_UNASSERTED = re.compile(r"\b(?:not|never|if|whether|would|might)\b|n['’]t\b|\?", re.I)
+_END = re.compile(r"[\s\])]*(?:(?:has|had|was)\s+)?(?:ended|finished)\b", re.I)
 _BOUNDARY = re.compile(r"[.!?;\n]")
 _ORDINAL = re.compile(
     r"\b(first|second|earlier|later)(?:\s+(?:attempt|run|one))?(?:\s+was)?(?:\s+at)?\s*$",
@@ -243,22 +323,28 @@ class _Mention:
     event: SelfEvent | None
     start: int
     end: int
+    endpoint: Endpoint = "start"
+    asserted: bool = True
 
 
-def _claimed_time(token: re.Match) -> tuple[datetime | time, int]:
-    """Normalize offsets once, discarding the placeholder date for bare clocks."""
-    day = token["date"] or "2000-01-01"
+def _claimed_time(token: re.Match, draft_tz: ZoneInfo | None = None) -> tuple[datetime | time, int]:
     zone = (token["zone"] or "").strip().upper()
-    if zone in ("", "UTC"):
+    if not zone and draft_tz is None:
+        raise ValueError("unresolved draft timezone")
+    if zone == "UTC":
         zone = "Z"
-    claimed = _instant(f"{day}T{token['clock']}{token['fraction'] or ''}{zone}")
+    if zone and zone != "Z" and int(zone[-2:]) >= 60:
+        raise ValueError("invalid offset")
+    clock = time.fromisoformat(f"{token['clock']}{token['fraction'] or ''}{zone}")
+    if not zone:
+        clock = clock.replace(tzinfo=draft_tz)
     unit = 10 ** (6 - len((token["fraction"] or "")[1:]))
-    return (claimed if token["date"] else claimed.timetz()), unit
-
-
-def _matches(actual: datetime, claimed: datetime | time, unit: int) -> bool:
-    actual = actual.replace(microsecond=actual.microsecond // unit * unit)
-    return (actual if isinstance(claimed, datetime) else actual.timetz()) == claimed
+    if not token["date"]:
+        return clock, unit
+    local = datetime.combine(datetime.fromisoformat(token["date"]).date(), clock)
+    if not zone and local.utcoffset() != local.replace(fold=1).utcoffset():
+        raise ValueError("local time is ambiguous or nonexistent")
+    return _instant(local), unit
 
 
 def _references(tokens, events) -> dict[int, _Mention]:
@@ -289,17 +375,16 @@ def _references(tokens, events) -> dict[int, _Mention]:
 
 def _order(lead: str, gap: str) -> int:
     """Direction of the *claimed* inequality between adjacent mentions, zero to abstain."""
+    if _UNASSERTED.search(lead) or _UNASSERTED.search(gap):
+        return 0
     if (first := _ORDINAL.search(lead)) and (second := _ORDINAL.search(gap)):
-        if not _NEGATED.search(gap):
-            ranks = {"first": 1, "earlier": 1, "second": 2, "later": 2}
-            return ranks[second[1].lower()] - ranks[first[1].lower()]
+        ranks = {"first": 1, "earlier": 1, "second": 2, "later": 2}
+        return ranks[second[1].lower()] - ranks[first[1].lower()]
     if _BOUNDARY.search(gap):
         # A new sentence needs its own explicit link to the preceding event.
         tail = _BOUNDARY.split(gap)[-1].strip()
         if marker := _SEQUENCE.fullmatch(tail):
             return {"then": 1, "earlier": -1, "later": 1}.get(marker[1].lower(), 0)
-        return 0
-    if _NEGATED.search(gap):
         return 0
     if comparison := _COMPARISON.search(gap):
         return 1 if comparison[1].lower() in ("before", "earlier than") else -1
@@ -318,77 +403,100 @@ def _order(lead: str, gap: str) -> int:
 def verify_draft_chronology(
     draft: str,
     events: Iterable[SelfEvent],
+    *,
+    draft_tz: ZoneInfo | None = None,
 ) -> tuple[ChronologyViolation, ...]:
-    """Check local ID/time bindings and explicit relative order statements.
+    """Optional, conservative extraction of local ID/time and order claims.
 
-    Each bare timestamp must identify exactly one witness. Unsupported or
-    ambiguous constructions yield no verdict. An empty result is not proof
-    that an arbitrary natural-language draft is true.
+    Unzoned clocks need an explicit caller zone. Unsupported or ambiguous
+    constructions yield no verdict. An empty result is not proof of truth.
     """
+    if draft_tz is not None and not isinstance(draft_tz, ZoneInfo):
+        raise ValueError("expected a draft ZoneInfo")
     ordered = SelfChronologySpine(events).events
     tokens = list(_TOKEN.finditer(draft))
     mentions = _references(tokens, ordered)
-    violations = []
+    # Mask IDs and clocks so punctuation within a timestamp or a dotted
+    # execution root cannot split a question or a conditional.
+    masked = _TOKEN.sub(lambda m: " " * len(m[0]), draft)
+    clauses = iter(_BOUNDARY.finditer(masked))
+    stop = next(clauses, None)
+    start = 0
+    contexts = []
+    for i, token in enumerate(tokens):
+        while stop and stop.start() < token.start():
+            start = stop.end()
+            stop = next(clauses, None)
+        clause = masked[start : stop.end() if stop else len(draft)]
+        asserted = not _UNASSERTED.search(clause)
+        contexts.append((start, asserted))
+        if i in mentions:
+            mentions[i].asserted = asserted
+            if _END.match(draft[token.end() :]):
+                mentions[i].endpoint = "end"
+
+    claims = []
     for i, token in enumerate(tokens):
         if not token["clock"]:
             continue
         try:
-            claimed, unit = _claimed_time(token)
+            claimed, unit = _claimed_time(token, draft_tz)
         except ValueError:
             mentions[i] = _Mention(None, *token.span())
             continue
         # Consume ID and attached timestamp as one mention. Their interior
         # punctuation cannot delimit clauses or reverse an order predicate.
-        endpoint = "start"
         if (
             i
             and not tokens[i - 1]["clock"]
-            and _SUFFIX.fullmatch(connector := draft[tokens[i - 1].end() : token.start()])
+            and _SUFFIX.fullmatch(draft[tokens[i - 1].end() : token.start()])
         ):
             mention = mentions[i - 1]
             mention.end = token.end()
-            if _END.search(connector):
-                endpoint = "end"
         elif i + 1 in mentions and _PREFIX.fullmatch(draft[token.end() : tokens[i + 1].start()]):
             mention = mentions[i + 1]
             mention.start = token.start()
         else:
             matches = [e for e in ordered if _matches(e.at, claimed, unit)]
-            mentions[i] = _Mention(matches[0] if len(matches) == 1 else None, *token.span())
+            mentions[i] = _Mention(
+                matches[0] if len(matches) == 1 else None, *token.span(), asserted=contexts[i][1]
+            )
             continue
-        event = mention.event
-        if event and not _matches(event.end_at if endpoint == "end" else event.at, claimed, unit):
-            violations.append(
-                ChronologyViolation(
+        if mention.event and mention.asserted and contexts[i][1]:
+            claims.append(
+                ChronologyClaim(
                     "timestamp",
-                    token.span(),
-                    event,
+                    mention.event,
                     claimed_at=claimed,
                     resolution_us=unit,
-                    endpoint=endpoint,
+                    left_endpoint=mention.endpoint,
+                    span=token.span(),
                 )
             )
 
-    for prior, current in pairwise(mentions[i] for i in sorted(mentions)):
-        if not prior.event or not current.event or prior.event == current.event:
+    for i, j in pairwise(sorted(mentions)):
+        prior, current = mentions[i], mentions[j]
+        if (
+            not prior.asserted
+            or not current.asserted
+            or not prior.event
+            or not current.event
+            or prior.event == current.event
+        ):
             continue
         gap = draft[prior.end : current.start]
-        direction = _order(draft[max(0, prior.start - 40) : prior.start], gap)
+        direction = _order(draft[contexts[i][0] : prior.start], gap)
         if not direction:
             continue
-        left, right = (
-            (prior.event, current.event) if direction > 0 else (current.event, prior.event)
-        )
-        end = bool(_END.search(gap))
-        earlier, later = (left.end_at, right.end_at) if end else (left.at, right.at)
-        if earlier >= later:
-            violations.append(
-                ChronologyViolation(
-                    "order",
-                    (prior.start, current.end),
-                    left,
-                    right,
-                    endpoint="end" if end else "start",
-                )
+        left, right = (prior, current) if direction > 0 else (current, prior)
+        claims.append(
+            ChronologyClaim(
+                "order",
+                left.event,
+                right.event,
+                left_endpoint=left.endpoint,
+                right_endpoint=right.endpoint,
+                span=(prior.start, current.end),
             )
-    return tuple(violations)
+        )
+    return verify_chronology_claims(claims)

@@ -32,7 +32,8 @@ _ROOT = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SOURCES = ("ordinary_life", "test")
 # execution_identity.build_execution_receipt plus the offline admission fields.
-# No arbitrary metadata bags, pasted tool messages, or alternate taint sources.
+# Corroboration may describe an existing witness but never creates another
+# transition or supplies a missing field (WITNESSED_CONSEQUENCE_V1).
 _FIELDS = frozenset(
     """
     schema_version execution_root_id turn_root_id provenance_class action tier
@@ -99,6 +100,7 @@ class ActionTransitionRecord:
     receipt: InitVar[dict]
     pre_state_bin: str
     post_state_bin: str
+    encoder_contract_id: str
     action_symbol: str = field(init=False)
     outcome_code: str = field(init=False)
     execution_root_id: str = field(init=False)
@@ -106,6 +108,8 @@ class ActionTransitionRecord:
     standing: ClassVar[str] = "lived_witnessed"
 
     def __post_init__(self, receipt):
+        if not _matches(_SYMBOL, self.encoder_contract_id):
+            raise ValueError("expected a discrete encoder contract ID")
         if (
             type(receipt) is not dict
             or not receipt.keys() <= _FIELDS
@@ -114,7 +118,10 @@ class ActionTransitionRecord:
             or receipt.get("join_class") != "witnessed"
             or receipt.get("standing") != self.standing
             or receipt.get("web_tainted") is not False
-            or receipt.get("corroboration", {}) != {}
+            or (
+                receipt.get("corroboration") is not None
+                and type(receipt["corroboration"]) is not dict
+            )
             or receipt.get("provenance_class") not in _SOURCES
             or not _matches(_ROOT, receipt.get("execution_root_id"))
             or not _matches(_SYMBOL, receipt.get("action"))
@@ -142,7 +149,7 @@ def _json(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _check_chain(records, initial_bin, source, roots):
+def _check_chain(records, initial_bin, source, encoder_contract_id, roots):
     before = initial_bin
     for r in records:
         if (
@@ -152,6 +159,8 @@ def _check_chain(records, initial_bin, source, roots):
             or r.execution_root_id in roots
         ):
             raise ValueError("expected contiguous, single-source trajectories with unique roots")
+        if r.encoder_contract_id != encoder_contract_id:
+            raise ValueError("trajectory encoder contract mismatch")
         roots.add(r.execution_root_id)
         before = r.post_state_bin
 
@@ -191,6 +200,7 @@ class ActionPSRLookahead:
     actions: tuple[str, ...]
     initial_bin: str
     provenance_class: str
+    encoder_contract_id: str
     training_sha256: str
     _mind: PlacentaMind = field(repr=False)
     live_control: bool = field(default=False, init=False)
@@ -207,22 +217,31 @@ class ActionPSRLookahead:
             raise ValueError("nonempty witnessed trajectories required")
         first = episodes[0][0]
         roots = set()
-        digest = sha256()
+        digest = sha256(_json((first.encoder_contract_id, first.provenance_class)).encode())
         for episode in episodes:
-            _check_chain(episode, first.pre_state_bin, first.provenance_class, roots)
+            _check_chain(
+                episode,
+                first.pre_state_bin,
+                first.provenance_class,
+                first.encoder_contract_id,
+                roots,
+            )
             digest.update(_json([(r.execution_root_id, r.as_tuple()) for r in episode]).encode())
         actions = tuple(sorted({r.action_symbol for t in episodes for r in t}))
         return cls(
             actions,
             first.pre_state_bin,
             first.provenance_class,
+            first.encoder_contract_id,
             digest.hexdigest(),
             _fit(episodes, actions),
         )
 
     def _prefix(self, history):
         records = tuple(history)
-        _check_chain(records, self.initial_bin, self.provenance_class, set())
+        _check_chain(
+            records, self.initial_bin, self.provenance_class, self.encoder_contract_id, set()
+        )
         return tuple(self.actions.index(r.action_symbol) for r in records)
 
     def recommend_shadow_plan(
@@ -231,17 +250,31 @@ class ActionPSRLookahead:
         horizon: int,
         *,
         history: Iterable[ActionTransitionRecord] = (),
+        max_candidates: int = 100_000,
+        max_horizon: int | None = None,
     ) -> ShadowPlan:
-        """Maximize the terminal (post bin, outcome) probability within 2..4 steps.
+        """Maximize terminal (post bin, outcome) probability within the supplied budget.
 
         Keep the shortest numerically tied plan. This is a marginal at a
         chosen endpoint, not a sum of correlated chances of earlier hits.
         """
-        if type(horizon) is not int or not 2 <= horizon <= 4:
-            raise ValueError("shadow horizon must be 2, 3 or 4")
+        if (
+            type(horizon) is not int
+            or horizon < 1
+            or (max_horizon is not None and (type(max_horizon) is not int or horizon > max_horizon))
+        ):
+            raise ValueError("invalid shadow horizon")
         mind = self._mind
-        if mind.n_actions**horizon > 100_000:  # same bound as PlacentaMind.plan_lookahead
+        # Bound all prefixes, including the linear one-action case. Avoid
+        # constructing an unbounded power before rejecting a huge horizon.
+        if type(max_candidates) is not int or max_candidates < horizon:
             raise ValueError("lookahead exceeds candidate limit")
+        remaining, width = max_candidates, 1
+        for _ in range(horizon):
+            width *= mind.n_actions
+            remaining -= width
+            if remaining < 0:
+                raise ValueError("lookahead exceeds candidate limit")
         target = _json(goal_observation)
         if target not in mind._outcomes:
             raise ValueError("goal observation outside measured alphabet")
@@ -261,8 +294,12 @@ class ActionPSRLookahead:
             index = scores.argmax()
             p = float(scores[index])
             if best is None or p > best.predicted_probability + 1e-12:
-                path = np.unravel_index(index, (mind.n_actions,) * depth)
-                best = ShadowPlan(tuple(self.actions[a] for a in path), p)
+                # Decode the lexicographic index without a NumPy dimension cap.
+                path = []
+                for _ in range(depth):
+                    index, action = divmod(index, mind.n_actions)
+                    path.append(self.actions[action])
+                best = ShadowPlan(tuple(reversed(path)), p)
             if depth == horizon or p >= 1 - 1e-12:
                 break
             states = _expand(states, mind.T)
@@ -277,6 +314,7 @@ class ActionPSRLookahead:
                 actions=self.actions,
                 initial_bin=self.initial_bin,
                 provenance_class=self.provenance_class,
+                encoder_contract_id=self.encoder_contract_id,
                 training_sha256=self.training_sha256,
             )
         ).encode()
@@ -290,7 +328,9 @@ class ActionPSRLookahead:
         return self.save_state()[:64].decode()
 
     @classmethod
-    def load_state(cls, blob: bytes) -> ActionPSRLookahead:
+    def load_state(
+        cls, blob: bytes, *, encoder_contract_id: str | None = None
+    ) -> ActionPSRLookahead:
         """Check accidental corruption. A hash cannot establish source authenticity."""
         checksum, _, payload = blob.partition(b"\n")
         if checksum != sha256(payload).hexdigest().encode():
@@ -299,6 +339,11 @@ class ActionPSRLookahead:
         meta = json.loads(header)
         if meta.get("schema") != "action-psr-v1" or meta.get("live_control") is not False:
             raise ValueError("expected a shadow checkpoint")
+        encoder = meta.get("encoder_contract_id")
+        if not _matches(_SYMBOL, encoder) or (
+            encoder_contract_id is not None and encoder != encoder_contract_id
+        ):
+            raise ValueError("missing or mismatched encoder contract")
         mind = PlacentaMind.load(BytesIO(archive))
         actions = tuple(meta["actions"])
         if (
@@ -312,7 +357,12 @@ class ActionPSRLookahead:
         ):
             raise ValueError("invalid model or alphabet")
         return cls(
-            actions, meta["initial_bin"], meta["provenance_class"], meta["training_sha256"], mind
+            actions,
+            meta["initial_bin"],
+            meta["provenance_class"],
+            encoder,
+            meta["training_sha256"],
+            mind,
         )
 
 
@@ -339,18 +389,33 @@ def _myopic(model, trial):
     return tuple(model.actions[i] for i in result["actions"])
 
 
-def evaluate_shadow_benchmark(worlds) -> dict:
+def evaluate_shadow_benchmark(
+    worlds,
+    *,
+    horizons: tuple[int, ...] = (2, 3),
+    n_shuffles: int = 19,
+    seed: int = 20260910,
+    resamples: int = 10_000,
+) -> dict:
     """Paired TEST_ONLY protocol. Each (training, trials) world has equal weight.
 
     Shuffle the training action vocabulary independently per world and control.
     This preserves every trajectory's structure, coverage and rank. Leave the
-    test vocabulary fixed. Include chance identity draws. Pool H=2,3 before
+    test vocabulary fixed. Include chance identity draws. Pool horizons before
     ranking and bootstrap whole paired worlds, never steps within a world.
     """
-    uniform = Random("uniform:20260910")
-    shuffles = [Random(f"shuffle:20260910:{i}") for i in range(19)]
+    if (
+        not horizons
+        or any(type(h) is not int or h < 1 for h in horizons)
+        or len(set(horizons)) != len(horizons)
+        or type(seed) is not int
+        or any(type(n) is not int or n < 1 for n in (n_shuffles, resamples))
+    ):
+        raise ValueError("invalid shadow benchmark settings")
+    uniform = Random(f"uniform:{seed}")
+    shuffles = [Random(f"shuffle:{seed}:{i}") for i in range(n_shuffles)]
     placebos = [0] * len(shuffles)
-    by_horizon = {h: dict(trials=0, lookahead=0, myopic=0, uniform=0) for h in (2, 3)}
+    by_horizon = {h: dict(trials=0, lookahead=0, myopic=0, uniform=0) for h in horizons}
     diffs = []
     seen_roots = set()
     size = None
@@ -364,7 +429,8 @@ def evaluate_shadow_benchmark(worlds) -> dict:
         longest = max(map(len, episodes), default=0)
         for trial in trials:
             if (
-                trial.horizon not in (2, 3)
+                type(trial.horizon) is not int
+                or trial.horizon not in by_horizon
                 or len(trial.history) <= longest
                 or any(r.execution_root_id in roots for r in trial.history)
             ):
@@ -415,7 +481,7 @@ def evaluate_shadow_benchmark(worlds) -> dict:
         uniform_hits=total("uniform"),
         by_horizon=by_horizon,
         placebo_hits=tuple(placebos),
-        p_value=(1 + sum(other >= hits for other in placebos)) / 20,
+        p_value=(1 + sum(other >= hits for other in placebos)) / (n_shuffles + 1),
         lift=(hits - total("myopic")) / total("trials"),
-        ci95=paired_bootstrap_ci(diffs, seed=20260910, resamples=10_000),
+        ci95=paired_bootstrap_ci(diffs, seed=seed, resamples=resamples),
     )

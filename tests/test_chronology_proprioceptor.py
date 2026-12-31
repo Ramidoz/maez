@@ -7,7 +7,7 @@ from pathlib import Path
 from random import Random
 import subprocess
 import sys
-from tempfile import TemporaryFile
+from zoneinfo import ZoneInfo
 from time import perf_counter_ns, thread_time_ns
 
 import numpy as np
@@ -15,7 +15,7 @@ import pytest
 
 
 def test_import_boundary():
-    """Exercise both organs in a fresh, serial, CPU-pinned pytest process."""
+    """Exercise both organs in a fresh, serial pytest process."""
     if os.environ.get("CHRONOLOGY_IMPORT_CHILD") != "1":
         env = dict(
             os.environ,
@@ -25,19 +25,18 @@ def test_import_boundary():
             OMP_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
             OPENBLAS_NUM_THREADS="1",
-            LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
+            LD_LIBRARY_PATH=os.getenv("LD_LIBRARY_PATH", ""),
         )
         result = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if (mask := os.getenv("MAEZ_TEST_CPU_MASK")) else []),
                 sys.executable,
                 "-m",
                 "pytest",
                 "-q",
                 "-p",
                 "no:cacheprovider",
+                "--capture=no",
                 f"{__file__}::test_import_boundary",
             ],
             cwd=Path(__file__).resolve().parents[1],
@@ -87,7 +86,7 @@ def test_import_boundary():
         assert Path(sc.__file__).resolve() == root / "core/cognition/self_chronology.py"
         assert Path(cp.__file__).resolve() == root / "core/plastic/competence_proprioceptor.py"
         events = [sc.SelfEvent("skill_attempt", 4, 100)]
-        assert not sc.verify_draft_chronology("attempt #4 at 00:01:40", events)
+        assert not sc.verify_draft_chronology("attempt #4 at 00:01:40Z", events)
         model = cp.CompetenceProprioceptor()
         model.observe(_features(), cp.CognitiveOutcome(parse_failed=True), seq=1)
         assert model.load_state(model.save_state()).predict(_features()) == model.predict(
@@ -203,7 +202,7 @@ def test_project_host_receipt_and_resolution_without_executing_an_action():
         SelfEvent.from_record("between_turn", vars(resolution)),
     ]
     assert not verify_draft_chronology(
-        "Receipt ab12 ended at 00:00:06. Card abc at 00:00:07.", events
+        "Receipt ab12 ended at 00:00:06Z. Card abc at 00:00:07Z.", events
     )
     assert verify_draft_chronology("Card abc before receipt ab12", events)
 
@@ -312,7 +311,7 @@ def test_100_permuted_journals_and_draft_inversions():
             f"{b} was later than {a}.",
             f"{a} came first, {b} came later.",
             f"At {y} UTC, {b} ran. At {x} UTC, {a} ran.",
-            f"{x} then {y}",
+            f"{x} UTC then {y} UTC",
         ]
         bad = [
             f"{b} then {a}",
@@ -322,7 +321,7 @@ def test_100_permuted_journals_and_draft_inversions():
             f"{a} was later than {b}",
             f"First {b}, then {a}.",
             f"{b} came first, {a} came later.",
-            f"{y} then {x}",
+            f"{y} UTC then {x} UTC",
             f"{a} at {y} UTC, {b} at {x} UTC.",
             f"At {y} UTC, {a} ran. At {x} UTC, {b} ran.",
             f"Receipt root-2 at {journal[1].at.isoformat()}",
@@ -455,6 +454,100 @@ def test_timestamp_witness_preserves_claimed_precision_without_borrowing_digits(
     assert draft[slice(*violation.span)] == "2026-10-01T10:10:12.1Z"
 
 
+def test_structured_claims_check_absolute_time_and_independent_endpoints():
+    from core.cognition import self_chronology as sc
+
+    a = sc.SelfEvent("skill_attempt", 1, 1, 5)
+    b = sc.SelfEvent("skill_attempt", 2, 3, 7)
+    order = sc.ChronologyClaim("order", a, b, left_endpoint="end", right_endpoint="start")
+    stamp = sc.ChronologyClaim("timestamp", a, claimed_at=b.at, span=(12, 20))
+    wrong, late = sc.verify_chronology_claims([order, stamp])
+    assert (wrong.left_endpoint, wrong.right_endpoint) == ("end", "start")
+    assert late.kind == "timestamp" and late.span == (12, 20)
+    assert not sc.verify_chronology_claims(
+        [replace(order, right_endpoint="end"), replace(stamp, claimed_at=a.at)]
+    )
+    for bad in (dict(right=None), dict(left_endpoint="middle"), dict(claimed_at=a.at)):
+        with pytest.raises(ValueError):
+            sc.verify_chronology_claims([replace(order, **bad)])
+    with pytest.raises(ValueError):
+        sc.verify_chronology_claims([replace(stamp, claimed_at=a.at.replace(tzinfo=None))])
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "Later, #1 ran, and #2 ran.",
+        "Did #2 run before #1?",
+        "#2 ran before #1?",
+        "Not true that #2 ran before #1.",
+        "I don't think #2 ran before #1.",
+        "If #2 ran before #1, check.",
+        "Whether #2 ran before #1 is unclear.",
+        "Would #2 run before #1",
+        "#2 might run before #1.",
+        "#2 ran before #1 if so.",
+        "Did #1 start at 00:01:21Z?",
+        "If #2 ended at 00:00:44 UTC, maybe.",
+        "Was #2 at 00:00:44Z before #1?",
+        "#2 was never before #1.",
+    ],
+)
+def test_prose_abstains_on_unasserted_claims_and_unlinked_intro(draft):
+    from core.cognition.self_chronology import SelfEvent, verify_draft_chronology
+
+    events = [SelfEvent("skill_attempt", 1, 1), SelfEvent("skill_attempt", 2, 3)]
+    assert not verify_draft_chronology(draft, events)
+    assert len(verify_draft_chronology(draft + "\n#2 ran before #1.", events)) == 1
+
+
+def test_endpoints_belong_to_mentions_even_when_order_is_reversed():
+    from core.cognition.self_chronology import SelfEvent, verify_draft_chronology
+
+    events = [SelfEvent("skill_attempt", 1, 1, 5), SelfEvent("skill_attempt", 2, 3, 7)]
+    for text in (
+        "#1 ended before #2 started",
+        "#2 started after #1 ended",
+        "#1 finished at 00:00:05Z before #2 started at 00:00:03Z",
+    ):
+        (v,) = verify_draft_chronology(text, events)
+        assert v.left.id == 1 and (v.left_endpoint, v.right_endpoint) == ("end", "start")
+    assert not verify_draft_chronology("#2 started before #1 ended", events)
+    assert not verify_draft_chronology("Did #1 run before #2?", events[::-1])
+    assert not verify_draft_chronology(
+        "Did #1 run before #2?",
+        [SelfEvent("skill_attempt", 1, 5), SelfEvent("skill_attempt", 2, 1)],
+    )
+
+
+def test_bare_clock_requires_an_explicit_zone():
+    from core.cognition.self_chronology import SelfEvent, verify_draft_chronology
+
+    events = [SelfEvent("skill_attempt", 1, "2026-07-02T01:00:00Z")]
+    assert not verify_draft_chronology("#1 at 12:00:00", events)
+    assert not verify_draft_chronology("#1 at 2026-07-01T20:00:01", events)
+    for zone in ("Z", " UTC", "+01:00", "-05:00", " -05:00", " Z"):
+        assert verify_draft_chronology(f"#1 at 12:00:00{zone}", events)
+
+
+def test_caller_zone_uses_event_day_for_dst_and_does_not_override_explicit_zone():
+    from core.cognition.self_chronology import SelfEvent, verify_draft_chronology
+
+    events = [SelfEvent("skill_attempt", 1, "2026-07-02T01:00:00Z")]
+
+    def check(text):
+        return verify_draft_chronology(text, events, draft_tz=ZoneInfo("America/Chicago"))
+
+    assert not check("#1 at 20:00:00")
+    assert not check("#1 at 2026-07-01T20:00:00")
+    assert check("#1 at 19:00:00")
+    assert check("#1 at 20:00:00Z")
+    assert check("#1 at 20:00:00 +00:00")
+    assert check("#1 at 2026-07-02T20:00:00")
+    assert not check("#1 at 2026-03-08T02:30:00")  # nonexistent time
+    assert not check("#1 at 2026-11-01T01:30:00")  # ambiguous fold
+
+
 def test_aperture_requires_counts_and_positive_evidence_of_absence():
     from core.cognition.self_chronology import ApertureCoverage
 
@@ -503,9 +596,7 @@ def test_inputs_are_structural_only_and_predictions_do_not_teach():
         model.calibration.trials == 0 and model.calibration.brier is model.calibration.ece is None
     )
     assert model.predict(_features()).p_error == 0.5
-    assert (
-        model.predict(_features(aperture=ApertureCoverage(1, 1000))).route == "bind_epistemic_limit"
-    )
+    assert model.predict(_features(aperture=ApertureCoverage(1, 1000))).route == "unknown"
     for bad in (
         dict(n_ctx=0),
         dict(prompt_tokens=True),
@@ -532,7 +623,7 @@ def test_inputs_are_structural_only_and_predictions_do_not_teach():
         with pytest.raises(ValueError):
             model.observe(_features(), CognitiveOutcome(**bad), seq=1)
     assert model.save_state() == initial
-    first = model.observe(_features(), CognitiveOutcome(support="UNSUPPORTED"), seq=1)
+    first = model.observe(_features(), CognitiveOutcome(parse_failed=True), seq=1)
     assert first.p_error == 0.5
     assert model.calibration.brier == 0.25 and model.calibration.ece == 0.5
     assert model.recent_error_ema > 0.5
@@ -545,7 +636,101 @@ def test_inputs_are_structural_only_and_predictions_do_not_teach():
         model.load_state(state[:-1])
 
 
-def test_only_witnessed_errors_teach_once_including_bound_owner_picks():
+def test_cold_start_forecast_abstains_until_ready_and_policy_is_explicit():
+    from core.cognition.self_chronology import ApertureCoverage
+    from core.plastic.competence_proprioceptor import CompetenceProprioceptor, CognitiveOutcome
+
+    f = _features()
+    default = CompetenceProprioceptor()
+    initial = default.predict(f)
+    assert initial.route == "unknown" and initial.calibrated is False
+    partial = replace(f, aperture=ApertureCoverage(1, 4))
+    default.observe(partial, CognitiveOutcome(parse_failed=True), seq=1)
+    assert default.predict(partial).p_error > initial.p_error
+    assert default.predict(partial).route == "unknown"
+    models = [
+        CompetenceProprioceptor(min_calibration_trials=2, decision_threshold=t)
+        for t in (None, 0.1, 0.95)
+    ]
+    for model in models:
+        for seq in (1, 2):
+            forecast = model.observe(f, CognitiveOutcome(parse_failed=True), seq=seq)
+            assert not forecast.calibrated and forecast.route == "unknown"
+    ready = [m.predict(f) for m in models]
+    assert all(p.calibrated for p in ready)
+    assert len({p.p_error for p in ready}) == 1
+    assert [p.route for p in ready] == ["unknown", "verify_in_workshop", "direct"]
+
+
+def test_no_ema_prior_marginal_is_prequential_and_learning_rate_has_a_floor():
+    from core.plastic.competence_proprioceptor import CompetenceProprioceptor, CognitiveOutcome
+
+    assert CompetenceProprioceptor().recent_error_ema is None
+    model = CompetenceProprioceptor(ema_window=3, learning_rate=0.2, min_learning_rate=0.2)
+    labels = [True, False, False, True]
+    marginal = [0.5, 1, 1 / 2, 1 / 3]
+    for seq, (label, ema) in enumerate(zip(labels, [1, 0.5, 1 / 3, 5 / 9], strict=True), 1):
+        assert model.learning_rate == 0.2
+        model.observe(_features(), CognitiveOutcome(workshop_error=label), seq=seq)
+        assert model.recent_error_ema == pytest.approx(ema)
+    assert model.calibration.marginal_brier == pytest.approx(
+        np.mean((np.array(marginal) - labels) ** 2)
+    )
+    assert model.load_state(model.save_state()).calibration == model.calibration
+
+
+def test_feature_contract_and_stream_survive_checkpoint_and_mismatch_fails_closed():
+    from core.plastic.competence_proprioceptor import CompetenceProprioceptor, CognitiveOutcome
+
+    model = CompetenceProprioceptor(
+        stream="testimony",
+        feature_contract_id="features.v5",
+        min_calibration_trials=1,
+        decision_threshold=0.2,
+    )
+    f = _features(feature_contract_id="features.v5")
+    model.observe(f, CognitiveOutcome(support="SUPPORTED"), seq=1)
+    blob = model.save_state()
+    restored = model.load_state(blob, feature_contract_id="features.v5")
+    assert restored.stream == "testimony" and restored.feature_contract_id == "features.v5"
+    assert restored.predict(f) == model.predict(f)
+    with pytest.raises(ValueError):
+        restored.predict(_features())
+    with pytest.raises(ValueError):
+        model.load_state(blob, feature_contract_id="features.v6")
+    with pytest.raises(ValueError):
+        model.load_state(blob, stream="mechanical")
+    for bad in (
+        dict(stream="mixed"),
+        dict(feature_contract_id=" "),
+        dict(ema_window=0),
+        dict(min_learning_rate=0),
+        dict(min_calibration_trials=0),
+        dict(decision_threshold=True),
+        dict(decision_threshold=1.2),
+    ):
+        with pytest.raises(ValueError):
+            CompetenceProprioceptor(**bad)
+
+
+def test_brain_inference_and_mixed_evidence_never_train_sensor_weights():
+    from core.plastic.competence_proprioceptor import CompetenceProprioceptor, CognitiveOutcome
+
+    mechanical = CompetenceProprioceptor()
+    original = mechanical.save_state()
+    support = CognitiveOutcome(support="UNSUPPORTED")
+    for outcome in (support, replace(support, parse_failed=False)):
+        with pytest.raises(ValueError):
+            mechanical.observe(_features(), outcome, seq=1)
+    assert mechanical.save_state() == original
+    testimony = CompetenceProprioceptor(stream="testimony")
+    testimony.observe(_features(), support, seq=1)
+    with pytest.raises(ValueError):
+        testimony.observe(_features(), CognitiveOutcome(workshop_error=False), seq=2)
+    assert testimony.predict(_features()).p_error > mechanical.predict(_features()).p_error
+
+
+def test_only_witnessed_errors_teach_once_and_bound_owner_picks_stay_separate():
     from core.cognition.self_chronology import ApertureCoverage, SelfEvent, verify_draft_chronology
     from core.plastic.competence_proprioceptor import CompetenceProprioceptor, CognitiveOutcome
     from core.plastic.meaning_ledger import CorrectionEvent, PickReceipt, TargetRef
@@ -580,24 +765,30 @@ def test_only_witnessed_errors_teach_once_including_bound_owner_picks():
     ):
         assert correction(replace(wrong, **kw)).error is None
     violation = verify_draft_chronology(
-        "attempt #2 at 00:00:09", [SelfEvent("skill_attempt", 2, 5)]
+        "attempt #2 at 00:00:09Z", [SelfEvent("skill_attempt", 2, 5)]
     )
+    model = CompetenceProprioceptor(min_calibration_trials=5, decision_threshold=0.5)
+    initial = model.save_state()
+    with pytest.raises(ValueError):
+        model.observe(_features(), correction(wrong), seq=1)
+    testimony = CompetenceProprioceptor(stream="testimony")
+    testimony.observe(_features(), correction(wrong), seq=1)
+    assert testimony.calibration.trials == 1
+    assert model.save_state() == initial
     errors = [
-        correction(wrong),
         CognitiveOutcome(workshop_error=True),
         CognitiveOutcome(stress_failed=True),
         CognitiveOutcome(chronology_violations=violation),
         CognitiveOutcome(parse_failed=True),
-        CognitiveOutcome(truncated=True, support="SUPPORTED"),
+        CognitiveOutcome(truncated=True),
     ]
-    model = CompetenceProprioceptor()
     for i, outcome in enumerate(errors, 1):
         assert outcome.error is True
         model.observe(_features(), outcome, seq=i)
     assert model.calibration.trials == len(errors)
     assert model.predict(_features()).route == "verify_in_workshop"
     for i in range(20, 90):
-        model.observe(_features(), CognitiveOutcome(support="SUPPORTED"), seq=i)
+        model.observe(_features(), CognitiveOutcome(parse_failed=False), seq=i)
     assert model.predict(_features()).route == "direct"
     # High average competence cannot turn an empty page into an exhaustive search.
     window = _features(aperture=ApertureCoverage(19, 20, match_count=0, scope="lifetime"))
@@ -665,7 +856,7 @@ def test_privileged_error_discrimination_on_300_frozen_holdouts():
         x = np.array([1.0, 2 * difficulty - 1])
         surface += 0.15 / np.sqrt(1 + seq / 100) * (error - 1 / (1 + np.exp(-surface @ x))) * x
         forecast = model.predict(f)
-        outcome = CognitiveOutcome(support="UNSUPPORTED" if error else "SUPPORTED")
+        outcome = CognitiveOutcome(parse_failed=bool(error))
         assert model.observe(f, outcome, seq=seq) == forecast
         losses.append((forecast.p_error - error) ** 2)
         train_labels.append(error)
@@ -678,12 +869,7 @@ def test_privileged_error_discrimination_on_300_frozen_holdouts():
     expected_ece = sum(abs(errors[bins == i].sum()) for i in range(10)) / len(errors)
     assert model.calibration.ece == pytest.approx(expected_ece)
     state = model.save_state()
-    with TemporaryFile() as disk:
-        disk.write(state)
-        disk.flush()
-        os.fsync(disk.fileno())
-        disk.seek(0)
-        restored = CompetenceProprioceptor.load_state(disk.read())
+    restored = CompetenceProprioceptor.load_state(state)
     assert restored.save_state() == state
     timings, wall, results = [], [], []
     for f, error, difficulty, confidence in _synthetic_turns(300, 98):

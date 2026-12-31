@@ -1,4 +1,4 @@
-"""Offline temperament proposals under Decision 14 / ADR 0014 and Decision 37 / ADR 0042.
+"""Offline temperament proposals under Decisions 14, 23 and 37 (ADRs 0014, 0024, 0042).
 
 Only detached measurements enter here. The host owns the authenticated bond,
 the join to a lived interaction, complete ancestry and the independent witness
@@ -39,15 +39,8 @@ class TemperamentDeltaProposal:
     applied: bool = field(default=False, init=False)
 
 
-# Each rate has a witnessed denominator. Absence of a completed opportunity
-# never supplies a negative. The observations carry no preferred direction.
-_RATES = {
-    "verification_uptake": ("caution", "opportunity", "verified"),
-    "delivered_turn": ("proactiveness", "delivered", "initiated"),
-    "repair_persistence": ("persistence", "initial_failure", "verified_retry"),
-    "cadence": ("patience", "turn_complete", "waited_for_turn_end"),
-}
-_OWNER_OBSERVED = frozenset({"awareness", "warmth", "directness", "humor", "joy", "empathy"})
+# Tool measurements remain telemetry. Only explicit bonded observations
+# and the corroborated curiosity resolution below can name a parameter.
 _OWNER_KEYS = {"event_id", "bond_id", "episode_id", "kind"}
 _ROW_KEYS = {
     "episode_id",
@@ -69,15 +62,21 @@ def _measurement(row: dict) -> tuple[str, float] | None:
     if source == "delivered_axis_observation":
         # Require an explicit bonded observation of this particular axis.
         # Neither delivery alone nor a generic acknowledgement can name it.
+        name = owner.get("parameter_name")
         if (
-            owner.keys() == _OWNER_KEYS | {"parameter_name", "present"}
-            and type(owner["parameter_name"]) is str
-            and owner["parameter_name"] in _OWNER_OBSERVED
-            and type(owner["present"]) is bool
-            and data.keys() == {"delivered"}
-            and data["delivered"] is True
+            type(name) is not str
+            or name not in PARAMETER_NAMES
+            or data.keys() != {"delivered"}
+            or data["delivered"] is not True
         ):
-            return owner["parameter_name"], float(owner["present"])
+            return None
+        keys = _OWNER_KEYS | {"parameter_name"}
+        if owner.keys() == keys | {"present"} and type(owner["present"]) is bool:
+            return name, float(owner["present"])
+        if owner.keys() == keys | {"value"}:
+            value = owner["value"]
+            if type(value) in (int, float) and 0 <= value <= 1:
+                return name, float(value)
         return None
 
     if source == "drive_driven_curiosity_resolution":
@@ -97,24 +96,6 @@ def _measurement(row: dict) -> tuple[str, float] | None:
                 return "curiosity", 1.0
             if owner["progress"] is False and len(progress) >= 3 and not any(progress[1:]):
                 return "curiosity", 0.0
-        return None
-
-    if owner.keys() != _OWNER_KEYS:
-        return None
-    if source in _RATES:
-        name, opportunity, result = _RATES[source]
-        if (
-            data.keys() == {opportunity, result}
-            and data[opportunity] is True
-            and type(data[result]) is bool
-        ):
-            return name, float(data[result])
-    if source == "competence_proprioceptor" and data.keys() == {"p_error", "error"}:
-        # Prediction.p_error before the turn, then CognitiveOutcome.error.
-        # Use one minus the Brier loss, never a self-report or an unscored prediction.
-        p, error = data["p_error"], data["error"]
-        if type(p) in (int, float) and 0 <= p <= 1 and type(error) is bool:
-            return "confidence", 1 - (p - error) ** 2
     return None
 
 
@@ -217,7 +198,7 @@ class TemperamentProducerBridge:
         # measurements. Disjoint roots alone cannot establish independence.
         radius = span * math.sqrt(math.log(2 / 0.05) / (2 * n))
         ci = max(VALUE_MIN, value - radius), min(VALUE_MAX, value + radius)
-        evidence = ["temperament.v1", name, self._floor, [s.digest for s in group]]
+        evidence = ["temperament.v2", name, self._floor, [s.digest for s in group]]
         return TemperamentDeltaProposal(
             name,
             n,
@@ -232,6 +213,8 @@ class TemperamentProducerBridge:
 class LatentAxisProposal:
     """A direction in telemetry coordinates. Its interpretation belongs to Maez."""
 
+    projected_axes: tuple[str, ...]
+    projected_rank: int
     weights: tuple[float, ...]
     explained_variance_ratio: float
     split_stability: float
@@ -252,9 +235,11 @@ class LatentAxisProposal:
 
 
 def _matrix(values) -> np.ndarray:
-    if np.ma.is_masked(values):
+    # Preserve masks on individual rows of a named direction mapping.
+    matrix = np.ma.asarray(values)
+    if np.ma.is_masked(matrix):
         raise ValueError("masked cells are unobserved")
-    a = np.asarray(values)
+    a = matrix.data
     if a.ndim != 2 or a.dtype.kind not in "iuf":
         raise ValueError("expected real numeric matrices")
     a = a.astype("<f8", order="C")
@@ -263,16 +248,33 @@ def _matrix(values) -> np.ndarray:
     return a
 
 
+def _known_directions(known_axes, width: int) -> tuple[tuple[str, ...], np.ndarray]:
+    if isinstance(known_axes, Mapping):
+        names = tuple(name for name in PARAMETER_NAMES if name in known_axes)
+        if len(names) != len(known_axes):
+            raise ValueError("unknown temperament axis")
+        known_axes = [known_axes[name] for name in names]
+    else:
+        names = PARAMETER_NAMES[: len(known_axes)]
+    if not names and np.shape(known_axes) == (0,):
+        known_axes = np.empty((0, width))
+    axes = _matrix(known_axes)
+    if not width or axes.shape != (len(names), width):
+        raise ValueError("expected up to twelve known directions matching telemetry width")
+    return names, axes
+
+
 def _complement(axes: np.ndarray) -> np.ndarray:
     # Work in orthonormal residual coordinates. Shuffling the projected
     # ambient channels would destroy dependencies induced by projection itself.
+    if not len(axes):
+        return np.eye(axes.shape[1])
     scales = np.max(np.abs(axes), axis=1, keepdims=True)
     if not scales.all():
         raise ValueError("missing known direction")
     _, sizes, directions = np.linalg.svd(axes / scales, full_matrices=True)
-    if sizes[-1] <= sizes[0] * max(axes.shape) * np.finfo(float).eps:
-        raise ValueError("known directions must be independent")
-    return directions[len(axes) :]
+    rank = np.count_nonzero(sizes > sizes[0] * max(axes.shape) * np.finfo(float).eps)
+    return directions[rank:]
 
 
 def _principal(rows: np.ndarray, complement: np.ndarray):
@@ -294,71 +296,103 @@ def _principal(rows: np.ndarray, complement: np.ndarray):
     return residual, directions[0], ratio
 
 
-def _placebos(residual: np.ndarray) -> tuple[float, ...]:
-    # A single row permutation preserves all singular values. Permute
-    # episode indices independently within each residual column, preserving
-    # each marginal and total energy. Refit the strongest direction every time.
-    rng = np.random.default_rng(14)
-    ratios = []
-    for _ in range(19):
+def _stability(full, early, late) -> float:
+    # Signs are arbitrary. A midpoint shift can also dominate the pooled fit
+    # while the two halves agree on an entirely different direction.
+    return min(1.0, abs(float(early @ late)), abs(float(full @ early)), abs(float(full @ late)))
+
+
+def _placebos(residual: np.ndarray, n_permutations: int, seed: int):
+    """Shuffle columns independently and refit on the same sample size and dimension."""
+    rng = np.random.default_rng(seed)
+    ratios, stabilities = [], []
+    mid = len(residual) // 2
+    for _ in range(n_permutations):
         null = rng.permuted(residual, axis=0)
-        singular = np.linalg.svd(null, compute_uv=False)
+        _, singular, directions = np.linalg.svd(null, full_matrices=False)
         ratios.append(float(singular[0] ** 2 / (singular @ singular)))
-    return tuple(ratios)
+        halves = []
+        for part in (null[:mid], null[mid:]):
+            centered = part - part.mean(axis=0)
+            halves.append(np.linalg.svd(centered, full_matrices=False)[2][0])
+        stabilities.append(_stability(directions[0], *halves))
+    return tuple(ratios), stabilities
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ThirteenthAxisDiscovery:
-    """One offline screen for cross-channel structure in a frozen cohort.
+    """Screen a fixed cohort of comparable telemetry columns in episode order.
 
-    telemetry is an N x D matrix of comparable host-scaled measurements,
-    in chronological episode order. known_axes is a fixed 12 x D matrix
-    in PARAMETER_NAMES order, supplied independently of this cohort. The
-    host owns eligibility and order. No missing values are imputed.
+    Supply a name -> direction mapping for any subset of PARAMETER_NAMES,
+    or a matrix in canonical order starting at the first name. No axes means
+    identity projection. Define directions independently of the cohort.
 
-    The permutation rank tests exchangeability within residual columns.
-    It is a single-look screen, with no correction for repeated searches.
-    The variance and stability thresholds are shadow experiment settings.
+    Require a win over every column shuffle, by an extra null standard
+    deviation unless explicitly specified. The default stability floor is
+    the shuffled 95th percentile. This assumes exchangeable episodes within
+    each residual column and does not correct for repeated cohort searches.
     """
 
-    def __init__(self, *, min_explained_variance_ratio: float = 0.25):
-        minimum = min_explained_variance_ratio
-        if type(minimum) not in (float, int) or not 0 < minimum <= 1:
-            raise ValueError("expected a positive variance fraction")
-        self._minimum = float(minimum)
+    min_episodes: int = 30
+    min_stability: float | None = None
+    min_excess_over_null: float | None = None
+    n_permutations: int = 199
+    seed: int = 14
 
-    def discover(self, telemetry, known_axes) -> LatentAxisProposal | None:
-        rows, axes = _matrix(telemetry), _matrix(known_axes)
+    def __post_init__(self):
+        if (
+            type(self.min_episodes) is not int
+            or self.min_episodes < 4
+            or type(self.n_permutations) is not int
+            or self.n_permutations < 19
+            or type(self.seed) is not int
+            or self.seed < 0
+        ):
+            raise ValueError("invalid cohort or permutation settings")
+        for threshold in (self.min_stability, self.min_excess_over_null):
+            if threshold is not None and (
+                type(threshold) not in (float, int) or not 0 <= threshold <= 1
+            ):
+                raise ValueError("expected a fraction")
+
+    def discover(self, telemetry, known_axes=()) -> LatentAxisProposal | None:
+        rows = _matrix(telemetry)
         n, width = rows.shape
-        if axes.shape != (len(PARAMETER_NAMES), width) or width <= len(PARAMETER_NAMES):
-            raise ValueError("expected one direction per known axis and room for a residual")
+        names, axes = _known_directions(known_axes, width)
         complement = _complement(axes)
-        if n < 30 or len(complement) < 2:
+        if n < self.min_episodes or len(complement) < 2:
             return None  # one coordinate always ties its shuffles
         full = _principal(rows, complement)
-        if full is None or full[2] < self._minimum:
-            return None
-        residual, direction, ratio = full
         early = _principal(rows[: n // 2], complement)
         late = _principal(rows[n // 2 :], complement)
-        if early is None or late is None:
+        if full is None or early is None or late is None:
             return None
-        # The sign of a singular vector is arbitrary, including between halves.
-        stability = min(1.0, abs(float(early[1] @ late[1])))
-        # A midpoint shift can dominate the pooled fit while both halves
-        # agree on an entirely different direction after centering.
-        if min(stability, abs(direction @ early[1]), abs(direction @ late[1])) < 0.70:
-            return None
-        controls = _placebos(residual)
+        residual, direction, ratio = full
+        stability = _stability(direction, early[1], late[1])
+        controls, null_stability = _placebos(residual, self.n_permutations, self.seed)
         rank = 1 + sum(r >= ratio or math.isclose(r, ratio, rel_tol=1e-12) for r in controls)
-        if rank != 1:
+        margin = self.min_excess_over_null
+        if margin is None:
+            margin = float(np.std(controls))
+        threshold = self.min_stability
+        if threshold is None:
+            threshold = float(np.quantile(null_stability, 0.95))
+        if rank != 1 or ratio - max(controls) <= margin or stability < threshold:
             return None
 
         weights = direction @ complement
         if weights[np.argmax(np.abs(weights))] < 0:
             weights *= -1
-        seal = sha256(_wire(["axis.v1", rows.shape, axes.shape, self._minimum]))
+        seal = sha256(_wire(["axis.v2", rows.shape, axes.shape, names, asdict(self)]))
         seal.update(rows)
         seal.update(axes)
         return LatentAxisProposal(
-            tuple(map(float, weights)), ratio, stability, controls, rank, seal.hexdigest()
+            names,
+            width - len(complement),
+            tuple(map(float, weights)),
+            ratio,
+            stability,
+            controls,
+            rank,
+            seal.hexdigest(),
         )

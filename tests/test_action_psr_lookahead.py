@@ -23,6 +23,7 @@ import pytest
 
 MODULE = "core.plastic.action_psr_lookahead"
 GOAL = ("published", "CHANNEL_SUCCESS")
+ENCODER = "release-bins.v1"
 
 
 @pytest.mark.parametrize("preloaded", [False, True])
@@ -109,17 +110,19 @@ def test_canonical_receipt_needs_external_sensor_and_taint_evidence(api, monkeyp
         output="No change",
     )
     with pytest.raises(ValueError):
-        api.ActionTransitionRecord(row, "a", "b")
+        api.ActionTransitionRecord(row, "a", "b", ENCODER)
     row.update(
         origin="sensor", join_class="witnessed", standing="lived_witnessed", web_tainted=False
     )
-    assert api.ActionTransitionRecord(row, "a", "b").outcome_code == "WITNESSED_CHANGE"
+    assert api.ActionTransitionRecord(row, "a", "b", ENCODER).outcome_code == "WITNESSED_CHANGE"
 
 
 @pytest.mark.parametrize(
     "changes,expected",
     [
         ({}, "CHANNEL_SUCCESS"),
+        (dict(corroboration={"audit_event": "approved"}), "CHANNEL_SUCCESS"),
+        (dict(corroboration=None), "CHANNEL_SUCCESS"),
         (
             dict(result_status="runtime_error", execution_completed=False, returncode=7),
             "CHANNEL_FAILURE",
@@ -134,7 +137,7 @@ def test_canonical_receipt_needs_external_sensor_and_taint_evidence(api, monkeyp
 )
 def test_opaque_token_comes_from_channel_or_file_not_handler_prose(api, changes, expected):
     row = receipt(**changes)
-    record = api.ActionTransitionRecord(row, "before", "after")
+    record = api.ActionTransitionRecord(row, "before", "after", ENCODER)
     row.clear()
     assert record.as_tuple() == ("build", "before", "after", expected)
     assert record.standing == "lived_witnessed"
@@ -153,7 +156,8 @@ def test_opaque_token_comes_from_channel_or_file_not_handler_prose(api, changes,
         dict(web_tainted=True),
         dict(web_tainted=0),
         dict(metadata={"web_tainted": True}),
-        dict(corroboration={"web_tainted": True}),
+        dict(corroboration=[]),
+        dict(corroboration="audit"),
         dict(trust_tier="untrusted"),
         dict(execution_root_id=""),
         dict(action="some unverified prose"),
@@ -178,7 +182,7 @@ def test_opaque_token_comes_from_channel_or_file_not_handler_prose(api, changes,
 )
 def test_refuse_unwitnessed_or_conflicting_input(api, changes):
     with pytest.raises(ValueError):
-        api.ActionTransitionRecord(receipt(**changes), "before", "after")
+        api.ActionTransitionRecord(receipt(**changes), "before", "after", ENCODER)
 
 
 def test_absent_provenance_is_unknown_and_bins_are_discrete(api):
@@ -186,10 +190,10 @@ def test_absent_provenance_is_unknown_and_bins_are_discrete(api):
         row = receipt()
         del row[key]
         with pytest.raises(ValueError):
-            api.ActionTransitionRecord(row, "a", "b")
+            api.ActionTransitionRecord(row, "a", "b", ENCODER)
     for bad in ("", "I think it worked", None, False):
         with pytest.raises(ValueError):
-            api.ActionTransitionRecord(receipt(), "a", bad)
+            api.ActionTransitionRecord(receipt(), "a", bad, ENCODER)
 
 
 class Release:
@@ -236,7 +240,7 @@ class Release:
                 execution_completed=not rc,
                 returncode=rc,
             )
-            records.append(self.api.ActionTransitionRecord(row, visible, post))
+            records.append(self.api.ActionTransitionRecord(row, visible, post, ENCODER))
             visible = post
         return tuple(records)
 
@@ -286,11 +290,66 @@ def test_learns_delayed_prerequisites_and_distinguishes_aliased_observations(wor
         assert plan.actions == (env.stage, env.sign, env.publish)
         assert plan.predicted_probability == pytest.approx(1)
         assert plan.live_control is False
-    for bad in (0, 1, 5, True, 2.5):
+    for bad in (0, -1, True, 2.5):
         with pytest.raises(ValueError):
             model.recommend_shadow_plan(GOAL, bad)
     with pytest.raises(ValueError):
         model.recommend_shadow_plan(("unmeasured", GOAL[1]), 3)
+
+
+def test_receipt_needs_encoder_and_corroboration_cannot_create_more_evidence(api):
+    with pytest.raises(TypeError):
+        api.ActionTransitionRecord(receipt(), "a", "b")
+    for bad in (None, "", " ", True):
+        with pytest.raises(ValueError):
+            api.ActionTransitionRecord(receipt(), "a", "b", encoder_contract_id=bad)
+    plain = api.ActionTransitionRecord(receipt(), "a", "b", ENCODER)
+    for audit in (None, {}, {"audit_id": "abc", "returncode": 1}):
+        row = receipt(corroboration=audit)
+        record = api.ActionTransitionRecord(row, "a", "b", ENCODER)
+        assert record == plain
+        with pytest.raises(ValueError, match="unique roots"):
+            api.ActionPSRLookahead.fit([(plain,), (record,)])
+        with pytest.raises(ValueError):
+            api.ActionTransitionRecord(row | {"returncode": None}, "a", "b", ENCODER)
+
+
+def test_encoder_is_one_contract_across_fit_history_and_checkpoint(api, workflow):
+    env, model = workflow
+    other = api.ActionTransitionRecord(
+        receipt(action=env.status), "workspace", "workspace", encoder_contract_id="other.v1"
+    )
+    with pytest.raises(ValueError, match="encoder"):
+        api.ActionPSRLookahead.fit([*env.training(), (other,)])
+    blob = model.save_state()
+    header = json.loads(blob.split(b"\n", 2)[1])
+    assert header["encoder_contract_id"] == model.encoder_contract_id == ENCODER
+    restored = model.load_state(blob, encoder_contract_id=ENCODER)
+    with pytest.raises(ValueError, match="encoder"):
+        model.load_state(blob, encoder_contract_id="other.v1")
+    for fit in (model, restored):
+        with pytest.raises(ValueError, match="encoder"):
+            fit.recommend_shadow_plan(GOAL, 2, history=(other,))
+    payload = blob.split(b"\n", 1)[1].replace(ENCODER.encode(), b"", 1)
+    with pytest.raises(ValueError, match="encoder"):
+        model.load_state(sha256(payload).hexdigest().encode() + b"\n" + payload)
+
+
+def test_horizon_is_bounded_by_work_and_optional_caller_cap(workflow):
+    env, model = workflow
+    assert model.recommend_shadow_plan(GOAL, 1).actions == (env.publish,)
+    assert model.recommend_shadow_plan(GOAL, 5).actions == (env.stage, env.sign, env.publish)
+    assert model.recommend_shadow_plan(GOAL, 1, max_candidates=4, max_horizon=1)
+    for horizon, limits in (
+        (1, dict(max_candidates=3)),
+        (2, dict(max_candidates=15)),
+        (2, dict(max_horizon=1)),
+        (1, dict(max_horizon=True)),
+        (1, dict(max_candidates=1.5)),
+        (10**12, {}),
+    ):
+        with pytest.raises(ValueError):
+            model.recommend_shadow_plan(GOAL, horizon, **limits)
 
 
 def test_order_matters_at_the_same_deadline(workflow):
@@ -323,7 +382,7 @@ def test_terminal_search_matches_exhaustive_core_predictions_without_episode_acc
 
 
 def test_reject_mixed_discontinuous_duplicate_or_unmeasured_trajectories(api):
-    sample = api.ActionTransitionRecord(receipt(), "a", "b")
+    sample = api.ActionTransitionRecord(receipt(), "a", "b", ENCODER)
     for trajectories in ([], [()], [(sample.as_tuple(),)]):
         with pytest.raises(ValueError, match="witnessed trajectories"):
             api.ActionPSRLookahead.fit(trajectories)
@@ -332,11 +391,13 @@ def test_reject_mixed_discontinuous_duplicate_or_unmeasured_trajectories(api):
     other = receipt(execution_root_id="2" * 32)
     for trajectories in (
         [(sample,), (sample,)],
-        [(sample, api.ActionTransitionRecord(other, "a", "b"))],
+        [(sample, api.ActionTransitionRecord(other, "a", "b", ENCODER))],
         [
             (
                 sample,
-                api.ActionTransitionRecord(other | {"provenance_class": "ordinary_life"}, "b", "b"),
+                api.ActionTransitionRecord(
+                    other | {"provenance_class": "ordinary_life"}, "b", "b", ENCODER
+                ),
             )
         ],
     ):
@@ -390,6 +451,39 @@ def test_preregistered_paired_benchmark(api):
     assert report["p_value"] == 0.05
 
 
+def test_configurable_benchmark_horizons_controls_and_bootstrap(api, monkeypatch):
+    env = Release(api, 10)
+    worlds = [(tuple(env.training()), (env.trial(1), env.trial(4)))]
+    options = dict(horizons=(1, 4), seed=77, resamples=113, n_shuffles=7)
+    bootstrap = api.paired_bootstrap_ci
+    calls = []
+
+    def capture(diffs, **kwargs):
+        calls.append(kwargs)
+        return bootstrap(diffs, **kwargs)
+
+    monkeypatch.setattr(api, "paired_bootstrap_ci", capture)
+    report = api.evaluate_shadow_benchmark(worlds, **options)
+    assert calls == [dict(seed=77, resamples=113)]
+    assert report == api.evaluate_shadow_benchmark(worlds, **options)
+    assert tuple(report["by_horizon"]) == (1, 4)
+    assert len(report["placebo_hits"]) == 7
+    assert (
+        report["p_value"]
+        == (1 + sum(count >= report["lookahead_hits"] for count in report["placebo_hits"])) / 8
+    )
+    for change in (
+        dict(horizons=(1,)),
+        dict(horizons=(1, 4, 0)),
+        dict(horizons=(1, 1, 4)),
+        dict(n_shuffles=0),
+        dict(seed=True),
+        dict(resamples=0),
+    ):
+        with pytest.raises(ValueError):
+            api.evaluate_shadow_benchmark(worlds, **(options | change))
+
+
 def test_placebo_ties_count_against_candidate_and_holdout_cannot_leak(api):
     env = Release(api, 8)
     training = tuple(env.training())
@@ -440,7 +534,7 @@ def test_full_depth_four_with_no_early_hit(api):
                 execution_completed=ok,
                 returncode=0 if ok else 1,
             )
-            yield api.ActionTransitionRecord(row, visible, post)
+            yield api.ActionTransitionRecord(row, visible, post, ENCODER)
             visible = post
 
     model = api.ActionPSRLookahead.fit(

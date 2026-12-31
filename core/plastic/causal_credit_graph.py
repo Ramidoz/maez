@@ -1,6 +1,6 @@
 """Offline delayed efference-copy hypotheses for a single observed clock interval.
 
-Sept 10 developmental nervous system, Ruling 2 and §G attack #11, and
+Sept 10 developmental nervous system, Rulings 2 and 4, §G attack #11, and
 docs/provenance/WITNESSED_CONSEQUENCE_V1.md apply. Spans and observations
 are caller-supplied facts. Even a perfect timing match is only ATTRIBUTED.
 No live hooks, store, clock reads, action vocabulary or feedback into Maez.
@@ -10,9 +10,9 @@ seconds axis (Decisions 24/29, ADRs 0029/0034). Do not mix raw BOOTTIME,
 monotonic and wall clocks, infer roots from aggregate slot occupancy, or
 bridge gaps in coverage. Fit once, then query the frozen graph on new events.
 
-Version 1 uses six half-open bins and a fixed 20-way circular rank test.
-The per-edge rank assumes exchangeable rotations under the null. It does
-not control the chance of any false discovery over an entire graph.
+Version 2 assumes exchangeable circular rotations under the null. Holm
+covers the whole search including potential second hops. A contract with
+too few shifts to resolve alpha / family_size admits nothing.
 """
 
 from __future__ import annotations
@@ -20,18 +20,21 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from itertools import pairwise
 import json
 import math
+from random import Random
 from typing import ClassVar
+
+import numpy as np
+
+from core.learning.recognition import holm_bonferroni
 
 
 LAG_BINS = tuple(pairwise((0, 2, 8, 30, 120, 600, 3600)))
-_SHIFTS = 19
-_ATTENUATION = 0.75
-_VERSION = "causal_credit_graph.v1"
+_VERSION = "causal_credit_graph.v2"
 
 
 def _name(value):
@@ -45,6 +48,57 @@ def _slot(value):
 def _time(value):
     # Keep the resolution of a second even with absolute epoch timestamps.
     return type(value) in (int, float) and 0 <= value < 2**52
+
+
+@dataclass(frozen=True, slots=True)
+class JoinRuleContract:
+    """Experiment settings for attributed hypotheses. Bins are half-open seconds."""
+
+    rule_id: str = "circular-shift-holm.v2"
+    lag_bins: tuple[tuple[float, float], ...] = LAG_BINS
+    n_shifts: int = 199
+    alpha: float = 0.05
+    multiple_testing: str = "holm_bonferroni"
+    min_support: int = 12
+    min_attributable_fraction: float = 0.0
+    hop_attenuation: float = 1.0
+    seed: int = 20260910
+    lower_bound: float = 0.4
+    upper_bound: float = 0.6
+
+    def __post_init__(self):
+        fractions = (
+            self.alpha,
+            self.min_attributable_fraction,
+            self.hop_attenuation,
+            self.lower_bound,
+            self.upper_bound,
+        )
+        if (
+            not _name(self.rule_id)
+            or self.multiple_testing != "holm_bonferroni"
+            or type(self.seed) is not int
+            or type(self.n_shifts) is not int
+            or self.n_shifts < 19
+            or type(self.min_support) is not int
+            or self.min_support < 2
+            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in fractions)
+            or not 0 < self.alpha < 1
+            or self.lower_bound >= self.upper_bound
+            or type(self.lag_bins) is not tuple
+            or not self.lag_bins
+        ):
+            raise ValueError("invalid join rule")
+        last = 0
+        for bounds in self.lag_bins:
+            if (
+                type(bounds) is not tuple
+                or len(bounds) != 2
+                or not all(map(_time, bounds))
+                or not last <= bounds[0] < bounds[1]
+            ):
+                raise ValueError("expected ordered disjoint lag bins")
+            last = bounds[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +152,7 @@ class CreditEdge:
 
     source_type: str | int
     effect_type: str
-    lag_bin: tuple[int, int]
+    lag_bin: tuple[float, float]
     parent: int | None
     trials: int
     support: int
@@ -115,7 +169,7 @@ class CreditEdge:
 
     @property
     def p_baseline(self) -> float:
-        return sum(self.placebo_hits) / (_SHIFTS * self.trials)
+        return sum(self.placebo_hits) / (len(self.placebo_hits) * self.trials)
 
     @property
     def lift(self) -> float:
@@ -125,7 +179,7 @@ class CreditEdge:
     def p_value(self) -> float:
         """One-sided rotation rank for this edge only, counting ties against it."""
         rank = 1 + sum(hits >= self.support for hits in self.placebo_hits)
-        return rank / (_SHIFTS + 1)
+        return rank / (len(self.placebo_hits) + 1)
 
     @property
     def attributable_fraction(self) -> float:
@@ -153,27 +207,18 @@ class CreditEdge:
                     width, events = width - 1, events - self.peak_events
         return max(0.0, 1 - background_rate * width * self.trials / events) if events else 0.0
 
-    def _passes(self, minimum):
-        # Rank alone can select a tiny fluctuation when scanning many bins.
-        # Require at least twice the shifted hit rate as well as replication.
-        return (
-            self.support >= minimum
-            and self.p_value <= 0.05
-            and self.lift >= 2
-            and self.attributable_fraction > 0
-        )
-
-    def _validate(self, minimum, duration):
+    def _validate(self, contract, duration):
+        minimum = contract.min_support
         counts = (self.trials, self.support, self.inside, self.outside, self.peak_events)
         if (
             not _slot(self.source_type)
             or not _name(self.effect_type)
             or self.source_type == self.effect_type
-            or self.lag_bin not in LAG_BINS
-            or any(type(v) is not int for v in self.lag_bin)
+            or self.lag_bin not in contract.lag_bins
+            or not all(map(_time, self.lag_bin))
             or self.duration_s != duration
             or type(self.placebo_hits) is not tuple
-            or len(self.placebo_hits) != _SHIFTS
+            or len(self.placebo_hits) != contract.n_shifts
             or any(type(v) is not int or v < 0 for v in (*counts, *self.placebo_hits))
         ):
             raise ValueError("invalid edge evidence")
@@ -182,7 +227,8 @@ class CreditEdge:
             not minimum <= self.support <= self.trials
             or self.inside < self.support
             or self.trials * (hi - lo) >= duration
-            or not self._passes(minimum)
+            or max(self.placebo_hits) > self.trials
+            or self.attributable_fraction <= contract.min_attributable_fraction
         ):
             raise ValueError("uncertified edge")
         if self.peak_s is None:
@@ -190,6 +236,7 @@ class CreditEdge:
                 raise ValueError("missing peak")
         elif (
             type(self.peak_s) is not int
+            or not all(float(v).is_integer() for v in self.lag_bin)
             or not lo <= self.peak_s < hi
             or not minimum <= self.peak_events <= self.inside < 2 * self.peak_events
         ):
@@ -209,6 +256,10 @@ class Attribution:
     """The unexplained residual includes unknown causes, even at probability one."""
 
     candidates: tuple[Candidate, ...]
+    join_rule_version: str
+    graph_digest: str
+    lower_bound: float
+    upper_bound: float
     provenance: ClassVar[str] = "attributed"
 
     @property
@@ -224,7 +275,11 @@ class Attribution:
     def status(self) -> str:
         if not self.candidates:
             return "exafferent_unexplained"
-        return "reafferent" if self.p_reafferent >= 0.5 else "exafferent"
+        if self.p_reafferent >= self.upper_bound:
+            return "reafferent"
+        if self.p_reafferent <= self.lower_bound:
+            return "exafferent"
+        return "ambiguous"
 
 
 def _windows(starts, lag_bin, duration):
@@ -239,16 +294,59 @@ def _windows(starts, lag_bin, duration):
             last_end = t + hi
 
 
-def _periodic(times, end_s):
-    # Even a partial final cycle can produce a unique rotation winner.
-    # Allow for the rounding of both ends of each interarrival interval.
-    period = (times[-1] - times[0]) / (len(times) - 1)
-    tolerance = 2 * math.ulp(end_s)
-    return all(abs(b - a - period) <= tolerance for a, b in pairwise(times))
+def _rotations(times, windows, duration, offsets, *, strict_start):
+    """Rotate a whole train by each uniform continuous offset.
+
+    Shifting the query windows backwards over two copies is equivalent to
+    sorting each rotated train, without allocating shifts x events storage.
+    """
+    train = np.asarray(times, dtype=float)
+    doubled = np.concatenate((train - duration, train))
+    lo, hi = np.asarray(windows, dtype=float).T
+    side = "right" if strict_start else "left"
+    # Bound scratch storage even when the Holm family needs many rotations.
+    batch = max(1, 131072 // len(windows))
+    for i in range(0, len(offsets), batch):
+        shift = offsets[i : i + batch, None]
+        left = doubled.searchsorted(lo - shift, side=side)
+        right = doubled.searchsorted(hi - shift)
+        yield from np.count_nonzero(left < right, axis=1).tolist()
 
 
-def _discover(source, starts, targets, duration, minimum, *, parent=None, root=None):
-    for lag_bin in LAG_BINS:
+def _phase_collision(times, windows, duration, contract, *, strict_start):
+    """Also challenge a unique rotation win with phase-aligned controls.
+
+    Uniform draws can miss a narrow cron phase, especially if coverage
+    cuts a cycle short. Rotate by observed recurrence lags with continuous
+    jitter inside the tested bin. Try both the observation circle and a
+    circle closed by one typical inter-event gap. A different phase that
+    reproduces every occupied window vetoes attribution. These targeted
+    controls can only veto, never improve the uniform permutation rank.
+    """
+    train = np.asarray(times, dtype=float)
+    lo, hi = np.asarray(windows, dtype=float).T
+    side = "right" if strict_start else "left"
+    width = hi[0] - lo[0]
+    rng = Random(contract.seed)
+    # Include the half-turn even when the train is longer than the budget.
+    indices = np.linspace(1, len(train) // 2, min(len(train) // 2, contract.n_shifts), dtype=int)
+    span = train[-1] - train[0] + np.median(np.diff(train))
+    for i in indices:
+        lag = train[i] - train[0]
+        for circumference in (duration, span):
+            if min(lag, circumference - lag) < width:
+                continue
+            offset = lag + rng.uniform(-width / 2, width / 2)
+            origin = 0 if circumference == duration else train[0]
+            shifted = np.sort((train - origin + offset) % circumference + origin)
+            if np.all(shifted.searchsorted(lo, side=side) < shifted.searchsorted(hi)):
+                return True
+    return False
+
+
+def _discover(source, starts, targets, duration, contract, offsets, *, parent=None, root=None):
+    minimum = contract.min_support
+    for lag_bin in contract.lag_bins:
         windows = list(_windows(starts, lag_bin, duration))
         trials = len(windows)
         if trials < minimum or trials * (lag_bin[1] - lag_bin[0]) >= duration:
@@ -260,13 +358,15 @@ def _discover(source, starts, targets, duration, minimum, *, parent=None, root=N
             if target in (source, root):
                 continue
             hits = []
+            occupied = []
             counts = Counter()
             votes = Counter()
             for lo, hi in windows:
                 left, right = lower(times, lo), bisect_left(times, hi)
                 if left < right:
                     hits.append(times[left])
-                    seconds = [lag_bin[0] + int(t - lo) for t in times[left:right]]
+                    occupied.append((lo, hi))
+                    seconds = [int(lag_bin[0]) + int(t - lo) for t in times[left:right]]
                     counts.update(seconds)
                     votes.update(set(seconds))
             if len(hits) < minimum:
@@ -276,18 +376,15 @@ def _discover(source, starts, targets, duration, minimum, *, parent=None, root=N
             # No individual second can admit a new edge.
             inside = counts.total()
             peak = max(counts, key=counts.get)
-            if counts[peak] * 2 <= inside or votes[peak] < minimum:
+            # Fractional boundaries cannot support whole-second refinement.
+            if (
+                not all(float(v).is_integer() for v in lag_bin)
+                or counts[peak] * 2 <= inside
+                or votes[peak] < minimum
+            ):
                 peak = None
 
-            # Rotate one intact target train by k/20 turns. Only controls
-            # wrap. Use the exact same windows, censoring and denominator.
-            controls = []
-            for k in range(1, _SHIFTS + 1):
-                offset = k * duration / (_SHIFTS + 1)
-                shifted = sorted((t + offset) % duration for t in times)
-                controls.append(
-                    sum(lower(shifted, lo) < bisect_left(shifted, hi) for lo, hi in windows)
-                )
+            strict = lower is bisect_right
             edge = CreditEdge(
                 source,
                 target,
@@ -295,16 +392,49 @@ def _discover(source, starts, targets, duration, minimum, *, parent=None, root=N
                 parent,
                 trials,
                 len(hits),
-                tuple(controls),
+                (),
                 inside,
                 len(times) - inside,
                 duration,
                 peak,
                 counts[peak] if peak is not None else 0,
             )
-            if edge._passes(minimum):
+            if edge.attributable_fraction <= contract.min_attributable_fraction:
+                continue
+            controls = _rotations(times, windows, duration, offsets, strict_start=strict)
+            edge = replace(edge, placebo_hits=tuple(controls))
+            if edge.p_value <= contract.alpha and not _phase_collision(
+                times, occupied, duration, contract, strict_start=strict
+            ):
                 # One intermediate onset per supporting root, never an invented action.
                 yield edge, hits
+
+
+def _holm(edges, family_size, contract):
+    """Conservatively assign p=1 to every omitted test, including untried hops.
+
+    A path needs both links. Using the larger p-value means a child can
+    never outrank its parent. Replaying on the survivors with the same
+    family size preserves the step-down thresholds.
+    """
+    if not edges or 1 / (contract.n_shifts + 1) > contract.alpha / family_size:
+        return ()
+    pvalues = dict.fromkeys(range(family_size), 1.0)
+    for i, edge in enumerate(edges):
+        p = edge.p_value
+        if edge.parent is not None:
+            p = max(p, pvalues[edge.parent])
+        pvalues[i] = p
+    decisions = holm_bonferroni(pvalues, alpha=contract.alpha)
+    kept = []
+    indices = {}
+    for i, edge in enumerate(edges):
+        if decisions[i]:
+            indices[i] = len(kept)
+            if edge.parent is not None:
+                edge = replace(edge, parent=indices[edge.parent])
+            kept.append(edge)
+    return tuple(kept)
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,8 +443,18 @@ class CausalCreditGraph:
 
     start_s: float
     end_s: float
-    min_support: int
+    contract: JoinRuleContract
+    family_size: int
     edges: tuple[CreditEdge, ...]
+    graph_digest: str = field(init=False)
+
+    @property
+    def join_rule_version(self) -> str:
+        return self.contract.rule_id
+
+    @property
+    def min_support(self) -> int:
+        return self.contract.min_support
 
     @classmethod
     def fit(
@@ -324,10 +464,19 @@ class CausalCreditGraph:
         *,
         start_s: float,
         end_s: float,
-        min_support: int = 12,
+        contract: JoinRuleContract | None = None,
+        min_support: int | None = None,
     ) -> CausalCreditGraph:
         """Fit on caller-declared continuous coverage [start_s, end_s)."""
-        _check_interval(start_s, end_s, min_support)
+        _check_interval(start_s, end_s)
+        if contract is None:
+            contract = (
+                JoinRuleContract()
+                if min_support is None
+                else JoinRuleContract(min_support=min_support)
+            )
+        elif not isinstance(contract, JoinRuleContract) or min_support is not None:
+            raise ValueError("supply one join rule or a minimum support, not both")
         sources = defaultdict(list)
         for a in _distinct_actions(actions):
             if not start_s <= a.start_s < end_s or a.end_s > end_s:
@@ -338,16 +487,31 @@ class CausalCreditGraph:
             if not start_s <= e.effect_at_s < end_s:
                 raise ValueError("effect outside coverage")
             observed[e.effect_type].add(e.effect_at_s - start_s)
-        targets = {}
-        for name, times in sorted(observed.items()):
-            ordered = sorted(times)
-            if len(ordered) >= min_support and not _periodic(ordered, end_s):
-                targets[name] = ordered
+        targets = {
+            name: sorted(times)
+            for name, times in sorted(observed.items())
+            if len(times) >= contract.min_support
+        }
         duration = end_s - start_s
+        # Count the search before testing for any effects. Every eligible
+        # first hop reserves all its possible continuations, even when its
+        # observed support is too low to try them.
+        family_size = 0
+        for source, starts in sources.items():
+            starts.sort()
+            n_targets = len(targets.keys() - {source})
+            for bounds in contract.lag_bins:
+                trials = sum(1 for _ in _windows(starts, bounds, duration))
+                if trials >= contract.min_support and trials * (bounds[1] - bounds[0]) < duration:
+                    family_size += n_targets * (1 + (n_targets - 1) * len(contract.lag_bins))
+        if not family_size or 1 / (contract.n_shifts + 1) > contract.alpha / family_size:
+            return cls(start_s, end_s, contract, family_size, ())
+        rng = Random(contract.seed)
+        offsets = np.array([rng.random() * duration for _ in range(contract.n_shifts)])
         edges = []
         for source in sorted(sources, key=lambda s: (type(s).__name__, s)):
             for first, hits in _discover(
-                source, sorted(sources[source]), targets, duration, min_support
+                source, sources[source], targets, duration, contract, offsets
             ):
                 parent = len(edges)
                 edges.append(first)
@@ -356,12 +520,13 @@ class CausalCreditGraph:
                     hits,
                     targets,
                     duration,
-                    min_support,
+                    contract,
+                    offsets,
                     parent=parent,
                     root=source,
                 ):
                     edges.append(second)
-        return cls(start_s, end_s, min_support, tuple(edges))
+        return cls(start_s, end_s, contract, family_size, _holm(edges, family_size, contract))
 
     def attribute_effect(
         self,
@@ -404,21 +569,38 @@ class CausalCreditGraph:
                     at = times[i]
                     lags = (at - a.start_s, now - at)
                     path += (edge.effect_type,)
-                    score = first.score(lags[0]) * edge.score(lags[1]) * _ATTENUATION
+                    score = (
+                        first.score(lags[0]) * edge.score(lags[1]) * self.contract.hop_attenuation
+                    )
                 if score > 0:
                     matches.append(Candidate(a.execution_root_id, path, lags, score))
         matches.sort(key=lambda c: (-c.score, c.execution_root_id, c.path, c.lags_s))
-        return Attribution(tuple(matches))
+        return Attribution(
+            tuple(matches),
+            self.join_rule_version,
+            self.graph_digest,
+            self.contract.lower_bound,
+            self.contract.upper_bound,
+        )
 
-    def save_state(self) -> bytes:
-        """Canonical aggregates only. Caller owns storage. The seal detects damage."""
-        data = json.dumps(
-            {"version": _VERSION, **asdict(self)},
+    def _payload(self) -> bytes:
+        return json.dumps(
+            dict(
+                version=_VERSION,
+                start_s=self.start_s,
+                end_s=self.end_s,
+                contract=asdict(self.contract),
+                family_size=self.family_size,
+                edges=[asdict(e) for e in self.edges],
+            ),
             allow_nan=False,
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
-        return data + sha256(data).digest()
+
+    def save_state(self) -> bytes:
+        """Canonical aggregates only. Caller owns storage. The seal detects damage."""
+        return self._payload() + bytes.fromhex(self.graph_digest)
 
     @classmethod
     def load_state(cls, state: bytes) -> CausalCreditGraph:
@@ -428,12 +610,15 @@ class CausalCreditGraph:
             packet = json.loads(state[:-32])
             if packet.pop("version") != _VERSION:
                 raise ValueError("unknown graph version")
+            rule = packet.pop("contract")
+            rule["lag_bins"] = tuple(tuple(bounds) for bounds in rule["lag_bins"])
+            contract = JoinRuleContract(**rule)
             edges = []
             for row in packet.pop("edges"):
                 row["lag_bin"] = tuple(row["lag_bin"])
                 row["placebo_hits"] = tuple(row["placebo_hits"])
                 edges.append(CreditEdge(**row))
-            graph = cls(edges=tuple(edges), **packet)
+            graph = cls(contract=contract, edges=tuple(edges), **packet)
             if graph.save_state() != state:
                 raise ValueError("noncanonical checkpoint")
             return graph
@@ -441,12 +626,17 @@ class CausalCreditGraph:
             raise ValueError("invalid checkpoint schema") from exc
 
     def __post_init__(self):
-        _check_interval(self.start_s, self.end_s, self.min_support)
-        if type(self.edges) is not tuple:
-            raise ValueError("expected immutable edges")
+        _check_interval(self.start_s, self.end_s)
+        if (
+            type(self.edges) is not tuple
+            or not isinstance(self.contract, JoinRuleContract)
+            or type(self.family_size) is not int
+            or self.family_size < len(self.edges)
+        ):
+            raise ValueError("invalid graph contract or family")
         seen = set()
         for i, edge in enumerate(self.edges):
-            edge._validate(self.min_support, self.end_s - self.start_s)
+            edge._validate(self.contract, self.end_s - self.start_s)
             key = (edge.parent, edge.source_type, edge.effect_type, edge.lag_bin)
             if key in seen:
                 raise ValueError("duplicate edge")
@@ -462,10 +652,11 @@ class CausalCreditGraph:
                     or edge.trials > first.support
                 ):
                     raise ValueError("invalid causal path")
+        if _holm(self.edges, self.family_size, self.contract) != self.edges:
+            raise ValueError("uncorrected graph edges")
+        object.__setattr__(self, "graph_digest", sha256(self._payload()).hexdigest())
 
 
-def _check_interval(start, end, minimum):
+def _check_interval(start, end):
     if not (_time(start) and _time(end) and start < end):
         raise ValueError("invalid observation interval")
-    if type(minimum) is not int or minimum < 2:
-        raise ValueError("invalid minimum support")

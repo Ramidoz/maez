@@ -31,18 +31,7 @@ def _episode(i, axis="caution"):
         source = "drive_driven_curiosity_resolution"
         owner["progress"] = present
         data = dict(probe_progress=[True, True] if present else [True, False, False])
-    elif axis == "caution":
-        source, data = "verification_uptake", dict(opportunity=True, verified=present)
-    elif axis == "proactiveness":
-        source, data = "delivered_turn", dict(delivered=True, initiated=present)
-    elif axis == "persistence":
-        source, data = "repair_persistence", dict(initial_failure=True, verified_retry=present)
-    elif axis == "patience":
-        source, data = "cadence", dict(turn_complete=True, waited_for_turn_end=present)
-    elif axis == "confidence":
-        source, data = "competence_proprioceptor", dict(p_error=0.25, error=not present)
     else:
-        # No proxy such as verification count can establish warmth or humor.
         source, data = "delivered_axis_observation", dict(delivered=True)
         owner.update(parameter_name=axis, present=present)
     roots = [f"root-{i}"]
@@ -101,30 +90,63 @@ def test_each_channel_needs_its_own_history_and_can_move_both_ways():
         assert proposal.parameter_name == axis and proposal.applied is False
         assert proposal.evidence_count == 40
         assert proposal.distinct_roots == (90 if axis == "curiosity" else 40)
-        assert proposal.proposed_value == (8.125 if axis == "confidence" else 7.5)
+        assert proposal.proposed_value == 7.5
         lo, hi = proposal.uncertainty_ci95
         assert 0 <= lo < proposal.proposed_value < hi <= 10
         assert all(result[key] is None for key in result if key != axis)
         assert bridge.propose([]) == dict.fromkeys(PARAMETER_NAMES)
 
 
-def test_confidence_reproduces_the_proprioceptors_prequential_brier_score():
-    from core.cognition.self_chronology import ApertureCoverage
-    from core.plastic.competence_proprioceptor import (
-        CognitiveOutcome,
-        CompetenceProprioceptor,
-        StructuralFeatures,
-    )
-
-    model = CompetenceProprioceptor()
-    features = StructuralFeatures(60, 200, ApertureCoverage(2, 2), 0.1, 0.2, 0.3, 0.1, 4)
-    rows = _history(40, "confidence")
+@pytest.mark.parametrize(
+    "source,measurement",
+    [
+        ("verification_uptake", dict(opportunity=True, verified=True)),
+        ("delivered_turn", dict(delivered=True, initiated=True)),
+        ("repair_persistence", dict(initial_failure=True, verified_retry=True)),
+        ("cadence", dict(turn_complete=True, waited_for_turn_end=True)),
+        ("competence_proprioceptor", dict(p_error=0.5, error=False)),
+        ("competence_proprioceptor", dict(p_error=1.0, error=True)),
+    ],
+)
+def test_even_pinned_mechanics_never_become_temperament(source, measurement):
+    rows = _history(40)
     for row in rows:
-        outcome = CognitiveOutcome(parse_failed=row["seq"] % 5 == 0)
-        prediction = model.observe(features, outcome, seq=row["seq"])
-        row["measurement"] = dict(p_error=prediction.p_error, error=outcome.error)
-    p = _bridge(rows).propose(rows)["confidence"]
-    assert p.proposed_value == pytest.approx(10 * (1 - model.calibration.brier))
+        del row["owner"]["parameter_name"], row["owner"]["present"]
+        row.update(source_kind=source, measurement=measurement)
+    assert all(p is None for p in _bridge(rows).propose(rows).values())
+
+
+@pytest.mark.parametrize("graded", [False, True])
+def test_explicit_bonded_observations_cover_all_twelve_axes(graded):
+    from core.evolution.temperament import PARAMETER_NAMES
+
+    rows = []
+    for axis in PARAMETER_NAMES:
+        for _ in range(4):
+            row = _episode(len(rows) + 1, "warmth")
+            owner = row["owner"]
+            owner["parameter_name"] = axis
+            if graded:
+                del owner["present"]
+                owner["value"] = (0, 0.25, 0.5, 1)[len(rows) % 4]
+            rows.append(row)
+    proposals = _bridge(rows, min_witnessed_events=4).propose(rows)
+    assert all(p is not None for p in proposals.values())
+    for name, proposal in proposals.items():
+        assert proposal.parameter_name == name
+        assert proposal.proposed_value == (4.375 if graded else 7.5)
+        assert not proposal.applied
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.01, "1", True, False, None])
+def test_invalid_or_double_graded_observation_abstains(bad):
+    rows = _history(30, "warmth")
+    owner = rows[-1]["owner"]
+    owner.update(value=0.5)
+    assert _bridge(rows).propose(rows)["warmth"] is None
+    del owner["present"]
+    owner["value"] = bad
+    assert _bridge(rows).propose(rows)["warmth"] is None
 
 
 def test_provenance_is_exact_order_independent_and_bound_to_the_witnesses():
@@ -134,7 +156,9 @@ def test_provenance_is_exact_order_independent_and_bound_to_the_witnesses():
     p = bridge.propose(rows)["caution"]
     assert p == bridge.propose(reversed(rows + rows))["caution"]
     assert rows == frozen
-    assert p.provenance_digest == "5ff7ff8ee7fb36993a7a212fd81fdfcb5120f26854edf101c661818afbac1f6a"
+    assert p.provenance_digest == _digest(
+        ["temperament.v2", "caution", 30, [_digest(r) for r in rows]]
+    )
     radius = 10 * math.sqrt(math.log(40) / 80)
     assert p.uncertainty_ci95 == pytest.approx((7.5 - radius, 7.5 + radius))
     with pytest.raises(FrozenInstanceError):
@@ -150,7 +174,7 @@ def test_provenance_is_exact_order_independent_and_bound_to_the_witnesses():
 def test_no_pseudocount_even_at_the_ends_of_the_scale(observed):
     rows = _history(30)
     for row in rows:
-        row["measurement"]["verified"] = observed
+        row["owner"]["present"] = observed
     p = _bridge(rows).propose(rows)["caution"]
     assert p.proposed_value == (10 if observed else 0)
     lo, hi = p.uncertainty_ci95
@@ -187,7 +211,7 @@ def test_detached_custody_index_is_frozen_and_not_a_claim_in_the_input():
     bridge = _api().TemperamentProducerBridge("bond-1", index)
     assert bridge.propose(rows)["caution"].evidence_count == 30
     assert _bridge(rows[1:]).propose(rows)["caution"] is None
-    rows[0]["measurement"]["verified"] = False
+    rows[0]["owner"]["present"] = False
     index.update(_pins(rows))
     assert bridge.propose(rows)["caution"] is None
     assert _bridge(rows).propose(rows)["caution"] is not None
@@ -230,8 +254,8 @@ def test_curiosity_probe_is_not_an_independent_owner_outcome():
     assert _bridge(rows).propose(rows)["curiosity"] is None
 
 
-def test_axis_observation_cannot_replace_a_mechanical_source_or_name_a_new_axis():
-    for label in ("curiosity", "confidence", "unknown"):
+def test_axis_observation_cannot_name_a_new_axis():
+    for label in ("unknown", "", None):
         rows = _history(30, "warmth")
         for row in rows:
             row["owner"]["parameter_name"] = label
@@ -285,7 +309,7 @@ def _signal():
     return baseline + scores * basis[12] + noise, known, basis[12], baseline
 
 
-def test_hidden_axis_orthogonal_wordless_stable_and_beats_all_19():
+def test_hidden_axis_orthogonal_wordless_stable_and_beats_all_default_permutations():
     import numpy as np
 
     telemetry, known, planted, _ = _signal()
@@ -307,9 +331,9 @@ def test_hidden_axis_orthogonal_wordless_stable_and_beats_all_19():
     eigen = np.linalg.eigvalsh(residual.T @ residual)
     assert p.explained_variance_ratio == pytest.approx(eigen[-1] / eigen.sum())
     assert 0.70 <= p.split_stability <= 1
-    assert len(set(p.placebo_ratios)) == 19
+    assert len(set(p.placebo_ratios)) == 199
     assert 0 < min(p.placebo_ratios) <= max(p.placebo_ratios) < p.explained_variance_ratio
-    assert p.placebo_rank == 1 and p.p_value == 1 / 20
+    assert p.placebo_rank == 1 and p.p_value == 1 / 200
     assert p.applied is False
     values = asdict(p)
     assert values.pop("content_hash") == _digest(values)
@@ -321,7 +345,7 @@ def test_hidden_axis_orthogonal_wordless_stable_and_beats_all_19():
     print(
         f"200 episodes: cosine={cosine:.9f} explained={p.explained_variance_ratio:.9f} "
         f"stability={p.split_stability:.9f} max_null={max(p.placebo_ratios):.9f} "
-        f"rank={p.placebo_rank}/20 p={p.p_value} hash={p.content_hash}"
+        f"rank={p.placebo_rank}/200 p={p.p_value} hash={p.content_hash}"
     )
 
 
@@ -349,7 +373,7 @@ def test_no_axis_from_roundoff_or_a_constant_half_or_insufficient_variance():
     data[100:] = baseline[100:]
     assert detector.discover(data, known) is None
     assert detector.discover(data[:29], known) is None
-    strict = _api().ThirteenthAxisDiscovery(min_explained_variance_ratio=0.99)
+    strict = _api().ThirteenthAxisDiscovery(min_excess_over_null=0.99)
     assert strict.discover(_signal()[0], known) is None
 
 
@@ -375,7 +399,7 @@ def test_split_threshold_and_independent_covariance_check_of_all_placebos():
     first, second = np.repeat([1.0, 0.0], 6), np.repeat([0.0, 1.0], 6)
     scores = np.tile([-1.0, 1.0], 50)[:, None]
     data[:100, 12:] = scores * first
-    detector = _api().ThirteenthAxisDiscovery()
+    detector = _api().ThirteenthAxisDiscovery(min_stability=0.70, n_permutations=19, seed=14)
     for cosine in (0.699, 0.701):
         data[100:, 12:] = scores * (cosine * first + math.sqrt(1 - cosine**2) * second)
         p = detector.discover(data, known)
@@ -413,26 +437,95 @@ def test_variance_preserving_null_ties_cannot_win_even_for_a_stable_rank_one_sig
     assert _api().ThirteenthAxisDiscovery().discover(data, np.eye(24)[:12]) is None
 
 
-def test_requires_finite_telemetry_and_all_twelve_independent_directions():
+def test_requires_finite_telemetry_and_at_most_twelve_known_directions():
     import numpy as np
 
     data, known, _, _ = _signal()
     detector = _api().ThirteenthAxisDiscovery()
-    repeated = known.copy()
-    repeated[1] = repeated[0]
-    for bad in (known[:11], known[:, :-1], known * 0, repeated):
+    for bad in (np.vstack((known, known[0])), known[:, :-1], known * 0, {"unknown": known[0]}):
         with pytest.raises(ValueError):
             detector.discover(data, bad)
     with pytest.raises(ValueError):
         detector.discover(np.ma.array(data, mask=True), known)
     with pytest.raises(ValueError):
         detector.discover(data, np.ma.array(known, mask=True))
+    with pytest.raises(ValueError):
+        detector.discover(data, {"warmth": np.ma.array(known[0], mask=True)})
     data[0, 0] = math.nan
     with pytest.raises(ValueError):
         detector.discover(data, known)
-    for bad in (0, True, 1.5, math.nan):
+    for bad in (
+        dict(min_episodes=3),
+        dict(min_episodes=True),
+        dict(min_stability=1.5),
+        dict(min_excess_over_null=-1),
+        dict(min_excess_over_null=math.nan),
+        dict(n_permutations=18),
+        dict(n_permutations=19.5),
+        dict(seed=-1),
+        dict(seed=False),
+    ):
         with pytest.raises(ValueError):
-            _api().ThirteenthAxisDiscovery(min_explained_variance_ratio=bad)
+            _api().ThirteenthAxisDiscovery(**bad)
+    with pytest.raises(FrozenInstanceError):
+        detector.n_permutations = 1
+
+
+@pytest.mark.parametrize("count", [0, 3, 7, 12])
+def test_project_only_the_known_span_and_record_which_axes(count):
+    import numpy as np
+    from core.evolution.temperament import PARAMETER_NAMES
+
+    rng = np.random.default_rng(36)
+    axes = np.eye(16)[:count]
+    if count:
+        axes[-1] = axes[0]  # fewer independent directions than known labels
+    data = rng.normal(size=(150, count)) @ axes
+    data[:, -3:] += rng.normal(size=(150, 1))
+    names = PARAMETER_NAMES[-count:] if count else ()
+    named = dict(zip(names, axes, strict=True))
+    detector = _api().ThirteenthAxisDiscovery(n_permutations=19)
+    p = detector.discover(data, named)
+    assert p.projected_axes == names and p.projected_rank == max(0, count - 1)
+    assert p.explained_variance_ratio == pytest.approx(1)
+    assert np.allclose(axes @ p.weights, 0)
+    positional = detector.discover(data, axes)
+    assert positional.projected_axes == PARAMETER_NAMES[:count]
+    if not count:
+        assert detector.discover(data, []) == positional == p
+    elif count < 12:
+        assert p.input_digest != positional.input_digest
+
+
+def test_permutation_margin_split_and_all_settings_are_sealed():
+    data, axes, _, _ = _signal()
+    settings = dict(
+        min_episodes=30, min_stability=0.6, min_excess_over_null=0.01, n_permutations=19, seed=14
+    )
+
+    def discover(**changes):
+        return _api().ThirteenthAxisDiscovery(**(settings | changes)).discover(data, axes)
+
+    p = discover()
+    assert len(p.placebo_ratios) == 19
+    assert (
+        discover(min_excess_over_null=p.explained_variance_ratio - max(p.placebo_ratios) + 1e-6)
+        is None
+    )
+    assert discover(min_episodes=201) is None
+    assert discover(min_stability=1.0) is None
+    for key, value in zip(settings, (31, 0.61, 0.02, 20, 15), strict=True):
+        assert discover(**{key: value}).input_digest != p.input_digest
+
+
+def test_wide_cohort_can_beat_null_below_a_quarter_of_residual_variance():
+    import numpy as np
+
+    rng = np.random.default_rng(19)
+    data = rng.normal(size=(500, 48))
+    data += rng.normal(size=(500, 1)) * 0.4
+    p = _api().ThirteenthAxisDiscovery(n_permutations=39).discover(data, [])
+    assert max(p.placebo_ratios) < p.explained_variance_ratio < 0.25
 
 
 def test_isolated_shadow_execution():
@@ -440,17 +533,15 @@ def test_isolated_shadow_execution():
     if not os.environ.get("TEMPERAMENT_TEST_CHILD"):
         result = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
+                *(["taskset", "-c", mask] if (mask := os.getenv("MAEZ_TEST_CPU_MASK")) else []),
                 sys.executable,
                 "-m",
                 "pytest",
                 "-q",
                 "-p",
                 "no:cacheprovider",
-                "--noconftest",
                 "--capture=no",
+                "--noconftest",
                 f"{__file__}::test_isolated_shadow_execution",
             ],
             cwd=root,
@@ -461,7 +552,7 @@ def test_isolated_shadow_execution():
                 OMP_NUM_THREADS="1",
                 MKL_NUM_THREADS="1",
                 OPENBLAS_NUM_THREADS="1",
-                LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
+                LD_LIBRARY_PATH=os.getenv("LD_LIBRARY_PATH", ""),
                 TMPDIR=os.environ.get("TMPDIR", "/tmp"),
             ),
             text=True,
