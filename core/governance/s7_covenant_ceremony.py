@@ -266,7 +266,7 @@ class CovenantPhaseStore:
         )
         out = []
         for raw in cur.fetchall():
-            row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw))
+            row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw, strict=True))
             if _row_seal(row) != row["row_seal_sha256"]:
                 raise CovenantCeremonyRefusal("covenant_store_integrity_failure")
             out.append(row)
@@ -342,7 +342,7 @@ class CovenantPhaseStore:
             raw = cur.fetchone()
         if raw is None:
             return None
-        row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw))
+        row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw, strict=True))
         if _row_seal(row) != row["row_seal_sha256"]:
             raise CovenantCeremonyRefusal("covenant_store_integrity_failure")
         return row
@@ -540,7 +540,7 @@ def _rows_on(conn: sqlite3.Connection, request_id: str, phase: str) -> list[dict
     )
     out = []
     for raw in cur.fetchall():
-        row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw))
+        row = dict(zip((*_COLUMNS, "row_seal_sha256"), raw, strict=True))
         if _row_seal(row) != row["row_seal_sha256"]:
             raise CovenantCeremonyRefusal("covenant_store_integrity_failure")
         out.append(row)
@@ -613,7 +613,7 @@ def revalidate_covenant_ceremony_for_consumption(
         *artifact_row[:14],
         bool(artifact_row[14]), bool(artifact_row[15]),
         *artifact_row[16:],
-    ))))
+    ), strict=True)))
     if phase2["artifact_binding_sha256"] not in (None, live_binding):
         raise CovenantCeremonyRefusal("covenant_store_integrity_failure")
     if phase2["artifact_binding_sha256"] is None:

@@ -34,7 +34,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 KIND = "cockpit_v3_life"
@@ -685,7 +685,7 @@ def _derive_quiet(events: list[dict], *, tz, quiet_after_minutes: int, sources: 
     checked = list(SOURCE_NAMES)
     unknown = [n for n in checked if sources.get(n, {}).get("status") != "ok"]
     out = []
-    for a, b in zip(anchors, anchors[1:]):
+    for a, b in zip(anchors, anchors[1:], strict=False):
         ta = _parse_iso(a["at"])
         tb = _parse_iso(b["at"])
         if ta is None or tb is None:

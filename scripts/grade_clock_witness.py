@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 TRANSITIONS = Path("/home/rohit/maez/logs/proactive_speech_transitions.jsonl")
@@ -37,7 +37,7 @@ def main(baseline: int) -> int:
         ok = ok and passed
         print(f"  [{'PASS' if passed else 'FAIL'}] {name}{(' — ' + detail) if detail else ''}")
 
-    print(f"first natural proactive inference after activation:")
+    print("first natural proactive inference after activation:")
     print(f"  cycle={t.get('cycle')} decision={t.get('decision')} "
           f"candidate={t.get('candidate_id')} transition={t.get('transition_id')}")
 

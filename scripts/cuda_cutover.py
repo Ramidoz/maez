@@ -19,7 +19,7 @@ import signal
 import sqlite3
 import stat as stat_module
 import subprocess
-from contextlib import closing, contextmanager
+from contextlib import closing
 from collections.abc import Callable
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path

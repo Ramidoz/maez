@@ -30,7 +30,7 @@ def _cpu():
     with open("/proc/stat", encoding="utf-8") as fh:
         first = fh.readline().split()
     names = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
-    return {"cumulative_ticks": dict(zip(names, map(int, first[1:9]))), "cpus": os.cpu_count(),
+    return {"cumulative_ticks": dict(zip(names, map(int, first[1:9]), strict=False)), "cpus": os.cpu_count(),
             "clock_ticks_per_s": os.sysconf("SC_CLK_TCK")}
 
 

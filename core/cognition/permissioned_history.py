@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib, contextvars, dataclasses, hashlib, json, math, os, sqlite3
 import stat, threading, time, uuid, re
 from pathlib import Path
-from urllib.parse import quote
 
 ENABLED = False
 CAPABILITY = 'technical_history'

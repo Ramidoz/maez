@@ -30,7 +30,7 @@ canonical source is the point.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
 # Amendment B: revision standing is three-state and FAILS CLOSED. Inability to

@@ -12,7 +12,7 @@ Q4 (what notices) needs judgement and is filled in by hand.
 STRICTLY READ-ONLY: every store opened mode=ro. Never writes, never
 creates, never connects to a store in a mode that could create it.
 """
-import ast, json, os, re, sqlite3, subprocess, sys, time
+import json, os, re, sqlite3, subprocess, time
 from pathlib import Path
 
 REPO = Path("/home/rohit/maez")

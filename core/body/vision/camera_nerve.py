@@ -142,7 +142,7 @@ def sequence_gaps(frames) -> list[dict]:
         by_segment.setdefault(f.get("segment_id", ""), []).append(f)
     for segment_id, rows in by_segment.items():
         rows = sorted(rows, key=lambda r: int(r.get("sequence", 0)))
-        for prev, nxt in zip(rows, rows[1:]):
+        for prev, nxt in zip(rows, rows[1:], strict=False):
             expected = int(prev.get("sequence", 0)) + 1
             actual = int(nxt.get("sequence", 0))
             if actual != expected:

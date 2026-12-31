@@ -355,7 +355,7 @@ def _structural_failure(conn) -> str | None:
     from core.ledger import chain as _chain
     cur = conn.execute("SELECT * FROM turns ORDER BY chain_position")
     cols = [d[0] for d in cur.description]
-    turn_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    turn_rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
     if _chain.verify_chain(turn_rows):
         return "chain verification"
     tip = turn_rows[-1]["chain_hash"] if turn_rows else None
@@ -372,7 +372,6 @@ def resolve(db_path=None) -> PhaseResult:
     Dormant unless MAEZ_S1_PHASE_TRUTH=1, in which case it answers exactly
     as the pre-S1 surface did, so that flags-off behaviour is unchanged.
     """
-    import os
     import sqlite3 as _sqlite3
 
     path = Path(db_path) if db_path is not None else default_ledger_path()

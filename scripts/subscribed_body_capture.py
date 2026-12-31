@@ -21,7 +21,6 @@ import sys
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 sys.path.insert(0, "/home/rohit/maez")
 from core.body.subscribed import event_stream as es  # noqa: E402

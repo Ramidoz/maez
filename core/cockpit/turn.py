@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -40,7 +40,6 @@ from core.cockpit.life import (
     _iso_local,
     _parse_iso,
     _read_jsonl,
-    _rel,
     _strip,
     _surface_short,
 )

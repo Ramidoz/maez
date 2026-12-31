@@ -14,8 +14,6 @@ the interval. Canonical units are never addressed by name here.
 """
 from __future__ import annotations
 
-import asyncio
-
 from core.body.senses import envelope as en
 
 BACKEND_ID = "systemd user manager via D-Bus (dbus-fast)"

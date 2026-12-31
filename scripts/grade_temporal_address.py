@@ -53,7 +53,7 @@ def main(baseline: int) -> int:
     check("every coverage is explicit", not empty, str(empty))
 
     known = [i for i in mem if (i.get("memory_time") or {}).get("coverage") == "known"]
-    print(f"\n  coverage breakdown:")
+    print("\n  coverage breakdown:")
     for cov in ("known", "permanent", "unknown"):
         n = sum(1 for i in mem if (i.get("memory_time") or {}).get("coverage") == cov)
         print(f"    {cov:10s} {n}")

@@ -91,7 +91,7 @@ def _pressure(fields):
     if len(fields) != 4:
         return None
     averages = []
-    for name, item in zip(_PSI_NAMES, fields[:3]):
+    for name, item in zip(_PSI_NAMES, fields[:3], strict=True):
         key, sep, raw = item.partition("=")
         if key != name or not sep or re.fullmatch(r"[0-9]{1,3}\.[0-9]{2}", raw) is None:
             return None
@@ -116,7 +116,7 @@ def _values(target, raw, fields):
         ticks = [_uint(value) for value in columns[:8]]
         return {"ticks": ticks if len(ticks) == 8 and None not in ticks else None,
                 **dict(zip(_CPU_FIELDS, (_single(_row(lines, key))
-                     for key in ("ctxt", "procs_running", "procs_blocked"))))}
+                     for key in ("ctxt", "procs_running", "procs_blocked")), strict=True))}
     if target == "memory":
         result = {}
         for key, name in _MEM_KEYS.items():
