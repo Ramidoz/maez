@@ -9,6 +9,7 @@ from datetime import datetime
 import hmac
 import json
 import math
+import os
 import re
 
 SCHEMA_VERSION = "jetson_physiology.v0"
@@ -129,6 +130,45 @@ def jetson_physiology_shadow_enabled() -> bool:
     from core.infra.env_flags import strict_env_flag
 
     return strict_env_flag("MAEZ_JETSON_PHYSIOLOGY_SHADOW")
+
+
+INNOVATION_SCHEMA_VERSION = "jetson_innovation.v0"
+
+
+def jetson_innovation_shadow_enabled() -> bool:
+    # Shared with the standalone Jetson package, which has no core dependencies.
+    return os.environ.get("MAEZ_JETSON_INNOVATION_SHADOW") == "1"
+
+
+def derive_innovation_key(witness_key: bytes) -> bytes:
+    """Both ends derive a separate 32-byte v0 signing key from the witness key."""
+    if not isinstance(witness_key, bytes) or len(witness_key) < 32:
+        raise ValueError("dedicated witness key of at least 32 bytes required")
+    return hmac.digest(witness_key, b"maez:jetson_innovation.v0", "sha256")
+
+
+def verify_innovation_envelope(raw: object, key: bytes) -> tuple[str, dict | None]:
+    """Aurora authenticates with the same derived key as Publisher.
+
+    The signature travels alongside the unmodified cue. Only the store can
+    establish freshness, under the same write lock as the append.
+    """
+    from devices.jetson_physiology.jetson_physiology.innovation_filter import verify_innovation
+
+    if type(raw) is not dict or raw.get("schema_version") != INNOVATION_SCHEMA_VERSION:
+        return "invalid", None
+    event = raw.copy()
+    signature = event.pop("signature", None)
+    try:
+        innovation_key = derive_innovation_key(key)
+    except ValueError:
+        return "invalid", None
+    if not verify_innovation(event, signature, innovation_key):
+        return "unauthorized", None
+    # The offline filter also accepts arbitrary experimental channel names.
+    if not event["channel_residuals"].keys() <= set(CHANNELS):
+        return "invalid", None
+    return "accepted", event
 
 
 REPORT_SCHEMA_VERSION = "jetson_physiology.v1"

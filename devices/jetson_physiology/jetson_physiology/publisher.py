@@ -1,9 +1,11 @@
 """Publish signed structured observations through the operator's loopback tunnel."""
 
 import asyncio
+from collections import deque
 import ipaddress
 import os
 import re
+import socket
 import sqlite3
 import stat
 from urllib.parse import urlsplit
@@ -17,10 +19,18 @@ from .wire import (
     MODEL_FIELDS,
     REPORT_SCHEMA_VERSION,
     TRANSITION_FIELDS,
+    derive_innovation_key,
     sign_report,
 )
 
 _PATH = "/body/jetson_physiology"
+_POST_ERRORS = (
+    OSError,
+    ValueError,
+    asyncio.TimeoutError,
+    asyncio.IncompleteReadError,
+    asyncio.LimitOverrunError,
+)
 
 
 def load_key(path):
@@ -36,13 +46,23 @@ class Publisher:
     def __init__(self, url, key: bytes):
         dest = urlsplit(url)
         ip = ipaddress.ip_address(dest.hostname)
-        host = "[::1]" if ip.version == 6 else "127.0.0.1"
+        # is_loopback alone includes the whole IPv4 loopback network and,
+        # on some Python versions, IPv4-mapped IPv6 addresses.
+        if ip.version == 6:
+            native = ip.scope_id is None and ip.ipv4_mapped is None
+            host = f"[{ip}]"
+        else:
+            native = int(ip) == socket.INADDR_LOOPBACK
+            host = str(ip)
         # Exact round trip also rejects stripped whitespace, empty ?/# and userinfo.
-        if not (ip.is_loopback and dest.port and url == f"http://{host}:{dest.port}{_PATH}"):
+        if not (
+            native and ip.is_loopback and dest.port and url == f"http://{host}:{dest.port}{_PATH}"
+        ):
             raise ValueError("expected loopback tunnel URL with explicit port")
         if not isinstance(key, bytes) or len(key) < 32:
             raise ValueError("dedicated key of at least 32 bytes required")
         self.host, self.port, self.key = str(ip), dest.port, key
+        self._innovation_task = None
 
     async def _post(self, signed):
         body = encode(signed)
@@ -102,13 +122,42 @@ class Publisher:
         try:
             signed = self._report(journal, publication_s)
             return await asyncio.wait_for(self._post(signed), journal.witness_model.next_timeout())
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            sqlite3.Error,
-            asyncio.TimeoutError,
-            asyncio.IncompleteReadError,
-            asyncio.LimitOverrunError,
-        ):
+        except _POST_ERRORS + (KeyError, sqlite3.Error):
             return False
+
+    def enqueue_innovation(self, cue, *, timeout):
+        """Offer a checkpointed cue without sharing the heartbeat queue or sequence.
+
+        Both ends use wire.derive_innovation_key (HMAC-SHA256 of the v0 domain
+        under the witness key). Only this derived key ever signs innovation.
+        """
+        from .innovation_filter import sign_innovation
+
+        if self._innovation_task is None:
+            self._cues = deque(maxlen=8)
+            self._innovation_key = derive_innovation_key(self.key)
+        if len(self._cues) == self._cues.maxlen:
+            return False
+        signed = cue | {"signature": sign_innovation(cue, self._innovation_key)}
+        self._cues.append((signed, timeout))
+        if self._innovation_task is None or self._innovation_task.done():
+            self._innovation_task = asyncio.create_task(self._send_innovations())
+        return True
+
+    async def _send_innovations(self):
+        # One in flight, in sequence order. Failed deliveries leave honest gaps.
+        while self._cues:
+            signed, timeout = self._cues.popleft()
+            try:
+                await asyncio.wait_for(self._post(signed), timeout)
+            except _POST_ERRORS:
+                continue
+
+    async def finish_innovations(self, *, drain):
+        """A one-shot sample awaits delivery. Service shutdown cancels slow posts."""
+        if self._innovation_task is not None:
+            if not drain:
+                self._innovation_task.cancel()
+            await asyncio.gather(self._innovation_task, return_exceptions=True)
+            self._cues.clear()
+            self._innovation_task = None
