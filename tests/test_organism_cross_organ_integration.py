@@ -106,10 +106,15 @@ def test_sensory_chronology_competence_and_body_schema():
     boot = datetime(2026, 1, 1, tzinfo=UTC)
     key = b"test-only innovation signing key"
     receipts = []
+    last_seq = 0
     for cue in (impulse, shift):
         assert cue["provenance"] == "SENSED"
         signature = edge.sign_innovation(cue, key)
         assert hmac.compare_digest(signature, hmac.digest(key, _wire(cue), "sha256").hex())
+        assert edge.verify_innovation(
+            cue, signature, key, expected_boot_id=cue["boot_id"], last_seq=last_seq
+        )
+        last_seq = cue["seq"]
         at = boot + timedelta(seconds=cue["ts_boottime"])
         receipts.append(
             chronology.SelfEvent.from_record(
@@ -149,13 +154,18 @@ def test_sensory_chronology_competence_and_body_schema():
     partial = replace(full, aperture=chronology.ApertureCoverage(1, len(spine.events)))
     predictor = competence.CompetenceProprioceptor()
     prior = predictor.predict(partial)
+    assert not prior.calibrated and prior.route == "unknown"
     failure = competence.CognitiveOutcome(chronology_violations=violations)
     assert predictor.observe(partial, failure, seq=1) == prior
     assert predictor.calibration.trials == 1
     forecast = predictor.predict(partial)
     assert forecast.p_error > prior.p_error == 0.5
     assert forecast.p_error > predictor.predict(full).p_error
-    assert forecast.route == "bind_epistemic_limit"
+    assert not forecast.calibrated and forecast.route == "unknown"
+    routed = competence.CompetenceProprioceptor(min_calibration_trials=1, decision_threshold=0.5)
+    routed.observe(partial, failure, seq=1)
+    routed_forecast = routed.predict(partial)
+    assert routed_forecast.calibrated and routed_forecast.route == "bind_epistemic_limit"
 
     # The host publishes only whether this signed cue reached shadow scoring.
     # Competence has no singleton in the 14 default schema entries.
@@ -677,12 +687,30 @@ def test_harvest_worktree_witness_and_editor_advantage(scratch):
 def test_combined_import_boundary(scratch):
     """Install the irreversible audit hook in exactly one fresh pytest interpreter."""
     if os.environ.get("MAEZ_ORGANISM_IMPORT_CHILD") != "1":
+        prefix = (
+            ["taskset", "-c", mask] if (mask := os.environ.get("MAEZ_TEST_CPU_MASK")) else []
+        )
+        child_env = dict(
+            PATH="/usr/bin:/bin",
+            HOME=str(scratch),
+            TMPDIR=str(scratch),
+            MAEZ_ORGANISM_IMPORT_CHILD="1",
+            PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+            PYTHONDONTWRITEBYTECODE="1",
+            PYTHONNOUSERSITE="1",
+            OMP_NUM_THREADS="1",
+            MKL_NUM_THREADS="1",
+            OPENBLAS_NUM_THREADS="1",
+        )
+        sqlite_lib = ROOT / "vendor/sqlite/lib"
+        if sqlite_lib.is_dir():
+            child_env["LD_LIBRARY_PATH"] = str(sqlite_lib)
+        elif inherited := os.environ.get("LD_LIBRARY_PATH"):
+            child_env["LD_LIBRARY_PATH"] = inherited
         child = subprocess.run(
             [
-                "taskset",
-                "-c",
-                "0-3,10-31",
-                "/home/rohit/maez/.venv/bin/python",
+                *prefix,
+                sys.executable,
                 "-m",
                 "pytest",
                 "-q",
@@ -693,19 +721,7 @@ def test_combined_import_boundary(scratch):
                 f"{__file__}::test_combined_import_boundary",
             ],
             cwd=ROOT,
-            env=dict(
-                PATH="/usr/bin:/bin",
-                HOME=str(scratch),
-                TMPDIR=str(scratch),
-                MAEZ_ORGANISM_IMPORT_CHILD="1",
-                PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
-                PYTHONDONTWRITEBYTECODE="1",
-                PYTHONNOUSERSITE="1",
-                OMP_NUM_THREADS="1",
-                MKL_NUM_THREADS="1",
-                OPENBLAS_NUM_THREADS="1",
-                LD_LIBRARY_PATH="/home/rohit/maez/vendor/sqlite/lib",
-            ),
+            env=child_env,
             capture_output=True,
             text=True,
             timeout=10,
@@ -714,11 +730,10 @@ def test_combined_import_boundary(scratch):
         assert "all organ imports audited" in child.stdout
         return
 
-    denied = tuple(
-        base / name
-        for base in (Path("/home/rohit/maez"), ROOT, scratch)
-        for name in ("memory", "logs")
-    )
+    denied_roots = {ROOT, scratch}
+    if maez_home := os.environ.get("MAEZ_HOME"):
+        denied_roots.add(Path(maez_home))
+    denied = tuple(base / name for base in denied_roots for name in ("memory", "logs"))
     attempts = []
 
     def guard(event, args):
