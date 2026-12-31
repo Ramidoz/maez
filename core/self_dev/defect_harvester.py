@@ -7,6 +7,7 @@ Repeated identical snapshots are idempotent within an explicit scratch DB.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -14,33 +15,105 @@ import re
 import sqlite3
 import stat
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import asdict, dataclass
+from functools import cache
 from pathlib import Path
 
+from core.governance import operator_user_boundary
+from core.infra import paths
+from core.plastic.memory_experiment_reader import _isolated_path
 from core.policies.maintenance_proposals import ProposalScopeClass
 
 _KINDS = {"residual_gap", "recall_disagreement", "chronology_failure", "tool_failure"}
 _SCOPE = frozenset(item.value for item in ProposalScopeClass)
-# Decision 34, operator_user_boundary._COVENANT_PATH_MARKERS and action_engine.COVENANT_PATHS.
-# Admit a narrow Python source shape first, then exclude protected organs even
-# when moved under a different package or referenced through a shim.
+_DEFAULT_MIN_OCCURRENCES = 2
+
+# Additional exclusions beyond the canonical Decision 34 markers and paths.
+# Protect the named organs even through a shim or after a package move.
+_PROTECTED_ORGANS = (
+    "core/ledger/",
+    "recall_provenance",
+    "revision_ancestry",
+    "root_ancestry",
+    "cognitive_ancestry",
+    "evidence_ancestry",
+    "memory_experiment_ledger",
+    "turn_storage",
+    "m1_lived_episode_promotion",
+    "continuity_ledger",
+    "digestion_endpoint_guard",
+    "veto_ledger",
+    "meaning_ledger",
+    "belief_ledger",
+    "sleep_adapter_compiler",
+    "selectionist_sleep",
+    "earned_autonomy",
+)
 _PRIVATE = re.compile(
     r"covenant|governance|secret|credential|password|auth|consent|approval|token|keyring|"
-    r"api_key|private_key|webauthn|soul|identity|birth|ceremony|operator_user_boundary|"
-    r"voice_continuity|successor|private_thought|retention|deletion|refusal|protection|"
+    r"api_key|private_key|webauthn|soul|identity|birth|ceremony|"
+    r"successor|private_thought|retention|deletion|refusal|protection|"
     r"action_engine|evolution_engine|self_mod|model_routing|prompt|config|policy|policies|"
     r"safety|security|injection|sandbox|airlock|self_dev|conftest|sitecustomize|usercustomize|"
     r"will_i|owner_trust|decision_pipeline|pending_card|grant|capability_activation|"
     r"capability_acquisition|audit|autonomy|activation_registry|cloud_redactor|"
     r"^core/(?:action_classifier|command_decomposer|destructive_snapshot|tool_loop|workshop|"
     r"dream_state|temperament|wants|wonderings|proposal_lookup)\.py$|"
-    r"(?:^|[/_])s(?:1[0-3]|[1-9])|(?:^|/)(?:daemon|scripts|logs|memory/db|docs|actions|"
+    r"(?:^|[/_])s\d+(?=[/_.])|(?:^|/)(?:daemon|scripts|logs|memory/db|docs|actions|"
     r"egress|evolution|decision|dispatcher|subscription_proxy)/",
     re.IGNORECASE,
 )
+
+
+@cache
+def _declared_covenant_paths() -> tuple[Path, ...]:
+    """Read the canonical declaration without starting the action engine.
+
+    A cold import opens quality.db and two log files. Accept only its literal
+    BASE_DIR / ... list and fail closed if the declaration changes shape.
+    """
+    source = Path(__file__).resolve().parents[1] / "actions/action_engine.py"
+    declarations = [
+        node.value
+        for node in ast.parse(source.read_bytes()).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "COVENANT_PATHS" for t in node.targets)
+    ]
+    if (
+        len(declarations) != 1
+        or not isinstance(declarations[0], ast.List)
+        or not declarations[0].elts
+    ):
+        raise ValueError("unrecognized covenant paths")
+
+    def relative(node):
+        match node:
+            case ast.Name(id="BASE_DIR"):
+                return Path()
+            case ast.BinOp(left=base, op=ast.Div(), right=ast.Constant(value=str(part))):
+                if part and part not in {".", ".."} and "/" not in part:
+                    return relative(base) / part
+        raise ValueError("unrecognized covenant path")
+
+    return tuple(relative(node) for node in declarations[0].elts)
+
+
+def _covenant_target(path: str) -> bool:
+    markers = (*operator_user_boundary._COVENANT_PATH_MARKERS, *_PROTECTED_ORGANS)
+    if any(marker.casefold() in path for marker in markers):
+        return True
+    if "core.actions.action_engine" in sys.modules:
+        from core.actions.action_engine import BASE_DIR, COVENANT_PATHS
+
+        protected = (p.relative_to(BASE_DIR) for p in COVENANT_PATHS)
+    else:
+        protected = _declared_covenant_paths()
+    target = Path(path)
+    return any(target.is_relative_to(p.as_posix().casefold()) for p in protected)
 
 
 def check_target(path: str) -> None:
@@ -64,6 +137,7 @@ def check_target(path: str) -> None:
             "packaging",
             "pygments",
         }
+        or _covenant_target(path.casefold())
         or _PRIVATE.search(path)
     ):
         raise ValueError("forbidden maintenance target")
@@ -94,16 +168,47 @@ def _protect_rows(db, table):
             BEFORE {action} ON {table} {when} BEGIN SELECT RAISE(ABORT,'append only'); END""")
 
 
+def _protected_roots() -> set[Path]:
+    """Keep real installations protected even under redirected test paths."""
+    roots = {Path(__file__).resolve().parents[2], Path(paths._LEGACY_DEFAULT_HOME).resolve()}
+    home, data = paths.home().resolve(), paths.data_dir().resolve()
+    # The offline cross-organ host explicitly redirects *both* roots into
+    # its private temporary directory. It owns no live installation there.
+    if (
+        os.environ.get("MAEZ_PROVENANCE_CLASS") == "test"
+        and home == data
+        and all(os.environ.get(key) == str(home) for key in ("TMPDIR", "MAEZ_HOME", "MAEZ_DATA"))
+        and home.is_dir()
+        and home.stat().st_uid == os.getuid()
+        and not home.stat().st_mode & 0o077
+        and not (home / ".git").exists()
+    ):
+        return roots
+    return roots | {home, data}
+
+
+def _temporary_root() -> Path:
+    # gettempdir() writes a probe on first use. Never probe a caller's
+    # redirected directory before determining whether it is safe.
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        if value := os.environ.get(name):
+            return _isolated_path(value).resolve()
+    return Path(tempfile.gettempdir()).resolve()
+
+
 def scratch_database(database: Path) -> Path:
     """Only host-owned databases in explicit, private temporary directories."""
     path = Path(database)
     if (
-        not path.is_relative_to("/tmp")
+        path.anchor != "/"
         or ".." in path.parts
+        or {"memory", "logs"}.intersection(path.parts)
+        or any(path.is_relative_to(root) for root in _protected_roots())
+        or not path.is_relative_to(_temporary_root())
         or not re.fullmatch(r"[A-Za-z0-9_-]+\.(?:db|sqlite|sqlite3)", path.name)
-        or any(part.is_symlink() for part in reversed(path.parents))
     ):
         raise ValueError("isolated scratch database required")
+    path = _isolated_path(path)
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
         raise ValueError("private scratch directory required")
@@ -149,6 +254,12 @@ class DefectHypothesis:
     source_anchors: tuple[str, ...]
     occurrences: int
     content_sha256: str
+    min_occurrences: int = _DEFAULT_MIN_OCCURRENCES
+
+
+def _check_minimum(minimum: int) -> None:
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("positive integer min_occurrences required")
 
 
 def check_hypothesis(db: sqlite3.Connection, packet: DefectHypothesis) -> None:
@@ -156,11 +267,12 @@ def check_hypothesis(db: sqlite3.Connection, packet: DefectHypothesis) -> None:
     if type(packet) is not DefectHypothesis or type(packet.hypothesis_id) is not int:
         raise ValueError("invalid hypothesis")
     _scope(packet.target, packet.scope_class)
+    _check_minimum(packet.min_occurrences)
     anchors = packet.source_anchors
     if (
         packet.hypothesis_id <= 0
         or type(packet.occurrences) is not int
-        or packet.occurrences < 2
+        or packet.occurrences < packet.min_occurrences
         or not _slug(packet.bond_id)
         or not _slug(packet.signature)
         or type(anchors) is not tuple
@@ -175,6 +287,9 @@ def check_hypothesis(db: sqlite3.Connection, packet: DefectHypothesis) -> None:
         raise ValueError("invalid receipt cluster")
     body = asdict(packet)
     supplied = body.pop("content_sha256")
+    # Keep the historical packet encoding for the original threshold.
+    if packet.min_occurrences == _DEFAULT_MIN_OCCURRENCES:
+        body.pop("min_occurrences")
     if supplied != digest(body):
         raise ValueError("invalid hypothesis digest or scope")
     body.pop("hypothesis_id")
@@ -186,11 +301,15 @@ def check_hypothesis(db: sqlite3.Connection, packet: DefectHypothesis) -> None:
 
 
 class DefectHarvester:
-    def __init__(self, database: Path, bond_id: str):
+    def __init__(
+        self, database: Path, bond_id: str, min_occurrences: int = _DEFAULT_MIN_OCCURRENCES
+    ):
         if not _slug(bond_id):
             raise ValueError("bond identifier required")
+        _check_minimum(min_occurrences)
         self.database = scratch_database(database)
         self.bond_id = bond_id
+        self.min_occurrences = min_occurrences
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS defect_hypotheses(
@@ -218,7 +337,7 @@ class DefectHarvester:
         return self._emit(
             (*key, tuple(sorted(refs)), len(refs))
             for key, refs in sorted(groups.items())
-            if len(refs) >= 2
+            if len(refs) >= self.min_occurrences
         )
 
     def from_self_evidence(
@@ -249,7 +368,7 @@ class DefectHarvester:
         return self._emit(
             ("self_evidence", key, target, scope_class, (anchor,), count)
             for key, count in sorted(counts.items())
-            if count >= 2
+            if count >= self.min_occurrences
         )
 
     def _emit(self, clusters) -> tuple[DefectHypothesis, ...]:
@@ -266,6 +385,8 @@ class DefectHarvester:
                     source_anchors=anchors,
                     occurrences=count,
                 )
+                if self.min_occurrences != _DEFAULT_MIN_OCCURRENCES:
+                    body["min_occurrences"] = self.min_occurrences
                 payload = (canonical(body),)
                 row = db.execute(
                     "SELECT hypothesis_id FROM defect_hypotheses WHERE packet=?", payload

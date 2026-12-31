@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -25,15 +26,17 @@ import uuid
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from importlib.metadata import version
+from importlib.metadata import distributions
 from pathlib import Path
 
 from core.actions.inspection_scope import InspectionScope, ScopeRefused
+from core.infra import paths
 from core.policies import maintenance_proposals as mp
 from core.policies import sandbox_witnesses as sw
 from core.self_dev.defect_harvester import (
     DefectHypothesis,
     _protect_rows,
+    _protected_roots,
     canonical,
     check_hypothesis,
     check_target,
@@ -44,11 +47,8 @@ from core.self_dev.defect_harvester import (
 _KIND = sw.SandboxWitnessKind.WORKTREE_RED_TEST
 _ANCHOR = sw.StalenessAnchorKind
 _LIMIT = 128 * 1024
-_VENV = Path("/home/rohit/maez/.venv")
-_PYTHON = _VENV / "bin/python"
-_SQLITE = "/home/rohit/maez/vendor/sqlite/lib"
-_PYVER = f"python{sys.version_info.major}.{sys.version_info.minor}"
-_PACKAGES = ("pytest", "_pytest", "py.py", "iniconfig", "packaging", "pluggy", "pygments")
+_GUEST_VENV = Path("/opt/venv")
+_GUEST_PYTHON = str(_GUEST_VENV / "bin/python")
 _ENV = {
     "HOME": "/tmp",
     "TMPDIR": "/tmp",
@@ -61,10 +61,8 @@ _ENV = {
     "OMP_NUM_THREADS": "1",
     "MKL_NUM_THREADS": "1",
     "OPENBLAS_NUM_THREADS": "1",
-    "LD_LIBRARY_PATH": _SQLITE,
 }
-_BWRAP = (
-    "/usr/bin/bwrap",
+_ISOLATION = (
     "--unshare-all",
     "--unshare-user",
     "--disable-userns",
@@ -72,12 +70,6 @@ _BWRAP = (
     "--new-session",
     "--cap-drop",
     "ALL",
-    "--symlink",
-    "usr/lib",
-    "/lib",
-    "--symlink",
-    "usr/lib64",
-    "/lib64",
     "--dev",
     "/dev",
     "--size",
@@ -92,8 +84,93 @@ _GIT_ENV = {
     "GIT_ALLOW_PROTOCOL": "file",
     "GIT_TERMINAL_PROMPT": "0",
     "HOME": "/tmp",
-    "PATH": "/usr/bin",
+    "PATH": "/usr/bin:/bin",
 }
+
+
+@dataclass(frozen=True)
+class ResourceLimits:
+    """Per pytest invocation. The wall deadline includes sandbox startup."""
+
+    address_space_bytes: int = 2 << 30
+    cpu_seconds: int = 10
+    file_size_bytes: int = 1 << 20
+    nofile: int = 128
+    timeout_seconds: int = 15
+
+    def __post_init__(self):
+        if any(type(n) is not int or not 0 < n < 2**63 for n in asdict(self).values()):
+            raise ValueError("positive integer resource limits required")
+
+
+def _affinity(cpu_mask: str | None) -> tuple[int, ...]:
+    allowed = os.sched_getaffinity(0)
+    if cpu_mask is None:
+        cpu_mask = os.environ.get("MAEZ_WITNESS_CPU_MASK")
+    if cpu_mask is None:
+        return tuple(sorted(allowed))
+    if type(cpu_mask) is not str or not re.fullmatch(
+        r"[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*", cpu_mask
+    ):
+        raise ValueError("invalid CPU mask")
+    requested = set()
+    for span in cpu_mask.split(","):
+        first, _, last = span.partition("-")
+        low, high = int(first), int(last or first)
+        if low > high or high - low >= len(allowed):
+            raise ValueError("invalid CPU range")
+        requested.update(range(low, high + 1))
+    if not requested <= allowed:
+        raise ValueError("CPU mask exceeds inherited affinity")
+    return tuple(sorted(requested))
+
+
+def _tool(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        raise ValueError(f"required tool unavailable: {name}")
+    return str(Path(path).resolve())
+
+
+def _runtime_path(path: Path) -> Path:
+    """Allow an installation's libraries, never the installation or a data tree."""
+    resolved = path.resolve()
+    if {"memory", "logs"}.intersection((*path.parts, *resolved.parts)) or any(
+        base.is_relative_to(resolved) for base in _protected_roots()
+    ):
+        raise ValueError("unsafe witness runtime path")
+    return resolved
+
+
+def _venv() -> Path:
+    override = os.environ.get("MAEZ_VENV")
+    candidates = [Path(override)] if override else [Path(sys.prefix), paths.home() / ".venv"]
+    for candidate in candidates:
+        try:
+            root = _runtime_path(candidate)
+            config = _runtime_path(root / "pyvenv.cfg")
+            python = _runtime_path(root / "bin/python")
+        except ValueError:
+            if override:
+                raise
+            continue
+        if config.is_file() and python.is_file() and os.access(python, os.X_OK):
+            return root
+    raise ValueError("witness Python venv unavailable")
+
+
+def _sqlite_lib() -> Path | None:
+    override = os.environ.get("MAEZ_SQLITE_LIB")
+    lib = _runtime_path(Path(override) if override else paths.home() / "vendor/sqlite/lib")
+    return lib if lib.is_dir() else None
+
+
+def _bwrap() -> list[str]:
+    cmd = [_tool("bwrap"), *_ISOLATION]
+    for lib in ("/lib", "/lib64"):
+        if Path(lib).is_dir():
+            cmd.extend(("--ro-bind", lib, lib))
+    return cmd
 
 
 def _sha(data: bytes) -> str:
@@ -104,17 +181,20 @@ def _git(root, *args, writable=False, destination=None, data=b""):
     # Source is read-only even to Git. Hide repository-local helpers, filters
     # and redirects. Only an empty private clone destination is writable.
     mount = "--bind" if writable else "--ro-bind"
-    cmd = [*_BWRAP, "--ro-bind", "/usr", "/usr", mount, str(root), "/repo", "--chdir", "/repo"]
+    git = _tool("git")
+    cmd = [*_bwrap(), "--ro-bind", "/usr", "/usr", mount, str(root), "/repo", "--chdir", "/repo"]
+    if not git.startswith("/usr/"):
+        cmd.extend(("--ro-bind", git, git))
     if not writable:
         # Empty stdin becomes a read-only regular file, never a device mount.
         cmd.extend(("--ro-bind-data", "0", "/repo/.git/config"))
     if destination is not None:
         # Local clone invokes git-upload-pack through /bin/sh.
-        cmd.extend(("--symlink", "usr/bin", "/bin", "--bind", str(destination), "/copy"))
+        cmd.extend(("--ro-bind", "/bin", "/bin", "--bind", str(destination), "/copy"))
     cmd.extend(
         (
             "--",
-            "/usr/bin/git",
+            git,
             "--no-optional-locks",
             "--no-replace-objects",
             "-c",
@@ -136,8 +216,8 @@ def _source_head(root: Path) -> str:
     if (
         root.anchor != "/"
         or ".." in root.parts
-        or root.is_relative_to(_VENV.parent)
-        or root in _VENV.parents
+        or any(root.is_relative_to(p) or p.is_relative_to(root) for p in _protected_roots())
+        or {"memory", "logs"}.intersection(root.parts)
         or any(p.is_symlink() for p in (*reversed(root.parents), root))
         or (root / ".git").is_symlink()
         or not (root / ".git").is_dir()
@@ -300,8 +380,11 @@ def _apply(clone, patch, expected):
 
 # This read-only, host-provided pytest plugin captures actual setup/call/teardown
 # reports. Terminal summaries and guest exit status alone are insufficient.
-_PLUGIN = """import json, os, sys, pytest
+_PLUGIN = """import json, os, resource, sys, pytest
 events = []
+affinity = sorted(os.sched_getaffinity(0))
+limits = [resource.getrlimit(getattr(resource, "RLIMIT_" + name))
+          for name in ("AS", "CPU", "FSIZE", "NOFILE", "CORE", "NPROC")]
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
@@ -314,17 +397,16 @@ def pytest_runtest_makereport(item, call):
     events.append([item.nodeid, report.when, report.outcome, failure, location])
 
 def pytest_sessionfinish(session, exitstatus):
-    body = [sys.version.split()[0], pytest.__version__, events]
+    body = [sys.version.split()[0], pytest.__version__, affinity, limits, events]
     os.write(1, b"\\nLEAP3=" + json.dumps(body).encode() + b"\\n")
 """
 
 
 def _argv(tests):
+    # ADR 0046 projects this exact guest command into the observed effect.
+    # Host affinity and resource wrappers belong only to execution evidence.
     return [
-        "/usr/bin/taskset",
-        "-c",
-        "0-3,10-31",
-        str(_PYTHON),
+        _GUEST_PYTHON,
         "-m",
         "pytest",
         "-q",
@@ -342,54 +424,181 @@ def _argv(tests):
     ]
 
 
-def _runtime():
-    """Expose just Python, pytest and runtime dependencies. No shared .pth, CUDA or project."""
-    site = _VENV / "lib" / _PYVER / "site-packages"
-    lib = Path("/usr/lib/x86_64-linux-gnu")
-    mounts = [
-        Path("/usr/bin/taskset"),
-        Path("/usr/bin/prlimit"),
-        _PYTHON.resolve(),
-        Path("/usr/lib") / _PYVER,
-        _VENV / "pyvenv.cfg",
-        Path(_SQLITE),
-        *(site / name for name in _PACKAGES),
-        *(
-            lib / name
-            for name in (
-                "libc.so.6",
-                "libsmartcols.so.1",
-                "libm.so.6",
-                "libz.so.1",
-                "libexpat.so.1",
-                "libcrypto.so.3",
-                "libssl.so.3",
-                "libbz2.so.1.0",
-                "liblzma.so.5",
-                "libzstd.so.1",
-                "libffi.so.8",
-                "libuuid.so.1",
-                "libtinfo.so.6",
-            )
+# -S avoids processing shared .pth files. Before Python 3.14 it also disables
+# venv prefix detection, so supply the venv base to the selected interpreter.
+_LAYOUT = """import json, sys, sysconfig
+base = sys.argv[1]
+layout = sysconfig.get_paths(scheme="venv", vars={"base": base, "platbase": base})
+print(json.dumps([sys.version.split()[0], layout["stdlib"], layout["purelib"],
+                  layout["platlib"], sysconfig.get_config_var("MULTIARCH")]))
+"""
+
+
+def _base_libraries(venv: Path) -> list[Path]:
+    """Find the base Python libraries needed to start the sysconfig probe."""
+    config = _runtime_path(venv / "pyvenv.cfg").read_text(encoding="utf-8")
+    home = next(
+        (
+            line.partition("=")[2].strip()
+            for line in config.splitlines()
+            if line.partition("=")[0].strip().casefold() == "home"
         ),
-    ]
-    args = [
+        "",
+    )
+    if not Path(home).is_absolute() or ".." in Path(home).parts:
+        raise ValueError("invalid venv home")
+    base = Path(home).parent
+    return [base / name for name in ("lib", "lib64") if _runtime_path(base / name).is_dir()]
+
+
+def _python_layout(venv, interpreter):
+    """Probe the selected Python without loading any site packages or candidate code."""
+    try:
+        libraries = _base_libraries(venv)
+        base_mounts = [arg for lib in libraries for arg in ("--ro-bind", str(lib), str(lib))]
+        result = subprocess.run(
+            [
+                *_bwrap(),
+                *base_mounts,
+                *interpreter,
+                "--remount-ro",
+                "/",
+                "--",
+                _GUEST_PYTHON,
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                _LAYOUT,
+                str(venv),
+            ],
+            env=_ENV,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        version, stdlib, purelib, platlib, multiarch = json.loads(result.stdout)
+        sites = {_runtime_path(Path(p)) for p in (purelib, platlib)}
+        stdlib = Path(stdlib)
+        if (
+            any(venv not in site.parents for site in sites)
+            or stdlib.parent not in libraries
+            or not _runtime_path(stdlib).is_dir()
+            or (multiarch and not re.fullmatch("[a-zA-Z0-9_-]+", multiarch))
+        ):
+            raise ValueError("invalid library location")
+        return version, stdlib, sites, multiarch
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        raise ValueError("isolated Python discovery refused") from exc
+
+
+def _packages(sites, python_version):
+    """Use the selected wheels' RECORDs, including standalone modules and native libraries."""
+    from packaging.requirements import Requirement
+
+    markers = {
+        "python_full_version": python_version,
+        "python_version": python_version.rsplit(".", 1)[0],
+    }
+    pending = ["pytest", "numpy"]  # NumPy is optional for numerical repairs.
+    versions = {}
+    packages = set()
+    while pending:
+        name = pending.pop()
+        if name in versions:
+            continue
+        found = list(distributions(name=name, path=sorted(sites)))
+        if not found and name == "numpy":
+            continue
+        if len(found) != 1 or not found[0].files:
+            raise ValueError(f"missing or ambiguous witness distribution: {name}")
+        dist = found[0]
+        versions[name] = dist.version
+        for spec in dist.requires or ():
+            dependency = Requirement(spec)
+            if not dependency.marker or dependency.marker.evaluate(markers):
+                pending.append(dependency.name.casefold())
+        for top in {file.parts[0] for file in dist.files}:
+            if top == "__pycache__" or not re.fullmatch(r"[\w]+(?:\.py|\.libs)?", top):
+                continue
+            path = Path(dist.locate_file(top))
+            if path.parent not in sites or path.is_symlink() or not path.exists():
+                raise ValueError("invalid witness package path")
+            packages.add(path)
+    return versions, sorted(packages)
+
+
+@dataclass(frozen=True)
+class _Runtime:
+    mounts: tuple[str, ...]
+    env: dict[str, str]
+    python_version: str
+    packages: dict[str, str]
+    prlimit: str
+    limits: ResourceLimits
+    cpus: tuple[int, ...]
+
+
+def _runtime(limits, cpus):
+    """Expose only the selected interpreter, library roots and required packages."""
+    prlimit = _tool("prlimit")
+    venv = _venv()
+    executable = str(_runtime_path(venv / "bin/python"))
+    # Preserve the interpreter's origin for builds using relative library paths.
+    interpreter = [
         "--ro-bind",
-        "/usr/lib64/ld-linux-x86-64.so.2",
-        "/usr/lib64/ld-linux-x86-64.so.2",
-        "--symlink",
-        str(_PYTHON.resolve()),
-        str(_PYTHON),
+        executable,
+        executable,
+        "--ro-bind",
+        str(_runtime_path(venv / "pyvenv.cfg")),
+        str(_GUEST_VENV / "pyvenv.cfg"),
     ]
-    for path in mounts:
-        args.extend(("--ro-bind", str(path), str(path)))
-    return args
+    if executable != _GUEST_PYTHON:
+        interpreter.extend(("--symlink", executable, _GUEST_PYTHON))
+    version, stdlib, sites, multiarch = _python_layout(venv, interpreter)
+    versions, packages = _packages(sites, version)
+    mounts = [*interpreter, "--ro-bind", prlimit, "/opt/prlimit"]
+    if multiarch:
+        lib = Path("/usr/lib") / multiarch
+        if lib.is_dir():
+            mounts.extend(("--ro-bind", str(lib), str(lib)))
+    for library in stdlib.parent.glob("libpython*.so*"):
+        source = _runtime_path(library)
+        if source.is_file():
+            mounts.extend(("--ro-bind", str(source), str(library)))
+    mounts.extend(("--ro-bind", str(_runtime_path(stdlib)), str(stdlib)))
+    for name in ("site-packages", "dist-packages"):
+        site = stdlib / name
+        if site.is_dir():
+            mounts.extend(("--tmpfs", str(site), "--remount-ro", str(site)))
+    for package in packages:
+        guest = _GUEST_VENV / package.relative_to(venv)
+        mounts.extend(("--ro-bind", str(package), str(guest)))
+    env = _ENV.copy()
+    sqlite = _sqlite_lib()
+    if sqlite is not None:
+        for library in sorted(sqlite.glob("libsqlite*.so*")):
+            resolved = library.resolve()
+            if resolved.parent != sqlite or not resolved.is_file():
+                raise ValueError("aliased SQLite library")
+            mounts.extend(("--ro-bind", str(resolved), f"/opt/sqlite/{library.name}"))
+            env["LD_LIBRARY_PATH"] = "/opt/sqlite"
+        if "LD_LIBRARY_PATH" in env:
+            mounts.extend(("--setenv", "LD_LIBRARY_PATH", env["LD_LIBRARY_PATH"]))
+    return _Runtime(tuple(mounts), env, version, versions, prlimit, limits, cpus)
 
 
-def _pytest(clone, target, tests, phase):
+def _pytest(clone, target, tests, phase, runtime):
+    limits = runtime.limits
+    wrapper = []
+    allowed = os.sched_getaffinity(0)
+    if not allowed.issuperset(runtime.cpus):
+        raise ValueError("CPU affinity narrowed since witness admission")
+    if len(runtime.cpus) < len(allowed):
+        wrapper = [_tool("taskset"), "-c", ",".join(map(str, runtime.cpus))]
     cmd = [
-        *_BWRAP,
-        *_runtime(),
+        *_bwrap(),
+        *runtime.mounts,
         "--ro-bind-data",
         "0",
         "/work/_witness_report.py",
@@ -403,7 +612,7 @@ def _pytest(clone, target, tests, phase):
             "--remount-ro",
             "/",
             "--",
-            "/usr/bin/prlimit",
+            "/opt/prlimit",
             "--nproc=1",
             "--",
             *_argv(tests),
@@ -418,12 +627,13 @@ def _pytest(clone, target, tests, phase):
         try:
             result = subprocess.run(
                 [
-                    "/usr/bin/prlimit",
-                    "--as=536870912",
-                    "--cpu=10",
-                    "--fsize=1048576",
+                    *wrapper,
+                    runtime.prlimit,
+                    f"--as={limits.address_space_bytes}",
+                    f"--cpu={limits.cpu_seconds}",
+                    f"--fsize={limits.file_size_bytes}",
                     "--core=0",
-                    "--nofile=128",
+                    f"--nofile={limits.nofile}",
                     "--",
                     *cmd,
                 ],
@@ -431,7 +641,7 @@ def _pytest(clone, target, tests, phase):
                 input=_PLUGIN.encode(),
                 stdout=out,
                 stderr=err,
-                timeout=15,
+                timeout=limits.timeout_seconds,
             )
             out.seek(0)
             err.seek(0)
@@ -439,9 +649,22 @@ def _pytest(clone, target, tests, phase):
             markers = [line[6:] for line in stdout.splitlines() if line.startswith(b"LEAP3=")]
             if result.returncode != int(phase == "RED") or err.read(1) or len(markers) != 1:
                 raise ValueError("incomplete pytest run")
-            version, pytest_version, events = json.loads(markers[0])
-            if version != sys.version.split()[0] or not isinstance(events, list):
-                raise ValueError("interpreter mismatch")
+            version, pytest_version, cpus, applied, events = json.loads(markers[0])
+            expected = (
+                limits.address_space_bytes,
+                limits.cpu_seconds,
+                limits.file_size_bytes,
+                limits.nofile,
+                0,
+                1,
+            )
+            if (
+                version != runtime.python_version
+                or cpus != list(runtime.cpus)
+                or applied != [[n, n] for n in expected]
+                or not isinstance(events, list)
+            ):
+                raise ValueError("guest runtime mismatch")
             return result.returncode, _sha(stdout), pytest_version, events
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise ValueError(f"{phase} execution refused") from exc
@@ -509,7 +732,7 @@ def _outcomes(phase, nodes, events=None):
     return rows
 
 
-def _transition(clone, h, head, hashes, red, fix, test, regressions):
+def _transition(clone, h, head, hashes, red, fix, test, regressions, runtime):
     target = h.target
     _apply(clone, red, {test: "A"})
     red_nodes = _assertions(clone, test)
@@ -522,7 +745,7 @@ def _transition(clone, h, head, hashes, red, fix, test, regressions):
         ("REGRESSION", (test, *regressions), nodes),
     )
     sources = {**hashes, test: _sha(_read(clone, test)), "fix_patch": _sha(fix.encode())}
-    pytest_version = version("pytest")
+    pytest_version = runtime.packages["pytest"]
     plan = dict(
         hypothesis=asdict(h),
         base_commit=head,
@@ -534,11 +757,14 @@ def _transition(clone, h, head, hashes, red, fix, test, regressions):
         red_test_sha256=_sha(red.encode()),
         fix_patch_sha256=_sha(fix.encode()),
         patch_touched_files=sorted([target, test]),
-        env_allowlist=_ENV,
+        env_allowlist=runtime.env.copy(),
+        resource_limits=asdict(runtime.limits),
+        cpu_affinity=list(runtime.cpus),
+        package_versions=runtime.packages.copy(),
         isolation="bwrap",
         command_argv=[_argv(selection) for _, selection, _ in stages],
         assertion_extractor="single-assert-ast-v1",
-        runner_version=f"worktree-v1/{sys.version.split()[0]}/pytest-{pytest_version}/{_sha(_PLUGIN.encode())}",
+        runner_version=f"worktree-v2/{runtime.python_version}/pytest-{pytest_version}/{_sha(_PLUGIN.encode())}",
     )
     expected = [row for phase, _, cases in stages for row in _outcomes(phase, cases)]
     prediction = sw._observed_effect_digest(_KIND, dict(plan, test_results=expected))
@@ -551,7 +777,7 @@ def _transition(clone, h, head, hashes, red, fix, test, regressions):
         # The solo GREEN has the identical argv and mounts as the solo RED.
         # Regressions get their own process so they cannot explain the flip.
         for _ in range(2 if phase == "RED" else 1):
-            codes[phase], output, runner, events = _pytest(clone, target, selection, phase)
+            codes[phase], output, runner, events = _pytest(clone, target, selection, phase, runtime)
             observed = _outcomes(phase, cases, events)
             if runner != pytest_version or observed != _outcomes(phase, cases):
                 raise ValueError(f"{phase} assertion outcome mismatch")
@@ -569,11 +795,11 @@ def _transition(clone, h, head, hashes, red, fix, test, regressions):
     ), prediction
 
 
-def _execute(source, directory, h, head, hashes, red, fix, test, regressions):
+def _execute(source, directory, h, head, hashes, red, fix, test, regressions, runtime):
     with tempfile.TemporaryDirectory(prefix="worktree-witness-", dir=directory) as tmp:
         clone = Path(tmp) / "detached"
         _checkout(source, clone, head, hashes)
-        return _transition(clone, h, head, hashes, red, fix, test, regressions)
+        return _transition(clone, h, head, hashes, red, fix, test, regressions, runtime)
 
 
 def _transcripts(hashes):
@@ -584,7 +810,7 @@ def _transcripts(hashes):
     )
 
 
-def _reverify(source, directory, h, red, fix, regressions, artifacts, prediction):
+def _reverify(source, directory, h, red, fix, regressions, artifacts, prediction, runtime):
     """Attachment replay from request inputs, never from the producer's plan."""
     target, test = _paths(h, red, fix, regressions)
     head = _source_head(source)
@@ -592,7 +818,9 @@ def _reverify(source, directory, h, red, fix, regressions, artifacts, prediction
     with tempfile.TemporaryDirectory(prefix="worktree-witness-", dir=directory) as tmp:
         clone = Path(tmp) / "detached"
         _checkout(source, clone, head, hashes)
-        replay, predicted = _transition(clone, h, head, hashes, red, fix, test, regressions)
+        replay, predicted = _transition(
+            clone, h, head, hashes, red, fix, test, regressions, runtime
+        )
     # The timing in pytest stdout can change. Bind both transcripts' digests
     # separately and compare every deterministic field, including the ASTs.
     stdout = replay["stdout_digests"]
@@ -822,8 +1050,15 @@ def run_worktree_witness(
     *,
     database: Path,
     regression_tests: tuple[str, ...],
+    limits: ResourceLimits | None = None,
+    cpu_mask: str | None = None,
 ) -> tuple[PendingMaintenanceProposal, SandboxWitness]:
-    """Run only on explicit host request. Missing bwrap or any incomplete phase refuses."""
+    """Inherit CPU affinity unless narrowed by cpu_mask or MAEZ_WITNESS_CPU_MASK."""
+    if limits is None:
+        limits = ResourceLimits()
+    if type(limits) is not ResourceLimits:
+        raise ValueError("invalid witness limits")
+    cpus = _affinity(cpu_mask)
     source = Path(source_repo)
     database = scratch_database(database)
     if database.is_relative_to(source):
@@ -833,6 +1068,7 @@ def run_worktree_witness(
     target, test = _paths(hypothesis, red_test_patch, fix_patch, regression_tests)
     head = _source_head(source)
     hashes = _base(source, head, target, test, regression_tests)
+    runtime = _runtime(limits, cpus)
     artifacts, prediction = _execute(
         source,
         database.parent,
@@ -843,6 +1079,7 @@ def run_worktree_witness(
         fix_patch,
         test,
         regression_tests,
+        runtime,
     )
     artifacts = _reverify(
         source,
@@ -853,6 +1090,7 @@ def run_worktree_witness(
         regression_tests,
         artifacts,
         prediction,
+        runtime,
     )
     return _publish(scratch_database(database), source, hypothesis, artifacts, prediction)
 

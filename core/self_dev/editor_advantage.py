@@ -66,6 +66,12 @@ class Trial:
 
 @dataclass(frozen=True)
 class EditorAdvantage:
+    """The legacy ci95 fields report intervals at the frozen 1-alpha level.
+
+    Keep the serialized promotable key for replay of append-only results.
+    Both names describe diagnostic loadout eligibility only (Decisions 19–21/40).
+    """
+
     loadout: str
     pairs: int
     wins: int
@@ -77,6 +83,33 @@ class EditorAdvantage:
     p_value: float
     monotonic: bool
     promotable: bool
+
+    @property
+    def diagnostic_eligible(self) -> bool:
+        """No consent, activation or maintenance authority is conveyed."""
+        return self.promotable
+
+
+@dataclass(frozen=True)
+class _Bootstrap:
+    alpha: float
+    seed: int
+    resamples: int
+
+    def __post_init__(self):
+        if (
+            type(self.alpha) is not float
+            or not 0 < self.alpha < 1
+            or type(self.seed) is not int
+            or type(self.resamples) is not int
+            or self.resamples < 1
+        ):
+            raise ValueError("invalid bootstrap settings")
+
+
+# Pre-existing I_0 rows contain just a trial list. Their exact settings
+# remain fixed independently of future recognition or benchmark defaults.
+_LEGACY_BOOTSTRAP = _Bootstrap(alpha=0.05, seed=20260903, resamples=10000)
 
 
 def _resources(row: Budget | Trial) -> tuple[int, int, int]:
@@ -122,12 +155,11 @@ def _efficiency(row: Trial, budget: Budget) -> float:
 
 
 @lru_cache(maxsize=64)
-def _interval(differences: tuple) -> tuple[float, float]:
-    # Cache only the numeric vector, never identities or caller-supplied verdicts.
-    return paired_bootstrap_ci(differences, seed=20260903, resamples=10000)
+def _interval(differences: tuple, bootstrap: _Bootstrap) -> tuple[float, float]:
+    return paired_bootstrap_ci(differences, **asdict(bootstrap))
 
 
-def _compare(loadout, genesis, candidate, budget, history) -> EditorAdvantage:
+def _compare(loadout, genesis, candidate, budget, history, bootstrap) -> EditorAdvantage:
     solves, efficiency = [], []
     for base, trial in zip(genesis, candidate, strict=True):
         if (base.target_id, base.target_sha256) != (trial.target_id, trial.target_sha256):
@@ -142,8 +174,8 @@ def _compare(loadout, genesis, candidate, budget, history) -> EditorAdvantage:
     tail = sum(math.comb(n, i) for i in range(min(wins, losses) + 1))
     p_value = min(1.0, 2 * tail / (1 << n))
     lift, gain = fmean(solves), fmean(efficiency)
-    solve_ci = _interval(tuple(solves))
-    efficiency_ci = _interval(tuple(efficiency))
+    solve_ci = _interval(tuple(solves), bootstrap)
+    efficiency_ci = _interval(tuple(efficiency), bootstrap)
     # A setback is retained. Beating that setback cannot lower the last
     # admitted bar. Genesis has zero lift by definition.
     monotonic = (
@@ -152,10 +184,10 @@ def _compare(loadout, genesis, candidate, budget, history) -> EditorAdvantage:
         and all(
             lift > r.solve_lift and gain > r.efficiency_lift
             for r in history
-            if r.promotable or r is history[-1]
+            if r.diagnostic_eligible or r is history[-1]
         )
     )
-    eligible = monotonic and p_value < 0.05 and solve_ci[0] > 0 and efficiency_ci[0] > 0
+    eligible = monotonic and p_value < bootstrap.alpha and solve_ci[0] > 0 and efficiency_ci[0] > 0
     return EditorAdvantage(
         loadout,
         len(solves),
@@ -175,6 +207,7 @@ def _read_runs(db: sqlite3.Connection):
     """Re-derive even historic results. Append-only does not validate a new row."""
     results = []
     budget, genesis = None, ()
+    bootstrap = _LEGACY_BOOTSTRAP
     query = "SELECT iteration,loadout,budget,trials,result FROM editor_runs ORDER BY iteration"
     for index, (number, name, caps, trials, stored) in enumerate(db.execute(query)):
         if number != index or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
@@ -183,15 +216,22 @@ def _read_runs(db: sqlite3.Connection):
             budget = Budget(**json.loads(caps))
         if caps != canonical(asdict(budget)):
             raise ValueError("budget drift")
-        rows = _normalize((Trial(**r) for r in json.loads(trials)), budget)
+        data = json.loads(trials)
+        if index == 0 and isinstance(data, dict):
+            try:
+                bootstrap = _Bootstrap(**data["bootstrap"])
+                data = data["trials"]
+            except (TypeError, KeyError) as exc:
+                raise ValueError("invalid frozen benchmark") from exc
+        rows = _normalize((Trial(**r) for r in data), budget)
         if index == 0:
             genesis = rows
             continue
-        derived = _compare(name, genesis, rows, budget, results)
+        derived = _compare(name, genesis, rows, budget, results, bootstrap)
         if canonical(asdict(derived)) != stored:
             raise ValueError("stored verdict disagrees with frozen trials")
         results.append(derived)
-    return budget, genesis, tuple(results)
+    return budget, genesis, tuple(results), bootstrap
 
 
 class EditorAdvantageLedger:
@@ -202,15 +242,25 @@ class EditorAdvantageLedger:
         with closing(sqlite3.connect(self.database)) as db:
             db.executescript(_SCHEMA)
 
-    def freeze_benchmark(self, genesis: Iterable[Trial], *, budget: Budget) -> None:
+    def freeze_benchmark(
+        self,
+        genesis: Iterable[Trial],
+        *,
+        budget: Budget,
+        alpha: float = _LEGACY_BOOTSTRAP.alpha,
+        seed: int = _LEGACY_BOOTSTRAP.seed,
+        resamples: int = _LEGACY_BOOTSTRAP.resamples,
+    ) -> None:
+        bootstrap = _Bootstrap(alpha, seed, resamples)
         rows = _normalize(genesis, budget)
+        frozen = {"bootstrap": asdict(bootstrap), "trials": [asdict(r) for r in rows]}
         with closing(sqlite3.connect(scratch_database(self.database))) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM editor_runs LIMIT 1").fetchone():
                 raise ValueError("benchmark already frozen")
             db.execute(
                 "INSERT INTO editor_runs VALUES(0,'I_0',?,?,NULL)",
-                (canonical(asdict(budget)), canonical([asdict(r) for r in rows])),
+                (canonical(asdict(budget)), canonical(frozen)),
             )
 
     def evaluate(self, loadout: str, trials: Iterable[Trial], *, budget: Budget) -> EditorAdvantage:
@@ -219,12 +269,12 @@ class EditorAdvantageLedger:
         rows = _normalize(trials, budget)
         with closing(sqlite3.connect(scratch_database(self.database))) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            frozen, genesis, prior = _read_runs(db)
+            frozen, genesis, prior, bootstrap = _read_runs(db)
             if frozen != budget:
                 raise ValueError("missing benchmark or mismatched budget")
             if db.execute("SELECT 1 FROM editor_runs WHERE loadout=?", (loadout,)).fetchone():
                 raise ValueError("duplicate loadout")
-            result = _compare(loadout, genesis, rows, budget, prior)
+            result = _compare(loadout, genesis, rows, budget, prior, bootstrap)
             db.execute(
                 "INSERT INTO editor_runs VALUES(?,?,?,?,?)",
                 (
