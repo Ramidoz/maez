@@ -20,7 +20,7 @@ import time
 import torch
 
 from core.actions.execution_identity import provenance_class
-from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET, bounded, is_truncated_view
 from core.plastic.belief_ledger import Calibration, digest
 from core.self_dev import apprentice_search, myelinated_skills as skills
 from core.self_dev import workshop_runtime as wr
@@ -241,9 +241,9 @@ def _track(db, attempt):
 
 def _append(db, p, summary, witness):
     contents = tuple(map(canonical, (p, summary, witness)))
-    db.execute(
+    row = db.execute(
         """INSERT INTO attempts(root,at,name,version,candidate,summary,witnesses,receipt)
-                  VALUES(?,?,?,?,?,?,?,?)""",
+                  VALUES(?,?,?,?,?,?,?,?) RETURNING id,at""",
         (
             _ROOT.get(),
             time.time(),
@@ -252,8 +252,9 @@ def _append(db, p, summary, witness):
             *contents,
             digest(canonical(contents)),
         ),
-    )
+    ).fetchone()
     db.commit()
+    return row
 
 
 def _checked(row):
@@ -271,9 +272,37 @@ def _checked(row):
 
 def render(report):
     """Keep Unicode metadata readable and the host taint marker first."""
-    return json.dumps(
-        {"web_tainted": report["web_tainted"], **report}, ensure_ascii=False, separators=(",", ": ")
-    )
+    ordered = {"web_tainted": report["web_tainted"], **report}
+    wire = json.dumps(ordered, ensure_ascii=False, separators=(",", ": "))
+    if len(wire) <= PLANNER_EVIDENCE_BUDGET:
+        return wire
+
+    def compact():
+        # Preserve the literal leading marker read by result_is_web_tainted.
+        return json.dumps(ordered, ensure_ascii=False, separators=(",", ":")).replace(":", ": ", 1)
+
+    wire = compact()
+    if len(wire) <= PLANNER_EVIDENCE_BUDGET:
+        return wire
+    # Page multiple entries normally. For a single wide set of pins, shorten
+    # only the rendered purpose so the planner still receives the entire JSON.
+    if report.get("operation") == "train":
+        item = ordered
+    elif len(report.get("apprentices", ())) == 1:
+        item = report["apprentices"][0].copy()
+        ordered["apprentices"] = [item]
+    else:
+        return wire
+    purpose = item["purpose"]
+    limit = len(purpose)
+    while len(wire) > PLANNER_EVIDENCE_BUDGET:
+        limit -= len(wire) - PLANNER_EVIDENCE_BUDGET
+        if limit <= 0 or not is_truncated_view(preview := bounded(purpose, limit)):
+            item["purpose"] = f"…[+{len(purpose)} more]"
+            return compact()
+        item["purpose"] = preview
+        wire = compact()
+    return wire
 
 
 def _list(db, external, offset, name=None, query=""):
@@ -293,7 +322,9 @@ def _list(db, external, offset, name=None, query=""):
     page = dict(web_tainted=external, operation="list", ok=True, apprentices=[], next_offset=None)
     for i, row in enumerate(rows[:12]):
         report = _checked(row)
-        item = dict(report, id=row["id"], at=row["at"], **_track(db, row["id"]))
+        item = dict(
+            report, id=row["id"], at=row["at"], **skills._attempt_fields(row), **_track(db, row["id"])
+        )
         item["web_tainted"] |= report["web_tainted"]
         for key in ("train_ms", "train_trajectories"):
             item.pop(key)
@@ -344,8 +375,7 @@ def _train(db, directory, p, witness):
             train_ms=round((time.monotonic() - start) * 1000),
             web_tainted=witness["web_tainted"],
         )
-        _append(db, p, report, witness)
-        return dict(operation="train", ok=True, **report)
+        row = _append(db, p, report, witness)
     except Exception as exc:
         db.rollback()
         _append(
@@ -355,6 +385,7 @@ def _train(db, directory, p, witness):
             witness,
         )
         raise
+    return dict(operation="train", ok=True, id=row["id"], **report, **skills._attempt_fields(row))
 
 
 def _solve(db, directory, p, witness):
@@ -397,10 +428,10 @@ def _solve(db, directory, p, witness):
             matched = program is not None
         finally:
             # An interrupted or unsealed search has no scored outcome.
-            db.execute(
-                "INSERT INTO runs(root,at,attempt,ok,witness) VALUES(?,?,?,?,?)",
+            run = db.execute(
+                "INSERT INTO runs(root,at,attempt,ok,witness) VALUES(?,?,?,?,?) RETURNING id,at",
                 (root, time.time(), attempt, matched, canonical(witness)),
-            )
+            ).fetchone()
             db.commit()
     if provenance_class() in ("test", "ordinary_life"):
         from core.learning import consequence_memory
@@ -419,6 +450,9 @@ def _solve(db, directory, p, witness):
     return dict(
         operation="solve",
         ok=True,
+        id=run["id"],
+        attempt_id=attempt,
+        recorded_at=skills._recorded_at(run),
         name=row["name"],
         version=row["version"],
         matched=matched,

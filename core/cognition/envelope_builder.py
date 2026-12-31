@@ -32,8 +32,10 @@ import logging
 import os
 import sqlite3
 import time
-from typing import Iterable
+from typing import Iterable, Mapping
+from zoneinfo import ZoneInfo
 
+from core.cognition import self_chronology as _sc
 from core.ledger import envelope_schema as _es
 from core.ledger import recent_turns as _rt
 
@@ -42,10 +44,71 @@ __all__ = [
     "build_envelope",
     "default_ledger_db_path",
     "render_envelope_for_prompt",
+    "verify_reply_chronology",
     "resolve_recall_cap_chars",
     "DEFAULT_SELF_HISTORY_LIMIT",
     "ENVELOPE_SCHEMA_VERSION",
 ]
+
+
+def _chronology_enabled() -> bool:
+    return os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") == "1"
+
+
+def _events(records: Iterable[_sc.SelfEvent | Mapping]) -> Iterable[_sc.SelfEvent]:
+    """Project only witnessed fields, including the Workshop's public aliases."""
+    for row in records:
+        if isinstance(row, _sc.SelfEvent):
+            yield row
+            continue
+        kind = row["kind"]
+        if kind in ("skill_attempt", "apprentice_run"):
+            # A solve's attempt_id identifies its training, never the run.
+            event_id = row.get("id", row.get("attempt_id") if kind == "skill_attempt" else None)
+            row = dict(id=event_id, at=row.get("at", row.get("recorded_at")))
+        yield _sc.SelfEvent.from_record(kind, row)
+
+
+def verify_reply_chronology(
+    draft_text: str,
+    self_events: Iterable[_sc.SelfEvent | Mapping],
+    *,
+    owner_tz: ZoneInfo | None = None,
+) -> tuple[_sc.ChronologyViolation, ...]:
+    """Check claims independently of rendering. Bare clocks need a caller zone."""
+    return _sc.verify_draft_chronology(draft_text, _events(self_events), draft_tz=owner_tz)
+
+
+def _event_label(event: _sc.SelfEvent) -> str:
+    label = f"{event.kind} #{event.id} at {event.at.isoformat()}"
+    if event.end_at != event.at:
+        label += f" until {event.end_at.isoformat()}"
+    return label
+
+
+def _chronology_lines(events: tuple[_sc.SelfEvent, ...], offset: int) -> Iterable[str]:
+    if len(events) == 1:
+        yield f"seq#{events[0].seq} {_event_label(events[0])}"
+    # The relation helper reindexes its bounded input. Keep the original spine ranks.
+    for pair in _sc.compute_temporal_relations(events):
+        if not pair.seq_a_lt_seq_b:
+            continue
+        a, b = pair.a, pair.b
+        # A rank tie-break or an overlapping interval is not strict precedence.
+        link = " < " if pair.relation == "PRECEDES" else ", "
+        journal = pair.journal_precedes
+        yield (
+            f"seq#{offset + a.seq}{link}seq#{offset + b.seq} {pair.relation} "
+            f"Δt={pair.delta_seconds}s | {_event_label(a)} | {_event_label(b)}"
+            + (f" | journal_precedes={str(journal).lower()}" if journal is not None else "")
+        )
+
+
+def _coverage_line(coverage: _sc.ApertureCoverage) -> str:
+    status = "exhaustive" if coverage.exhaustive else "partial"
+    counts = f"[{coverage.observed_count}/{coverage.total_count}]"
+    matches = "" if coverage.match_count is None else f" matches={coverage.match_count}"
+    return f"{coverage.scope} {status} {counts}{matches}"
 
 
 def default_ledger_db_path() -> str | None:
@@ -99,6 +162,10 @@ def render_envelope_for_prompt(envelope: dict | None) -> str:
     signals_present = envelope.get("signals_present") or []
     signals_absent = envelope.get("signals_absent") or []
     truncated = envelope.get("_truncated") is True
+    chronology = coverage = ()
+    if _chronology_enabled():
+        chronology = envelope.get("self_chronology") or ()
+        coverage = envelope.get("aperture_coverage") or ()
 
     if (
         not tool_results
@@ -107,6 +174,8 @@ def render_envelope_for_prompt(envelope: dict | None) -> str:
         and not self_history
         and not signals_present
         and not signals_absent
+        and not chronology
+        and not coverage
         and not truncated
     ):
         return ""
@@ -162,6 +231,14 @@ def render_envelope_for_prompt(envelope: dict | None) -> str:
         if claimable_lines:
             lines.append("You may claim:")
             lines.extend(claimable_lines)
+
+    if coverage:
+        lines.append("Aperture coverage (observed/total):")
+        lines.extend(f"  - {line}" for line in coverage)
+
+    if chronology:
+        lines.append("Self-chronology (UTC, Δt between starts):")
+        lines.extend(f"  - {line}" for line in chronology)
 
     if self_history:
         lines.append("Prior Maez utterances:")
@@ -312,6 +389,8 @@ class BoundedEnvelopeBuilder:
     MAX_SELF_HISTORY_SUMMARY_CHARS = _es.SELF_HISTORY_SUMMARY_MAX  # 200
     MAX_SIGNALS = 12
     MAX_SIGNAL_ENTRY_CHARS = 30
+    MAX_SELF_EVENTS = 12  # bound directed pairs before materializing them
+    MAX_APERTURES = 12
 
     # ── §3a minimal-envelope fallback floor caps ───────────────────
     MAX_FALLBACK_TOOLS = 8
@@ -356,6 +435,8 @@ class BoundedEnvelopeBuilder:
         token_cap: int | None = None,
         char_cap: int | None = None,
         recall_gestation: str = "user",
+        self_events: Iterable[_sc.SelfEvent | Mapping] | None = None,
+        apertures: Iterable[_sc.ApertureCoverage] | None = None,
     ) -> dict | None:
         """Build a §3-shape evidence envelope with all caps applied.
 
@@ -370,6 +451,10 @@ class BoundedEnvelopeBuilder:
         ``turn_id`` flows into telemetry (§4 required field). ``token_cap``
         / ``char_cap`` override env-var configuration (test ergonomics);
         ``char_cap`` wins if both supplied.
+
+        With MAEZ_SELF_CHRONOLOGY_ENVELOPE=1, callers may supply events
+        from one provenance partition and coverage for the same context.
+        No journal reads or draft verification are triggered by that flag.
         """
         if self._disabled_env():
             return None
@@ -381,6 +466,15 @@ class BoundedEnvelopeBuilder:
         else:
             ccap = max(0, int(char_cap))
             tcap = ccap // self.CHARS_PER_TOKEN
+
+        include_chronology = _chronology_enabled() and (
+            self_events is not None or apertures is not None
+        )
+        measure = self._envelope_chars
+        if include_chronology:
+            ccap = min(ccap, self.DEFAULT_TOKEN_CAP * self.CHARS_PER_TOKEN)
+            tcap = ccap // self.CHARS_PER_TOKEN
+            measure = self._delivery_chars
 
         sh_limit = (
             self.MAX_SELF_HISTORY
@@ -423,7 +517,7 @@ class BoundedEnvelopeBuilder:
         }
         if turn_id:
             env["turn_id"] = turn_id
-        before_chars = self._envelope_chars(env)
+        before_chars = measure(env)
 
         # Per-section telemetry: for each section that took a cap,
         # envelope_chars_before = total chars if THIS section were
@@ -440,7 +534,7 @@ class BoundedEnvelopeBuilder:
                 continue
             hyp = dict(env)
             hyp[name] = uncapped
-            chars_before_sec = self._envelope_chars(hyp)
+            chars_before_sec = measure(hyp)
             self._emit_truncation(
                 section=name,
                 truncation_kind="per_section_cap",
@@ -458,24 +552,98 @@ class BoundedEnvelopeBuilder:
         if before_chars > ccap:
             env = self._apply_total_cap_order(
                 env,
+                measure=measure,
                 char_cap=ccap,
                 token_cap=tcap,
                 turn_id=turn_id,
             )
 
         # ── §3a minimal fallback if still over ─────────────────────
-        after_chars = self._envelope_chars(env)
+        after_chars = measure(env)
         if after_chars > ccap:
             env = self._minimal_fallback(
                 env,
+                measure=measure,
                 char_cap=ccap,
                 token_cap=tcap,
                 turn_id=turn_id,
                 before_chars=after_chars,
             )
+        elif include_chronology:
+            self._add_chronology(env, self_events or (), apertures or (), ccap, tcap)
 
         self._stamp_chars_final(env)
         return env
+
+    def _delivery_chars(self, env: dict) -> int:
+        """Include the size stamp and the prompt's headings in the opt-in budget."""
+        stamped = env.copy()
+        self._stamp_chars_final(stamped)
+        return max(stamped["envelope_chars_final"], len(render_envelope_for_prompt(env)))
+
+    def _add_chronology(self, env, self_events, apertures, char_cap, token_cap):
+        # Decision 29 / ADR 0034, DNS §2. Keep the newest events, but check
+        # identity conflicts and determine monotonic ranks over the whole set.
+        events = _sc.SelfChronologySpine(_events(self_events)).events
+        offset = max(0, len(events) - self.MAX_SELF_EVENTS)
+        scans = [_coverage_line(a) for a in apertures]
+        if scans:
+            env["aperture_coverage"] = scans[:self.MAX_APERTURES]
+        if events:
+            env["self_chronology"] = list(_chronology_lines(events[offset:], offset))
+
+        def log_drop(section, kind, count, before):
+            after = self._delivery_chars(env)
+            self._emit_truncation(
+                section=section,
+                truncation_kind=f"{kind}_cap",
+                dropped_entries=count,
+                dropped_chars=max(0, before - after),
+                envelope_chars_before=before,
+                envelope_chars_after=after,
+                char_cap=char_cap,
+                token_cap=token_cap,
+                cap_hit=kind,
+                turn_id=env.get("turn_id"),
+            )
+
+        # Count omitted witnesses as single facts, without expanding an
+        # arbitrarily large journal into a quadratic set of discarded pairs.
+        for section, omitted in (
+            ("self_chronology", [_event_label(e) for e in events[:offset]]),
+            ("aperture_coverage", scans[self.MAX_APERTURES:]),
+        ):
+            if omitted:
+                env["_truncated"] = True
+                full = {**env, section: env[section] + omitted}
+                log_drop(section, "per_section", len(omitted), self._delivery_chars(full))
+
+        # Only spend space left by the ordinary evidence. Drop whole pairs
+        # before coverage so a partial scan cannot silently look exhaustive.
+        for section in ("self_chronology", "aperture_coverage"):
+            rows = env.get(section)
+            if not rows:
+                continue
+            before = self._delivery_chars(env)
+            if before <= char_cap:
+                break
+            env["_truncated"] = True
+            # Find the longest suffix that fits, retaining the most recent pair.
+            low, high = 1, len(rows)
+            while low < high:
+                mid = (low + high) // 2
+                env[section] = rows[mid:]
+                if self._delivery_chars(env) > char_cap:
+                    low = mid + 1
+                else:
+                    high = mid
+            if low == len(rows):
+                del env[section]
+            else:
+                env[section] = rows[low:]
+            log_drop(section, "total", low, before)
+        if self._delivery_chars(env) > char_cap:
+            env.pop("_truncated", None)
 
     @staticmethod
     def _stamp_chars_final(env: dict) -> None:
@@ -684,16 +852,17 @@ class BoundedEnvelopeBuilder:
         self,
         env: dict,
         *,
+        measure,
         char_cap: int,
         token_cap: int,
         turn_id,
     ) -> dict:
         """§3: drop bulk first. tool_result body bytes → claimable
         entries → self_history entries → preserve forbidden + signals."""
-        before = self._envelope_chars(env)
+        before = measure(env)
 
         # Step 1: zero out tool_result bodies (keep name+status).
-        if self._envelope_chars(env) > char_cap and env.get("tool_results"):
+        if measure(env) > char_cap and env.get("tool_results"):
             stripped = []
             saved = 0
             for tr in env["tool_results"]:
@@ -707,7 +876,7 @@ class BoundedEnvelopeBuilder:
                 dropped_entries=0,
                 dropped_chars=saved,
                 envelope_chars_before=before,
-                envelope_chars_after=self._envelope_chars(env),
+                envelope_chars_after=measure(env),
                 char_cap=char_cap,
                 token_cap=token_cap,
                 cap_hit="total",
@@ -715,7 +884,7 @@ class BoundedEnvelopeBuilder:
             )
 
         # Step 2: drop claimable oldest-first until under cap.
-        while self._envelope_chars(env) > char_cap and env.get("claimable"):
+        while measure(env) > char_cap and env.get("claimable"):
             dropped = env["claimable"].pop(0)
             self._emit_truncation(
                 section="claimable",
@@ -723,7 +892,7 @@ class BoundedEnvelopeBuilder:
                 dropped_entries=1,
                 dropped_chars=len(json.dumps(dropped, ensure_ascii=False)),
                 envelope_chars_before=before,
-                envelope_chars_after=self._envelope_chars(env),
+                envelope_chars_after=measure(env),
                 char_cap=char_cap,
                 token_cap=token_cap,
                 cap_hit="total",
@@ -731,7 +900,7 @@ class BoundedEnvelopeBuilder:
             )
 
         # Step 3: drop self_history oldest-first.
-        while self._envelope_chars(env) > char_cap and env.get("self_history"):
+        while measure(env) > char_cap and env.get("self_history"):
             dropped = env["self_history"].pop()  # oldest = end (DESC order)
             self._emit_truncation(
                 section="self_history",
@@ -739,7 +908,7 @@ class BoundedEnvelopeBuilder:
                 dropped_entries=1,
                 dropped_chars=len(json.dumps(dropped, ensure_ascii=False)),
                 envelope_chars_before=before,
-                envelope_chars_after=self._envelope_chars(env),
+                envelope_chars_after=measure(env),
                 char_cap=char_cap,
                 token_cap=token_cap,
                 cap_hit="total",
@@ -753,6 +922,7 @@ class BoundedEnvelopeBuilder:
         self,
         env: dict,
         *,
+        measure,
         char_cap: int,
         token_cap: int,
         turn_id,
@@ -805,7 +975,7 @@ class BoundedEnvelopeBuilder:
         # shape per §3a. char_cap=0 is included intentionally: the
         # earlier `> 0` short-circuit was a bug — zero cap means
         # nothing fits, which IS the unrenderable case.
-        if self._envelope_chars(minimal) > char_cap:
+        if measure(minimal) > char_cap:
             minimal = {
                 "schema_version": ENVELOPE_SCHEMA_VERSION,
                 "tool_results": [],
@@ -823,7 +993,7 @@ class BoundedEnvelopeBuilder:
                 char_cap,
             )
 
-        after_chars = self._envelope_chars(minimal)
+        after_chars = measure(minimal)
         self._emit_truncation(
             section="envelope",
             truncation_kind="minimal_fallback",
@@ -970,6 +1140,8 @@ def build_envelope(
     token_cap: int | None = None,
     char_cap: int | None = None,
     recall_gestation: str = "user",
+    self_events: Iterable[_sc.SelfEvent | Mapping] | None = None,
+    apertures: Iterable[_sc.ApertureCoverage] | None = None,
 ) -> dict | None:
     """Convenience wrapper around :class:`BoundedEnvelopeBuilder`.
 
@@ -995,4 +1167,6 @@ def build_envelope(
         token_cap=token_cap,
         char_cap=char_cap,
         recall_gestation=recall_gestation,
+        self_events=self_events,
+        apertures=apertures,
     )

@@ -8,6 +8,7 @@ the forecast concerns operation outcomes, never usefulness or general truth.
 
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from datetime import UTC, datetime
 import json
 import keyword
 import os
@@ -21,6 +22,7 @@ from core.plastic.belief_ledger import Calibration, digest
 from core.self_dev import workshop_runtime as wr
 from core.self_dev.frontier_allowance import FrontierAllowance
 from core.self_dev.skill_guest import MISSING, canonical, evaluate_batch, generate_inputs, observe
+from core.time.temporal_spine import canonical_utc_iso
 
 _ROOT = ContextVar("skill_execution_root")
 _FIELDS = {
@@ -247,6 +249,15 @@ def _track(db, attempt):
     return dict(solo_passed=correct, solo_failed=trials - correct, reliability=calibration.accuracy)
 
 
+def _recorded_at(row):
+    """Decision 29 / ADR 0034. Project the stored epoch outside the sealed summary."""
+    return canonical_utc_iso(datetime.fromtimestamp(row["at"], UTC), field_name="event_at")
+
+
+def _attempt_fields(row):
+    return dict(attempt_id=row["id"], recorded_at=_recorded_at(row))
+
+
 def _listed_skill(db, row):
     attempt, _, summary = _checked(row)
     passed, failed, tainted, seed = db.execute(
@@ -262,12 +273,22 @@ def _listed_skill(db, row):
         stress_failed=failed,
         last_stress_seed=seed,
     )
-    return dict(summary, **_track(db, attempt))
+    return dict(summary, **_track(db, attempt), **_attempt_fields(row))
+
+
+# Normal offsets are filtered row indices. For split pages, carry the number
+# of pending attempt projections in the upper four JSON-safe integer bits.
+_ATTEMPT_PAGE = 1 << 49
 
 
 def _list(db, name=None, offset=0, query=None):
     # Filter before pagination. Python case folding also handles non-ASCII metadata.
     tokens = query.casefold().split() if query else ()
+    pending, start = divmod(offset, _ATTEMPT_PAGE)
+    if 1 <= pending <= 12:
+        offset = start
+    else:
+        pending = 0
 
     def matches(raw):
         summary = json.loads(raw)
@@ -284,15 +305,16 @@ def _list(db, name=None, offset=0, query=None):
     page = dict(
         web_tainted=False, operation="list", ok=True, next_offset=None, skills=[], attempts=[]
     )
-    for index, row in enumerate(rows[:12]):
+    for index, row in enumerate(rows[:pending or 12]):
         skills = page["skills"]
         if row["version"] is not None:
             summary = _listed_skill(db, row)
-            skills = [*skills, summary]
+            if not pending:
+                skills = [*skills, summary]
         else:
             summary = json.loads(row["summary"])
         attempt = {k: summary[k] for k in ("name", "version", "passed", "failed", "skipped")}
-        attempt.update(id=row["id"], at=row["at"])
+        attempt.update(id=row["id"], at=row["at"], **_attempt_fields(row))
         candidate = dict(
             page,
             web_tainted=page["web_tainted"] or summary["web_tainted"],
@@ -301,6 +323,15 @@ def _list(db, name=None, offset=0, query=None):
             next_offset=offset + index + 1 if index + 1 < len(rows) else None,
         )
         if len(json.dumps(candidate)) > PLANNER_EVIDENCE_BUDGET:
+            # Keep revisions of one skill comparable, even when the redundant
+            # attempt rows no longer fit. Never split a failure from its evidence.
+            if len(skills) == index + 1 and all(s["name"] == row["name"] for s in skills):
+                split = dict(
+                    candidate, attempts=[], attempts_on_next_page=len(skills),
+                    next_offset=len(skills) * _ATTEMPT_PAGE + offset,
+                )
+                if len(json.dumps(split)) <= PLANNER_EVIDENCE_BUDGET:
+                    return split
             _require(index > 0, "skill record exceeds planner budget")
             break
         page = candidate
@@ -338,8 +369,9 @@ def _verify(db, spec, external):
         candidate_sha256=digest(canonical(spec)),
         **metadata,
     )
-    db.execute(
-        "INSERT INTO attempts(root,at,name,version,candidate,summary,witnesses) VALUES(?,?,?,?,?,?,?)",
+    row = db.execute(
+        """INSERT INTO attempts(root,at,name,version,candidate,summary,witnesses)
+           VALUES(?,?,?,?,?,?,?) RETURNING id,at""",
         (
             _ROOT.get(),
             time.time(),
@@ -349,14 +381,14 @@ def _verify(db, spec, external):
             canonical(summary),
             canonical(witnesses),
         ),
-    )
+    ).fetchone()
     db.commit()
     if failed or skipped:
         raise wr.WorkshopError(
             f"verification failed: passed={passed} failed={failed} skipped={skipped} "
             f"cases={[w['status'] for w in witnesses]}"
         )
-    return dict(operation="verify", ok=True, **summary)
+    return dict(operation="verify", ok=True, **summary, **_attempt_fields(row))
 
 
 class StressFailure(wr.WorkshopError):
