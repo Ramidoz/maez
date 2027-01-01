@@ -2230,6 +2230,21 @@ class CycleFocusedPromptDecision:
     fallback_reason: str | None = None
 
 
+def _chronology_inputs(self_events, apertures) -> dict:
+    """Freeze single-pass inputs for both the envelope and the draft check."""
+    if os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") != "1":
+        return {}
+    try:
+        return {
+            name: tuple(rows)
+            for name, rows in (("self_events", self_events), ("apertures", apertures))
+            if rows is not None
+        }
+    except Exception:
+        logger.debug("chronology inputs unavailable")
+        return {}
+
+
 def _cycle_focused_enabled() -> bool:
     return (
         (os.environ.get("MAEZ_CYCLE_FOCUSED_ENABLED", "") or "")
@@ -4160,6 +4175,33 @@ def _write_operator_startup_status(daemon):
 # END PRIVATE OPERATOR STARTUP WITNESS
 
 
+class _ExecutionReceiptTap:
+    """Share ActionEngine's per-instance receipt hook with its existing observer."""
+
+    def __init__(self, primary, observe_shadow):
+        self.primary = primary
+        self.observe_shadow = observe_shadow
+
+    def __getattr__(self, name):
+        return getattr(self.primary, name)
+
+    def prepare(self, *args, **kwargs):
+        if self.primary is not None:
+            return self.primary.prepare(*args, **kwargs)
+
+    def planner_packet(self):
+        return self.primary.planner_packet() if self.primary is not None else ""
+
+    def observe(self, receipt, *, persisted):
+        if persisted is True:
+            try:
+                self.observe_shadow(receipt)
+            except Exception:
+                logger.debug("execution receipt shadow unavailable")
+        if self.primary is not None:
+            return self.primary.observe(receipt, persisted=persisted)
+
+
 class MaezDaemon:
     _CONTINUOUS_TIME_ANCHOR_INTERVAL_S = 300   # sparse checkpoint — NOT per-second/per-cycle
 
@@ -5153,6 +5195,17 @@ class MaezDaemon:
             track_b_confidentiality_mode="track_b_confidentiality_not_ready",
             data_freshness_class=data_freshness_class,
         )
+
+    @staticmethod
+    def _o1_traffic_hold() -> tuple[bool, str]:
+        """Decisions 12 and 35. Only a resolved ledger can admit ordinary traffic."""
+        try:
+            from core.governance.o1_first_memory import should_hold_ordinary_traffic
+
+            hold, reason = should_hold_ordinary_traffic(LEDGER_DB_PATH)
+            return hold or reason not in ("not_born", "o1_completed"), reason
+        except Exception:
+            return True, "integrity_error:inspection_unavailable"
 
     def _birth_readiness(self) -> dict:
         """Closed birth-readiness projection; condition states only."""
@@ -6863,6 +6916,8 @@ class MaezDaemon:
         signals_absent: list[str],
         turn_id: str | None = None,
         tool_results: list[dict] | None = None,
+        self_events=None,
+        apertures=None,
     ) -> dict | None:
         """Best-effort envelope builder for daemon-owned audit paths."""
         try:
@@ -6874,6 +6929,7 @@ class MaezDaemon:
                 signals_absent=signals_absent,
                 tool_results=tool_results or [],
                 turn_id=turn_id,
+                **_chronology_inputs(self_events, apertures),
             )
         except Exception as exc:
             logger.warning(
@@ -6882,6 +6938,237 @@ class MaezDaemon:
                 exc,
             )
             return None
+
+    _build_evidence_envelope = _build_audit_evidence_envelope
+
+    @staticmethod
+    def _verify_reply_chronology(draft_text, self_events, *, owner_tz=None) -> tuple:
+        """Decision 29. Observe explicit contradictions without editing the draft."""
+        if os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") != "1":
+            return ()
+        try:
+            events = tuple(self_events) if self_events is not None else ()
+            if not events:
+                return ()
+            from core.cognition.envelope_builder import verify_reply_chronology
+
+            violations = verify_reply_chronology(draft_text, events, owner_tz=owner_tz)
+            if violations:
+                logger.warning(
+                    "reply chronology violations count=%d kinds=%s",
+                    len(violations), ",".join(sorted({v.kind for v in violations})),
+                )
+            return violations
+        except Exception:
+            logger.debug("reply chronology unavailable")
+            return ()
+
+    def _competence_shadow_call(self, method, turn_id, evidence):
+        if (os.environ.get("MAEZ_COMPETENCE_SHADOW") != "1"
+                or getattr(self, "_organism_shadows_closed", False)):
+            return None
+        try:
+            bridge = getattr(self, "_competence_shadow_bridge", None)
+            if bridge is None:
+                import stat
+
+                from core.infra import paths
+                from core.plastic.competence_shadow_bridge import CompetenceShadowBridge
+
+                with vars(self).setdefault("_competence_init_lock", threading.Lock()):
+                    bridge = getattr(self, "_competence_shadow_bridge", None)
+                    if bridge is None:
+                        directory = paths.data_dir().absolute() / ".organism_shadow"
+                        if directory.resolve() != directory or {"memory", "logs"} & set(directory.parts):
+                            return None
+                        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        info = directory.lstat()
+                        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                                or stat.S_IMODE(info.st_mode) != 0o700):
+                            return None
+                        bridge = CompetenceShadowBridge(directory / "competence_shadow.db")
+                        self._competence_shadow_bridge = bridge
+            return getattr(bridge, method)(turn_id, evidence)
+        except Exception:
+            logger.debug("competence shadow %s unavailable", method)
+            return None
+
+    def _competence_shadow_pre_turn(self, turn_id, features):
+        return self._competence_shadow_call("pre_turn", turn_id, features)
+
+    def _competence_shadow_observe_mechanical(self, turn_id, outcome):
+        return self._competence_shadow_call("observe_mechanical", turn_id, outcome)
+
+    def _competence_shadow_observe_testimony(self, turn_id, outcome):
+        return self._competence_shadow_call("observe_testimony", turn_id, outcome)
+
+    def _competence_cycle_ticket(self, messages, thought, recall, apertures):
+        """DNS rulings 3–5. Commit structural features before ordinary generation."""
+        if (os.environ.get("MAEZ_COMPETENCE_SHADOW") != "1"
+                or getattr(self, "_organism_shadows_closed", False)):
+            return None
+        try:
+            from core.cognition.self_chronology import ApertureCoverage
+            from core.plastic.competence_proprioceptor import StructuralFeatures
+            from core.routing import generation_boundary
+
+            # Reuse the wake's measured template bound when the frame matches.
+            # Only ordinary frames may go to the local tokenizer.
+            measured = getattr(thought, "_measurement", None)
+            if measured and measured[0] == tuple((m["role"], m["content"]) for m in messages):
+                tokens, capacity = measured[1], thought.capacity
+            else:
+                capacity = generation_boundary.context_window()
+                if not capacity:
+                    return None
+                # WakingThought chooses posture only after admission. Match its
+                # larger template bound. The legacy cycle always requests think.
+                tokens = generation_boundary.prompt_size(messages, think=True)
+                if thought is not None:
+                    tokens = max(tokens, generation_boundary.prompt_size(messages, think=False))
+
+            # A supplied query has its own denominator. Otherwise measure the
+            # formatter's bounded selection, never lifetime search or use.
+            delivered = set((recall or {}).get("delivered_ids") or ())
+            trimmed = set((recall or {}).get("trimmed_ids") or ())
+            aperture = (apertures[0] if apertures else
+                        ApertureCoverage(len(delivered), len(delivered | trimmed)))
+            features = StructuralFeatures(
+                prompt_tokens=tokens, n_ctx=capacity, aperture=aperture,
+                domain_support_count=len(delivered),
+                # No density sensors here. The organ centers each at 0.5,
+                # so their model coordinates remain zero on this path.
+                recall_entropy=0.5, multi_hop_density=0.5,
+                arithmetic_density=0.5, temporal_density=0.5,
+            )
+            return self._competence_shadow_pre_turn(uuid.uuid4().hex, features)
+        except Exception:
+            logger.debug("competence pre-turn measurements unavailable")
+            return None
+
+    @staticmethod
+    def _competence_confirmed(ticket, response):
+        """A partial stream can prompt repair without supplying a training label."""
+        try:
+            if getattr(response, "_terminal_confirmed", True) is True:
+                return ticket
+        except Exception:
+            logger.debug("competence terminal unavailable")
+        return None
+
+    def _competence_cycle_outcome(self, ticket, **checks):
+        """Never turn missing checks, backend failures or silence into successes."""
+        if ticket is None:
+            return
+        try:
+            from core.plastic.competence_proprioceptor import CognitiveOutcome
+
+            self._competence_shadow_observe_mechanical(ticket.turn_id, CognitiveOutcome(**checks))
+        except Exception:
+            logger.debug("competence mechanical observation unavailable")
+
+    def _bind_execution_receipt_shadow(self):
+        """Bind after startup's optional technical observers have claimed their slot."""
+        if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
+            return
+        try:
+            primary = self.actions.technical_experience
+            if not isinstance(primary, _ExecutionReceiptTap):
+                self.actions.technical_experience = _ExecutionReceiptTap(
+                    primary, self._observe_execution_receipt_shadow
+                )
+        except Exception:
+            logger.debug("execution receipt shadow binding unavailable")
+
+    def _observe_execution_receipt_shadow(self, receipt):
+        """Only the engine's persisted execution, never a summary or a trial."""
+        if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
+            return
+        try:
+            from core.learning.technical_trial import current
+
+            if (current() is None and receipt["authority_decision"] == "permitted"
+                    and receipt["execution_started"] is True):
+                self._enqueue_causal_shadow("receipt", receipt.copy())
+        except Exception:
+            logger.debug("execution receipt shadow skipped")
+
+    def _enqueue_causal_shadow(self, kind, item):
+        """DNS ruling 2. Serialize both streams off the HTTP and action threads."""
+        try:
+            if (os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1"
+                    or getattr(self, "_organism_shadows_closed", False)):
+                return
+            inbox = getattr(self, "_causal_psr_queue", None)
+            if inbox is None:
+                from queue import Queue
+
+                with vars(self).setdefault("_causal_psr_init_lock", threading.Lock()):
+                    inbox = getattr(self, "_causal_psr_queue", None)
+                    if inbox is None:
+                        inbox = Queue(maxsize=64)
+                        worker = threading.Thread(
+                            target=self._run_causal_shadow, args=(inbox,),
+                            name="causal-psr-shadow", daemon=True,
+                        )
+                        worker.start()
+                        self._causal_psr_worker = worker
+                        self._causal_psr_queue = inbox
+            inbox.put_nowait((kind, item))
+        except Exception:
+            # A full queue loses a shadow observation, never a native response.
+            logger.debug("causal shadow submission skipped")
+
+    def _run_causal_shadow(self, inbox):
+        accepted = None
+
+        def verify_cue(candidate):
+            # One transient capability for the exact store-authenticated projection.
+            return accepted is not None and candidate == accepted
+
+        while not getattr(self, "_organism_shadows_closed", False):
+            job = inbox.get()
+            try:
+                if job is None:
+                    return
+                if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
+                    continue
+                observer = getattr(self, "_causal_psr_shadow_observer", None)
+                if observer is None:
+                    from core.plastic.causal_psr_shadow_observer import CausalPSRShadowObserver
+
+                    observer = self._causal_psr_shadow_observer = CausalPSRShadowObserver(
+                        verify_cue=verify_cue, live_control=False, live_influence=False,
+                    )
+                if job[0] == "receipt":
+                    observer.ingest_receipt(job[1])
+                elif job[0] == "jetson":
+                    accepted = job[1]
+                    observer.ingest_impulse(accepted.copy())
+            except Exception:
+                logger.debug("causal shadow observation skipped")
+            finally:
+                accepted = job = None
+                inbox.task_done()
+
+    def _close_organism_shadows(self):
+        self._organism_shadows_closed = True
+        try:
+            if (worker := getattr(self, "_causal_psr_worker", None)) is not None:
+                from queue import Full
+
+                try:
+                    self._causal_psr_queue.put_nowait(None)
+                except Full:
+                    pass  # The worker is not waiting for a job.
+                worker.join(timeout=1.0)
+        except Exception:
+            logger.debug("causal shadow close unavailable")
+        try:
+            if (bridge := getattr(self, "_competence_shadow_bridge", None)) is not None:
+                bridge.close()
+        except Exception:
+            logger.debug("competence shadow close unavailable")
 
     # ------------------------------------------------------------------ #
     #  S1b private-thoughts minimal wiring                                #
@@ -7737,7 +8024,9 @@ class MaezDaemon:
                 pass
         return reply
 
-    def _reason(self, snap: dict, *, stale_fields: set | None = None) -> str | None:
+    def _reason(
+        self, snap: dict, *, stale_fields: set | None = None, self_events=None, apertures=None,
+    ) -> str | None:
         """Run a single reasoning cycle against the local model.
 
         Args:
@@ -8147,12 +8436,14 @@ class MaezDaemon:
                 )
             )
 
+        _chronology = _chronology_inputs(self_events, apertures)
         try:
             _cycle_evidence_envelope = build_envelope(
                 ledger_db_path=str(LEDGER_DB_PATH),
                 signals_present=signals_present,
                 signals_absent=signals_absent,
                 tool_results=[],
+                **_chronology,
             )
         except Exception as _env_exc:
             logger.warning(
@@ -8382,6 +8673,8 @@ class MaezDaemon:
                     self._defer_local_feedback = True
 
         def feedback_failed(error):
+            if _competence_ticket is not None:
+                self._competence_cycle_outcome(_competence_ticket)
             item = feedback_args.get("ambient_feedback")
             if item is not None:
                 rejected = (getattr(error, "_rejected_feedback", None) is item
@@ -8583,6 +8876,10 @@ class MaezDaemon:
         chat_messages, ordinary_chat_messages = _history_message_pair(
             system_content, _history_ordinary_prompt, prompt)
         _think = True  # Legacy transport when the organs are disabled or history is leased.
+        _competence_ticket = None
+        _measure_competence = (
+            _history_lease is None and os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"
+        )
         if _thought is not None:
             try:
                 chat_messages = _thought.prepare(
@@ -8591,6 +8888,12 @@ class MaezDaemon:
                 )
                 ordinary_chat_messages = [dict(m) for m in chat_messages]
                 system_content = chat_messages[0]["content"]
+                # Start neither posture nor live plastic timers until the
+                # shadow has finished measuring and committing this frame.
+                if _measure_competence:
+                    _competence_ticket = self._competence_cycle_ticket(
+                        chat_messages, _thought, _cycle_recall_receipt, _chronology.get("apertures")
+                    )
                 _think = _thought.start("daemon_cycle", chat_messages)
                 _wake_web_tainted |= _thought.tainted
                 if self._exploration_boundary(owner_stamp):
@@ -8611,6 +8914,11 @@ class MaezDaemon:
                 chat_messages, ordinary_chat_messages = _history_message_pair(
                     system_content, _history_ordinary_prompt, prompt)
                 _thought = None
+                _competence_ticket = None  # A different frame may now be sent.
+        elif _measure_competence:
+            _competence_ticket = self._competence_cycle_ticket(
+                chat_messages, None, _cycle_recall_receipt, _chronology.get("apertures")
+            )
 
         _nm_bg_decision = None
         _nm_bg_organ = None
@@ -8871,6 +9179,8 @@ class MaezDaemon:
             _thought.received(response)
             _wake_web_tainted |= _thought.tainted
         _wake_web_tainted |= getattr(response, "_packet_tainted", False) is True
+        if _competence_ticket is not None:
+            _competence_ticket = self._competence_confirmed(_competence_ticket, response)
         _partial = length_feedback(response)
         _truncations = int(bool(_partial))
         self._generation_feedback = _partial
@@ -8994,7 +9304,7 @@ class MaezDaemon:
                 )
 
                 def _explore_llm_step(msgs):
-                    nonlocal _body_look_sent
+                    nonlocal _body_look_sent, _competence_ticket
                     think = _thought.start("autonomous_explore", msgs) if _thought else _think
                     if self._exploration_boundary(owner_stamp):
                         raise BrainPreempted("thermal limit before continuation")
@@ -9015,6 +9325,8 @@ class MaezDaemon:
                         _body_look_sent = _observed_look(_step_credit, step_response)
                     if _thought is not None:
                         _thought.received(step_response)
+                    if _competence_ticket is not None:
+                        _competence_ticket = self._competence_confirmed(_competence_ticket, step_response)
                     return step_response
 
                 # Preserve handler completion in the model transcript and
@@ -9211,6 +9523,22 @@ class MaezDaemon:
                 pass
         if _nm_preempted:
             raise BrainPreempted("interrupted autonomous session")
+        _violations = ()
+        if content and not _blocked and _chronology.get("self_events"):
+            _violations = self._verify_reply_chronology(content, _chronology["self_events"])
+        if _competence_ticket is not None and not (_blocked or _interrupted):
+            # A normal transport stop alone cannot vindicate an empty frame
+            # or an unusable control. Preserve witnessed errors independently.
+            _truncated = True if _truncations else None
+            if (not _truncations and content and not _discard_control and not _failed_request
+                    and getattr(response, "finish_reason", None) == "stop"):
+                _truncated = False
+            self._competence_cycle_outcome(
+                _competence_ticket,
+                chronology_violations=_violations,
+                parse_failed=True if _nm_parse_errs else None,
+                truncated=_truncated,
+            )
         if _blocked or _discard_control or (
             not content and (receipt is not None or _partial or (_thought and _thought.control_only))
         ):
@@ -9594,6 +9922,8 @@ class MaezDaemon:
         photo_analysis: "str | None" = None,
         signals_present: "list | None" = None,
         signals_absent: "list | None" = None,
+        self_events=None,
+        apertures=None,
         chat_history: "list | None" = None,
         chat_id: "str | None" = None,
         tool_calls: "list[dict] | None" = None,
@@ -10115,6 +10445,7 @@ class MaezDaemon:
 
         _recall_stack_config = resolve_recall_stack()
 
+        _chronology = _chronology_inputs(self_events, apertures)
         try:
             _evidence_envelope = _build_envelope(
                 ledger_db_path=str(LEDGER_DB_PATH),
@@ -10123,6 +10454,7 @@ class MaezDaemon:
                 tool_results=_daemon_tool_results,
                 claimable=_daemon_claimable,
                 turn_id=_user_msg_turn_id,
+                **_chronology,
             )
         except Exception as _env_exc:
             # Envelope construction is best-effort; a builder bug
@@ -11981,6 +12313,8 @@ class MaezDaemon:
         # Trace: snapshot the pre-audit text so audit.changed_output
         # is a literal pre/post hash comparison, not a guess.
         _trace_pre_audit_text = reply
+        if _chronology.get("self_events"):
+            self._verify_reply_chronology(reply, _chronology["self_events"])
         _base_signals = _chat_signals_present
 
         def _measurement_audit(delivered):
@@ -15414,6 +15748,14 @@ class MaezDaemon:
         previous_start = None
         self._progress_start = None
         while self._autonomy_active():
+            if self._o1_traffic_hold()[0]:
+                # Stay live and interruptible without executing deferred actions,
+                # advancing the cycle counter or occupying the first lived slot.
+                previous_start = self._progress_start = None
+                self.last_cycle_time = datetime.now(timezone.utc).isoformat()
+                self._mark_cycle_stage("o1_first_memory_pending")
+                self._shutdown_started.wait(timeout=1.0)
+                continue
             started_mono = time.monotonic()
             period_s = started_mono - previous_start if previous_start is not None else 0.0
             cycle_start = time.time()
@@ -16301,7 +16643,8 @@ class MaezDaemon:
                     )
 
                 try:
-                    self._metacognitive_watchdog.observe_tokens(result.split())
+                    if not quiet_read and result:
+                        self._metacognitive_watchdog.observe_tokens(result.split(), per_turn=True)
                 except Exception as halt:
                     from core.health.metacognitive_watchdog import WatchdogHalt
 
@@ -16310,8 +16653,8 @@ class MaezDaemon:
                         break
                     raise
 
-                # Audit and watchdog saw the original response. Only a
-                # report can become a thought, display or search input.
+                # Quiet tool controls are audited but are not prose samples.
+                # Only a report can become a thought, display or search input.
                 if quiet_read:
                     self._s1b_flush_residue_events()
                 else:
@@ -16600,6 +16943,7 @@ class MaezDaemon:
 
         log_activation_startup_state()
         log_recall_stack_posture()
+        self._bind_execution_receipt_shadow()
         # Prime the read-only recall snapshot before inbound surfaces start.
         try:
             from core.plastic.recall_ranker import initialize_live_recall_ranker
@@ -17084,6 +17428,7 @@ class MaezDaemon:
         logger.info("=== Maez Daemon shutting down (signal: %s) ===", signum)
         self.running = False
         self._close_presence()
+        self._close_organism_shadows()
         from core.cognition import waking_thought
         waking_thought.shutdown()
         from core.self_dev.living_workshop import SUPERVISOR
@@ -17276,6 +17621,63 @@ class MaezDaemon:
             logging.shutdown()
             os._exit(0)
 
+    def _body_schema_payload(self, *, compact=False):
+        """Decision 24. Read published wiring only, without opening any organ."""
+        try:
+            from core.body.live_schema_bridge import LiveBodySchemaBridge
+            from core.body.live_schema_witness import ProbeEvidence
+
+            def registered(name):
+                engine = vars(self).get("actions")
+                module = sys.modules.get("core.actions.action_engine")
+                if module is None or engine is None:
+                    return None
+                return name in vars(module)["ACTION_TIERS"] and any(
+                    callable(vars(cls).get("_do_" + name)) for cls in type(engine).__mro__
+                )
+
+            bridge = getattr(self, "_body_schema_bridge", None)
+            if bridge is None:
+                bridge = self._body_schema_bridge = LiveBodySchemaBridge(probes={
+                    "jetson_witness": lambda: ProbeEvidence(
+                        shadow=vars(self).get("_jetson_store_available") is True
+                    ),
+                    "memory_lens_workbench": lambda: ProbeEvidence(
+                        registered=registered("memory_lens")
+                    ),
+                })
+            # operator_payload alone reuses the previous sample indefinitely.
+            bridge.poll()
+            payload = bridge.operator_payload()
+            if compact:
+                return {
+                    "snapshot_sha256": payload["snapshot_sha256"],
+                    "state_counts": payload["counts"],
+                    "changed_organs": payload["changed_organs"],
+                    "live_influence": False,
+                }
+            # The witness has a closed spec list. Keep additional registrations
+            # separate from its hashed states. Registration never proves use.
+            running = not vars(self).get("_organism_shadows_closed", False)
+            payload["daemon_probes"] = {
+                "actions": {name: registered(name) for name in (
+                    "memory_lens", "workshop_reactor", "worktree_lab"
+                )},
+                "jetson_store_available": vars(self).get("_jetson_store_available"),
+                "competence_shadow": (
+                    running and os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"
+                    and vars(self).get("_competence_shadow_bridge") is not None
+                ),
+                "causal_psr_shadow": (
+                    running and os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") == "1"
+                    and vars(self).get("_causal_psr_shadow_observer") is not None
+                ),
+            }
+            return payload
+        except Exception:
+            counts = {"state_counts": {}} if compact else {"counts": {}, "organs": []}
+            return dict(snapshot_sha256=None, changed_organs=[], live_influence=False, **counts)
+
     def _jetson_physiology_health(self):
         from core.body.jetson_physiology_store import JetsonPhysiologyStore
 
@@ -17313,7 +17715,9 @@ class MaezDaemon:
 
         @app.post("/body/jetson_physiology")
         def jetson_physiology():
-            from core.body.jetson_physiology import jetson_physiology_shadow_enabled
+            from core.body.jetson_physiology import (
+                INNOVATION_SCHEMA_VERSION, jetson_physiology_shadow_enabled,
+            )
             from core.body.jetson_physiology_store import JetsonPhysiologyStore
 
             def error(name, status):
@@ -17341,11 +17745,33 @@ class MaezDaemon:
             except (ValueError, RecursionError):
                 return error("invalid_report", 400)
             try:
-                result = JetsonPhysiologyStore().ingest(payload, received_at=time.time())
+                store = JetsonPhysiologyStore()
+                received_at = time.time()
+                result = store.ingest(payload, received_at=received_at)
             except (OSError, sqlite3.Error):
+                self._jetson_store_available = False
                 return error("store_unavailable", 503)
             if result.status == "accepted":
+                self._jetson_store_available = True
+                if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") == "1":
+                    try:
+                        if (payload.get("schema_version") == INNOVATION_SCHEMA_VERSION
+                                and payload.get("provenance") == "SENSED"
+                                and payload["seq"] == result.seq):
+                            # The signed BOOTTIME has no UTC anchor. Observe arrival
+                            # at the host, using the exact time passed to the store.
+                            self._enqueue_causal_shadow("jetson", {
+                                "provenance": payload["provenance"],
+                                "label": payload["event_kind"],
+                                "timestamp_s": received_at,
+                                "delta": payload["joint_innovation"],
+                                "web_tainted": False,
+                            })
+                    except Exception:
+                        logger.debug("Jetson innovation shadow unavailable")
                 return jsonify(ok=True, seq=result.seq)
+            if result.status == "misconfigured":
+                self._jetson_store_available = False
             return error(*{
                 "disabled": ("disabled", 404),
                 "unauthorized": ("unauthorized", 401),
@@ -17366,6 +17792,7 @@ class MaezDaemon:
                 "reasoning_loop": _reasoning_loop,
                 "resource_forensics": getattr(self, "_last_fd_forensics", {}) or {},
                 "metacognitive_watchdog": self._watchdog_health(),
+                "body_schema": self._body_schema_payload(compact=True),
                 "uptime_seconds": int(
                     time.time() - datetime.fromisoformat(self.boot_time).timestamp()
                 ),
@@ -17433,6 +17860,24 @@ class MaezDaemon:
         @app.route("/operator/birth_readiness")
         def operator_birth_readiness():
             return jsonify(self._birth_readiness())
+
+        @app.get("/operator/body_schema")
+        def operator_body_schema():
+            return jsonify(self._body_schema_payload())
+
+        @app.get("/operator/o1_status")
+        def operator_o1_status():
+            try:
+                from dataclasses import asdict
+                from core.governance.o1_first_memory import inspect_o1_state
+
+                state = asdict(inspect_o1_state(LEDGER_DB_PATH))
+                if state["staged_path"] is not None:
+                    state["staged_path"] = str(state["staged_path"])
+                return jsonify(state)
+            except Exception:
+                return jsonify(status="integrity_error", reason="inspection_unavailable",
+                               staged_path=None), 503
 
         @app.route("/internal/s7/webauthn/status", methods=["GET"])
         def s7_webauthn_status():
@@ -17936,6 +18381,9 @@ class MaezDaemon:
         def message():
             if not _s7_internal_channel_trusted(request):
                 return jsonify({"ok": False, "error": "s7_internal_channel_untrusted"}), 403
+            hold, reason = self._o1_traffic_hold()
+            if hold:
+                return jsonify(ok=False, error="o1_first_memory_pending", reason=reason), 503
             data = request.get_json(silent=True) or {}
             text = data.get("text", "").strip()
             if not text:
