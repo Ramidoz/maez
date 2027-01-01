@@ -20,7 +20,6 @@ memory/*.ownerlock
 memory/ledger_spool/
 memory/egress_telemetry.key
 memory/drive_curiosity_master.key
-memory/plastic/codex_home/
 memory/chroma/
 # Belt-and-suspenders: after Phase 3 there is also a core/memory/
 # subpackage. A module-path regression could cause a runtime DB to
@@ -109,6 +108,28 @@ memory/*.tmp
 # to produce a dirty tree and risk accidentally committing another
 # instance's lived state on top of the owner's. Untracked 2026-04-23.
 memory/self_awareness.json
+
+# Track A runtime state. Keep the Python modules and JSON baselines in memory/ visible.
+# Workshop locks, provenance, skills and working files
+/memory/.workshop_living.lock
+/memory/.workshop_shared_taint
+/memory/.workshop_skills/
+/memory/.workshop_taint.json
+/memory/.workshop_versions/
+/memory/workshop/
+# The reactor stores its vault directly under MAEZ_DATA (the checkout by default).
+/.workshop_reactor/
+
+# Gestation archives, plastic state (including codex_home), rhythm and watermarks
+/memory/gestation_archive_*/
+/memory/plastic/
+/memory/last_external_consolidation.txt
+/memory/organic_rhythm.json
+/memory/telegram_update_watermark.json
+
+# Organism shadow state at the data root or in its memory directory
+/.organism_shadow/
+/memory/.organism_shadow/
 
 # External vendored tooling checked out as a sibling repo; not ours.
 /superpowers/
