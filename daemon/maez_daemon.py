@@ -2245,6 +2245,40 @@ def _chronology_inputs(self_events, apertures) -> dict:
         return {}
 
 
+def _chat_structural_features(messages, measured, apertures):
+    """Mirror chat_generation_ticket's local bound when no budget was measured."""
+    from core.cognition.self_chronology import ApertureCoverage
+    from core.plastic.competence_proprioceptor import StructuralFeatures
+
+    if measured is not None:
+        tokens, capacity = measured.prompt_tokens, measured.context_limit
+    else:
+        from core.routing import prompt_budget as budget
+
+        # planner_estimate can probe /props on a cold cache. Stay local here.
+        boundary = sys.modules.get("core.routing.generation_boundary")
+        capacity = boundary.cached_context_window() if boundary else None
+        capacity = (
+            capacity or int(os.environ.get("MAEZ_CONTEXT_LIMIT_TOKENS") or 0)
+            or budget._CONSERVATIVE_CONTEXT_FALLBACK
+        )
+        size = sum(len(m["content"].encode()) for m in _plain_llm_messages(messages))
+        tokens = (
+            budget._TEMPLATE_PRELUDE_TOKENS
+            + len(messages) * budget._PER_MESSAGE_OVERHEAD_TOKENS
+            + int(size / budget._FALLBACK_CHARS_PER_TOKEN)
+        )
+    aperture = (
+        ApertureCoverage(apertures[0].observed_count, apertures[0].total_count)
+        if apertures else ApertureCoverage(0, 0)
+    )
+    return StructuralFeatures(
+        prompt_tokens=tokens, n_ctx=capacity, aperture=aperture,
+        recall_entropy=0.5, multi_hop_density=0.5, arithmetic_density=0.5,
+        temporal_density=0.5, domain_support_count=0,
+    )
+
+
 def _cycle_focused_enabled() -> bool:
     return (
         (os.environ.get("MAEZ_CYCLE_FOCUSED_ENABLED", "") or "")
@@ -10543,7 +10577,31 @@ class MaezDaemon:
 
         _recall_stack_config = resolve_recall_stack()
 
-        _chronology = _chronology_inputs(self_events, apertures)
+        _chat_shadow = os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"
+        _workshop_error = None
+        _merged_events, _merged_apertures = self_events, apertures
+        if _chat_shadow or os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") == "1":
+            try:
+                from core.cognition.chat_organism_hooks import (
+                    chat_recall_apertures, chat_workshop_evidence,
+                )
+
+                # Freeze a caller's single-pass scan once for both consumers.
+                _merged_apertures = (
+                    tuple(apertures) if apertures is not None
+                    else chat_recall_apertures(_recall_receipt) or None
+                )
+                if tool_calls:
+                    _workshop_error, _workshop_events = chat_workshop_evidence(tool_calls)
+                    if _workshop_events:
+                        _merged_events = tuple(self_events or ()) + _workshop_events
+            except Exception:
+                logger.debug("chat structural evidence unavailable")
+        try:
+            _chronology = _chronology_inputs(_merged_events, _merged_apertures)
+        except Exception:
+            _chronology = {}
+            logger.debug("chat chronology inputs unavailable")
         try:
             _evidence_envelope = _build_envelope(
                 ledger_db_path=str(LEDGER_DB_PATH),
@@ -11700,6 +11758,29 @@ class MaezDaemon:
                 _activity_status_exc,
             )
 
+        _chat_ticket = None
+        _forecast_attempted = False
+        _photo_result = None
+        _empty_legacy = False
+        _truncation_raised = False
+
+        def _forecast_chat():
+            """Commit once before the first synthesis, including across fallbacks."""
+            nonlocal _chat_ticket, _forecast_attempted
+            if not _chat_shadow or _forecast_attempted:
+                return
+            _forecast_attempted = True
+            try:
+                # stage_pick binds the delivered reading to this original turn.
+                turn_id = (
+                    meaning_turn.turn_id if meaning_turn is not None
+                    else _user_msg_turn_id or _user_msg_submission_id or str(_trace.trace_id)
+                )
+                features = _chat_structural_features(messages, _budget_initial, _merged_apertures)
+                _chat_ticket = self._competence_shadow_pre_turn(turn_id, features)
+            except Exception:
+                logger.debug("chat forecast unavailable")
+
         if _recall_status_reply is not None:
             reply = _recall_status_reply
             _reply_path = ReplyPath.SELF_STATUS
@@ -11734,6 +11815,7 @@ class MaezDaemon:
                 record_focused_cognition_run as _record_focused_cognition_run,
             )
 
+            _forecast_chat()
             _hr = _build_honest_empty_reply(
                 query=_daemon_tool_results[0]['query'],
                 source="web",
@@ -11798,6 +11880,7 @@ class MaezDaemon:
                 if _photo_focused_synth_enabled():
                     _photo_synth = _synthesize_photo_turn
             if _photo_synth is not None:
+                _forecast_chat()
                 try:
                     _photo_result = _synthesize_photo_turn(
                         analysis_text=photo_analysis,
@@ -11933,6 +12016,7 @@ class MaezDaemon:
                             working_set=_focused_working_set,
                             legacy_prompt_chars=_legacy_prompt_chars,
                         )
+                        _forecast_chat()
                         try:
                             _focused_result = _owner_focused_reply(
                                 _focused_synthesize, _focused_working_set, source,
@@ -12033,6 +12117,9 @@ class MaezDaemon:
                 except Exception as _focused_exc:
                     from core.routing.llm_client import LlamaCppContextRejected, OwnerReplyTruncated
 
+                    # Dated recall can go straight to an honesty notice without
+                    # passing the rejection through the legacy exception path.
+                    _truncation_raised = isinstance(_focused_exc, OwnerReplyTruncated)
                     if isinstance(_focused_exc, LlamaCppContextRejected):
                         from core.learning.ordinary_experience import record_reasoning_failure
 
@@ -12143,6 +12230,7 @@ class MaezDaemon:
                             )
                     except Exception:
                         logger.debug("Owner timing observation unavailable")
+                    _forecast_chat()
                     _nm_owner_started = time.monotonic_ns()
                     with (_brain_purpose("owner_reply", producer="daemon.legacy_synthesis"),
                           _llm_client.body_delivery(
@@ -12173,7 +12261,9 @@ class MaezDaemon:
                             ))
                         except Exception:
                             logger.debug("Owner timing receipt unavailable")
-                    reply = (response.message.content or "").strip() or "(no response)"
+                    reply = (response.message.content or "").strip()
+                    _empty_legacy = not reply
+                    reply = reply or "(no response)"
                     _lived_legacy_messages = messages
                     if _felt_measurements:
                         from core.routing.focused_cognition import delivered_block_chars
@@ -12202,6 +12292,13 @@ class MaezDaemon:
                             evidence_directive=evidence_directive,
                         )
                 except Exception as e:
+                    if _chat_ticket is not None and _focused_capacity_rejection is None:
+                        try:
+                            from core.routing.llm_client import OwnerReplyTruncated
+
+                            _truncation_raised = isinstance(e, OwnerReplyTruncated)
+                        except Exception:
+                            logger.debug("chat rejection check unavailable")
                     try:
                         if _focused_capacity_rejection is None and experience_owner is True:
                             from core.learning.ordinary_experience import record_reasoning_failure
@@ -12411,8 +12508,40 @@ class MaezDaemon:
         # Trace: snapshot the pre-audit text so audit.changed_output
         # is a literal pre/post hash comparison, not a guess.
         _trace_pre_audit_text = reply
+        _chronology_violations = None
         if _chronology.get("self_events"):
-            self._verify_reply_chronology(reply, _chronology["self_events"])
+            try:
+                _chronology_violations = self._verify_reply_chronology(reply, _chronology["self_events"])
+            except Exception:
+                logger.debug("chat chronology check unavailable")
+
+        # Score the checked draft once, before a receipt redo or a guard can replace it.
+        _model_draft = False
+        if _chat_ticket is not None:
+            try:
+                from core.plastic.competence_proprioceptor import CognitiveOutcome
+
+                _model_draft = (
+                    bool(reply) and not _empty_legacy
+                    and _delivered_text_origin in (_DELIVERED_MODEL_OUTPUT, _DELIVERED_MODEL_OUTPUT_WITH_SUPPORT)
+                    and getattr(_photo_result, "receipt_reason", None) != "deterministic_fallback"
+                )
+                # The placeholder is not a model answer. Its underlying length
+                # signal still counts, without granting it delivery credit.
+                _finish = getattr(response, "finish_reason", None) if _empty_legacy else _reply_finish
+                _truncated = None
+                if _finish == "length" or _truncation_raised:
+                    _truncated = True
+                elif _finish == "stop" and _model_draft:
+                    _truncated = False
+                _mechanical = CognitiveOutcome(
+                    truncated=_truncated, workshop_error=_workshop_error,
+                    chronology_violations=_chronology_violations if _model_draft else None,
+                )
+                if _mechanical.error is not None:
+                    self._competence_shadow_observe_mechanical(_chat_ticket.turn_id, _mechanical)
+            except Exception:
+                logger.debug("chat mechanical observation unavailable")
         _base_signals = _chat_signals_present
 
         def _measurement_audit(delivered):
@@ -12441,6 +12570,7 @@ class MaezDaemon:
             surface=source,
         )
         if _claim_receipt_outcome.needs_redo:
+            _model_draft = False  # a floor notice is substrate text
             _lived_legacy_messages = None
             _lived_focused_receipts = ()
             _reply_finish = None  # withdrawn: only the reply that replaces it can be whole
@@ -12511,6 +12641,7 @@ class MaezDaemon:
                     )
                 else:
                     reply = _redo_outcome.text
+                    _model_draft = bool(_redo_reply and reply)
                     _lived_legacy_messages = _redo_messages
                     _reply_finish = getattr(_redo_response, "finish_reason", None)
                     if _replace_credit:
@@ -12530,6 +12661,7 @@ class MaezDaemon:
                         outcome="accepted",
                     )
             except Exception as _claim_redo_exc:
+                _model_draft = False
                 logger.warning("claim receipt redo failed on %s: %s", source, _claim_redo_exc)
                 reply = _claim_receipt_floor_notice(
                     _claim_receipt_outcome.action_mismatch
@@ -12557,6 +12689,25 @@ class MaezDaemon:
                 ),
                 outcome=_owner_audit_outcome,
             )
+            if _chat_ticket is not None and _model_draft:
+                try:
+                    from core.plastic.competence_proprioceptor import CognitiveOutcome
+
+                    # Same testimony rule as chat_observe_audit. Silence is unscored.
+                    _support = _owner_audit_outcome.get("support_verdict")
+                    if (
+                        _support is None
+                        and _owner_audit_outcome.get("mode") in ("sentence", "shortcircuit")
+                        and _owner_audit_outcome.get("standing") == "rewritten"
+                        and _owner_audit_outcome.get("flag_count", 0) > 0
+                    ):
+                        _support = "UNSUPPORTED"
+                    if _support in ("SUPPORTED", "UNSUPPORTED"):
+                        self._competence_shadow_observe_testimony(
+                            _chat_ticket.turn_id, CognitiveOutcome(support=_support)
+                        )
+                except Exception:
+                    logger.debug("chat audit observation unavailable")
             # A whole-reply guard substitution is also substrate-authored.
             # Same invariant, same vocabulary — not a competing definition
             # of authorship.

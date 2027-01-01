@@ -24,6 +24,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import threading
 import traceback
@@ -83,6 +84,7 @@ class OpenPick:
     seq: int | None
     exchanges: tuple[str, ...] = ()
     messages: tuple[str, ...] = ()  # what the owner may be answering, in this same chat
+    receipt: PickReceipt | None = field(default=None, repr=False)
 
 
 # ---- private owner phrases never leave into logs or traces ---------------------------
@@ -500,19 +502,22 @@ class _SwitchedOff(Exception):
     """Since the message arrived. What came first and what came after is no longer known."""
 
 
-def _commit(ledger, event: CorrectionEvent, chat: str, ordinal: _Ordinal):
+def _commit(
+    ledger, event: CorrectionEvent, chat: str, ordinal: _Ordinal
+) -> tuple[meaning_ledger.MeaningSnapshot, bool]:
     """Keep a structured correction, unless a newer one arrived first for the same cue."""
     key = (chat, cue_key(event.cue), event.scope)
     with _RAM.commits:
         if not _still_on(ordinal):
             raise _SwitchedOff
-        if _RAM.kept.get(key, ordinal) > ordinal:
+        kept = _RAM.kept.get(key, ordinal) <= ordinal
+        if not kept:
             logger.info("meaning correction not kept: a newer one came first")
         else:
             seq = ledger.record_correction(event, owner_authenticated=True)
             _RAM.kept[key] = ordinal
             logger.info("meaning correction kept operation=%s seq=%d", event.operation, seq)
-        return ledger.snapshot()
+        return ledger.snapshot(), kept
 
 
 def _leave_open(turn: "MeaningTurn", pick: OpenPick) -> None:
@@ -732,11 +737,31 @@ def open_meaning_turn(
         ledger = get_live_meaning_ledger()
         if ledger is None:
             return None
-        view = ledger.snapshot() if event is None else _commit(ledger, event, chat, ordinal)
+        if event is None:
+            view, kept = ledger.snapshot(), False
+        else:
+            view, kept = _commit(ledger, event, chat, ordinal)
     except Exception as exc:
         # The class only. An error may quote what was said.
         logger.warning("meaning ledger unavailable: %s", type(exc).__name__)
         return _in_hand(MeaningTurn(**turn, readings=())) if event is not None else None
+
+    # Outside the commit lock. A shadow failure cannot undo the owner's correction.
+    if (kept and pick is not None and os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"):
+        try:
+            receipt = pick.receipt
+            if (receipt is not None and pick.seq is not None
+                    and receipt.event_id.startswith("pick:")):
+                original = receipt.event_id.removeprefix("pick:")
+                if original:
+                    from core.cognition.chat_organism_hooks import chat_observe_testimony
+
+                    chat_observe_testimony(
+                        original, correction_event=event, pick=receipt,
+                        pick_seq=pick.seq, owner_authenticated=True,
+                    )
+        except Exception as exc:
+            logger.debug("meaning testimony unavailable: %s", type(exc).__name__)
 
     scope, dated = "standing", False
     if event is not None:
@@ -854,7 +879,7 @@ def settle_delivery(chat_id, turn_id: str, delivered) -> int | None:
             seq = ledger.record_pick(receipt)
     if seq is not None:
         pick = (receipt.cue, receipt.scope, receipt.selected, seq, receipt.exchange_ids)
-        _leave_open(turn, OpenPick(*pick, messages=messages))
+        _leave_open(turn, OpenPick(*pick, messages=messages, receipt=receipt))
     elif not meaning_ledger_enabled():
         let_go()
     return seq
