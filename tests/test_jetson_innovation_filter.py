@@ -604,6 +604,12 @@ def test_reject_impossible_state_even_with_matching_checksum(tmp_path):
         {"level": 1e200},
         {"previous": 1e200},
         {"variance": -1},
+        {"excursion": 1},
+        {"excursion": -1, "excursion_support": 2},
+        {"excursion": 1, "excursion_support": True},
+        {"excursion": 1, "excursion_support": 1},
+        {"excursion": 1, "excursion_support": 257},
+        {"excursion_support": 2},
         {"power": 1, "cross": 2},
         {"rho": 8},
         {"seen": False},
@@ -670,3 +676,139 @@ def test_cpu_p95_per_native_tick():
         p95 = sorted(timings)[math.ceil(0.95 * len(timings)) - 1]
         print(f"CPU {name} p95={p95} ns ticks={len(timings)} channels={len(wire.CHANNELS)}")
         assert p95 < 500_000
+
+
+def quantized_idle(seed, ticks):
+    """Synthetic native units. Independent holds and occasional long shared plateaus."""
+    rng = random.Random(seed)
+    row = {}
+    for t in range(ticks):
+        if t % 997 < 640:
+            if t % 5 == 0:
+                row["load1"] = rng.randrange(6) / 100
+            if t % 7 == 0:
+                row["ram_pct"] = 40 + rng.randrange(7) * 0.003
+            if t % 31 == 0:
+                row["fan_pwm"] = 9 * rng.randrange(2)
+            if t % 11 == 0:
+                row["VDD_SOC_mw"] = 1080 + 40 * rng.randrange(3)
+            row["VDD_IN_mw"] = 5600 + 10 * rng.randrange(-4, 5)
+            row["cpu_c"] = 46 + 0.25 * rng.randrange(-1, 2)
+        yield row.copy()
+
+
+@pytest.mark.parametrize("seed,flat_start", [(1729, 0), (0, 256)])
+def test_quantized_idle_no_variance_collapse(seed, flat_start):
+    model = limb.EdgeInnovationFilter()
+    ticks = 10_000
+    peak = 0
+    for t, row in enumerate(quantized_idle(seed, ticks)):
+        if t == 0:
+            base = row
+        event = model.step(base if t < flat_start else row, t)
+        if event:
+            peak = max(peak, event["joint_innovation"])
+    print(f"quantized idle sent={model.seq} suppressed={model.suppressed} {ticks=} {peak=}")
+    assert (model.seq + model.suppressed) / ticks < 0.005
+    assert peak < 1e9
+
+
+@pytest.mark.parametrize("name,jump", [("VDD_IN_mw", 2500), ("cpu_c", 15), ("load1", 2)])
+def test_quantized_shocks_and_returns(name, jump):
+    trials = 20
+    hits = Counter()
+    peak = 0
+    for seed in range(trials):
+        model = limb.EdgeInnovationFilter()
+        found = set()
+        for t, row in enumerate(quantized_idle(seed, 1160)):
+            if t == 980:
+                control = limb.EdgeInnovationFilter.from_state_dict(model.to_state_dict())
+            if 980 <= t < 990:
+                assert control.step(row, t) is None
+            if 980 <= t < 1100:
+                # Start on the plateau, then resume normal ripple before returning.
+                row[name] += jump * (min(1, (t - 979) / 10) if name == "cpu_c" else 1)
+            event = model.step(row, t)
+            if not event:
+                continue
+            peak = max(peak, event["joint_innovation"])
+            kind = event["event_kind"]
+            shift = event["baseline_shift_summary"].get(name, 0)
+            if 980 <= t < 990 and kind == "impulse" and event["channel_residuals"][name] > 0:
+                found.add(kind)
+            if 980 <= t < 996 and kind == "regime_shift" and shift > 0:
+                found.add(kind)
+            if 1100 <= t < 1116 and kind == "recovery" and shift < 0:
+                found.add(kind)
+        hits.update(found)
+    print(f"quantized {name} {trials=} hits={dict(hits)} {peak=}")
+    assert peak < 1e9
+    for kind in ("impulse", "regime_shift", "recovery"):
+        assert hits[kind] / trials >= 0.95
+
+
+@pytest.mark.parametrize("step", [0.003, 9, 40])
+def test_learned_quantum_survives_plateau_and_restart(tmp_path, step):
+    model = limb.EdgeInnovationFilter()
+    for t in range(400):
+        assert model.step({"x": step if t == 1 else 0}, t) is None
+    path = tmp_path / "idle.json"
+    model.save(path)
+    original = path.read_bytes()
+    restored = limb.EdgeInnovationFilter.load(path)
+    restored.save(path)
+    assert path.read_bytes() == original
+    for t in range(400, 720):
+        assert restored.step({"x": step if t < 410 else 2 * step}, t) is None
+    assert restored.suppressed == 0
+    state = restored.to_state_dict()
+    assert state["schema_version"] == "jetson_innovation_state.v2"
+    row = state["channels"]["x"]
+    assert row["quantum"] == step
+    for invalid in (-1, True, math.nan, math.inf, 1e101, None):
+        with pytest.raises(ValueError):
+            limb.EdgeInnovationFilter.from_state_dict(
+                state | {"channels": {"x": row | {"quantum": invalid}}}
+            )
+
+
+@pytest.mark.parametrize("base,new", [(5600, 8100), (0, 1), (-9e99, 9e99)])
+def test_first_step_after_constant_calibration_has_bounded_energy(base, new):
+    keys = range(limb.EdgeInnovationFilter.MAX_CHANNELS)
+    model = warm({str(k): base for k in keys}, 128)
+    for t, kind in enumerate(("impulse", "regime_shift"), 128):
+        event = model.step({str(k): new for k in keys}, t)
+        assert event["event_kind"] == kind
+        assert 0 < event["joint_innovation"] < 1e9
+
+
+@pytest.mark.parametrize("duration", [1, 32])
+def test_repeated_exact_returns_teach_resolution_after_flat_warmup(duration):
+    model = warm({"x": 0})
+    for t in range(256, 1280):
+        model.step({"x": 9 if t % 64 < duration else 0}, t)
+    assert model.seq + model.suppressed <= 8
+    assert model.channels["x"].quantum == 9
+    assert model.step({"x": 90}, 1280)["event_kind"] == "impulse"
+
+
+def test_flat_start_then_new_quantized_operating_range():
+    model = warm({"x": 0})
+    for t in range(256, 1256):
+        # The new idle levels never return to the initial operating point.
+        model.step({"x": 100 + (t // 16) % 3}, t)
+    assert model.seq + model.suppressed <= 10
+    assert model.channels["x"].quantum == 1
+    assert model.step({"x": 200}, 1256)["event_kind"] == "impulse"
+
+
+@pytest.mark.parametrize("hold,early_step", [(2, 0), (32, 1)])
+def test_recurring_plateaus_can_establish_coarser_resolution(hold, early_step):
+    model = limb.EdgeInnovationFilter()
+    for t in range(256):
+        model.step({"x": early_step if t == 1 else 0}, t)
+    for t in range(256, 10_256):
+        model.step({"x": 9 * ((t // hold) % 2)}, t)
+    assert model.seq + model.suppressed < 50
+    assert model.step({"x": 90}, 10_256)["event_kind"] == "impulse"

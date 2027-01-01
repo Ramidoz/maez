@@ -600,3 +600,38 @@ def test_publisher_requires_canonical_native_loopback_without_ip_literals():
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             with pytest.raises(ValueError):
                 ipaddress.ip_address(node.value.strip("[]"))
+
+
+def test_v1_checkpoint_recalibrates_without_reusing_sequence(tmp_path):
+    path = tmp_path / "innovation.json"
+    model = warm()
+    assert model.step({"load1": 7}, 1)["seq"] == 1
+    state = model.to_state_dict()
+    state["schema_version"] = "jetson_innovation_state.v1"
+    row = state["channels"]["load1"]
+    for key in set(row) - set(
+        "level previous seen pairs support power cross rho variance tail_mass tail_excess "
+        "up down pending origin origin_limit".split()
+    ):
+        del row[key]
+
+    def write_legacy():
+        packet = {"state": state, "sha256": hashlib.sha256(edge._canonical(state)).hexdigest()}
+        path.write_bytes(edge._canonical(packet))
+
+    write_legacy()
+    with pytest.raises(ValueError):
+        edge.EdgeInnovationFilter.from_state_dict(state)
+    shadow = daemon._InnovationShadow(path, BOOT)
+    assert shadow.model.channels == {}
+    assert shadow.model.tokens == state["tokens"]
+    for t in range(2, 67):
+        assert shadow.model.step({"load1": 7}, t) is None
+    assert shadow.model.step({"load1": 1}, 67)["seq"] == 2
+    asyncio.run(shadow.checkpoint())
+    assert json.loads(path.read_bytes())["state"]["schema_version"] == "jetson_innovation_state.v2"
+
+    row["variance"] = -1
+    write_legacy()
+    with pytest.raises(ValueError):
+        edge.EdgeInnovationFilter.load(path)

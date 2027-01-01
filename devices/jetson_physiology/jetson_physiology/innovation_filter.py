@@ -19,12 +19,13 @@ from typing import Literal, TypedDict
 
 
 SCHEMA_VERSION = "jetson_innovation.v0"
-_STATE_VERSION = "jetson_innovation_state.v1"
+_STATE_VERSION = "jetson_innovation_state.v2"
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ENVELOPE_CHANNEL_LIMIT = 64  # Protocol bound, independent of a filter's smaller local budget.
-# Saturate only the reported energy for numerically singular channels.
-# Decisions always use the original signed errors in native units.
-_FINITE_COMPONENT = math.sqrt(sys.float_info.max / (2 * _ENVELOPE_CHANNEL_LIMIT))
+# Winsorize only the reported standardized residual. Even a full-width
+# singular observation contributes at most 64 * 64² to joint energy.
+# Detection retains the native signed error.
+_MAX_Z = 64.0
 
 
 class InnovationEnvelope(TypedDict):
@@ -137,6 +138,9 @@ class _Channel:
     cross: float = 0.0
     rho: float = 0.0
     variance: float = 0.0
+    quantum: float = 0.0
+    excursion: float = 0.0
+    excursion_support: int = 0
     tail_mass: float = 0.0
     tail_excess: float = 0.0
     up: float = 0.0
@@ -150,7 +154,33 @@ class _Channel:
         self.up = self.down = 0.0
         self.pending = None
 
+    def _observe_excursion(self, distance, horizon):
+        # After a flat start or a change in resolution, every toggle may
+        # look like a shock. Require repeated spans on a common grid
+        # and sqrt(horizon) supporting observations. Allow for rounding
+        # when subtracting sensor values with a large common offset.
+        if self.excursion:
+            small, large = sorted((distance, self.excursion))
+            tolerance = 2 * max(math.ulp(self.level), math.ulp(large))
+            if abs(math.remainder(large, small)) <= tolerance:
+                self.excursion = small
+                self.excursion_support = min(self.seen, self.excursion_support + self.support)
+                if self.excursion_support >= math.sqrt(horizon):
+                    self.quantum = small
+                    self.excursion = 0.0
+                    self.excursion_support = 0
+                return
+        self.excursion = distance
+        self.excursion_support = self.support
+
     def _learn(self, value, error, scale, horizon):
+        # Refine the step on accepted adjacent readings. Held onsets
+        # replace the true previous observation with a synthetic lag.
+        step = abs(value - self.previous)
+        if step and self.pending is None:
+            self.quantum = min(self.quantum or step, step)
+            self.excursion = 0.0
+            self.excursion_support = 0
         self.pairs += 1
         gain = 1 / min(self.pairs, horizon)
         lag, delta = self.previous - self.level, value - self.level
@@ -161,6 +191,7 @@ class _Channel:
         self.support = min(self.support + 1, horizon)
         self.level += delta / self.support
         self.previous = value
+        self.pending = None
         self._noise(error, scale, gain)
 
     def _noise(self, error, scale, gain):
@@ -169,10 +200,14 @@ class _Channel:
         self.tail_mass += gain * ((excess > 0) - self.tail_mass)
         self.tail_excess += gain * (excess - self.tail_excess)
 
-    def _shift(self, value, limit):
+    def _shift(self, value, limit, horizon):
         old = self.level
         # Use the two confirming readings to avoid anchoring to a single extreme.
         first = self.pending if self.pending is not None else self.previous
+        # Exclude the initial shock. Later moves from a settled plateau
+        # can teach resolution even if the original level never returns.
+        if self.origin is not None and first == value and value != old:
+            self._observe_excursion(abs(value - old), horizon)
         self.level = (first + value) / 2
         # Only two readings support this center. Keep the much better
         # supported noise and AR estimates while refining the new level.
@@ -197,8 +232,11 @@ class _Channel:
     def observe(self, value, width, horizon, warmup_pairs):
         prediction = self.level + self.rho * (self.previous - self.level)
         error = value - prediction
-        scale = max(math.sqrt(self.variance), math.ulp(self.level))
-        z = min(abs(error) / scale, _FINITE_COMPONENT)
+        rms = max(math.sqrt(self.variance), math.ulp(self.level))
+        # Allow two resolution steps at each end of a difference. Flat
+        # samples cannot shrink this floor or accumulate CUSUM evidence.
+        scale = max(rms, 4 * self.quantum)
+        z = min(abs(error) / scale, _MAX_Z)
         if self.pairs >= warmup_pairs:
             # Estimate the upper quantile from an exponential fit to excesses
             # above the prior RMS. Target one exceedance per horizon across
@@ -214,12 +252,13 @@ class _Channel:
                 gain = 1 / min(self.pairs, horizon)
                 if shock and (onset > 0) == (error > 0):
                     # Differencing removes the common step from the noise estimate.
-                    self._noise((value - self.pending) / math.sqrt(2), scale, gain)
-                    return (error, z * z, *self._shift(value, limit))
+                    self._noise((value - self.pending) / math.sqrt(2), rms, gain)
+                    return (error, z * z, *self._shift(value, limit, horizon))
+                if not self.quantum and value == self.level and onset:
+                    self._observe_excursion(abs(onset), horizon)
                 # A rejected onset still teaches us about tails. Bound its
                 # influence once a formerly constant channel has a noise scale.
-                self._noise(min(abs(onset), limit) if self.variance else onset, scale, gain)
-                self.pending = None
+                self._noise(min(abs(onset), limit) if self.variance else onset, rms, gain)
             if shock:
                 # Hold the level and lag until the next sample disambiguates.
                 self.reset_lag(self.level)
@@ -231,8 +270,8 @@ class _Channel:
             self.up = max(0.0, self.up + error - scale)
             self.down = max(0.0, self.down - error - scale)
             if max(self.up, self.down) > limit + scale:
-                return (error, z * z, *self._shift(value, limit))
-        self._learn(value, error, scale, horizon)
+                return (error, z * z, *self._shift(value, limit, horizon))
+        self._learn(value, error, rms, horizon)
         return error, z * z, None, None
 
     @classmethod
@@ -261,7 +300,16 @@ class _Channel:
                 raise ValueError("invalid channel moment")
         ch = cls(**row)
         if (
-            min(ch.variance, ch.power, ch.tail_excess, ch.up, ch.down, ch.origin_limit) < 0
+            not 0 <= ch.quantum < 2e100
+            or not 0 <= ch.excursion < 2e100
+            or type(ch.excursion_support) is not int
+            or (
+                not 2 <= ch.excursion_support <= min(ch.seen, horizon)
+                if ch.excursion
+                else ch.excursion_support != 0
+            )
+            or ((ch.quantum or ch.excursion) and not ch.pairs)
+            or min(ch.variance, ch.power, ch.tail_excess, ch.up, ch.down, ch.origin_limit) < 0
             or (ch.origin is None) != (ch.origin_limit == 0)
             or abs(ch.cross) > ch.power
             or ch.rho != (ch.cross / ch.power if ch.power else 0.0)
@@ -276,7 +324,7 @@ class EdgeInnovationFilter:
 
     step returns at most one cue. Residuals and confirmed level deltas keep
     native units. Joint innovation is the sum of squared prior standardized
-    residuals (diagonal Mahalanobis energy). Sequence counts emitted cues.
+    residuals, clipped per coordinate before squaring. Sequence counts emitted cues.
 
     Calibration defaults to a quarter horizon of adjacent pairs. Missing values
     break adjacency without erasing the learned fit. Supply a distinct boot_id
@@ -505,4 +553,19 @@ class EdgeInnovationFilter:
             or data != _canonical(packet)
         ):
             raise ValueError("invalid innovation checkpoint")
-        return cls.from_state_dict(packet["state"])
+        state = packet["state"]
+        if type(state) is dict and state.get("schema_version") == "jetson_innovation_state.v1":
+            # A rejected checkpoint disables the shadow. Validate the exact
+            # legacy layout before dropping its calibration, retaining the
+            # same-boot sequence watermark and transmission budget.
+            if type(state.get("channels")) is not dict:
+                raise ValueError("invalid legacy channels")
+            defaults = dict(quantum=0.0, excursion=0.0, excursion_support=0)
+            for row in state["channels"].values():
+                if type(row) is not dict or row.keys() & defaults.keys():
+                    raise ValueError("invalid legacy channel")
+                row.update(defaults)
+            model = cls.from_state_dict(state | {"schema_version": _STATE_VERSION})
+            model.channels.clear()
+            return model
+        return cls.from_state_dict(state)
