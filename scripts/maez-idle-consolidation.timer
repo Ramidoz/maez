@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Maez idle consolidation nightly at 04:45 local time
+
+[Timer]
+OnCalendar=*-*-* 04:45:00
+Persistent=false
+Unit=maez-idle-consolidation.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,33 @@
+[Unit]
+Description=Maez idle organism consolidation on a private snapshot
+Documentation=file:///home/rohit/maez/scripts/idle_organism_consolidation.py
+After=maez.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/rohit/maez
+Nice=15
+CPUAffinity=0-3 10-31
+UMask=0077
+Environment=CUDA_VISIBLE_DEVICES=
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=LD_LIBRARY_PATH=/home/rohit/maez/vendor/sqlite/lib
+# The CLI requires output outside the input tree. Stage privately next to
+# the checkout, then publish the finished directory without overwriting.
+# The ":" prefix leaves shell variables intact. Double percent signs are
+# systemd escapes for date and stat.
+ExecStart=:/bin/bash -euc '\
+    shadow=/home/rohit/maez/.organism_shadow; \
+    dest=$shadow/idle_consolidation; \
+    for dir in "$shadow" "$dest"; do \
+        test ! -L "$dir"; mkdir -p "$dir"; test -O "$dir"; \
+        test "$(stat -c %%a "$dir")" = 700; \
+    done; \
+    stamp=$(date -u +%%Y%%m%%dT%%H%%M%%S.%%NZ); \
+    out=$(mktemp -d /home/rohit/.maez-idle.XXXXXXXXXX); \
+    /home/rohit/maez/.venv/bin/python -m scripts.idle_organism_consolidation --stage-from /home/rohit/maez --out-dir "$out" || { \
+        rc=$?; rmdir "$out" || true; exit "$rc"; \
+    }; \
+    mv -Tn "$out" "$dest/$stamp"; test ! -e "$out"'

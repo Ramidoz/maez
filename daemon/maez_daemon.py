@@ -6963,6 +6963,23 @@ class MaezDaemon:
             logger.debug("reply chronology unavailable")
             return ()
 
+    @staticmethod
+    def _organism_shadow_directory():
+        """Both shadow writers require a private directory without symlinks."""
+        import stat
+
+        from core.infra import paths
+
+        directory = paths.data_dir().absolute() / ".organism_shadow"
+        if directory.resolve() != directory or {"memory", "logs"} & set(directory.parts):
+            raise ValueError("isolated directory required")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise ValueError("private directory required")
+        return directory
+
     def _competence_shadow_call(self, method, turn_id, evidence):
         if (os.environ.get("MAEZ_COMPETENCE_SHADOW") != "1"
                 or getattr(self, "_organism_shadows_closed", False)):
@@ -6970,22 +6987,12 @@ class MaezDaemon:
         try:
             bridge = getattr(self, "_competence_shadow_bridge", None)
             if bridge is None:
-                import stat
-
-                from core.infra import paths
                 from core.plastic.competence_shadow_bridge import CompetenceShadowBridge
 
                 with vars(self).setdefault("_competence_init_lock", threading.Lock()):
                     bridge = getattr(self, "_competence_shadow_bridge", None)
                     if bridge is None:
-                        directory = paths.data_dir().absolute() / ".organism_shadow"
-                        if directory.resolve() != directory or {"memory", "logs"} & set(directory.parts):
-                            return None
-                        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                        info = directory.lstat()
-                        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                                or stat.S_IMODE(info.st_mode) != 0o700):
-                            return None
+                        directory = self._organism_shadow_directory()
                         bridge = CompetenceShadowBridge(directory / "competence_shadow.db")
                         self._competence_shadow_bridge = bridge
             return getattr(bridge, method)(turn_id, evidence)
@@ -7095,75 +7102,159 @@ class MaezDaemon:
 
     def _enqueue_causal_shadow(self, kind, item):
         """DNS ruling 2. Serialize both streams off the HTTP and action threads."""
+        if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
+            return
         try:
-            if (os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1"
-                    or getattr(self, "_organism_shadows_closed", False)):
-                return
-            inbox = getattr(self, "_causal_psr_queue", None)
-            if inbox is None:
-                from queue import Queue
+            from queue import Queue
 
-                with vars(self).setdefault("_causal_psr_init_lock", threading.Lock()):
-                    inbox = getattr(self, "_causal_psr_queue", None)
-                    if inbox is None:
-                        inbox = Queue(maxsize=64)
-                        worker = threading.Thread(
-                            target=self._run_causal_shadow, args=(inbox,),
-                            name="causal-psr-shadow", daemon=True,
-                        )
-                        worker.start()
-                        self._causal_psr_worker = worker
-                        self._causal_psr_queue = inbox
-            inbox.put_nowait((kind, item))
+            # Serialize admission with shutdown, never with ingestion or disk I/O.
+            with vars(self).setdefault("_causal_psr_init_lock", threading.Lock()):
+                if getattr(self, "_organism_shadows_closed", False):
+                    return
+                inbox = getattr(self, "_causal_psr_queue", None)
+                if inbox is None:
+                    # Reserve one slot for shutdown even during a slow save.
+                    inbox = Queue(maxsize=65)
+                    worker = threading.Thread(
+                        target=self._run_causal_shadow, args=(inbox,),
+                        name="causal-psr-shadow", daemon=True,
+                    )
+                    worker.start()
+                    self._causal_psr_worker = worker
+                    self._causal_psr_queue = inbox
+                # This lock serializes all producers. The consumer can only
+                # free space between this check and put_nowait.
+                if inbox.qsize() < inbox.maxsize - 1:
+                    inbox.put_nowait((kind, item))
         except Exception:
             # A full queue loses a shadow observation, never a native response.
             logger.debug("causal shadow submission skipped")
 
+    def _open_causal_shadow(self, verify_cue):
+        from core.plastic.causal_psr_shadow_observer import CausalPSRShadowObserver
+
+        try:
+            path = self._organism_shadow_directory() / "causal_psr_shadow.ckpt"
+            observer = CausalPSRShadowObserver.load_checkpoint(path, verify_cue=verify_cue)
+            self._causal_psr_last_save = datetime.fromtimestamp(
+                path.stat().st_mtime, timezone.utc
+            ).isoformat()
+            return observer
+        except Exception as exc:
+            logger.warning("Causal PSR checkpoint unavailable (%s), starting fresh", type(exc).__name__)
+            return CausalPSRShadowObserver(
+                verify_cue=verify_cue, live_control=False, live_influence=False,
+            )
+
+    def _save_causal_shadow(self, observer):
+        if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
+            return False
+        try:
+            directory = self._organism_shadow_directory()
+            # Validate the destination too. save_checkpoint only checks its own
+            # exclusive-create path, which cannot be the published checkpoint.
+            path = observer._path(directory / "causal_psr_shadow.ckpt")
+            temp = directory / f".causal_psr_{uuid.uuid4().hex}.tmp"
+            try:
+                observer.save_checkpoint(temp)
+                os.replace(temp, path)
+            except FileExistsError:
+                raise  # exclusive creation lost, never unlink someone else's file
+            except Exception:
+                temp.unlink(missing_ok=True)
+                raise
+            self._causal_psr_last_save = datetime.now(timezone.utc).isoformat()
+            self._causal_psr_saves = getattr(self, "_causal_psr_saves", 0) + 1
+            return True
+        except Exception as exc:
+            logger.warning("Causal PSR checkpoint save failed (%s)", type(exc).__name__)
+            return False
+
     def _run_causal_shadow(self, inbox):
-        accepted = None
+        accepted = observer = None
+        dirty = 0
+
+        def publish():
+            # The observer requires serialized access. Give HTTP readers only
+            # a complete content-free snapshot, never the mutable observer.
+            graph = observer.graph
+            self._causal_psr_status = dict(
+                receipts_ingested=len(observer._roots), impulses_ingested=len(observer._impulses),
+                fitted=graph is not None, graph_digest=graph.graph_digest if graph is not None else None,
+                checkpoint_saved_count=getattr(self, "_causal_psr_saves", 0),
+                last_checkpoint_utc=getattr(self, "_causal_psr_last_save", None),
+            )
 
         def verify_cue(candidate):
             # One transient capability for the exact store-authenticated projection.
             return accepted is not None and candidate == accepted
 
-        while not getattr(self, "_organism_shadows_closed", False):
+        while True:
             job = inbox.get()
             try:
                 if job is None:
-                    return
+                    break
                 if os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") != "1":
                     continue
-                observer = getattr(self, "_causal_psr_shadow_observer", None)
                 if observer is None:
-                    from core.plastic.causal_psr_shadow_observer import CausalPSRShadowObserver
-
-                    observer = self._causal_psr_shadow_observer = CausalPSRShadowObserver(
-                        verify_cue=verify_cue, live_control=False, live_influence=False,
-                    )
+                    observer = self._causal_psr_shadow_observer = self._open_causal_shadow(verify_cue)
+                    publish()
                 if job[0] == "receipt":
-                    observer.ingest_receipt(job[1])
+                    event = observer.ingest_receipt(job[1])
                 elif job[0] == "jetson":
                     accepted = job[1]
-                    observer.ingest_impulse(accepted.copy())
+                    event = observer.ingest_impulse(accepted.copy())
+                    accepted = None
+                else:
+                    continue
+                if event is not None:
+                    dirty += 1
+                    if dirty % 25 == 0 and self._save_causal_shadow(observer):
+                        dirty = 0
+                    publish()
             except Exception:
                 logger.debug("causal shadow observation skipped")
             finally:
                 accepted = job = None
                 inbox.task_done()
+        if dirty and self._save_causal_shadow(observer):
+            publish()
+
+    def _causal_psr_payload(self):
+        """No observer creation, fitting, or access to individual rows."""
+        enabled = os.environ.get("MAEZ_CAUSAL_PSR_SHADOW") == "1"
+        payload = dict(
+            enabled=enabled, live_control=False, live_influence=False,
+            receipts_ingested=0, impulses_ingested=0, fitted=False, graph_digest=None,
+            checkpoint_exists=False, checkpoint_saved_count=0, last_checkpoint_utc=None,
+        )
+        if not enabled:
+            return payload
+        try:
+            from core.infra import paths
+
+            path = paths.data_dir() / ".organism_shadow" / "causal_psr_shadow.ckpt"
+            payload["checkpoint_exists"] = path.is_file() and not path.is_symlink()
+        except OSError:
+            pass
+        payload.update(getattr(self, "_causal_psr_status", {}))
+        return payload
 
     def _close_organism_shadows(self):
-        self._organism_shadows_closed = True
         try:
-            if (worker := getattr(self, "_causal_psr_worker", None)) is not None:
-                from queue import Full
-
-                try:
-                    self._causal_psr_queue.put_nowait(None)
-                except Full:
-                    pass  # The worker is not waiting for a job.
-                worker.join(timeout=1.0)
+            with vars(self).setdefault("_causal_psr_init_lock", threading.Lock()):
+                worker = getattr(self, "_causal_psr_worker", None)
+                closing = getattr(self, "_organism_shadows_closed", False)
+                self._organism_shadows_closed = True
+            if worker is not None and not closing:
+                # The FIFO sentinel follows every admitted job, including when
+                # the queue was full. Only the worker ever checkpoints.
+                self._causal_psr_queue.put_nowait(None)
+                worker.join(timeout=5.0)
+                if worker.is_alive():
+                    logger.warning("Causal PSR checkpoint shutdown still pending")
         except Exception:
-            logger.debug("causal shadow close unavailable")
+            logger.warning("Causal PSR shadow close unavailable")
         try:
             if (bridge := getattr(self, "_competence_shadow_bridge", None)) is not None:
                 bridge.close()
@@ -9502,6 +9593,8 @@ class MaezDaemon:
                     self._last_cycle_tool_summary["curiosity_session_id"] = investigation.session_id
                 if investigation.failed:
                     self._last_cycle_tool_summary["curiosity_failed"] = True
+                elif investigation.observed:
+                    self._observed_curiosity_desk = investigation.desk
             _mark_due_wakes_fired()
 
         if _nm_bg_decision is not None and _nm_bg_organ is not None:
@@ -10125,6 +10218,7 @@ class MaezDaemon:
         # for future use as parent_turn_id when slice 2.5c plumbs the
         # model_reply turn (gated on slice 3 evidence-envelope work).
         _user_msg_submission_id = None
+        self._observed_ledger_writer = None
         try:
             from core.ledger.writer import try_write_turn as _try_write_turn
             from core.ledger.writes_flag import (
@@ -10169,6 +10263,10 @@ class MaezDaemon:
                     taint_labels=["owner_utterance"],
                     privacy_access="public",
                 )
+                if _user_msg_turn_id and os.environ.get("MAEZ_LEDGER_OWNER_PID") == str(os.getpid()):
+                    owner = sys.modules.get("core.ledger.owner")
+                    if owner is not None:
+                        self._observed_ledger_writer = vars(owner).get("_writer")
         except Exception:
             # Belt-and-suspenders: try_write_turn is already exception-
             # safe, but a broken core.ledger import path must never
@@ -15666,6 +15764,7 @@ class MaezDaemon:
     def _pace_body_cycle(self, started_mono, period_s, bus, *, preempted=False, wake=None):
         """Sleep only the unused part of the chosen start-to-start interval."""
         target = float(LOOP_INTERVAL)
+        self._paced_allocation = None
         # Capture before regulate() emits the tick's own body_regulation event.
         sensory = self._presence_sensory(bus)
         regulated = False
@@ -15697,6 +15796,8 @@ class MaezDaemon:
             remaining = started_mono + target - time.monotonic()
             if remaining <= 0:
                 break
+            if regulated:
+                self._paced_allocation = action
             time.sleep(min(1.0, remaining))
 
     def _start_curiosity(self):
@@ -15748,6 +15849,8 @@ class MaezDaemon:
         previous_start = None
         self._progress_start = None
         while self._autonomy_active():
+            self._attention_wake_controller = self._observed_curiosity_desk = None
+            self._paced_allocation = None
             if self._o1_traffic_hold()[0]:
                 # Stay live and interruptible without executing deferred actions,
                 # advancing the cycle counter or occupying the first lived slot.
@@ -16422,6 +16525,9 @@ class MaezDaemon:
                     if _cf_started_for_wake:
                         self._attention_bus = _event_bus
                     self._effort_episode = _attention_decision.episode_id if _cf_started_for_wake else None
+                    if (_attention_wake and _cycle_doorman_gate.wake
+                            and _cycle_doorman_gate.reason_code == DoormanReasonCode.WAKE_ATTENTION.value):
+                        self._attention_wake_controller = _attention_ctrl
                     try:
                         result = self._run_reasoning_turn(
                             snap, stale_fields=stale, bus=_event_bus, period_s=period_s,
@@ -17621,31 +17727,138 @@ class MaezDaemon:
             logging.shutdown()
             os._exit(0)
 
+    def _body_action_registered(self, name):
+        engine = vars(self).get("actions")
+        module = sys.modules.get("core.actions.action_engine")
+        if module is None or engine is None:
+            return None
+        return name in vars(module)["ACTION_TIERS"] and any(
+            callable(vars(cls).get("_do_" + name)) for cls in type(engine).__mro__
+        )
+
+    def _body_schema_probes(self):
+        """Decisions 24, 39. Read published fields only, never factories or stores."""
+        from core.body.live_schema_witness import DEFAULT_SPECS, ProbeEvidence
+
+        # Preserve the native episode join for reasoning_posture, per-instance
+        # shadow calls for consequence_recall_ranker and child check for organ_forge.
+        # placenta_lookahead has no singleton. A continuous body is not evidence.
+        probes = {spec.organ_id: spec.probe for spec in DEFAULT_SPECS}
+        host = vars(self)
+
+        def singleton(module, field):
+            loaded = sys.modules.get("core.plastic." + module)
+            return vars(loaded)[field] if loaded is not None else None
+
+        def cycling():
+            return host.get("running") is True and host.get("watchdog_state") != "safe_standby"
+
+        ledger_registration = probes["ledger_writes"]
+        curiosity_registration = probes["drive_driven_curiosity"]
+        posture_episode = probes["reasoning_posture"]
+
+        def ledger():
+            evidence = ledger_registration()
+            owner = sys.modules.get("core.ledger.owner")
+            if (evidence.registered and owner is not None
+                    and vars(owner)["_writer"] is host.get("_observed_ledger_writer")):
+                # try_write_turn shadows the turn. It never governs the reply.
+                return evidence._replace(shadow=True, steering=False)
+            return evidence
+
+        def curiosity():
+            evidence = curiosity_registration()
+            desk = host.get("_curiosity")
+            if (evidence.registered and cycling() and desk is not None
+                    and host.get("_observed_curiosity_desk") is desk):
+                return evidence._replace(steering=True)
+            return evidence
+
+        def posture():
+            evidence = posture_episode()
+            return evidence if cycling() else evidence._replace(steering=None)
+
+        def attention():
+            ctrl = singleton("attention_controller", "_LIVE_CONTROLLER")
+            return ProbeEvidence(
+                registered=ctrl is not None,
+                steering=ctrl is not None and cycling()
+                and host.get("_attention_wake_controller") is ctrl,
+            )
+
+        def pacing():
+            reg = singleton("body_regulator", "_LIVE")
+            if reg is None or vars(reg)["_closed"] is True:
+                return ProbeEvidence(registered=False)
+            # A restored policy snapshot has no pending allocation. Match
+            # the exact allocation consumed by the daemon's pacing loop.
+            pending = vars(reg).get("_pending")
+            action = host.get("_paced_allocation")
+            active = (
+                vars(reg)["_closed"] is False and cycling()
+                and host.get("_body_regulator") is reg and action is not None
+                and pending is not None and pending[2] is action
+                and vars(reg)["_snapshot"]["mode"] == "policy"
+            )
+            return ProbeEvidence(registered=True, steering=active)
+
+        def modulation():
+            organ = singleton("bridge", "_LIVE_ORGAN")
+            if organ is None or vars(organ)["neuromodulator"] is None:
+                return ProbeEvidence(registered=False)
+            # LivePlasticOrgan publishes these triples only after the consumer
+            # returns its applied learning-rate scale. A broadcast alone is insufficient.
+            if (host.get("running") is True
+                    and os.environ.get("MAEZ_NEUROMOD_ORGAN_GAINS_ACTIVE", "1").strip() == "1"):
+                for slot in ("_prev_motor_feedback", "_prev_cortex_feedback"):
+                    feedback = vars(organ).get(slot)
+                    if feedback is None:
+                        continue
+                    state, sample, gain = feedback
+                    if (vars(state)["valid"] is True and vars(sample)["is_control"] is False
+                            and type(gain) is float and 0.1 <= gain <= 8 and gain != 1.0):
+                        return ProbeEvidence(registered=True, steering=True)
+            return ProbeEvidence(registered=True)
+
+        def transitions():
+            learner = singleton("transition_learner", "_LIVE_LEARNER")
+            engine = host.get("actions")
+            predicted = (learner is not None and engine is not None
+                         and vars(engine).get("_transition_predictor") is learner)
+            # A prediction does not prove the planner consumed its priors.
+            return ProbeEvidence(registered=learner is not None, shadow=predicted)
+
+        def lens():
+            engine = host.get("actions")
+            return ProbeEvidence(
+                registered=self._body_action_registered("memory_lens"),
+                shadow=engine is not None and vars(engine).get("_lens_observed") is True,
+            )
+
+        probes.update(
+            attention_controller=attention,
+            body_regulator=pacing,
+            ledger_writes=ledger,
+            drive_driven_curiosity=curiosity,
+            reasoning_posture=posture,
+            neuromodulator=modulation,
+            transition_learner=transitions,
+            memory_lens_workbench=lens,
+            jetson_witness=lambda: ProbeEvidence(shadow=host.get("_jetson_store_available") is True),
+            # Neither callable establishes authorization, a green audit or use.
+            dormancy_gate=lambda: ProbeEvidence(registered=callable(_run_dormancy_two_clause)),
+            s7_ceremony=lambda: ProbeEvidence(registered=callable(S7LocalWebAuthnCeremonyService)),
+        )
+        return probes
+
     def _body_schema_payload(self, *, compact=False):
         """Decision 24. Read published wiring only, without opening any organ."""
         try:
             from core.body.live_schema_bridge import LiveBodySchemaBridge
-            from core.body.live_schema_witness import ProbeEvidence
-
-            def registered(name):
-                engine = vars(self).get("actions")
-                module = sys.modules.get("core.actions.action_engine")
-                if module is None or engine is None:
-                    return None
-                return name in vars(module)["ACTION_TIERS"] and any(
-                    callable(vars(cls).get("_do_" + name)) for cls in type(engine).__mro__
-                )
 
             bridge = getattr(self, "_body_schema_bridge", None)
             if bridge is None:
-                bridge = self._body_schema_bridge = LiveBodySchemaBridge(probes={
-                    "jetson_witness": lambda: ProbeEvidence(
-                        shadow=vars(self).get("_jetson_store_available") is True
-                    ),
-                    "memory_lens_workbench": lambda: ProbeEvidence(
-                        registered=registered("memory_lens")
-                    ),
-                })
+                bridge = self._body_schema_bridge = LiveBodySchemaBridge(probes=self._body_schema_probes())
             # operator_payload alone reuses the previous sample indefinitely.
             bridge.poll()
             payload = bridge.operator_payload()
@@ -17660,7 +17873,7 @@ class MaezDaemon:
             # separate from its hashed states. Registration never proves use.
             running = not vars(self).get("_organism_shadows_closed", False)
             payload["daemon_probes"] = {
-                "actions": {name: registered(name) for name in (
+                "actions": {name: self._body_action_registered(name) for name in (
                     "memory_lens", "workshop_reactor", "worktree_lab"
                 )},
                 "jetson_store_available": vars(self).get("_jetson_store_available"),
@@ -17864,6 +18077,10 @@ class MaezDaemon:
         @app.get("/operator/body_schema")
         def operator_body_schema():
             return jsonify(self._body_schema_payload())
+
+        @app.get("/operator/causal_psr")
+        def operator_causal_psr():
+            return jsonify(self._causal_psr_payload())
 
         @app.get("/operator/o1_status")
         def operator_o1_status():

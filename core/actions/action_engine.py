@@ -1489,7 +1489,8 @@ class ActionEngine:
         # this invocation's prediction may settle it, never a fresh lookup.
         predicted_by = None
         # Offline workbenches do not load the tensor-backed predictors.
-        if workbench is None and action != "propose_hypothesis":
+        schema_read = action == "self_diagnostic" and params.get("component") == "body_schema"
+        if not schema_read and workbench is None and action != "propose_hypothesis":
             try:
                 from core.actions.action_identity import execution_fingerprint as _tl_fp
                 from core.plastic.senses import sense_body as _tl_sense
@@ -1515,7 +1516,7 @@ class ActionEngine:
                     if prediction is not None:  # duplicate dispatch already excluded by learner
                         if (prediction.execution_root_id == action_id and prediction.action == action
                                 and prediction.tier == tier and before <= prediction.recorded_mono_ns <= time.monotonic_ns()):
-                            predicted_by = learner
+                            predicted_by = self._transition_predictor = learner
                         else:
                             learner._record_exclusion(action_id, action, "prediction_mismatch")
             except Exception as _tl_exc:
@@ -1715,7 +1716,7 @@ class ActionEngine:
             execution_started = True
             _plastic_before = None
             _plastic_organ_slots_before = None
-            if (workbench is None and not action.startswith("body_")
+            if (not schema_read and workbench is None and not action.startswith("body_")
                     and action not in {"organ_trial", "organ_forge", "propose_hypothesis"}):
                 try:
                     from core.plastic.bridge import get_live_plastic_organ, live_plastic_active
@@ -1736,7 +1737,7 @@ class ActionEngine:
             elif workbench is not None:
                 skill_scope = workbench.execution(action_id)
             with _own_question(action), skill_scope:
-                with _body_active(), file_witness_scope() as issued:
+                with (nullcontext() if schema_read else _body_active()), file_witness_scope() as issued:
                     output = method(**params)
             duration = time.time() - start
             if action == "consult_frontier" and output.failure_class:
@@ -2753,7 +2754,26 @@ class ActionEngine:
     def _do_self_diagnostic(self, component: str = "") -> str:
         """Read recent utility receipts. No provider probe, owner data or promotion authority."""
         from core.self_dev.diagnostic_report import diagnostic_view
-        return diagnostic_view(self, component)
+        if component and component != "body_schema":
+            return diagnostic_view(self, component)
+
+        from core.body.live_schema_bridge import LiveBodySchemaBridge
+        from core.infra.bounded_text import PLANNER_EVIDENCE_BUDGET
+
+        # Poll a private bridge so inspection cannot consume an operator delta.
+        daemon = getattr(self, "daemon", None)
+        readers = getattr(type(daemon), "_body_schema_probes", None)
+        schema = LiveBodySchemaBridge(probes=readers(daemon) if readers else None).operator_payload()
+        if component:
+            return json.dumps(dict(
+                component=component, live_influence=False, counts=schema["counts"],
+                organs={row["name"]: row["state"] for row in schema["organs"]},
+            ), separators=(",", ":"))
+
+        overview = diagnostic_view(self, component)
+        counts = {k: n for k, n in schema["counts"].items() if n}
+        text = json.dumps(dict(json.loads(overview), body_schema=counts), separators=(",", ":"))
+        return text if len(text) <= PLANNER_EVIDENCE_BUDGET else overview
 
     def read_file(self, path: str, reasoning: str, offset: int = 0,
                   limit: int = READ_FILE_WINDOW, *, start_line=UNSET, end_line=UNSET) -> ActionResult:
@@ -3246,7 +3266,9 @@ class ActionEngine:
         params = {k: v for k, v in locals().items() if k not in ("self", "operation") and v is not UNSET}
         from core.self_dev import memory_lens_tool
 
-        return self._run_offline_workbench(memory_lens_tool, operation, params)
+        result = self._run_offline_workbench(memory_lens_tool, operation, params)
+        self._lens_observed = True
+        return result
 
     def workshop_reactor(self, /, **params) -> ActionResult:
         """Access the offline skill abstraction workbench."""
