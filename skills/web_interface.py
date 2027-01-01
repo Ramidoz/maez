@@ -7229,6 +7229,17 @@ def build_claude_router_cloud_payload(
                 source_ref="web_interface:lived_recall",
             ),
         })
+    # The opt-in adds local evidence only. Keep the existing provenance
+    # classification and render the cloud copy without the new fields.
+    if owner_bridge and envelope_block and envelope and (
+        "self_chronology" in envelope or "aperture_coverage" in envelope
+    ):
+        from core.cognition.envelope_builder import render_envelope_for_prompt
+
+        envelope = dict(envelope)
+        envelope.pop("self_chronology", None)
+        envelope.pop("aperture_coverage", None)
+        envelope_block = render_envelope_for_prompt(envelope)
     if envelope_block:
         cloud_messages.append({
             "role": "system",
@@ -7359,6 +7370,8 @@ def chat():
     user_key = None
     _owner_ledger_db_path = None
     _owner_user_msg_submission_id = None
+    _hooks = _ticket = _workshop_error = None
+    _scans, _events, _chronology = (), (), {}
     _evidence_envelope = None
     _envelope_block = ""
 
@@ -7431,10 +7444,23 @@ def chat():
         from core.cognition.envelope_builder import resolve_recall_cap_chars
 
         owner_recalled = memory.recall_for_telegram(message)
-        owner_memory = memory.format_for_prompt(
-            owner_recalled,
-            max_chars=resolve_recall_cap_chars(),
-        )
+        owner_memory = None
+        if (os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"
+                or os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") == "1"):
+            try:
+                from core.cognition import chat_organism_hooks as _hooks
+
+                owner_memory, _receipt = memory.format_for_prompt_with_receipt(
+                    owner_recalled, max_chars=resolve_recall_cap_chars(),
+                )
+                _scans = _hooks.chat_recall_apertures(_receipt)
+            except Exception:
+                logger.debug("Web recall receipt unavailable")
+        if owner_memory is None:
+            owner_memory = memory.format_for_prompt(
+                owner_recalled,
+                max_chars=resolve_recall_cap_chars(),
+            )
         owner_memory_cloud = memory.format_for_prompt_provenanced(
             owner_recalled,
             max_chars=resolve_recall_cap_chars(),
@@ -7715,12 +7741,18 @@ def chat():
     # NEVER routed through this — tool execution is owner-only.
     jarvis_transcript_web = ""
     jarvis_evidence_web = ""
-    if owner_bridge and os.environ.get("MAEZ_WEB_TOOL_LOOP", "").strip() in (
+    _owner_tool_loop = owner_bridge and os.environ.get("MAEZ_WEB_TOOL_LOOP", "").strip() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
+    )
+    if _owner_tool_loop:
+        # Commit against the opening frame before any Workshop outcome is known.
+        if _hooks:
+            _ticket = _hooks.chat_generation_ticket(
+                messages_list, turn_id=_owner_user_msg_submission_id, apertures=_scans,
+            )
         try:
             bl_payload = json.dumps(
                 {
@@ -7737,6 +7769,8 @@ def chat():
             )
             with urllib.request.urlopen(bl_req, timeout=30.0) as bl_resp:
                 bl_data = json.loads(bl_resp.read())
+            if _hooks:
+                _workshop_error, _events = _hooks.chat_workshop_evidence(bl_data.get("tool_calls"))
             from core.brain.brain_loop import tool_evidence_text
 
             jarvis_transcript_web = (bl_data.get("transcript") or "").strip()
@@ -7820,11 +7854,16 @@ def chat():
                 render_envelope_for_prompt,
             )
 
+            if _hooks:
+                _chronology = _hooks.chat_chronology_envelope_kwargs(
+                    self_events=_events, apertures=_scans,
+                )
             _evidence_envelope = build_envelope(
                 ledger_db_path=default_ledger_db_path(),
                 signals_present=_web_signals_present,
                 signals_absent=_web_signals_absent,
                 tool_results=_web_tool_results,
+                **_chronology,
             )
             _envelope_block = render_envelope_for_prompt(_evidence_envelope)
         except Exception as _env_exc:
@@ -7905,6 +7944,10 @@ def chat():
             from core import llm_client as _llm_client
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
+            if _hooks and not _owner_tool_loop:
+                _ticket = _hooks.chat_generation_ticket(
+                    messages_list, turn_id=_owner_user_msg_submission_id, apertures=_scans,
+                )
             with _brain_purpose("owner_reply", producer="web_interface.chat_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
@@ -7913,6 +7956,12 @@ def chat():
                     options={"temperature": 0.7, "num_predict": 4096},
                 )
             reply = (resp.message.content or "").strip()
+            if _hooks:
+                _hooks.chat_observe_reply(
+                    _ticket, resp, reply, self_events=_chronology.get("self_events"),
+                    workshop_error=_workshop_error,
+                )
+                _workshop_error = None
             if reply:
                 _web_reply_origin = _ORIGIN_MODEL_OUTPUT
         logger.debug("Web chat raw response: %r", reply[:100] if reply else "EMPTY")
@@ -7926,6 +7975,8 @@ def chat():
             ]
             if _envelope_block:
                 simple_msgs.insert(-1, {"role": "system", "content": _envelope_block})
+            if _hooks:
+                _ticket = _hooks.chat_generation_ticket(simple_msgs)
             with _brain_purpose("owner_reply", producer="web_interface.chat_followup"):
                 resp2 = _llm_client.chat(
                     model=MODEL,
@@ -7938,6 +7989,10 @@ def chat():
             # substrate sentence, so the two cases are typed apart here rather
             # than guessed from wording later.
             _model_text = (resp2.message.content or "").strip()
+            if _hooks:
+                _hooks.chat_observe_reply(
+                    _ticket, resp2, _model_text, self_events=_chronology.get("self_events"),
+                )
             if _model_text:
                 reply = _model_text
                 _web_reply_origin = _ORIGIN_MODEL_OUTPUT
@@ -7945,6 +8000,8 @@ def chat():
                 reply = "I'm here. What's on your mind?"
                 _web_reply_origin = _ORIGIN_SUBSTRATE_ERROR_FALLBACK
     except Exception as e:
+        if _ticket and _workshop_error is True:
+            _hooks.chat_observe_mechanical(_ticket.turn_id, workshop_error=True)
         logger.error("Web chat error: %s", e)
         reply = "I'm here. Give me just a moment."
         _web_reply_origin = _ORIGIN_SUBSTRATE_ERROR_FALLBACK
@@ -7970,6 +8027,8 @@ def chat():
             outcome=_web_audit_outcome,
         )
         _web_audit_ran = True
+        if _ticket and _web_reply_origin == _ORIGIN_MODEL_OUTPUT:
+            _hooks.chat_observe_audit(_ticket, _web_audit_outcome)
         _web_audit_changed = _web_pre_audit_reply != reply
         # A5, 2026-09-05: origin is derived after the FINAL transformation.
         # The audit sits between generation and storage and may replace the

@@ -457,6 +457,16 @@ def _audit_telegram_reply_with_status(
             origin_out["text_origin"] = str(
                 getattr(r, "text_origin", "") or ORIGIN_UNKNOWN
             )
+            if os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1":
+                try:
+                    origin_out.update(
+                        support_verdict=getattr(r, "support_verdict", None),
+                        mode=getattr(r, "mode", None),
+                        standing=getattr(r, "standing", None),
+                        flag_count=len(getattr(r, "flags", ()) or ()),
+                    )
+                except Exception:
+                    logger.debug("Telegram audit metadata unavailable")
         return audited_text, True, bool(r.rewritten)
     except Exception as e:
         logger.warning("self-claim audit failed on %s: %s", surface, e)
@@ -1941,7 +1951,9 @@ class TelegramVoice:
             user_id="rohit",
         )
 
-    def _build_recent_body_activity_block(self, since_seconds: float = 600.0) -> str:
+    def _build_recent_body_activity_block(
+        self, since_seconds: float = 600.0, *, self_events=None,
+    ) -> str:
         """Return a human-readable block describing what Maez's body just
         did in this chat over the last `since_seconds`. Used to make card
         state visible to the LoRA when it answers follow-up questions.
@@ -2040,6 +2052,13 @@ class TelegramVoice:
 
         lines = []
         for card in records:
+            if self_events is not None and card.resolved_at is not None:
+                try:
+                    from core.cognition.self_chronology import SelfEvent
+
+                    self_events.append(SelfEvent("between_turn", card.request_id, card.resolved_at))
+                except Exception:
+                    logger.debug("Incomplete card resolution witness")
             ts = card.resolved_at or card.created_at
             try:
                 t = _dt.datetime.fromtimestamp(float(ts)).strftime("%H:%M:%S")
@@ -3414,10 +3433,24 @@ class TelegramVoice:
             resolve_recall_cap_chars as _resolve_recall_cap,
         )
 
-        memory_block = self.memory.format_for_prompt(
-            recalled,
-            max_chars=_resolve_recall_cap(),
-        )
+        _hooks = memory_block = None
+        _scans, _events, _chronology = (), [], {}
+        if (os.environ.get("MAEZ_COMPETENCE_SHADOW") == "1"
+                or os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") == "1"):
+            try:
+                from core.cognition import chat_organism_hooks as _hooks
+
+                memory_block, _receipt = self.memory.format_for_prompt_with_receipt(
+                    recalled, max_chars=_resolve_recall_cap(),
+                )
+                _scans = _hooks.chat_recall_apertures(_receipt)
+            except Exception:
+                logger.debug("Telegram recall receipt unavailable")
+        if memory_block is None:
+            memory_block = self.memory.format_for_prompt(
+                recalled,
+                max_chars=_resolve_recall_cap(),
+            )
 
         # The action loop decides whether to search and supplies its own query.
         jarvis_block = ""
@@ -3484,7 +3517,12 @@ class TelegramVoice:
         # block is the authoritative state that the LoRA should trust
         # over its own intuition about what happened.
         try:
-            body_activity = self._build_recent_body_activity_block(since_seconds=600.0)
+            if _hooks and os.environ.get("MAEZ_SELF_CHRONOLOGY_ENVELOPE") == "1":
+                body_activity = self._build_recent_body_activity_block(
+                    since_seconds=600.0, self_events=_events,
+                )
+            else:
+                body_activity = self._build_recent_body_activity_block(since_seconds=600.0)
         except Exception as e:
             logger.debug("body activity block build failed: %s", e)
             body_activity = ""
@@ -3708,11 +3746,16 @@ class TelegramVoice:
             )
 
             _sp, _sa = _default_signals("telegram_text")
+            if _hooks:
+                _chronology = _hooks.chat_chronology_envelope_kwargs(
+                    self_events=_events, apertures=_scans,
+                )
             _evidence_envelope = _build_envelope(
                 ledger_db_path=_default_ledger_db(),
                 signals_present=_sp,
                 signals_absent=_sa,
                 tool_results=_telegram_tool_results,
+                **_chronology,
             )
             _envelope_block = _render_envelope(_evidence_envelope)
         except Exception as _env_exc:
@@ -3762,6 +3805,12 @@ class TelegramVoice:
 
             from core.routing.brain_gateway import with_purpose as _brain_purpose
 
+            _ticket = None
+            if _hooks:
+                _ticket = _hooks.chat_generation_ticket(
+                    messages, turn_id=_telegram_user_msg_turn_id or _telegram_user_msg_submission_id,
+                    apertures=_scans,
+                )
             with _brain_purpose("voice_reply", producer="telegram_voice.message_reply"):
                 resp = _llm_client.chat(
                     model=MODEL,
@@ -3790,6 +3839,10 @@ class TelegramVoice:
                 full_reply,
                 flags=_re.DOTALL,
             ).strip()
+            if _hooks:
+                _hooks.chat_observe_reply(
+                    _ticket, resp, full_reply, self_events=_chronology.get("self_events"),
+                )
             if full_reply:
                 _telegram_reply_origin = _TG_ORIGIN_MODEL_OUTPUT
             else:
@@ -3807,6 +3860,8 @@ class TelegramVoice:
                 evidence_envelope=_evidence_envelope,
                 origin_out=_telegram_audit_origin,
             )
+            if _ticket and _telegram_reply_origin == _TG_ORIGIN_MODEL_OUTPUT:
+                _hooks.chat_observe_audit(_ticket, _telegram_audit_origin)
             # Derived after the final transformation. The audit sits
             # between generation and both delivery and storage, so a
             # verdict taken at inference would describe text the owner
