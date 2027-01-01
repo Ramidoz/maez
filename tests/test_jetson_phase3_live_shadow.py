@@ -10,10 +10,13 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
+import sysconfig
 from threading import Thread
 from types import SimpleNamespace
 
@@ -36,6 +39,7 @@ from tests.test_jetson_physiology import (
 )
 
 FLAG = "MAEZ_JETSON_INNOVATION_SHADOW"
+FILTER = Path("jetson_physiology/innovation_filter.py")
 BOOT = "jetson-A"
 LOOPBACK = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
 
@@ -371,17 +375,27 @@ def test_quiet_shutdown_and_default_checkpoint(tmp_path, monkeypatch):
         assert restored.last_time == tick["mono"]
 
 
-def test_stage_without_optional_filter_preserves_sampler(
-    stage, tmp_path, configured, host, endpoint
-):
+def test_stage_includes_innovation_filter_verbatim(stage):
+    staged = stage / FILTER
+    assert staged.is_file() and not staged.is_symlink()
+    assert stat.S_IMODE(staged.stat().st_mode) == 0o644
+    assert staged.read_bytes() == (DEVICE / FILTER).read_bytes()
+
+
+def run_staged_once(stage, tmp_path, configured, endpoint):
     args_for(tmp_path)
-    result = subprocess.run(
+    env = os.environ.copy()
+    env.pop(FLAG, None)  # Only the Aurora fixture should inherit the host opt-in.
+    # Include NumPy without processing editable-checkout .pth files.
+    env["PYTHONPATH"] = os.pathsep.join((str(stage), sysconfig.get_path("purelib")))
+    return subprocess.run(
         [
             sys.executable,
-            "-B",
+            "-SB",
             "-m",
             "jetson_physiology.daemon",
             "--once",
+            "--innovation-shadow",
             "--state-dir",
             str(tmp_path),
             "--proc-root",
@@ -396,11 +410,32 @@ def test_stage_without_optional_filter_preserves_sampler(
             endpoint,
         ],
         cwd=stage,
-        env=dict(os.environ, **{FLAG: "1"}),
+        env=env,
         capture_output=True,
         timeout=8,
         check=True,
     )
+
+
+def test_staged_cli_publishes_authenticated_innovation(stage, tmp_path, configured, host, endpoint):
+    warm().save(tmp_path / "innovation.json")
+    result = run_staged_once(stage, tmp_path, configured, endpoint)
+    assert not result.stderr
+    assert receiver.parse_envelope(json.loads(result.stdout)["envelope"], KEY, last_seq=0)
+    assert host.health_snapshot()["last_seq"] == 1
+    # Aurora re-verifies each stored signature with the derived key on read.
+    (cue,) = host.recent_innovation_cues()
+    assert cue["schema_version"] == "jetson_innovation.v0"
+    assert (cue["boot_id"], cue["seq"], cue["event_kind"]) == (BOOT, 1, "impulse")
+    assert cue["provenance"] == "SENSED" and cue["live_influence"] == 0
+
+
+def test_stage_without_optional_filter_preserves_sampler(
+    stage, tmp_path, configured, host, endpoint
+):
+    incomplete = shutil.copytree(stage, tmp_path / "incomplete")
+    (incomplete / FILTER).unlink()
+    result = run_staged_once(incomplete, tmp_path, configured, endpoint)
     assert host.health_snapshot()["last_seq"] == 1
     assert host.recent_innovation_cues() == []
     assert b"innovation_filter.py" in result.stderr

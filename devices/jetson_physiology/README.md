@@ -110,6 +110,24 @@ To disable, remove only the two Phase 2 drop-ins above, reload both user
 managers and restart the corresponding units. Keep the Phase 1 forward,
 witness configuration, keys and databases intact.
 
+## Phase 3 innovation shadow
+
+`deploy.sh` stages `jetson_physiology/innovation_filter.py` verbatim as a
+regular `0644` file. The staged sources target Python 3.10. Tests check
+their syntax against the 3.10 grammar.
+
+The shadow is off by default. Delivery uses the Phase 1 SSH tunnel and
+the Phase 2 publisher, witness key and Aurora intake. On Jetson, add
+`--innovation-shadow` to the daemon arguments or set
+`MAEZ_JETSON_INNOVATION_SHADOW=1`. On Aurora, set
+`MAEZ_JETSON_INNOVATION_SHADOW=1` alongside `MAEZ_JETSON_PHYSIOLOGY_SHADOW=1`.
+
+The filter checkpoints to `innovation.json` under `--state-dir` by default.
+Quiet ticks emit no cue. Both ends derive a domain-separated signing key
+for `jetson_innovation.v0` using HMAC-SHA256 with the Phase 2 witness key
+and the label `maez:jetson_innovation.v0`. Aurora stores verified cues
+separately from the heartbeat with `live_influence=0`.
+
 ## First install and Phase 1 tunnel
 From the merged checkout on Aurora, with the Jetson SSH host key verified,
 run the following. The second command holds a reverse forward open. Keep it

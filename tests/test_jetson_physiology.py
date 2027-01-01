@@ -305,6 +305,7 @@ def test_source_closure_and_310(tmp_path):
                 "store",
                 "aurora_witness",
                 "publisher",
+                "innovation_filter",
                 "learner",
                 "wire",
                 "placenta_lifelong_core",

@@ -12,7 +12,7 @@ copy_source() {
 
 stage_source() {
     mkdir -- "$1/$pkg"
-    for name in __init__ daemon sensors learner store aurora_witness publisher experiment; do
+    for name in __init__ daemon sensors learner store aurora_witness publisher innovation_filter experiment; do
         copy_source "$here/$pkg/$name.py" "$1/$pkg/$name.py"
     done
     copy_source "$here/../../core/plastic/placenta_lifelong_core.py" "$1/$pkg/placenta_lifelong_core.py"
