@@ -55,6 +55,9 @@ class WatchdogConfig:
     velocity_max_seconds: float = 120.0
     velocity_consecutive_samples: int = 3
     log_path: Path = field(default_factory=_default_log_path)
+    single_response_min_tokens: int = 40
+    consecutive_duplicate_threshold: int = 4
+    duplicate_jaccard_threshold: float = 0.85
 
 
 class WatchdogHalt(Exception):
@@ -107,34 +110,90 @@ class MetacognitiveWatchdog:
     def __init__(self, *, config: WatchdogConfig | None = None) -> None:
         self.config = config or WatchdogConfig()
         self._tokens: deque[str] = deque(maxlen=self.config.token_window_size)
+        self._previous_response: set[str] = set()
+        self._consecutive_responses = 0
         self._actions: deque[str] = deque(maxlen=self.config.action_window_size)
         self._scalars: dict[str, deque[float]] = {}
         self._flatline_windows: dict[str, int] = {}
         self._durations: deque[float] = deque(maxlen=self.config.velocity_window_size)
         self._velocity_outliers = 0
 
-    def observe_tokens(self, tokens: Iterable[Any]) -> None:
+    def observe_response_tokens(self, tokens: Iterable[Any]) -> None:
+        """Observe one completed, output-bounded response without extending the stream.
+
+        Exact turn similarity retains one digest per distinct normalized token in the
+        previous response. Pass a single generation here, never a continuous feed.
+        """
+        self.observe_tokens(tokens, per_turn=True)
+
+    def observe_tokens(self, tokens: Iterable[Any], *, per_turn: bool = False) -> None:
+        """Observe a stream chunk by default, or a complete response with per_turn=True."""
+        if per_turn:
+            try:
+                self._observe_response(tokens)
+            except WatchdogHalt:
+                # A resumed observer must not count across an interrupted turn.
+                self._previous_response.clear()
+                self._consecutive_responses = 0
+                raise
+            return
+
         for token in tokens:
             self._tokens.append(str(token))
         if len(self._tokens) < self.config.token_window_size:
             return
+        self._check_token_window(list(self._tokens))
 
-        window = list(self._tokens)
-        unique_ratio = len(set(window)) / len(window)
+    def _observe_response(self, tokens: Iterable[Any]) -> None:
+        size = self.config.token_window_size
+        window: deque[str] = deque(maxlen=size)
+        response: set[str] = set()
+        for token in tokens:
+            text = str(token)
+            window.append(text)
+            if len(window) == size:
+                self._check_token_window(list(window))
+            normalized = text.strip().casefold()
+            if normalized:
+                response.add(_digest(normalized))
+
+        # A short turn gets one check at completion. Never borrow from another turn.
+        if self.config.single_response_min_tokens <= len(window) < size:
+            self._check_token_window(list(window))
+
+        # Compare adjacent complete responses, retaining only the last set of token digests.
+        previous = self._previous_response
+        self._previous_response = response
+        if not response or not previous:
+            self._consecutive_responses = 1 if response else 0
+            return
+        shared = len(response & previous)
+        similarity = shared / (len(response) + len(previous) - shared)
+        if similarity < self.config.duplicate_jaccard_threshold:
+            self._consecutive_responses = 1
+            return
+        self._consecutive_responses += 1
+        if self._consecutive_responses >= self.config.consecutive_duplicate_threshold:
+            self._halt(
+                detector="token_repetition",
+                reason_code="consecutive_duplicate_responses",
+                observed_metrics={
+                    "consecutive_responses": self._consecutive_responses,
+                    "jaccard_similarity": round(similarity, 6),
+                },
+                threshold_ref="consecutive_duplicate_threshold:duplicate_jaccard_threshold",
+                window_ref=f"last_{self._consecutive_responses}_responses",
+            )
+
+    def _check_token_window(self, window: list[str]) -> None:
+        unique_count = len(set(window))
+        unique_ratio = unique_count / len(window)
         grams = _ngrams(window, self.config.repeated_ngram_size)
-        repeated_ngram_ratio = 0.0
-        if grams:
-            seen: set[tuple[str, ...]] = set()
-            repeated = 0
-            for gram in grams:
-                if gram in seen:
-                    repeated += 1
-                seen.add(gram)
-            repeated_ngram_ratio = repeated / len(grams)
+        repeated_ngram_ratio = (len(grams) - len(set(grams))) / len(grams) if grams else 0.0
 
         metrics = {
             "token_count": len(window),
-            "unique_count": len(set(window)),
+            "unique_count": unique_count,
             "unique_ratio": round(unique_ratio, 6),
             "ngram_size": self.config.repeated_ngram_size,
             "repeated_ngram_ratio": round(repeated_ngram_ratio, 6),
